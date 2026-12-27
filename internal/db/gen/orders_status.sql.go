@@ -27,7 +27,8 @@ SELECT EXISTS (
   SELECT 1 FROM payments p
   JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'
   JOIN payment_events back ON back.payment_id = p.id AND back.status = 'FAILED' AND back.created_at > paid.created_at
-  WHERE p.order_id = $1 AND p.status = 'PAID'
+    AND back.payload->>'transaction_status' IS DISTINCT FROM 'deny' -- a refused try before the one that was paid
+  WHERE p.order_id = $1 AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
 )::boolean AS reversed
 `
 

@@ -154,6 +154,8 @@ func (c *contract) storefront() {
 	c.call(request{op: "POST /api/v1/products/{id}/questions/{questionId}/vote", path: []string{item.id, question}, as: c.customer, want: 200, body: obj{"direction": "up"}})
 	c.call(request{op: "POST /api/v1/products/{id}/questions/{questionId}/answer", path: []string{item.id, question}, as: c.customer, want: 403, body: obj{"answer": "Ada, ukuran S sampai XL."}})
 	c.call(request{op: "GET /api/v1/products/{id}/questions", path: []string{item.id}, want: 200})
+	c.call(request{op: "DELETE /api/v1/admin/questions/{id}", path: []string{question}, as: c.owner, want: 204})
+	c.call(request{op: "DELETE /api/v1/admin/questions/{id}", path: []string{question}, as: c.owner, want: 404})
 
 	c.call(request{op: "POST /api/v1/favorites", as: c.customer, want: 200, body: obj{"productId": item.id}})
 	bare := c.call(request{op: "POST /api/v1/admin/products", as: c.owner, want: 201, body: obj{"title": "Bare", "slug": "bare-" + c.run, "price": 1000}}).str("data.id")

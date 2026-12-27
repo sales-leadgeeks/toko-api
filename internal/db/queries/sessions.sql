@@ -1,6 +1,10 @@
 -- name: CreateSession :one
+-- No row means that the password was changed or ended after it was checked.
 INSERT INTO sessions (user_id, refresh_token, user_agent, ip, expires_at)
-VALUES ($1, $2, $3, $4, $5)
+SELECT u.id, sqlc.arg(refresh_token), sqlc.arg(user_agent), sqlc.arg(ip), sqlc.arg(expires_at)
+FROM users u
+WHERE u.id = sqlc.arg(user_id) AND u.tokens_valid_from IS NOT DISTINCT FROM sqlc.arg(valid_from)
+FOR SHARE
 RETURNING *;
 
 -- name: RotateSessionToken :one

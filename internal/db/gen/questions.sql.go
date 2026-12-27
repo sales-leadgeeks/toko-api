@@ -11,6 +11,23 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const adminDeleteQuestion = `-- name: AdminDeleteQuestion :one
+DELETE FROM product_questions WHERE id = $1 AND tenant_id = $2
+RETURNING product_id
+`
+
+type AdminDeleteQuestionParams struct {
+	ID       pgtype.UUID `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) AdminDeleteQuestion(ctx context.Context, arg AdminDeleteQuestionParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, adminDeleteQuestion, arg.ID, arg.TenantID)
+	var product_id pgtype.UUID
+	err := row.Scan(&product_id)
+	return product_id, err
+}
+
 const answerQuestion = `-- name: AnswerQuestion :one
 UPDATE product_questions q
 SET answer = $1::text,

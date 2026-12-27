@@ -358,7 +358,9 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 	if mismatch {
 		return res, fail(http.StatusBadRequest, codeAmountMismatch, "provider amount mismatch")
 	}
-	if isRefundWebhookStatus(newStatus) || isRefundWebhookStatus(payment.Status) {
+	res.reversed = newStatus == dbgen.PaymentStatusFAILED && !result.Denied &&
+		(payment.Status == dbgen.PaymentStatusPAID || payment.Status == dbgen.PaymentStatusPARTIALLYREFUNDED)
+	if (isRefundWebhookStatus(newStatus) || isRefundWebhookStatus(payment.Status)) && !res.reversed {
 		// Refund notifications, and any notification for a payment that has already
 		// been (partially) refunded, are recorded as events only: the admin refund
 		// flow is the single writer of payments.status and payments.refunded_amount.
@@ -380,7 +382,6 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 		return res, nil
 	}
 	held := result.UnderReview && payment.Status == dbgen.PaymentStatusPENDING
-	res.reversed = newStatus == dbgen.PaymentStatusFAILED && payment.Status == dbgen.PaymentStatusPAID
 	if held || res.reversed {
 		if held {
 			until := pgtype.Timestamptz{Time: time.Now().Add(reviewHold), Valid: true}

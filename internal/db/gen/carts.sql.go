@@ -102,6 +102,7 @@ func (q *Queries) EndMergedCart(ctx context.Context, arg EndMergedCartParams) er
 const extendCart = `-- name: ExtendCart :exec
 UPDATE carts SET expires_at = $1
 WHERE id = $2 AND tenant_id = $3
+  AND (expires_at IS NULL OR expires_at > clock_timestamp())
 `
 
 type ExtendCartParams struct {
@@ -112,6 +113,7 @@ type ExtendCartParams struct {
 
 // The shopper looked at the cart. updated_at and reminded_at stay: they tell when it
 // last changed.
+// A cart that a merge has just ended stays ended.
 func (q *Queries) ExtendCart(ctx context.Context, arg ExtendCartParams) error {
 	_, err := q.db.Exec(ctx, extendCart, arg.ExpiresAt, arg.ID, arg.TenantID)
 	return err

@@ -165,4 +165,4 @@ One vote per customer and question; repeating a vote changes nothing. Limited to
 | 403 | `TENANT_FORBIDDEN` | The caller is not a member of the store |
 | 403 | `FORBIDDEN` | The caller may not answer questions |
 | 404 | `NOT_FOUND` | No such product or question |
-| 429 | `RATE_LIMIT_EXCEEDED` | Too many votes |
+| 429 | `RATE_LIMIT_EXCEEDED` | Too many votes, or more than 60 questions and support messages of one customer in an hour |

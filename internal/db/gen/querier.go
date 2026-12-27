@@ -75,6 +75,7 @@ type Querier interface {
 	AdminDeleteCategory(ctx context.Context, arg AdminDeleteCategoryParams) (int64, error)
 	AdminDeleteProduct(ctx context.Context, arg AdminDeleteProductParams) (int64, error)
 	AdminDeleteProductSpecs(ctx context.Context, arg AdminDeleteProductSpecsParams) error
+	AdminDeleteQuestion(ctx context.Context, arg AdminDeleteQuestionParams) (pgtype.UUID, error)
 	AdminDeleteReview(ctx context.Context, arg AdminDeleteReviewParams) (pgtype.UUID, error)
 	// The code as given, or else in capitals, which is how codes are stored today.
 	AdminDeleteVoucher(ctx context.Context, arg AdminDeleteVoucherParams) (int64, error)
@@ -135,6 +136,7 @@ type Querier interface {
 	// Locks the payment row before AdminMarkPaymentRefunded reads the refunds of
 	// the payment, so a gateway refund being reserved under the same lock is seen.
 	AdminLockPaymentForRefund(ctx context.Context, arg AdminLockPaymentForRefundParams) (int64, error)
+	AdminLockProductPrice(ctx context.Context, arg AdminLockProductPriceParams) (int64, error)
 	// Locks the products owning the listed variants, in product id order. Bulk
 	// stock takes these before AdminLockVariantsByIDs so every catalog writer
 	// (import, bulk price, bulk stock) locks products before variants. It must be
@@ -181,14 +183,12 @@ type Querier interface {
 	AdminReportSalesByCategory(ctx context.Context, arg AdminReportSalesByCategoryParams) ([]AdminReportSalesByCategoryRow, error)
 	AdminReportSalesByProduct(ctx context.Context, arg AdminReportSalesByProductParams) ([]AdminReportSalesByProductRow, error)
 	AdminReportSalesByProductCount(ctx context.Context, arg AdminReportSalesByProductCountParams) (int64, error)
-	// The opposite: orders that ended in the last 12 hours gave exactly qty pieces back.
-	AdminReturnedSince(ctx context.Context, arg AdminReturnedSinceParams) (bool, error)
 	AdminSetProductStockFlag(ctx context.Context, arg AdminSetProductStockFlagParams) error
 	AdminSetVariantPrice(ctx context.Context, arg AdminSetVariantPriceParams) (AdminSetVariantPriceRow, error)
 	AdminSetVariantStock(ctx context.Context, arg AdminSetVariantStockParams) (AdminSetVariantStockRow, error)
-	// Whether orders of the last 12 hours, counted back from the newest, took exactly qty
-	// pieces of a variant. Then its stock was qty higher when somebody opened a form.
-	AdminSoldSince(ctx context.Context, arg AdminSoldSinceParams) (bool, error)
+	// Whether the stock of a variant was qty higher (or lower, below zero) at some moment of
+	// the last 12 hours, going back over what orders took and gave back since.
+	AdminStockDifferedBy(ctx context.Context, arg AdminStockDifferedByParams) (bool, error)
 	// The classification of AdminListProducts, without what the list shows besides.
 	AdminStockStatusCounts(ctx context.Context, arg AdminStockStatusCountsParams) (AdminStockStatusCountsRow, error)
 	// Item-level gross subtotal of revenue orders (fully refunded orders excluded).
@@ -252,8 +252,8 @@ type Querier interface {
 	CountSupportTickets(ctx context.Context, arg CountSupportTicketsParams) (int64, error)
 	CountTenantOwners(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountTenantStaff(ctx context.Context, tenantID pgtype.UUID) (int64, error)
-	// Those that can hold stock. None does for longer than three days (with a transfer proof),
-	// and older ones wait for the worker only.
+	// Those that can hold stock: new ones, and older ones with an open payment link or a
+	// transfer proof of the last three days. The others wait for the worker only.
 	CountUnpaidOrders(ctx context.Context, arg CountUnpaidOrdersParams) (int64, error)
 	CountUnreadNotifications(ctx context.Context, arg CountUnreadNotificationsParams) (int64, error)
 	// Uses that count against the per-user limit: paid orders plus the unpaid ones
@@ -293,6 +293,7 @@ type Querier interface {
 	CreateReview(ctx context.Context, arg CreateReviewParams) (Review, error)
 	// No row means the customer is at the limit.
 	CreateSavedSearch(ctx context.Context, arg CreateSavedSearchParams) (SavedSearch, error)
+	// No row means that the password was changed or ended after it was checked.
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
 	// The shipment inherits the order's tenant (shipments.tenant_id is NOT NULL).
 	// pgx.ErrNoRows means the order does not exist.
@@ -308,11 +309,15 @@ type Querier interface {
 	// creates them in the request's tenant and only ever reads, changes or deletes
 	// the endpoints of that tenant.
 	CreateWebhookEndpoint(ctx context.Context, arg CreateWebhookEndpointParams) (WebhookEndpoint, error)
+	DatabaseSize(ctx context.Context) (int64, error)
 	DeleteAddress(ctx context.Context, arg DeleteAddressParams) error
 	DeleteAlertSubscription(ctx context.Context, arg DeleteAlertSubscriptionParams) (int64, error)
 	DeleteAllPushSubscriptions(ctx context.Context, userID pgtype.UUID) error
 	DeleteCartItem(ctx context.Context, arg DeleteCartItemParams) error
 	DeleteDlqByDelivery(ctx context.Context, deliveryID pgtype.UUID) error
+	// The lines are in the cart of the customer now. A browser tab that still knows the guest
+	// cart must not order them again.
+	DeleteMergedCartItems(ctx context.Context, cartID pgtype.UUID) error
 	DeleteNewsletterSubscriptions(ctx context.Context, email string) error
 	DeleteOldAuditLogs(ctx context.Context, arg DeleteOldAuditLogsParams) (int64, error)
 	DeleteOldCustomerViews(ctx context.Context, before pgtype.Timestamptz) (int64, error)
@@ -360,6 +365,7 @@ type Querier interface {
 	ExpirePendingPaymentsByOrder(ctx context.Context, orderID pgtype.UUID) ([]pgtype.UUID, error)
 	// The shopper looked at the cart. updated_at and reminded_at stay: they tell when it
 	// last changed.
+	// A cart that a merge has just ended stays ended.
 	ExtendCart(ctx context.Context, arg ExtendCartParams) error
 	FacetBrandsPublic(ctx context.Context, arg FacetBrandsPublicParams) ([]FacetBrandsPublicRow, error)
 	// Facets: each query applies the search predicate and every filter except its own dimension.
@@ -889,7 +895,8 @@ type Querier interface {
 	RequestNewsletterConfirmation(ctx context.Context, arg RequestNewsletterConfirmationParams) (RequestNewsletterConfirmationRow, error)
 	// For somebody who becomes staff: anybody can have registered their address and still
 	// know the password. No password matches the new value; a mailed link sets one. Once is
-	// enough: nobody can sign in with a password from before.
+	// enough: nobody can sign in with a password from before. Tokens carry whole seconds, and
+	// one of this second must not get the new role.
 	RequireNewPassword(ctx context.Context, arg RequireNewPasswordParams) (int64, error)
 	// Reserve flash-sale quota at checkout. sold_count includes active order
 	// reservations; the update predicate is the concurrency guard.

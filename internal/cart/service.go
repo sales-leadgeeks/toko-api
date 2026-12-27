@@ -379,7 +379,7 @@ func (s *Service) setQty(ctx context.Context, cart dbgen.Cart, item dbgen.CartIt
 		}
 	}
 	if _, err := s.Q.UpdateCartItemQty(ctx, dbgen.UpdateCartItemQtyParams{
-		ID: item.ID, CartID: cart.ID, Qty: qty, Subtotal: int64(qty) * item.UnitPrice,
+		ID: item.ID, CartID: cart.ID, Qty: qty,
 	}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return notFound("cart item not found") // removed meanwhile
@@ -548,6 +548,9 @@ func (s *Service) merge(ctx context.Context, guestCart, userCart dbgen.Cart, use
 			return fmt.Errorf("move bundles: %w", err)
 		}
 	}
+	if err := s.Q.DeleteMergedCartItems(ctx, guestCart.ID); err != nil {
+		return fmt.Errorf("empty guest cart: %w", err)
+	}
 	if err := s.Q.TouchCart(ctx, dbgen.TouchCartParams{ID: userCart.ID, TenantID: userCart.TenantID, ExpiresAt: s.expiry()}); err != nil {
 		return fmt.Errorf("touch cart: %w", err)
 	}
@@ -572,7 +575,7 @@ func (s *Service) mergeLine(ctx context.Context, cartID pgtype.UUID, item dbgen.
 			Title: item.Title, Slug: item.Slug, Qty: item.Qty, UnitPrice: item.UnitPrice, Subtotal: item.Subtotal,
 		})
 	case err == nil && existing.Qty < item.Qty:
-		_, err = s.Q.UpdateCartItemQty(ctx, dbgen.UpdateCartItemQtyParams{ID: existing.ID, CartID: cartID, Qty: item.Qty, Subtotal: int64(item.Qty) * existing.UnitPrice})
+		_, err = s.Q.UpdateCartItemQty(ctx, dbgen.UpdateCartItemQtyParams{ID: existing.ID, CartID: cartID, Qty: item.Qty})
 	}
 	if err != nil {
 		return fmt.Errorf("merge cart line: %w", err)

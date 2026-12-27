@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
 
@@ -296,20 +297,22 @@ func TestMailedTokensIntegration(t *testing.T) {
 	t.Run("a verification token gives the same answer until it expires", func(t *testing.T) {
 		f := newAuthFixture(t)
 		require.NoError(t, f.svc.SendEmailVerification(ctx, f.email))
-		user, err := f.svc.VerifyEmail(ctx, f.lastMailToken())
+		user, again, err := f.svc.VerifyEmail(ctx, f.lastMailToken())
 		require.NoError(t, err)
+		require.False(t, again)
 		require.True(t, user.EmailVerified)
-		again, err := f.svc.VerifyEmail(ctx, f.lastMailToken())
+		same, again, err := f.svc.VerifyEmail(ctx, f.lastMailToken())
 		require.NoError(t, err)
-		require.Equal(t, user, again, "nothing changes")
+		require.True(t, again)
+		require.Equal(t, user, same, "nothing changes")
 
 		_, err = f.db.Pool.Exec(ctx, `UPDATE users SET email_verified_at = NULL WHERE id = $1`, f.user)
 		require.NoError(t, err)
-		_, err = f.svc.VerifyEmail(ctx, f.lastMailToken())
+		_, _, err = f.svc.VerifyEmail(ctx, f.lastMailToken())
 		requireCode(t, err, "INVALID_TOKEN") // it verifies an address once only
 		f.confirmEmail()
 		f.now = f.now.Add(emailVerificationTTL + time.Second)
-		_, err = f.svc.VerifyEmail(ctx, f.lastMailToken())
+		_, _, err = f.svc.VerifyEmail(ctx, f.lastMailToken())
 		requireCode(t, err, "INVALID_TOKEN")
 	})
 }
@@ -408,6 +411,15 @@ func TestTwoFactorIntegration(t *testing.T) {
 		require.Equal(t, 1, f.count(`SELECT count(*) FROM sessions WHERE user_id = $1`, f.user))
 	})
 
+	t.Run("a new password while the old one is checked", func(t *testing.T) {
+		f := newAuthFixture(t)
+		_, _, err := f.svc.generateRefreshToken(ctx, f.user, pgtype.Timestamptz{}, "", "")
+		require.NoError(t, err)
+		_, err = f.db.Pool.Exec(ctx, `UPDATE users SET tokens_valid_from = $2 WHERE id = $1`, f.user, f.now)
+		require.NoError(t, err)
+		_, _, err = f.svc.generateRefreshToken(ctx, f.user, pgtype.Timestamptz{}, "", "")
+		require.ErrorIs(t, err, pgx.ErrNoRows)
+	})
 	t.Run("a new password ends a sign-in that was begun with the old one", func(t *testing.T) {
 		f := newAuthFixture(t)
 		secret, _ := f.enableTwoFactor()

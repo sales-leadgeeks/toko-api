@@ -48,6 +48,9 @@ type Config struct {
 	// TrustedProxies are the addresses that may name the client in
 	// X-Forwarded-For (TRUSTED_PROXIES, comma-separated IPs or CIDRs).
 	TrustedProxies []netip.Prefix
+	// RateLimitExempt are addresses of own servers, such as that of the storefront, that
+	// the limits for guests do not count (RATE_LIMIT_EXEMPT_ADDRESSES).
+	RateLimitExempt []netip.Prefix
 	// MediaStorageEnabled lets staff and customers upload images
 	// (MEDIA_STORAGE_ENABLED); it needs the bucket below.
 	MediaStorageEnabled bool
@@ -415,7 +418,12 @@ func Load() (*Config, error) {
 	cfg.APIShutdownDrain = time.Duration(parsePositiveIntAllowZero(k.String("API_SHUTDOWN_DRAIN_SEC"), drain)) * time.Second
 	cfg.ShippingProvider = resolveShippingProvider(cfg.AppEnv, cfg.ShippingProvider, cfg.RajaOngkirAPIKey)
 	cfg.JobsConfig = loadJobsConfig(k)
-	trusted, err := parseTrustedProxies(valueOrDefault(k.String("TRUSTED_PROXIES"), DefaultTrustedProxies))
+	exempt, err := parseAddresses("RATE_LIMIT_EXEMPT_ADDRESSES", k.String("RATE_LIMIT_EXEMPT_ADDRESSES"))
+	if err != nil {
+		return nil, err
+	}
+	cfg.RateLimitExempt = exempt
+	trusted, err := parseAddresses("TRUSTED_PROXIES", valueOrDefault(k.String("TRUSTED_PROXIES"), DefaultTrustedProxies))
 	if err != nil {
 		return nil, err
 	}
@@ -638,7 +646,7 @@ func (c *Config) TwoFactorKey() ([]byte, error) {
 // DefaultTrustedProxies covers a reverse proxy or tunnel on the same machine.
 const DefaultTrustedProxies = "127.0.0.0/8,::1/128"
 
-func parseTrustedProxies(value string) ([]netip.Prefix, error) {
+func parseAddresses(name, value string) ([]netip.Prefix, error) {
 	var prefixes []netip.Prefix
 	for _, item := range splitAndTrim(value) {
 		if strings.EqualFold(item, "none") {
@@ -650,7 +658,7 @@ func parseTrustedProxies(value string) ([]netip.Prefix, error) {
 		}
 		prefix, err := netip.ParsePrefix(item)
 		if err != nil {
-			return nil, fmt.Errorf("TRUSTED_PROXIES: %q is not an IP address or CIDR", item)
+			return nil, fmt.Errorf("%s: %q is not an IP address or CIDR", name, item)
 		}
 		prefixes = append(prefixes, prefix.Masked())
 	}

@@ -50,6 +50,10 @@ var (
 		},
 		[]string{"job"},
 	)
+	databaseSize = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "toko_database_size_bytes",
+		Help: "Size of the database on disk, measured by the job housekeeping",
+	})
 	jobItemsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "worker_job_items_total",
@@ -60,7 +64,7 @@ var (
 )
 
 func init() {
-	prometheus.MustRegister(jobRunsTotal, jobDuration, jobLastSuccess, jobInterval, jobItemsTotal)
+	prometheus.MustRegister(jobRunsTotal, jobDuration, jobLastSuccess, jobInterval, jobItemsTotal, databaseSize)
 }
 
 // JobStarted announces a periodic job before its first run. A job that never
@@ -88,3 +92,6 @@ func JobRun(name, status string, took time.Duration, items map[string]int) {
 		jobLastSuccess.WithLabelValues(name).Set(float64(time.Now().Unix()))
 	}
 }
+
+// SetDatabaseSize reports how much disk space the database takes.
+func SetDatabaseSize(bytes int64) { databaseSize.Set(float64(bytes)) }

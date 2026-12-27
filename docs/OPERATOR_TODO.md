@@ -25,11 +25,12 @@ checkout of the repository: `scp -r docs/ops/reports scripts/ops <user>@<host>:/
 | 1. Before the release | [OP-30](#op-30-use-accounts-of-your-own) Accounts of your own; do this first | yes |
 | | [OP-16](#op-16-back-up-the-database-every-night) Back up the database; at least one backup | yes |
 | | [OP-15](#op-15-prepare-the-host-for-the-release-check) Prepare the host for the release check | yes |
-| | [OP-02](#op-02-keep-periodic-jobs-switched-on) Periodic jobs on | yes |
 | | [OP-03](#op-03-set-the-xendit-callback-token-before-the-release) Xendit callback token | only with Xendit |
 | | [OP-12](#op-12-check-webhook-endpoints-on-private-addresses) Webhooks to private addresses | only with such endpoints |
 | 2. The release | [OP-01](#op-01-release-the-delivery-branch) Release the delivery branch | yes |
-| 3. The same day | [OP-20](#op-20-keep-queued-work-in-redis) Keep queued work in Redis | yes |
+| 3. The same day | [OP-31](#op-31-show-staff-how-to-confirm-a-transfer) How to confirm a transfer | with bank transfers |
+| | [OP-02](#op-02-keep-periodic-jobs-switched-on) Periodic jobs on | yes |
+| | [OP-20](#op-20-keep-queued-work-in-redis) Keep queued work in Redis | yes |
 | | [OP-10](#op-10-name-the-proxies-in-front-of-the-api) Name the proxies | only with a proxy on another machine |
 | | [OP-11](#op-11-protect-the-metrics-endpoint) Protect the metrics | unless the proxy blocks `/metrics` |
 | 4. The same week | [OP-18](#op-18-collect-the-metrics-and-load-the-alerts) Metrics and alerts | yes |
@@ -39,7 +40,6 @@ checkout of the repository: `scp -r docs/ops/reports scripts/ops <user>@<host>:/
 | | [OP-07](#op-07-validate-the-loyalty-balance-constraint) Check loyalty balances | recommended |
 | | [OP-19](#op-19-send-webhook-deliveries-again-that-stayed-failed) Old failed webhooks | only with webhook endpoints |
 | | [OP-29](#op-29-decide-where-traces-go) Traces | optional |
-| | [OP-31](#op-31-show-staff-how-to-confirm-a-transfer) How to confirm a transfer | with bank transfers |
 | 5. Decisions | [OP-13](#op-13-decide-how-long-audit-logs-are-kept) How long audit logs are kept | yes |
 | | [OP-08](#op-08-decide-how-loyalty-balances-move-to-tenants) Loyalty points per store | before a second store gives points |
 | 6. When the storefront is ready | [OP-06](#op-06-require-an-idempotency-key-on-checkout) Require a key on checkout | recommended |
@@ -85,6 +85,8 @@ The entries follow in the order of their numbers. Remove an entry when it is don
      expired sessions, what is in guest carts 90 days after they expired, and failed tasks older than
      `QUEUE_DLQ_RETENTION_DAYS` (90). A value of that variable in an old `.env` was ignored before and
      counts now.
+  5. Tell staff: cancelling a paid order now puts its goods back into stock. Until the release they do that
+     by hand; whoever goes on would count the goods twice.
 - **How:** open a pull request from the branch of the fork, wait for CI, and merge it at a quiet time.
 - **Verify:** the run "Deploy Production" is green and its log ends with `Released`.
   `curl -fsS https://<api-host>/health/ready` answers `{"db":"ok","redis":"ok"}`. Place an order.
@@ -101,10 +103,19 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 - **What:** set `WORKER_JOBS_ENABLED=true` for `toko-worker`. The default is `false`.
 - **Why:** the periodic jobs end unpaid orders. Without them the stock of unpaid orders stays reserved,
   orders are not ended, and most features below do nothing.
-- **How:** `grep WORKER_JOBS_ENABLED /opt/toko-api/.env` shows whether it is set already. If the jobs
-  were off for a long time, first see how many old orders will expire:
-  "Switch on again after a long pause" in the [runbook](ops/RUNBOOK.md#periodic-jobs-worker). Then set
-  the variable and run `sudo systemctl restart toko-worker`.
+- **When:** after the release: it brings the index that makes this fast.
+- **How:** `grep WORKER_JOBS_ENABLED /opt/toko-api/.env` shows whether it is set already. If it is not, look at
+  two things first:
+  1. Orders with a transfer proof. Those whose first proof is older than three days are ended in the first
+     run, and the customer gets a mail. Confirm or cancel them before (OP-31):
+     ```sql
+     SELECT o.id, o.order_number, o.pricing_total, min(p.created_at) AS first_proof FROM orders o JOIN payment_proofs p ON p.order_id = o.id
+     WHERE o.status = 'PENDING_PAYMENT' GROUP BY o.id ORDER BY first_proof;
+     ```
+  2. How many old orders will expire: "Switch on again after a long pause" in the
+     [runbook](ops/RUNBOOK.md#periodic-jobs-worker).
+
+  Then set the variable and run `sudo systemctl restart toko-worker`.
 - **Verify:** `journalctl -u toko-worker -o cat | grep '"job":"checkout_expiry"' | tail -1` shows
   `"status":"success"` from the last minute.
 - **Roll back:** set it to `false` and restart the worker.
@@ -278,7 +289,8 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 
 - **What:** set `AUDIT_LOG_RETENTION_DAYS` in the environment of `toko-worker`.
 - **Why:** audit logs hold addresses and browser names of people. The data protection
-  law asks for a period; without the variable they are kept without limit.
+  law asks for a period; without the variable they are kept without limit, and every sign-in and
+  every change adds one.
 - **How:** agree on a period (365 is common for security logs), set the variable,
   restart `toko-worker`, and name the period in the privacy notice. The other points
   that need people are in [DATA_PROTECTION.md](ops/DATA_PROTECTION.md).
@@ -313,12 +325,24 @@ The entries follow in the order of their numbers. Remove an entry when it is don
   `production`.
 - **Why:** the deploy now checks `/health/ready` and puts the previous programs back when the check
   fails. A wrong port would roll back a good release.
-- **How:** on the host. `APP_ENV` must be `production`: without it the server runs with the settings for
+- **How:** on the host.
+
+  `grep '^APP_ENV=' /opt/toko-api/.env` must show `production`. Without it the server runs with the settings for
   development, which accept courier callbacks without a secret, webhooks to private addresses and the
-  sample accounts.
+  sample accounts. **If the line is missing or different, do not just add it.** The value also switches on
+  checks at the start, in the running release too, and a server that fails one does not start. Try it first
+  next to the running service, as the user of the service. This one has a port of its own and ends after 20
+  seconds:
 
   ```sh
-  grep '^APP_ENV=' /opt/toko-api/.env
+  cd /opt/toko-api && APP_ENV=production PORT=18099 timeout 20 ./bin/api; echo "exit $?"
+  ```
+
+  `exit 124` means that it ran. Otherwise `panic: production ...` names the setting that is missing: add it to
+  `.env` and try again. Only then set `APP_ENV=production`, restart both services at a quiet time, and check
+  `systemctl is-active toko-api toko-worker`. If one does not start, take the line out again and restart.
+
+  ```sh
   command -v curl wget
   systemctl show -p TimeoutStopUSec toko-api toko-worker   # 1min 30s is the default and enough
   grep '^PORT=' /opt/toko-api/.env; sudo ss -ltnp | grep api
@@ -523,19 +547,20 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 
 ## OP-28 Set the request limits for the real traffic
 
-- **What:** `RATE_LIMIT_IP_MAX` and `RATE_LIMIT_USER_MAX` for `toko-api`, and `RATE_LIMIT_GLOBAL_MAX` if it
-  is set in `/opt/toko-api/.env`.
+- **What:** `RATE_LIMIT_EXEMPT_ADDRESSES` for `toko-api`, and no `RATE_LIMIT_GLOBAL_MAX` below 12000 in
+  `/opt/toko-api/.env`.
 - **Why:** the server of the storefront renders product pages with requests from its one address and
   without a token. At more than about 60 product pages a minute they come without title and
   description, because one guest address may send 120 requests a minute. `RATE_LIMIT_GLOBAL_MAX` (12000
   a minute by default) counts all guests together; an old, lower value refuses customers in a busy hour.
-- **How:** when the storefront's server calls the API over the internet, set both limits above what it
-  sends in the busiest minute, for example 3000. Remove a `RATE_LIMIT_GLOBAL_MAX` below 12000. Then
-  `sudo systemctl restart toko-api`. OP-10 has to be right, or all visitors have one address. In Prometheus:
-  `max_over_time(sum(rate(toko_http_requests_total[5m]))[7d:1m]) * 60`.
+- **How:** when the storefront's server calls the API over the internet, set
+  `RATE_LIMIT_EXEMPT_ADDRESSES=<its addresses>`, separated by commas. Only addresses that you alone use: whoever
+  shares one has no limit as a guest. Do not raise the limits per address for everybody instead; they keep a
+  single visitor from using up the server. Then `sudo systemctl restart toko-api`. OP-10 has to be right, or
+  all visitors have one address.
   Limits do not stop an attack from many addresses; that needs a proxy or CDN in front.
 - **Verify:** `sum(increase(toko_http_requests_total{status="429"}[1d]))` stays close to 0.
-- **Roll back:** remove the variables and restart.
+- **Roll back:** remove the variable and restart.
 
 ## OP-29 Decide where traces go
 
@@ -552,8 +577,7 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 - **What:** staff accounts with addresses of your own, and none of the sample data.
 - **Why:** migration 000026 creates accounts for development, two of them with the role `admin`. They are for
   development only: with `APP_ENV=production` or `staging` the new release does not let them sign in.
-  `grep APP_ENV /opt/toko-api/.env` must show `production`; without it the server runs with the settings
-  for development.
+  Whether that is set, and how to set it without a failure, is in OP-15.
 - **How:** before the release:
   1. Register in the shop with your own address, and confirm it.
   2. On the host ([DATABASE_URL](ops/RUNBOOK.md#the-host)):
@@ -585,12 +609,12 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 - **Why:** staff are told now when a customer uploads a transfer proof, but the admin area has no button to
   confirm the payment, and its refund button works for payments of the provider only. An order with a proof
   expires after three days.
-- **How:** with the account of an owner, administrator or manager:
-  ```sh
+- **How:** in `bash`, with the account of an owner, administrator or manager:
+  ```bash
   api=https://<address of the API>; store=<id of the store>
   read -r -p 'Email: ' email; read -r -s -p 'Password: ' password; echo
   token=$(jq -n --arg e "$email" --arg p "$password" '{email: $e, password: $p}' |
-    curl -sf "$api/api/v1/auth/login" -H "X-Tenant-ID: $store" -H 'Content-Type: application/json' -d @- | jq -r .data.accessToken)
+    curl -sf "$api/api/v1/auth/login" -H "X-Tenant-ID: $store" -H 'Authorization: Bearer none' -H 'Content-Type: application/json' -d @- | jq -r .data.accessToken)
   staff() { curl -s -X "$1" "$api/api/v1/admin/$2" -H "X-Tenant-ID: $store" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' "${@:3}"; }
 
   staff GET "orders?search=<order number>" | jq '.data[] | {id, status, total}'

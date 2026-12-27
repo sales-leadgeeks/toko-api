@@ -207,10 +207,13 @@ func toJSONB(metadata []byte, query string) []byte {
 }
 
 // storable is s without what a text column refuses. An entry must not get lost because
-// the client sent such a byte.
+// the client sent such a byte. It is cut, since the client chooses its length, too.
 func storable(s string) string {
-	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "?")
+	return common.Truncate(strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "?"), maxText)
 }
+
+// maxText is the longest path, query or name of a browser in an entry, in characters.
+const maxText = 500
 
 // storableJSON is storable for the texts of a JSON document.
 func storableJSON(raw []byte) []byte {
@@ -225,7 +228,7 @@ func storableJSON(raw []byte) []byte {
 	clean = func(v any) any {
 		switch v := v.(type) {
 		case string:
-			return storable(v)
+			return strings.ReplaceAll(v, "\x00", "")
 		case []any:
 			for i := range v {
 				v[i] = clean(v[i])

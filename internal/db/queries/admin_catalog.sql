@@ -282,6 +282,9 @@ VALUES (
 )
 RETURNING id;
 
+-- name: AdminLockProductPrice :one
+SELECT price FROM products WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id) FOR NO KEY UPDATE;
+
 -- name: AdminUpdateProduct :one
 UPDATE products
 SET title       = COALESCE(sqlc.narg(title), title),
@@ -360,30 +363,27 @@ SELECT stock, sku, attributes FROM product_variants
 WHERE id = sqlc.arg(id) AND product_id = sqlc.arg(product_id) AND tenant_id = sqlc.arg(tenant_id)
 FOR NO KEY UPDATE;
 
--- name: AdminSoldSince :one
--- Whether orders of the last 12 hours, counted back from the newest, took exactly qty
--- pieces of a variant. Then its stock was qty higher when somebody opened a form.
+-- name: AdminStockDifferedBy :one
+-- Whether the stock of a variant was qty higher (or lower, below zero) at some moment of
+-- the last 12 hours, going back over what orders took and gave back since.
 SELECT EXISTS (
   SELECT 1 FROM (
-    SELECT sum(r.qty) OVER (ORDER BY r.created_at DESC, r.id DESC) AS sold
-    FROM inventory_reservations r
-    WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.variant_id = sqlc.arg(variant_id)
-      AND r.status IN ('RESERVED', 'COMMITTED') AND r.created_at > now() - interval '12 hours'
-  ) newest
-  WHERE newest.sold = sqlc.arg(qty)::bigint
-)::boolean AS sold;
-
--- name: AdminReturnedSince :one
--- The opposite: orders that ended in the last 12 hours gave exactly qty pieces back.
-SELECT EXISTS (
-  SELECT 1 FROM (
-    SELECT sum(r.qty) OVER (ORDER BY r.updated_at DESC, r.id DESC) AS returned
-    FROM inventory_reservations r
-    WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.variant_id = sqlc.arg(variant_id)
-      AND r.status IN ('RELEASED', 'EXPIRED') AND r.updated_at > now() - interval '12 hours'
-  ) newest
-  WHERE newest.returned = sqlc.arg(qty)::bigint
-)::boolean AS returned;
+    SELECT sum(moved.qty) OVER (ORDER BY moved.at DESC, moved.id DESC, moved.qty) AS net
+    FROM (
+      SELECT r.id, r.created_at AS at, r.qty
+      FROM inventory_reservations r
+      WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.variant_id = sqlc.arg(variant_id)
+        AND r.created_at > now() - interval '12 hours'
+      UNION ALL
+      SELECT r.id, r.updated_at, -r.qty
+      FROM inventory_reservations r
+      WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.variant_id = sqlc.arg(variant_id)
+        AND r.status IN ('RELEASED', 'EXPIRED') AND r.updated_at > now() - interval '12 hours'
+        AND r.created_at > now() - interval '30 days' -- for the index
+    ) moved
+  ) back
+  WHERE back.net = sqlc.arg(qty)::bigint
+)::boolean AS differed;
 
 -- name: AdminUpdateProductVariant :one
 UPDATE product_variants

@@ -250,8 +250,7 @@ Content-Type: application/json
 }
 ```
 
-**Response:** `200 OK`, also when the same token is sent again: a page may do that. After 72 hours it is
-`400 INVALID_TOKEN`, as an unknown one.
+**Response:** `200 OK`, also when a browser without a session sends the same token again.
 ```json
 {
   "data": {
@@ -270,8 +269,8 @@ Content-Type: application/json
 }
 ```
 
-**Errors:** `400 INVALID_TOKEN`: token unknown, already used, or expired. Tokens
-are single-use and valid for 72 hours.
+**Errors:** `400 INVALID_TOKEN`: token unknown, or older than 72 hours. `409 EMAIL_ALREADY_VERIFIED`: a token that has
+verified the address before, from a browser with a session (the refresh cookie). Treat it as a success; its message can be shown.
 
 ---
 
@@ -340,7 +339,8 @@ Authorization: Bearer <token>
 
 **Response:** `204 No Content`. Revokes every refresh session of the caller and
 clears the refresh cookie. Access tokens already issued stay valid until they
-expire; only a password reset, and becoming staff for the first time, end those too. **Errors:** `401 UNAUTHORIZED`, `403 TENANT_FORBIDDEN`.
+expire; only a password reset, and becoming staff for the first time, end those too, for every endpoint that needs a
+signed-in customer. The cart, which works by its id, takes them until they expire. **Errors:** `401 UNAUTHORIZED`, `403 TENANT_FORBIDDEN`.
 
 Push subscriptions of the account are deleted too: after the next sign-in send `POST /push/subscription` again when the
 browser still has a subscription. A password reset does the same.

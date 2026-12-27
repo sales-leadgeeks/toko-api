@@ -65,7 +65,7 @@ func (w *wiring) storeRoutes(v chi.Router, h *handlers) {
 	member.With(w.limits.vote).Post("/reviews/{id}/vote", h.Reviews.Vote)
 
 	visitor.Get("/products/{id}/questions", h.Questions.List)
-	member.Post("/products/{id}/questions", h.Questions.Create)
+	member.With(w.limits.writing).Post("/products/{id}/questions", h.Questions.Create)
 	member.Post("/products/{id}/questions/{questionId}/answer", rbac.RequireAny(h.Questions.Answer, rbac.PermSupportWrite, rbac.PermCatalogWrite))
 	member.With(w.limits.vote).Post("/products/{id}/questions/{questionId}/vote", h.Questions.Vote)
 }
@@ -146,10 +146,10 @@ func (w *wiring) accountRoutes(v chi.Router, h *handlers) {
 		member.With(features.Require(on.Referrals)).Get("/referral", h.Loyalty.GetReferral)
 	})
 
-	member.Post("/support/tickets", h.Support.Create)
+	member.With(w.limits.writing).Post("/support/tickets", h.Support.Create)
 	member.Get("/support/tickets", h.Support.List)
 	member.Get("/support/tickets/{ticketId}/messages", h.Support.Messages)
-	member.Post("/support/tickets/{ticketId}/messages", h.Support.Write)
+	member.With(w.limits.writing).Post("/support/tickets/{ticketId}/messages", h.Support.Write)
 	chat := member.With(features.Require(on.SupportChat))
 	chat.Get("/support/tickets/{ticketId}/events", h.Support.Events)
 	chat.Post("/support/tickets/{ticketId}/read", h.Support.Read)

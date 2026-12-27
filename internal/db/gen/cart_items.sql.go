@@ -73,6 +73,17 @@ func (q *Queries) DeleteCartItem(ctx context.Context, arg DeleteCartItemParams) 
 	return err
 }
 
+const deleteMergedCartItems = `-- name: DeleteMergedCartItems :exec
+DELETE FROM cart_items WHERE cart_id = $1
+`
+
+// The lines are in the cart of the customer now. A browser tab that still knows the guest
+// cart must not order them again.
+func (q *Queries) DeleteMergedCartItems(ctx context.Context, cartID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteMergedCartItems, cartID)
+	return err
+}
+
 const deleteOrderedCartItems = `-- name: DeleteOrderedCartItems :exec
 DELETE FROM cart_items
 WHERE cart_id = $1
@@ -375,27 +386,21 @@ func (q *Queries) RefreshCartPrices(ctx context.Context, arg RefreshCartPricesPa
 
 const updateCartItemQty = `-- name: UpdateCartItemQty :one
 UPDATE cart_items
-SET qty = $1,
-    subtotal = $2
-WHERE id = $3
-  AND cart_id = $4
+SET qty = $1::int,
+    subtotal = $1::int * unit_price
+WHERE id = $2
+  AND cart_id = $3
 RETURNING id, cart_id, product_id, variant_id, title, slug, qty, unit_price, subtotal, campaign_id
 `
 
 type UpdateCartItemQtyParams struct {
-	Qty      int32       `json:"qty"`
-	Subtotal int64       `json:"subtotal"`
-	ID       pgtype.UUID `json:"id"`
-	CartID   pgtype.UUID `json:"cart_id"`
+	Qty    int32       `json:"qty"`
+	ID     pgtype.UUID `json:"id"`
+	CartID pgtype.UUID `json:"cart_id"`
 }
 
 func (q *Queries) UpdateCartItemQty(ctx context.Context, arg UpdateCartItemQtyParams) (CartItem, error) {
-	row := q.db.QueryRow(ctx, updateCartItemQty,
-		arg.Qty,
-		arg.Subtotal,
-		arg.ID,
-		arg.CartID,
-	)
+	row := q.db.QueryRow(ctx, updateCartItemQty, arg.Qty, arg.ID, arg.CartID)
 	var i CartItem
 	err := row.Scan(
 		&i.ID,

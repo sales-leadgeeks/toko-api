@@ -31,9 +31,11 @@ func (q *Queries) CountOrdersForUser(ctx context.Context, arg CountOrdersForUser
 }
 
 const countUnpaidOrders = `-- name: CountUnpaidOrders :one
-SELECT count(*) FROM orders
-WHERE tenant_id = $1 AND user_id = $2 AND status = 'PENDING_PAYMENT'
-  AND created_at > now() - interval '3 days'
+SELECT count(*) FROM orders o
+WHERE o.tenant_id = $1 AND o.user_id = $2 AND o.status = 'PENDING_PAYMENT'
+  AND (o.created_at > now() - interval '3 days'
+       OR EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.status = 'PENDING' AND p.expires_at > now())
+       OR EXISTS (SELECT 1 FROM payment_proofs f WHERE f.order_id = o.id HAVING min(f.created_at) > now() - interval '3 days'))
 `
 
 type CountUnpaidOrdersParams struct {
@@ -41,8 +43,8 @@ type CountUnpaidOrdersParams struct {
 	UserID   pgtype.UUID `json:"user_id"`
 }
 
-// Those that can hold stock. None does for longer than three days (with a transfer proof),
-// and older ones wait for the worker only.
+// Those that can hold stock: new ones, and older ones with an open payment link or a
+// transfer proof of the last three days. The others wait for the worker only.
 func (q *Queries) CountUnpaidOrders(ctx context.Context, arg CountUnpaidOrdersParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countUnpaidOrders, arg.TenantID, arg.UserID)
 	var count int64

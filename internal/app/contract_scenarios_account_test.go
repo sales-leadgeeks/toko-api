@@ -55,6 +55,9 @@ func (c *contract) accounts() {
 	confirm := request{op: "POST /api/v1/auth/email/verify", want: 200, body: obj{"token": c.mailedToken(a, "/verify-email")}}
 	c.call(confirm)
 	c.call(confirm) // the page of the storefront sends it more than once
+	confirm.cookies = c.call(request{op: "POST /api/v1/auth/login", want: 200, body: obj{"email": a.email, "password": a.password}}).cookies
+	confirm.want = 409 // and without end for somebody who is signed in, unless it is told to stop
+	c.call(confirm)
 	c.call(request{op: "POST /api/v1/auth/email/verify", want: 400, body: obj{"token": "unknown"}})
 
 	c.call(request{op: "GET /api/v1/auth/me", as: a, want: 200})

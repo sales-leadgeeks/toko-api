@@ -20,7 +20,7 @@ RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -o /out/api ./cmd/api \
     && CGO_ENABLED=0 go build -trimpath -buildvcs=false -o /out/migrate ./cmd/migrate
 
 # Runtime stage
-FROM alpine:3.21
+FROM alpine:3.24
 
 # Install ca-certificates for HTTPS requests
 RUN apk --no-cache add ca-certificates

@@ -68,7 +68,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (CreateU
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, name, email, phone, password_hash, roles, email_verified_at, locale, created_at, updated_at
+SELECT id, name, email, phone, password_hash, roles, email_verified_at, locale, created_at, updated_at, tokens_valid_from
 FROM users
 WHERE email = $1
 LIMIT 1
@@ -85,6 +85,7 @@ type GetUserByEmailRow struct {
 	Locale          string             `json:"locale"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	TokensValidFrom pgtype.Timestamptz `json:"tokens_valid_from"`
 }
 
 func (q *Queries) GetUserByEmail(ctx context.Context, email string) (GetUserByEmailRow, error) {
@@ -101,6 +102,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (GetUserByEm
 		&i.Locale,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TokensValidFrom,
 	)
 	return i, err
 }
@@ -191,7 +193,7 @@ func (q *Queries) GetUserVerifiedBy(ctx context.Context, arg GetUserVerifiedByPa
 
 const requireNewPassword = `-- name: RequireNewPassword :execrows
 WITH ended AS (
-  UPDATE users u SET password_hash = '!', updated_at = now(), tokens_valid_from = date_trunc('second', $1::timestamptz)
+  UPDATE users u SET password_hash = '!', updated_at = now(), tokens_valid_from = date_trunc('second', $1::timestamptz) + interval '1 second'
   WHERE u.id = $2 AND u.tokens_valid_from IS NULL AND NOT 'admin' = ANY(u.roles)
   RETURNING u.id
 ), signed_out AS (
@@ -213,7 +215,8 @@ type RequireNewPasswordParams struct {
 
 // For somebody who becomes staff: anybody can have registered their address and still
 // know the password. No password matches the new value; a mailed link sets one. Once is
-// enough: nobody can sign in with a password from before.
+// enough: nobody can sign in with a password from before. Tokens carry whole seconds, and
+// one of this second must not get the new role.
 func (q *Queries) RequireNewPassword(ctx context.Context, arg RequireNewPasswordParams) (int64, error) {
 	result, err := q.db.Exec(ctx, requireNewPassword, arg.Now, arg.ID)
 	if err != nil {

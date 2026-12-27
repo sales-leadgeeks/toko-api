@@ -11,7 +11,7 @@ WITH created AS (
 SELECT id, name, email, phone, roles, email_verified_at, locale, created_at, updated_at FROM created;
 
 -- name: GetUserByEmail :one
-SELECT id, name, email, phone, password_hash, roles, email_verified_at, locale, created_at, updated_at
+SELECT id, name, email, phone, password_hash, roles, email_verified_at, locale, created_at, updated_at, tokens_valid_from
 FROM users
 WHERE email = $1
 LIMIT 1;
@@ -50,9 +50,10 @@ RETURNING u.name, u.email, u.locale;
 -- name: RequireNewPassword :execrows
 -- For somebody who becomes staff: anybody can have registered their address and still
 -- know the password. No password matches the new value; a mailed link sets one. Once is
--- enough: nobody can sign in with a password from before.
+-- enough: nobody can sign in with a password from before. Tokens carry whole seconds, and
+-- one of this second must not get the new role.
 WITH ended AS (
-  UPDATE users u SET password_hash = '!', updated_at = now(), tokens_valid_from = date_trunc('second', sqlc.arg(now)::timestamptz)
+  UPDATE users u SET password_hash = '!', updated_at = now(), tokens_valid_from = date_trunc('second', sqlc.arg(now)::timestamptz) + interval '1 second'
   WHERE u.id = sqlc.arg(id) AND u.tokens_valid_from IS NULL AND NOT 'admin' = ANY(u.roles)
   RETURNING u.id
 ), signed_out AS (

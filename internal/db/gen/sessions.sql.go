@@ -13,25 +13,31 @@ import (
 
 const createSession = `-- name: CreateSession :one
 INSERT INTO sessions (user_id, refresh_token, user_agent, ip, expires_at)
-VALUES ($1, $2, $3, $4, $5)
+SELECT u.id, $1, $2, $3, $4
+FROM users u
+WHERE u.id = $5 AND u.tokens_valid_from IS NOT DISTINCT FROM $6
+FOR SHARE
 RETURNING id, user_id, refresh_token, user_agent, ip, expires_at, created_at, last_used_at
 `
 
 type CreateSessionParams struct {
-	UserID       pgtype.UUID        `json:"user_id"`
 	RefreshToken string             `json:"refresh_token"`
 	UserAgent    pgtype.Text        `json:"user_agent"`
 	Ip           pgtype.Text        `json:"ip"`
 	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
+	UserID       pgtype.UUID        `json:"user_id"`
+	ValidFrom    pgtype.Timestamptz `json:"valid_from"`
 }
 
+// No row means that the password was changed or ended after it was checked.
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error) {
 	row := q.db.QueryRow(ctx, createSession,
-		arg.UserID,
 		arg.RefreshToken,
 		arg.UserAgent,
 		arg.Ip,
 		arg.ExpiresAt,
+		arg.UserID,
+		arg.ValidFrom,
 	)
 	var i Session
 	err := row.Scan(

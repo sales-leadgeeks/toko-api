@@ -625,7 +625,7 @@ paths:
               $ref: '#/components/schemas/VerifyEmailRequest'
       responses:
         '200':
-          description: Email verified. A token that has verified the address gives the same answer again until it expires
+          description: Email verified. A token that has verified the address gives the same answer again until it expires, but see `409`
           content:
             application/json:
               schema:
@@ -644,6 +644,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+        '409':
+          description: '`EMAIL_ALREADY_VERIFIED`: the token has verified the address before, and the browser has a session. Nothing is left to do; the message can be shown'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/auth/email/resend:
     post:
       summary: Resend the email verification link
@@ -5189,6 +5194,7 @@ paths:
             schema:
               $ref: '#/components/schemas/AdminProductCreateRequest'
       responses:
+        '503': { description: '`UNAVAILABLE`: other changes of products are still running; nothing has changed, send it again' }
         '201':
           description: Product created
           content:
@@ -5236,6 +5242,7 @@ paths:
                 - { productId: 7f9c2d1e-0000-4000-8000-000000000002, price: 99000, applyTo: product }
                 - { variantId: 7f9c2d1e-0000-4000-8000-0000000000a1, price: 105000 }
       responses:
+        '503': { description: '`UNAVAILABLE`: other changes of products are still running; nothing has changed, send it again' }
         '200':
           description: Applied
           content:
@@ -5295,6 +5302,7 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/BulkStockRequest' }
       responses:
+        '503': { description: '`UNAVAILABLE`: other changes of products are still running; nothing has changed, send it again' }
         '200':
           description: Applied
           content:
@@ -5343,6 +5351,7 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/BulkStatusRequest' }
       responses:
+        '503': { description: '`UNAVAILABLE`: other changes of products are still running; nothing has changed, send it again' }
         '200':
           description: Applied
           content:
@@ -5512,6 +5521,7 @@ paths:
               properties:
                 file: { type: string, format: binary }
       responses:
+        '503': { description: '`UNAVAILABLE`: other changes of products are still running; nothing has changed, send it again' }
         '200':
           description: Planned (dry run) or applied (dryRun=false); also a no-op commit
           content:
@@ -5595,6 +5605,7 @@ paths:
             schema:
               $ref: '#/components/schemas/AdminProductUpdateRequest'
       responses:
+        '503': { description: '`UNAVAILABLE`: other changes of products are still running; nothing has changed, send it again' }
         '204': { description: Product updated }
         '400': { description: "Invalid request, or brandId/categoryId unknown or owned by another tenant (BAD_REQUEST, 'unknown brand or category')" }
         '401': { description: Unauthorized }
@@ -6936,6 +6947,22 @@ paths:
         '403': { description: Forbidden }
         '404':
           description: '`NOT_FOUND`: no such review in this store'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/admin/questions/{id}:
+    delete:
+      x-permission: support:write
+      summary: Take down a product question
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Deleted with its answer and votes }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404':
+          description: '`NOT_FOUND`: no such question in this store'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -8547,13 +8574,16 @@ components:
         brandId: { type: [string, "null"], format: uuid }
         images:
           type: array
+          maxItems: 500
           items: { type: string }
         specs:
           type: array
+          maxItems: 500
           items:
             $ref: '#/components/schemas/AdminProductSpec'
         variants:
           type: array
+          maxItems: 500
           items:
             $ref: '#/components/schemas/AdminProductVariantInput'
     AdminProductUpdateRequest:
@@ -8581,13 +8611,16 @@ components:
         brandId: { type: [string, "null"], format: uuid }
         images:
           type: array
+          maxItems: 500
           items: { type: string }
         specs:
           type: array
+          maxItems: 500
           items:
             $ref: '#/components/schemas/AdminProductSpec'
         variants:
           type: array
+          maxItems: 500
           items:
             $ref: '#/components/schemas/AdminProductVariantInput'
     AdminTaxonomy:

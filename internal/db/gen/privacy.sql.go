@@ -18,7 +18,10 @@ SELECT
      AND (o.status IN ('PENDING_PAYMENT', 'PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY')
           -- The money still has to go back, and staff need to reach the customer.
           OR o.status IN ('CANCELLED', 'EXPIRED')
-             AND EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')))) AS orders,
+             AND EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.status IN ('PAID', 'PARTIALLY_REFUNDED'))
+          -- Paid twice.
+          OR EXISTS (SELECT 1 FROM payments p JOIN payment_events e ON e.payment_id = p.id AND e.payload->>'event' = 'webhook.duplicate_capture'
+                     WHERE p.order_id = o.id AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')))) AS orders,
   (SELECT count(*) FROM returns r
    WHERE r.user_id = $1::uuid
      AND (r.status IN ('REQUESTED', 'APPROVED', 'RECEIVED')

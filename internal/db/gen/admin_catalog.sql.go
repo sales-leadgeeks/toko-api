@@ -1104,6 +1104,22 @@ func (q *Queries) AdminListProducts(ctx context.Context, arg AdminListProductsPa
 	return items, nil
 }
 
+const adminLockProductPrice = `-- name: AdminLockProductPrice :one
+SELECT price FROM products WHERE id = $1 AND tenant_id = $2 FOR NO KEY UPDATE
+`
+
+type AdminLockProductPriceParams struct {
+	ID       pgtype.UUID `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) AdminLockProductPrice(ctx context.Context, arg AdminLockProductPriceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminLockProductPrice, arg.ID, arg.TenantID)
+	var price int64
+	err := row.Scan(&price)
+	return price, err
+}
+
 const adminLockVariantStock = `-- name: AdminLockVariantStock :one
 SELECT stock, sku, attributes FROM product_variants
 WHERE id = $1 AND product_id = $2 AND tenant_id = $3
@@ -1148,32 +1164,6 @@ func (q *Queries) AdminReplaceProductImages(ctx context.Context, arg AdminReplac
 	return err
 }
 
-const adminReturnedSince = `-- name: AdminReturnedSince :one
-SELECT EXISTS (
-  SELECT 1 FROM (
-    SELECT sum(r.qty) OVER (ORDER BY r.updated_at DESC, r.id DESC) AS returned
-    FROM inventory_reservations r
-    WHERE r.tenant_id = $1 AND r.variant_id = $2
-      AND r.status IN ('RELEASED', 'EXPIRED') AND r.updated_at > now() - interval '12 hours'
-  ) newest
-  WHERE newest.returned = $3::bigint
-)::boolean AS returned
-`
-
-type AdminReturnedSinceParams struct {
-	TenantID  pgtype.UUID `json:"tenant_id"`
-	VariantID pgtype.UUID `json:"variant_id"`
-	Qty       int64       `json:"qty"`
-}
-
-// The opposite: orders that ended in the last 12 hours gave exactly qty pieces back.
-func (q *Queries) AdminReturnedSince(ctx context.Context, arg AdminReturnedSinceParams) (bool, error) {
-	row := q.db.QueryRow(ctx, adminReturnedSince, arg.TenantID, arg.VariantID, arg.Qty)
-	var returned bool
-	err := row.Scan(&returned)
-	return returned, err
-}
-
 const adminSetProductStockFlag = `-- name: AdminSetProductStockFlag :exec
 UPDATE products
 SET in_stock   = $1,
@@ -1192,31 +1182,40 @@ func (q *Queries) AdminSetProductStockFlag(ctx context.Context, arg AdminSetProd
 	return err
 }
 
-const adminSoldSince = `-- name: AdminSoldSince :one
+const adminStockDifferedBy = `-- name: AdminStockDifferedBy :one
 SELECT EXISTS (
   SELECT 1 FROM (
-    SELECT sum(r.qty) OVER (ORDER BY r.created_at DESC, r.id DESC) AS sold
-    FROM inventory_reservations r
-    WHERE r.tenant_id = $1 AND r.variant_id = $2
-      AND r.status IN ('RESERVED', 'COMMITTED') AND r.created_at > now() - interval '12 hours'
-  ) newest
-  WHERE newest.sold = $3::bigint
-)::boolean AS sold
+    SELECT sum(moved.qty) OVER (ORDER BY moved.at DESC, moved.id DESC, moved.qty) AS net
+    FROM (
+      SELECT r.id, r.created_at AS at, r.qty
+      FROM inventory_reservations r
+      WHERE r.tenant_id = $1 AND r.variant_id = $2
+        AND r.created_at > now() - interval '12 hours'
+      UNION ALL
+      SELECT r.id, r.updated_at, -r.qty
+      FROM inventory_reservations r
+      WHERE r.tenant_id = $1 AND r.variant_id = $2
+        AND r.status IN ('RELEASED', 'EXPIRED') AND r.updated_at > now() - interval '12 hours'
+        AND r.created_at > now() - interval '30 days' -- for the index
+    ) moved
+  ) back
+  WHERE back.net = $3::bigint
+)::boolean AS differed
 `
 
-type AdminSoldSinceParams struct {
+type AdminStockDifferedByParams struct {
 	TenantID  pgtype.UUID `json:"tenant_id"`
 	VariantID pgtype.UUID `json:"variant_id"`
 	Qty       int64       `json:"qty"`
 }
 
-// Whether orders of the last 12 hours, counted back from the newest, took exactly qty
-// pieces of a variant. Then its stock was qty higher when somebody opened a form.
-func (q *Queries) AdminSoldSince(ctx context.Context, arg AdminSoldSinceParams) (bool, error) {
-	row := q.db.QueryRow(ctx, adminSoldSince, arg.TenantID, arg.VariantID, arg.Qty)
-	var sold bool
-	err := row.Scan(&sold)
-	return sold, err
+// Whether the stock of a variant was qty higher (or lower, below zero) at some moment of
+// the last 12 hours, going back over what orders took and gave back since.
+func (q *Queries) AdminStockDifferedBy(ctx context.Context, arg AdminStockDifferedByParams) (bool, error) {
+	row := q.db.QueryRow(ctx, adminStockDifferedBy, arg.TenantID, arg.VariantID, arg.Qty)
+	var differed bool
+	err := row.Scan(&differed)
+	return differed, err
 }
 
 const adminStockStatusCounts = `-- name: AdminStockStatusCounts :one

@@ -297,7 +297,7 @@ func (s *Service) Login(ctx context.Context, email, password, userAgent, ip stri
 	if err := s.challengeTwoFactor(ctx, dbUser.ID); err != nil {
 		return LoginResult{}, err
 	}
-	return s.startSession(ctx, dbUser.ID, convertUserModel(dbUser), userAgent, ip)
+	return s.startSession(ctx, dbUser.ID, dbUser.TokensValidFrom, convertUserModel(dbUser), userAgent, ip)
 }
 
 // SignedInFrom reports whether the account has a session that began at this address.
@@ -317,8 +317,9 @@ func errInvalidCredentials() error {
 const CodeInvalidCredentials = "INVALID_CREDENTIALS"
 
 // startSession issues the tokens of a user who has passed every sign-in step.
-func (s *Service) startSession(ctx context.Context, id pgtype.UUID, user User, userAgent, ip string) (LoginResult, error) {
-
+// validFrom is what the account had when the password was checked: when a new password has
+// come between, there is no session.
+func (s *Service) startSession(ctx context.Context, id pgtype.UUID, validFrom pgtype.Timestamptz, user User, userAgent, ip string) (LoginResult, error) {
 	userID := uuidString(id)
 	if userID == "" {
 		return LoginResult{}, errors.New("auth: invalid user identifier")
@@ -329,7 +330,10 @@ func (s *Service) startSession(ctx context.Context, id pgtype.UUID, user User, u
 		return LoginResult{}, fmt.Errorf("sign access token: %w", err)
 	}
 
-	refreshToken, refreshExpiry, err := s.generateRefreshToken(ctx, id, userAgent, ip)
+	refreshToken, refreshExpiry, err := s.generateRefreshToken(ctx, id, validFrom, userAgent, ip)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return LoginResult{}, errInvalidCredentials()
+	}
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("generate refresh token: %w", err)
 	}
@@ -468,11 +472,11 @@ func (s *Service) SendEmailVerification(ctx context.Context, email string) error
 }
 
 // VerifyEmail consumes a verification token and marks the address verified. The same
-// token again gives the same answer until it expires.
-func (s *Service) VerifyEmail(ctx context.Context, token string) (User, error) {
+// token again finds the same user until it expires; again tells.
+func (s *Service) VerifyEmail(ctx context.Context, token string) (user User, again bool, err error) {
 	trimmed := strings.TrimSpace(token)
 	if trimmed == "" {
-		return User{}, common.NewAppError("INVALID_TOKEN", "invalid or expired token", httpStatusBadRequest, nil)
+		return User{}, false, common.NewAppError("INVALID_TOKEN", "invalid or expired token", httpStatusBadRequest, nil)
 	}
 
 	hash, raw := storedToken(trimmed)
@@ -481,14 +485,14 @@ func (s *Service) VerifyEmail(ctx context.Context, token string) (User, error) {
 		var before db.GetUserVerifiedByRow
 		before, err = s.queries.GetUserVerifiedBy(ctx, db.GetUserVerifiedByParams{Now: pgTimestamp(s.now()), TokenHash: hash, RawToken: raw})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return User{}, common.NewAppError("INVALID_TOKEN", "invalid or expired token", httpStatusBadRequest, nil)
+			return User{}, false, common.NewAppError("INVALID_TOKEN", "invalid or expired token", httpStatusBadRequest, nil)
 		}
-		updated = db.VerifyUserEmailRow(before)
+		updated, again = db.VerifyUserEmailRow(before), true
 	}
 	if err != nil {
-		return User{}, fmt.Errorf("verify email: %w", err)
+		return User{}, false, fmt.Errorf("verify email: %w", err)
 	}
-	return convertMarkVerifiedRow(updated), nil
+	return convertMarkVerifiedRow(updated), again, nil
 }
 
 // Forgot creates a password reset token and mails it.
@@ -649,7 +653,7 @@ func (s *Service) signAccessToken(userID string) (string, time.Time, error) {
 	return string(signed), expiresAt, nil
 }
 
-func (s *Service) generateRefreshToken(ctx context.Context, userID pgtype.UUID, userAgent, ip string) (string, time.Time, error) {
+func (s *Service) generateRefreshToken(ctx context.Context, userID pgtype.UUID, validFrom pgtype.Timestamptz, userAgent, ip string) (string, time.Time, error) {
 	if !userID.Valid {
 		return "", time.Time{}, errors.New("auth: invalid user identifier")
 	}
@@ -660,9 +664,10 @@ func (s *Service) generateRefreshToken(ctx context.Context, userID pgtype.UUID, 
 	if _, err := s.queries.CreateSession(ctx, db.CreateSessionParams{
 		UserID:       userID,
 		RefreshToken: hashed,
-		UserAgent:    pgText(userAgent),
+		UserAgent:    pgText(common.Truncate(userAgent, 500)),
 		Ip:           pgText(ip),
 		ExpiresAt:    pgTimestamp(expiresAt),
+		ValidFrom:    validFrom,
 	}); err != nil {
 		return "", time.Time{}, err
 	}

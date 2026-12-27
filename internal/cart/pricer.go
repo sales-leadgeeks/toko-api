@@ -297,7 +297,7 @@ func (s *Service) addBundleItem(ctx context.Context, cartID pgtype.UUID, item db
 			return fmt.Errorf("create cart item: %w", err)
 		}
 		itemID = created.ID
-	} else if _, err := s.Q.UpdateCartItemQty(ctx, dbgen.UpdateCartItemQtyParams{ID: line.ID, CartID: cartID, Qty: int32(total), Subtotal: total * line.UnitPrice}); err != nil {
+	} else if _, err := s.Q.UpdateCartItemQty(ctx, dbgen.UpdateCartItemQtyParams{ID: line.ID, CartID: cartID, Qty: int32(total)}); err != nil {
 		return fmt.Errorf("update cart item: %w", err)
 	}
 	// The one query that knows prices fills in the new line's.

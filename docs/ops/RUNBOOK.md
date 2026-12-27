@@ -246,6 +246,7 @@ older release (`400 INVALID_ORDER_ID` in the provider's dashboard): confirm it b
 returned. The older release cannot refund such a payment at Midtrans either: refund it in the dashboard. Its
 `POST /api/v1/admin/payments/{id}/mark-refunded` records that only for an expired or cancelled order; leave a return open
 until the newer release is back, which can record it (`{"method": "manual"}`). Order numbers go on in the older, lower range of the day.
+It does not put the goods of a cancelled paid order back into stock: staff do that by hand again.
 With `VOUCHER_RESERVE_AT_CHECKOUT=true` switch that off first, and go back only when
 `SELECT count(*) FROM voucher_usages WHERE status = 'RESERVED'` is 0: the older release never gives such a use back.
 
@@ -383,6 +384,20 @@ Refund and record it as for a [late payment](#late-payments).
 
 A transfer proof can also be left behind when the customer cancels: the log line and the event `payment.proof_unreviewed`
 (`source: customer`) name the order. Check the bank statement and send the money back if it arrived.
+
+## The database grows fast
+Alert `DatabaseGrowsFast`: more than 5 GB in a day (`toko_database_size_bytes`, measured by the job `housekeeping` every
+hour). A full disk stops PostgreSQL, and with it the shop. See also `df -h` on its host.
+1. Which table:
+   ```sql
+   SELECT relname, pg_size_pretty(pg_total_relation_size(oid)) FROM pg_class WHERE relkind = 'r' ORDER BY pg_total_relation_size(oid) DESC LIMIT 10;
+   ```
+2. A large import or index explains it once. `audit_logs`: see who writes, and set a period (OP-13):
+   ```sql
+   SELECT ip, action, count(*) FROM audit_logs WHERE created_at > now() - interval '1 day' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 10;
+   ```
+   `payment_proofs`, `support_messages` and `product_questions` name the user. Block the address at the proxy; cancel
+   the orders of an account that only holds stock.
 
 ## Refunds that fail later
 A provider can accept a refund (`PENDING`) and give it up days later, for example because the account is closed. The refund
@@ -527,11 +542,11 @@ GROUP BY i.id, p.title;
 
 ## New store
 
-A signed-in user creates a store with `POST /api/v1/onboarding` (`{"name": "...", "slug": "..."}`)
-and becomes its owner. The answer holds its id.
+A platform administrator (global role `admin`) creates a store with `POST /api/v1/onboarding` (`{"name": "...", "slug": "..."}`)
+and becomes its owner. With `STORE_SIGNUP_ENABLED=true` every signed-in user can. The answer holds its id.
 
 - The storefront or the admin shows nothing, or `MISSING_TENANT`: every request must carry the id of
-  the store in the header `X-Tenant-ID`. A slug, also as a subdomain, is not enough.
+  the store in the header `X-Tenant-ID`, or go to a subdomain of the API host that is the slug of the store.
 - `SELECT id, slug, status, timezone FROM tenants WHERE slug = '<slug>';`. The periodic jobs skip
   stores whose `status` is not `active`. Reports use `timezone`, which is `UTC` for a new store:
   `UPDATE tenants SET timezone = 'Asia/Jakarta', updated_at = now() WHERE id = '<tenant>';`
@@ -581,7 +596,7 @@ similar titles 100 to 120 ms; both grow with the number of products.
 
 ## Migrations
 
-### Migrations 000071-000104 (vouchers to order indexes)
+### Migrations 000071-000105 (vouchers to order indexes)
 
 All of them only add to the schema and are compatible with the previous binaries.
 
@@ -605,6 +620,7 @@ All of them only add to the schema and are compatible with the previous binaries
 | 000101 | new table `product_ratings`, filled from `reviews` and kept by a trigger | `reviews` against writes while the ratings are added up: 1 to 3 s for 230 000 reviews |
 | 000103 | index on `domain_events` for the events that hold a customer's mail address | built `CONCURRENTLY`; writes continue |
 | 000104 | nullable `payments.provider_reference` | ACCESS EXCLUSIVE on `payments`, milliseconds |
+| 000105 | nullable `users.tokens_valid_from` | ACCESS EXCLUSIVE on `users`, milliseconds |
 | 000072, 000074, 000076, 000079, 000080, 000084, 000093, 000096-000099, 000102 | indexes on `voucher_usages`, `orders`, `loyalty_transactions`, `payments`, `refunds`, `domain_events`, `carts`, `shipments`, `payment_events` and `reviews` | built `CONCURRENTLY`; writes continue |
 
 After 000086 the worker writes the search text of all products once, 500 at a time, together with the popularity refresh (`PRODUCT_SALES_REFRESH_SEC`; not when that is `0`). Until then the search finds older products by title and description only. Progress: `SELECT count(*) FROM products WHERE search_version IS NULL`.

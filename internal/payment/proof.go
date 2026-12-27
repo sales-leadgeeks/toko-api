@@ -67,10 +67,17 @@ func (h *ProofHandler) upload(r *http.Request) (id pgtype.UUID, file proofFile, 
 	if err != nil {
 		return id, file, err
 	}
+	ctx := r.Context()
+	// Before the file is read; the state is checked again below.
+	order := dbgen.GetOrderByIDForUserParams{ID: orderID, UserID: userID, TenantID: tenantID}
+	if _, err := h.Q.GetOrderByIDForUser(ctx, order); errors.Is(err, pgx.ErrNoRows) {
+		return id, file, common.ErrNotFound("order not found")
+	} else if err != nil {
+		return id, file, fmt.Errorf("load order: %w", err)
+	}
 	if file, err = readProof(r); err != nil {
 		return id, file, err
 	}
-	ctx := r.Context()
 	// The order row stays locked, so a proof never lands on an order that is
 	// expiring at this moment, and the count holds.
 	err = pgx.BeginFunc(ctx, h.Pool, func(tx pgx.Tx) error {

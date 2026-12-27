@@ -143,17 +143,18 @@ func (p productPayload) validateVariants() error {
 	return nil
 }
 
-// dropRepeatedPrices forgets the prices of variants that were sent unchanged when the
+// withoutRepeatedPrices leaves out the prices of variants that were sent unchanged when the
 // product gets a new price: the product form always sends them, and the variants that cost
 // the same as the product follow it. When another variant was given a new price in the same
 // form, nobody can tell which of the two is meant for those, so staff have to say.
-func (p productPayload) dropRepeatedPrices(before []dbgen.ProductVariant, oldPrice int64) error {
+func withoutRepeatedPrices(sent []variantPayload, before []dbgen.ProductVariant, oldPrice int64) ([]variantPayload, error) {
 	stored := make(map[pgtype.UUID]int64, len(before))
 	for _, b := range before {
 		stored[b.ID] = b.Price
 	}
+	variants := slices.Clone(sent)
 	changed, following := false, false
-	for i, v := range p.Variants {
+	for i, v := range sent {
 		if v.ID == nil || v.Price == nil {
 			continue
 		}
@@ -163,15 +164,15 @@ func (p productPayload) dropRepeatedPrices(before []dbgen.ProductVariant, oldPri
 			continue
 		}
 		following = following || *v.Price == oldPrice
-		p.Variants[i].Price = nil
+		variants[i].Price = nil
 	}
 	if changed && following {
-		return &common.AppError{
+		return nil, &common.AppError{
 			HTTPStatus: http.StatusConflict, Code: "PRICE_UNCLEAR",
 			Message: "the product and a variant got new prices while other variants still have the old one: save the price of the product first, then those of the variants",
 		}
 	}
-	return nil
+	return variants, nil
 }
 
 func (v variantPayload) lockOrder() string {
@@ -621,25 +622,28 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 		SetWeightGram:        payload.WeightGram.set,
 		WeightGram:           payload.WeightGram.value,
 	}
-	price := existing.Price
-	if payload.Price != nil {
-		price = *payload.Price
-	}
-	repriced := price != existing.Price
 	var oldVariants, newVariants []dbgen.ProductVariant
-	if len(payload.Variants) > 0 || repriced {
-		if oldVariants, err = h.Q.ListVariantsByProduct(ctx, id); err != nil {
-			common.WriteError(w, r, err, "load variants")
-			return
+	err = h.inTx(ctx, func(q dbgen.Querier) (err error) {
+		// Another change of the price waits here, so the old one is the one that variants
+		// follow.
+		if existing.Price, err = q.AdminLockProductPrice(ctx, dbgen.AdminLockProductPriceParams{ID: id, TenantID: tenantID}); err != nil {
+			return productWriteError(err)
 		}
-	}
-	if repriced {
-		if err := payload.dropRepeatedPrices(oldVariants, existing.Price); err != nil {
-			common.WriteError(w, r, err, "update product")
-			return
+		price, saved := existing.Price, payload
+		if payload.Price != nil {
+			price = *payload.Price
 		}
-	}
-	err = h.inTx(ctx, func(q dbgen.Querier) error {
+		repriced := price != existing.Price
+		if len(payload.Variants) > 0 || repriced {
+			if oldVariants, err = q.ListVariantsByProduct(ctx, id); err != nil {
+				return fmt.Errorf("load variants: %w", err)
+			}
+		}
+		if repriced {
+			if saved.Variants, err = withoutRepeatedPrices(payload.Variants, oldVariants, existing.Price); err != nil {
+				return err
+			}
+		}
 		if _, err := q.AdminUpdateProduct(ctx, params); err != nil {
 			return productWriteError(err)
 		}
@@ -648,7 +652,7 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 				return fmt.Errorf("update variant prices: %w", err)
 			}
 		}
-		if err := writeChildRows(ctx, q, id, payload, false, price); err != nil || len(oldVariants) == 0 {
+		if err := writeChildRows(ctx, q, id, saved, false, price); err != nil || len(oldVariants) == 0 {
 			return err
 		}
 		newVariants, err = q.ListVariantsByProduct(ctx, id)
@@ -975,15 +979,10 @@ func stockToSet(ctx context.Context, q dbgen.Querier, tenantID, productID, varia
 		}
 		return want, errStockChanged(variantID, locked)
 	}
-	// The product form sends every variant with the stock it was opened with. When that
-	// is what orders have taken or given back since, it can be old or meant: staff have to
-	// say.
-	var old bool
-	if more := int64(*sent.Stock) - int64(stock); more > 0 {
-		old, err = q.AdminSoldSince(ctx, dbgen.AdminSoldSinceParams{TenantID: tenantID, VariantID: variantID, Qty: more})
-	} else {
-		old, err = q.AdminReturnedSince(ctx, dbgen.AdminReturnedSinceParams{TenantID: tenantID, VariantID: variantID, Qty: -more})
-	}
+	// The product form sends every variant with the stock it was opened with. When the
+	// difference is what orders have taken and given back since, it can be old or meant:
+	// staff have to say.
+	old, err := q.AdminStockDifferedBy(ctx, dbgen.AdminStockDifferedByParams{TenantID: tenantID, VariantID: variantID, Qty: int64(*sent.Stock) - int64(stock)})
 	if err != nil {
 		return want, err
 	}

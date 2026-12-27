@@ -33,11 +33,11 @@ number and links to the storefront.
 | Order created, paid, cancelled; payment failed, expired | once per event | no, it is part of the sale |
 | Return requested, approved, rejected, received, cancelled, refunded | once per event | no, it is part of the sale |
 | Shipped, out for delivery, delivered | once per event | yes: `orderUpdates` of `PUT /users/me/privacy` |
-| Back in stock, price drop | once per subscription | yes: the alert, or `stockUpdates` of the push preferences |
+| Back in stock, price drop | once per subscription | yes: the alert, or `types.stock_updates` of the push preferences |
 | Verify address | after the registration, and on request | |
 | Reset password | on request | |
 | Choose a password | to somebody who becomes staff for the first time | no |
-| Password changed, two-factor sign-in on or off, account deleted | at once, by the API | no, it protects the account |
+| Password changed, two-factor sign-in on or off, account deleted (to a confirmed address) | at once, by the API | no, it protects the account |
 | Newsletter | see [Newsletter](newsletter.md) | yes: the link in every mail |
 
 The operator can switch off each mail about an event with

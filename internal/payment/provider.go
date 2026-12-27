@@ -52,6 +52,8 @@ type WebhookVerifyResult struct {
 	Reference string
 	// UnderReview: the provider has the money but has not decided to take it yet.
 	UnderReview bool
+	// Denied: a card was refused. For a payment that is paid it is about an earlier try.
+	Denied bool
 	// Amount is 0 when the callback has no amount in whole rupiah.
 	Amount          int64
 	Status          string

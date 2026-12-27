@@ -32,6 +32,8 @@ type Handler struct {
 	LoginFailures *ratelimit.Handler
 	// AccountMail limits the mail with a link that anybody can have sent to an address.
 	AccountMail *ratelimit.Handler
+	// StrangerMail, when set, says whether one more mail may go to a new address.
+	StrangerMail func(*http.Request) bool
 
 	// RecordReferral, when set, remembers the referral code of a new account. It
 	// reports nothing, so a wrong code changes neither the outcome nor the answer.
@@ -86,8 +88,8 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
-	if h.AccountMail != nil && !h.AccountMail.Count(r, accountMailKey(user.Email)) {
-		zerolog.Ctx(r.Context()).Warn().Msg("no confirmation mail: too many to one address")
+	if h.AccountMail != nil && !h.AccountMail.Count(r, accountMailKey("confirm", user.Email)) || h.StrangerMail != nil && !h.StrangerMail(r) {
+		zerolog.Ctx(r.Context()).Warn().Msg("no confirmation mail: too many to one address, or to new addresses together")
 	} else if err := h.Service.SendEmailVerification(r.Context(), user.Email); err != nil {
 		zerolog.Ctx(r.Context()).Warn().Err(err).Msg("send the confirmation mail") // the customer can ask for another
 	}
@@ -273,7 +275,7 @@ func (h *Handler) Forgot(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request payload", nil)
 		return
 	}
-	if !h.mayMail(w, r, req.Email) {
+	if !h.mayMail(w, r, "reset", req.Email) {
 		return
 	}
 	if err := h.Service.Forgot(r.Context(), req.Email); err != nil {
@@ -329,9 +331,15 @@ func (h *Handler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request payload", nil)
 		return
 	}
-	user, err := h.Service.VerifyEmail(r.Context(), req.Token)
+	user, again, err := h.Service.VerifyEmail(r.Context(), req.Token)
 	if err != nil {
 		h.writeError(w, r, err)
+		return
+	}
+	if again && h.refreshTokenFromRequest(r) != "" {
+		// The page of the storefront loads the account after a success, which makes it send
+		// the token again, without end (docs/WEB_HANDOFF.md WEB-49). It shows this text.
+		common.JSONError(w, http.StatusConflict, "EMAIL_ALREADY_VERIFIED", "Alamat email Anda sudah dikonfirmasi.", nil)
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{
@@ -353,7 +361,7 @@ func (h *Handler) ResendVerification(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request payload", nil)
 		return
 	}
-	if !h.mayMail(w, r, req.Email) {
+	if !h.mayMail(w, r, "confirm", req.Email) {
 		return
 	}
 	if err := h.Service.SendEmailVerification(r.Context(), req.Email); err != nil {
@@ -365,11 +373,15 @@ func (h *Handler) ResendVerification(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Handler) mayMail(w http.ResponseWriter, r *http.Request, email string) bool {
-	return h.AccountMail == nil || h.AccountMail.Allow(w, r, accountMailKey(email))
+func (h *Handler) mayMail(w http.ResponseWriter, r *http.Request, kind, email string) bool {
+	return h.AccountMail == nil || h.AccountMail.Allow(w, r, accountMailKey(kind, email))
 }
 
-func accountMailKey(email string) string { return "account-mail:" + ratelimit.EmailKey(email) }
+// accountMailKey counts each kind of mail for itself: asking for confirmation mails must not
+// keep somebody from getting a new password.
+func accountMailKey(kind, email string) string {
+	return "account-mail:" + kind + ":" + ratelimit.EmailKey(email)
+}
 
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var appErr *common.AppError

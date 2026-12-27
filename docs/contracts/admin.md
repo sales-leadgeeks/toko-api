@@ -1341,8 +1341,9 @@ enrolled into the tenant by this call. There is no invitation flow. A
 - `409 STAFF_EXISTS`: the user is already staff; use 6.33.
 - `409 EMAIL_NOT_VERIFIED`: the person has not confirmed the mail address yet; ask them to do so first.
 
-When the server sends mail, a new staff member gets one with a link to choose a password, and is signed out everywhere: the
-password they had as a customer no longer works, because somebody else may have registered their address.
+When the server sends mail, somebody who becomes staff for the first time gets one with a link to choose a password, and is
+signed out everywhere: the password they had as a customer no longer works, because somebody else may have registered their
+address. Whoever has chosen a password through a mailed link before keeps it, and so does a platform administrator.
 
 ---
 
@@ -1526,7 +1527,8 @@ notification with `data` `{count}`. Settings replace the whole `inventory` objec
 
 `GET /api/v1/admin/reviews` (`productId`, `rating`, `withPhotos`, `page`, `limit`) lists reviews
 newest first with product, customer and photos. `DELETE /api/v1/admin/reviews/{id}` takes one down
-with its photos and votes; it is audit-logged.
+with its photos and votes; it is audit-logged. `DELETE /api/v1/admin/questions/{id}` does the same with a product question,
+its answer and votes. Both answer `204`, or `404 NOT_FOUND`.
 
 ## 6.43 Branding, Contact and Social Links
 
@@ -1565,6 +1567,9 @@ FEATURE_DISABLED` while `LOYALTY_PROGRAM_ENABLED` is off and for stores that
 - `{id}` of a product is its id or its slug.
 - `title` and `price` (or `name`) are required to create. Without a `slug` the server makes one from the title or name.
 - `PATCH` changes only the fields that are sent; `null` clears a field that may be empty.
+- A product has at most 500 `variants`, `images` and `specs` in a request (`400 VALIDATION_ERROR`). Saving a product, the bulk
+  changes (6.21 to 6.23) and imports (6.25) take turns, so that the shop stays fast: when others run for more than 15 seconds,
+  the answer is `503 UNAVAILABLE` and nothing has changed. Send it again.
 - `images` and `specs` replace the whole list. `variants` does not: an entry with an `id` changes that variant, one without
   adds a new variant, and the variants that are not listed stay. No endpoint deletes a single variant.
 - A new variant without a `price` costs what the product does. The cart charges the price of the variant: when `price` of the
@@ -1633,7 +1638,7 @@ weightGram}` as quoted at the checkout) and `notes`. Statuses are in capitals he
 | `POST /admin/returns/{returnId}/refund`, `POST /admin/orders/{id}/confirm-payment`, `GET /admin/payments/refund-needed`, `POST /admin/payments/{id}/mark-refunded` | `refunds:write` |
 | `GET /admin/customers`, `GET /admin/customers/export`, `GET /admin/newsletter/subscribers` | `customers:read` |
 | `GET /admin/support/tickets`, `GET /admin/support/tickets/{ticketId}/messages`, `GET /admin/support/tickets/{ticketId}/events`, `GET /admin/reviews` | `support:read` |
-| `PATCH /admin/support/tickets/{ticketId}`, `POST /admin/support/tickets/{ticketId}/messages`, `POST /admin/support/tickets/{ticketId}/read`, `DELETE /admin/reviews/{id}` | `support:write` |
+| `PATCH /admin/support/tickets/{ticketId}`, `POST /admin/support/tickets/{ticketId}/messages`, `POST /admin/support/tickets/{ticketId}/read`, `DELETE /admin/reviews/{id}`, `DELETE /admin/questions/{id}` | `support:write` |
 | `GET /admin/vouchers`, `GET /admin/vouchers/stats`, `POST /admin/vouchers/preview`, `GET /admin/flash-sales`, `GET /admin/flash-sales/{id}`, `GET /admin/bundles`, `GET /admin/bundles/{id}`, `GET /admin/products/{id}/price-tiers` | `promotions:read` |
 | `POST /admin/vouchers`, `PUT /admin/vouchers/{code}`, `DELETE /admin/vouchers/{code}`, `POST /admin/flash-sales`, `PATCH /admin/flash-sales/{id}`, `POST /admin/bundles`, `PATCH/DELETE /admin/bundles/{id}`, `PUT /admin/products/{id}/price-tiers` | `promotions:write` |
 | `GET /admin/analytics/overview`, `GET /admin/reports/sales-by-category`, `GET /admin/reports/sales-by-product`, `GET /admin/reports/conversion`, `GET /admin/reports/customers` | `analytics:read` |

@@ -40,4 +40,5 @@ From `deploy/prometheus/alerts*.yml`. The numbers are fixed in the rules; no var
 | `PeriodicJobFailing` | warning | more than half of the runs within 2 hours failed |
 | `PeriodicJobsMissing` | warning | no process reports the jobs of the worker for 15 min |
 | `PeriodicJobItemErrors` | warning | more than 5 items with errors in 30 min |
+| `DatabaseGrowsFast` | warning | the database grew by more than 5 GB in a day |
 | `ProcessMissing` | critical | the API or the worker is not seen for 5 min |

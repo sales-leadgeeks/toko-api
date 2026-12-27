@@ -25,8 +25,8 @@ type Timeouts struct {
 	Idle time.Duration
 }
 
-// maxHeaderBytes caps the request line and headers.
-const maxHeaderBytes = 64 << 10
+// maxHeaderBytes caps the request line and headers. Several of them end up in the log.
+const maxHeaderBytes = 16 << 10
 
 // New returns a server for handler with the given timeouts.
 func New(handler http.Handler, t Timeouts) *http.Server {

@@ -59,3 +59,13 @@ groups:
           summary: "Periodic job {{ $labels.job }} cannot handle some items"
           description: "{{ $value | humanize }} items failed in 30 minutes while the runs went on."
           runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#periodic-jobs-worker"
+      - alert: DatabaseGrowsFast
+        # The value changes once an hour. A replica that does not run the job reports 0.
+        expr: max(toko_database_size_bytes) - max(toko_database_size_bytes offset 1d) > 5e9
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The database grew by {{ $value | humanize1024 }}B in a day"
+          description: "A full disk stops the shop. Find the table that grows and who writes it."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#the-database-grows-fast"

@@ -36,11 +36,13 @@ ON CONFLICT (day) DO UPDATE SET last_value = c.last_value + 1
 RETURNING last_value;
 
 -- name: CountUnpaidOrders :one
--- Those that can hold stock. None does for longer than three days (with a transfer proof),
--- and older ones wait for the worker only.
-SELECT count(*) FROM orders
-WHERE tenant_id = sqlc.arg(tenant_id) AND user_id = sqlc.arg(user_id) AND status = 'PENDING_PAYMENT'
-  AND created_at > now() - interval '3 days';
+-- Those that can hold stock: new ones, and older ones with an open payment link or a
+-- transfer proof of the last three days. The others wait for the worker only.
+SELECT count(*) FROM orders o
+WHERE o.tenant_id = sqlc.arg(tenant_id) AND o.user_id = sqlc.arg(user_id) AND o.status = 'PENDING_PAYMENT'
+  AND (o.created_at > now() - interval '3 days'
+       OR EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.status = 'PENDING' AND p.expires_at > now())
+       OR EXISTS (SELECT 1 FROM payment_proofs f WHERE f.order_id = o.id HAVING min(f.created_at) > now() - interval '3 days'));
 
 -- name: LockCustomerCheckout :exec
 SELECT pg_advisory_xact_lock(hashtextextended('checkout:' || sqlc.arg(tenant_id)::uuid::text || ':' || sqlc.arg(user_id)::uuid::text, 0));

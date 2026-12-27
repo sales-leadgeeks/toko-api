@@ -3,6 +3,8 @@ package app
 import (
 	"errors"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,6 +32,7 @@ type limits struct {
 	vote        middleware // helpful votes on reviews and questions
 	productView middleware
 	exposure    middleware
+	writing     middleware // support messages and product questions of one customer
 	quote       middleware // shipping quotes, which the courier service counts
 
 	// Guessing one account's password from many addresses. More than one address may
@@ -39,9 +42,18 @@ type limits struct {
 	accountMail ratelimit.Handler
 	// Filling one person's inbox from many addresses.
 	newsletterAddress ratelimit.Handler
+	// Mail to addresses nobody has confirmed, all together: a flood of it must not use up
+	// the mail account, which also sends the mail about orders.
+	strangerMail ratelimit.Handler
 }
 
-func newLimits(client *redis.Client, caller auth.Middleware, logger zerolog.Logger) limits {
+func (l limits) mayMailStranger(r *http.Request) bool {
+	return l.strangerMail.Count(r, "stranger-mail")
+}
+
+// newLimits builds the limits. The addresses in exempt have none of the first three as
+// guests: the server of the storefront asks for everybody from one address.
+func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Prefix, logger zerolog.Logger) limits {
 	limiter := ratelimit.Limiter{Client: client, Prefix: env("RATE_LIMIT_REDIS_PREFIX", "rl:")}
 	limit := func(name string, limitMax, windowSec int, key func(*http.Request) string) ratelimit.Handler {
 		return ratelimit.Handler{
@@ -59,20 +71,32 @@ func newLimits(client *redis.Client, caller auth.Middleware, logger zerolog.Logg
 			},
 		}
 	}
+	known := func(r *http.Request) bool {
+		from, err := netip.ParseAddr(common.ClientIP(r))
+		return err == nil && slices.ContainsFunc(exempt, func(p netip.Prefix) bool { return p.Contains(from.Unmap()) })
+	}
 	return limits{
 		// Guests only: many addresses together must not lock customers and staff out, who
 		// have their own limits, nor keep them from signing in.
 		global: limit("RATE_LIMIT_GLOBAL", 12000, 60, func(r *http.Request) string {
-			if strings.HasPrefix(r.URL.Path, "/api/v1/auth/") || caller.CallerID(r) != "" {
+			if strings.HasPrefix(r.URL.Path, "/api/v1/auth/") || known(r) || caller.CallerID(r) != "" {
 				return ""
 			}
 			return "global"
 		}).Middleware,
-		ip: limit("RATE_LIMIT_IP", 240, 60, func(r *http.Request) string { return "ip:" + address(r) }).Middleware,
+		ip: limit("RATE_LIMIT_IP", 240, 60, func(r *http.Request) string {
+			if known(r) {
+				return ""
+			}
+			return "ip:" + address(r)
+		}).Middleware,
 		user: limit("RATE_LIMIT_USER", 120, 60, func(r *http.Request) string {
 			// This limiter runs before the routes check the token.
 			if userID := caller.CallerID(r); userID != "" {
 				return "user:" + userID
+			}
+			if known(r) {
+				return ""
 			}
 			return "anon:" + address(r)
 		}).Middleware,
@@ -90,11 +114,13 @@ func newLimits(client *redis.Client, caller auth.Middleware, logger zerolog.Logg
 		}).Middleware,
 		productView: limit("RATE_LIMIT_PRODUCT_VIEW", 60, 60, func(r *http.Request) string { return "product-view:" + customerOrAddress(r) }).Middleware,
 		quote:       limit("RATE_LIMIT_SHIPPING_QUOTE", 30, 60, func(r *http.Request) string { return "shipping-quote:" + customerOrAddress(r) }).Middleware,
+		writing:     limit("RATE_LIMIT_WRITING", 60, 3600, func(r *http.Request) string { return "writing:" + customerOrAddress(r) }).Middleware,
 		exposure:    limit("RATE_LIMIT_EXPOSURE", 60, 60, func(r *http.Request) string { return "exposure:" + customerOrAddress(r) }).Middleware,
 
 		loginFailures:     limit("RATE_LIMIT_LOGIN_ACCOUNT", 50, 900, nil),
 		accountMail:       limit("RATE_LIMIT_ACCOUNT_MAIL", 5, 3600, nil),
 		newsletterAddress: limit("RATE_LIMIT_NEWSLETTER_ADDRESS", 5, 3600, nil),
+		strangerMail:      limit("RATE_LIMIT_STRANGER_MAIL", 500, 3600, nil),
 	}
 }
 

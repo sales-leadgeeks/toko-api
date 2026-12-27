@@ -135,6 +135,13 @@ func TestSavingAProductKeepsSales(t *testing.T) {
 	require.Contains(t, save(409, 43, nil).str("error.message"), "to 45: enter 45")
 	save(204, 43, 45)
 	require.Equal(t, 43, c.stock(item.variant))
+
+	// Orders took four pieces and gave three back.
+	c.order(item, c.address())
+	c.order(item, c.address())
+	c.exec(`UPDATE inventory_reservations SET qty = 3, created_at = now() - interval '20 hours', updated_at = now() WHERE variant_id = $1 AND status IN ('RELEASED', 'EXPIRED')`, item.variant)
+	require.Equal(t, 39, c.stock(item.variant))
+	save(409, 40, nil)
 }
 
 func TestRefundedOrderIsNotPacked(t *testing.T) {
@@ -180,7 +187,10 @@ func TestUnpaidOrdersHoldLittleStock(t *testing.T) {
 	again := request{op: "POST /api/v1/checkout", as: c.customer, want: 409, body: obj{"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}}
 	require.Equal(t, "TOO_MANY_UNPAID_ORDERS", c.call(again).str("error.code"))
 	c.exec(`UPDATE orders SET created_at = created_at - interval '4 days' WHERE user_id = $1`, c.customer.id)
+	require.EqualValues(t, 2, c.unpaid(), "their payment links are open")
+	c.exec(`UPDATE payments SET expires_at = expires_at - interval '4 days' WHERE order_id IN ($1, $2)`, first, second)
 	require.Zero(t, c.unpaid(), "old ones wait for the worker only")
+	c.exec(`UPDATE payments SET expires_at = expires_at + interval '4 days' WHERE order_id IN ($1, $2)`, first, second)
 	c.exec(`UPDATE orders SET created_at = created_at + interval '4 days' WHERE user_id = $1`, c.customer.id)
 	c.pay(second)
 	again.want = 201
@@ -251,9 +261,15 @@ func TestCardUnderReviewKeepsItsOrder(t *testing.T) {
 	}
 	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM payment_events e JOIN payments p ON p.id = e.payment_id WHERE p.order_id = $1 AND e.payload->>'fraud_status' = 'challenge'`, order))
 
-	// Taken back later: staff find it on the payment, the order waits for them.
+	// A refused try from before the one that was paid says nothing about the money.
+	c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(order, "deny")})
+	require.Zero(t, c.db.Int(`SELECT count(*) FROM notifications WHERE type = 'payment.reversed' AND data->>'adminOrderId' = $1`, order))
+	require.Zero(t, c.db.Int(`SELECT count(*) FROM payment_events e JOIN payments p ON p.id = e.payment_id WHERE p.order_id = $1 AND e.status = 'FAILED'`, order))
+
+	// Taken back later, also after a part was refunded: staff find it on the payment, the order waits for them.
+	c.exec(`UPDATE payments SET status = 'PARTIALLY_REFUNDED', refunded_amount = 1 WHERE order_id = $1`, order)
 	c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(order, "chargeback")})
-	require.Equal(t, "PAID PAID", c.status(order))
+	require.Equal(t, "PAID PARTIALLY_REFUNDED", c.status(order))
 	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM payment_events e JOIN payments p ON p.id = e.payment_id WHERE p.order_id = $1 AND e.status = 'FAILED'`, order))
 	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2`, c.owner.id, order))
 }
@@ -399,6 +415,26 @@ func TestAccountStaysWhileMoneyIsOwed(t *testing.T) {
 	c.pay(order)
 	c.call(request{op: "PATCH /api/v1/admin/orders/{id}/status", path: []string{order}, as: c.owner, want: 204, body: obj{"status": "CANCELLED"}})
 	c.call(request{op: "DELETE /api/v1/users/me", as: c.customer, want: 409})
+
+	c.exec(`UPDATE orders SET status = 'DELIVERED' WHERE id = $1`, order)
+	require.Equal(t, 1, c.db.Int(`WITH again AS (INSERT INTO payment_events(payment_id, status, payload)
+		SELECT id, 'PAID', '{"event":"webhook.duplicate_capture"}' FROM payments WHERE order_id = $1 RETURNING 1) SELECT count(*) FROM again`, order))
+	c.call(request{op: "DELETE /api/v1/users/me", as: c.customer, want: 409}) // paid twice
+}
+
+func TestTwoPriceChangesAtOnceLeaveOnePrice(t *testing.T) {
+	c := newContract(t)
+	id := c.call(request{op: "POST /api/v1/admin/products", as: c.owner, want: 201, body: obj{"title": "Dua", "slug": "dua-" + c.run, "price": 100000,
+		"variants": list{obj{"sku": "D1-" + c.run, "stock": 1}, obj{"sku": "D2-" + c.run, "stock": 1}}}}).str("data.id")
+	var sent sync.WaitGroup
+	for price := 110000; price <= 150000; price += 10000 {
+		sent.Go(func() {
+			c.from("198.51.100.9", http.MethodPatch, "/api/v1/admin/products/"+id, fmt.Sprintf(`{"price":%d}`, price), "Authorization", "Bearer "+c.owner.token, "X-Tenant-ID", c.tenant)
+		})
+	}
+	sent.Wait()
+	require.Equal(t, 0, c.db.Int(`SELECT count(*) FROM product_variants v JOIN products p ON p.id = v.product_id WHERE p.id = $1 AND v.price <> p.price`, id))
+	require.NotEqual(t, 100000, c.db.Int(`SELECT price FROM products WHERE id = $1`, id))
 }
 
 func TestUsedVoucherIsNotDeleted(t *testing.T) {
@@ -426,6 +462,11 @@ func TestMergingAnEndedCartAgain(t *testing.T) {
 	c.call(request{op: "POST /api/v1/checkout", as: c.customer, want: 201, body: obj{"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}})
 	require.Equal(t, cart, c.call(merge).str("data.cartId"))
 	require.Zero(t, c.db.Int(`SELECT count(*) FROM cart_items WHERE cart_id = $1`, cart), "what was ordered does not come back")
+
+	// A tab that still has the id of the guest cart.
+	other := c.seedCatalog("mg2")
+	added := c.call(request{op: "POST /api/v1/carts/{id}/items", path: []string{guest}, as: c.customer, want: 200, body: obj{"productId": other.id, "variantId": other.variant, "qty": 1}})
+	require.Len(t, added.at("data.items"), 1, "without what was ordered")
 }
 
 func TestASaleNeverMakesAVariantDearer(t *testing.T) {

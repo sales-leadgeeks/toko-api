@@ -405,7 +405,8 @@ SELECT EXISTS (
   SELECT 1 FROM products
   WHERE tenant_id = $1
     AND status = 'published'
-    AND search_vector_simple @@ websearch_to_tsquery('simple', $2::text)
+    -- Every word has to be there: with "or" and "-" any text would match.
+    AND search_vector_simple @@ plainto_tsquery('simple', $2::text)
 )
 `
 

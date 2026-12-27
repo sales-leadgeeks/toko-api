@@ -60,3 +60,7 @@ UPDATE product_questions q
 SET helpful_count = (SELECT count(*) FROM question_votes v WHERE v.question_id = q.id)
 WHERE q.id = $1
 RETURNING q.helpful_count;
+
+-- name: AdminDeleteQuestion :one
+DELETE FROM product_questions WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id)
+RETURNING product_id;

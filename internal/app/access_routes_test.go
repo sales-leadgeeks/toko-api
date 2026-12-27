@@ -231,6 +231,7 @@ func staffRoutes() []route {
 		{op: "GET /api/v1/admin/newsletter/subscribers", want: 200},
 		{op: "GET /api/v1/admin/reviews", want: 200},
 		{op: "DELETE /api/v1/admin/reviews/{id}", path: id("$review"), want: 204},
+		{op: "DELETE /api/v1/admin/questions/{id}", path: id("$question"), want: 204},
 		{op: "GET /api/v1/admin/inventory", want: 200},
 		{op: "GET /api/v1/admin/inventory/export", want: 200},
 		{op: "PATCH /api/v1/admin/inventory/{variantId}", path: id("$variant"), body: obj{"stock": 7}, want: 200},

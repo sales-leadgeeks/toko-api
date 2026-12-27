@@ -45,7 +45,7 @@ two-factor secrets are not part of it. Both the export and the deletion are writ
 
 `DELETE /api/v1/users/me` answers `204 No Content`. The account and the data about the
 person are deleted in every store, all or nothing. Orders, payments, transfer proofs, returns and refunds stay for the
-books, without the user, address and notes. A last mail confirms the deletion.
+books, without the user, address and notes. A last mail to a confirmed address confirms the deletion.
 
 | Error | When |
 |---|---|

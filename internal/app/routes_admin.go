@@ -119,6 +119,7 @@ func registerAdminRoutes(a chi.Router, d adminDeps) {
 	a.Method(get, "/returns", rbac.Require(rbac.PermReturnsRead, d.Platform.AdminReturnList))
 	a.Method(get, "/reviews", rbac.Require(rbac.PermSupportRead, d.Reviews.AdminList))
 	a.Method(del, "/reviews/{id}", rbac.Require(rbac.PermSupportWrite, d.Reviews.AdminDelete))
+	a.Method(del, "/questions/{id}", rbac.Require(rbac.PermSupportWrite, d.Questions.AdminDelete))
 	a.Method(patch, "/returns/{returnId}", rbac.Require(rbac.PermReturnsWrite, d.Platform.AdminReturnStatus))
 	refunds := a
 	if d.Idempotency != nil {

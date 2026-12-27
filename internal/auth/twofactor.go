@@ -280,7 +280,7 @@ func (s *Service) VerifyTwoFactor(ctx context.Context, challenge, code, userAgen
 	if err := s.checkCode(ctx, id, code); err != nil {
 		return LoginResult{}, err
 	}
-	return s.startSession(ctx, id, convertUserFromGet(user), userAgent, ip)
+	return s.startSession(ctx, id, user.TokensValidFrom, convertUserFromGet(user), userAgent, ip)
 }
 
 // checkCode accepts a six-digit code or a recovery code, each once.

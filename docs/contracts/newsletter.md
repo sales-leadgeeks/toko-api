@@ -63,7 +63,7 @@ Confirming and unsubscribing work whether the flag is on or off.
 | 400 | `INVALID_BODY` | the body is not valid JSON |
 | 400 | `VALIDATION_ERROR` | `details.field` is `email`, `locale` or `token` |
 | 400 | `TOKEN_INVALID` | the token is unknown or, for `confirm`, older than 7 days, replaced or used before an unsubscribe |
-| 429 | `RATE_LIMIT_EXCEEDED` | more than 30 requests in 5 minutes from one client, or 5 subscriptions of one address in an hour |
+| 429 | `RATE_LIMIT_EXCEEDED` | more than 30 requests in 5 minutes from one client, or 5 subscriptions of one address in an hour, or the shop sends no more mail to new addresses this hour (500) |
 
 ## Staff
 

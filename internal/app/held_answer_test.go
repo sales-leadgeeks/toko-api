@@ -1,0 +1,116 @@
+package app
+
+import (
+	"bytes"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/noah-isme/backend-toko/internal/httpserver"
+)
+
+// stuck is the connection of a client that does not read.
+type stuck struct {
+	*httptest.ResponseRecorder
+	reached, release chan struct{}
+}
+
+func (s *stuck) Unwrap() http.ResponseWriter { return s.ResponseRecorder }
+
+func (s *stuck) Write([]byte) (int, error) {
+	close(s.reached)
+	<-s.release
+	return 0, errors.New("client gone")
+}
+
+func TestClientsThatDoNotReadHoldNoSlot(t *testing.T) {
+	shop := inFlight(1, func(*http.Request) bool { return false })(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(make([]byte, 50_000))
+	}))
+	get := func() *http.Request { return httptest.NewRequest(http.MethodGet, "/api/v1/products", nil) }
+	client := &stuck{ResponseRecorder: httptest.NewRecorder(), reached: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		shop.ServeHTTP(client, get())
+	}()
+	<-client.reached
+	served := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		shop.ServeHTTP(rec, get())
+		served <- rec.Body.Len()
+	}()
+	select {
+	case n := <-served:
+		require.Equal(t, 50_000, n)
+	case <-time.After(5 * time.Second):
+		t.Error("the next request waits for the client that does not read")
+	}
+	close(client.release)
+	<-done
+}
+
+// deadlines records what is written, and until when.
+type deadlines struct {
+	*httptest.ResponseRecorder
+	writes []int
+	until  []time.Duration
+}
+
+func (d *deadlines) Unwrap() http.ResponseWriter { return d.ResponseRecorder }
+
+func (d *deadlines) SetWriteDeadline(at time.Time) error {
+	d.until = append(d.until, time.Until(at).Round(time.Second))
+	return nil
+}
+
+func (d *deadlines) Write(p []byte) (int, error) {
+	d.writes = append(d.writes, len(p))
+	return d.ResponseRecorder.Write(p)
+}
+
+func TestAnswers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		handler func(w http.ResponseWriter)
+		status  int
+		body    string
+		writes  []int
+		until   []time.Duration
+	}{
+		"nothing":  {handler: func(http.ResponseWriter) {}, status: 200},
+		"a status": {handler: func(w http.ResponseWriter) { w.WriteHeader(204); w.WriteHeader(500) }, status: 204},
+		"small writes go together": {handler: func(w http.ResponseWriter) {
+			w.WriteHeader(201)
+			_, _ = w.Write([]byte("a"))
+			_, _ = w.Write([]byte("b"))
+		}, status: 201, body: "ab", writes: []int{2}, until: []time.Duration{10 * time.Second}},
+		"a large one passes through": {handler: func(w http.ResponseWriter) {
+			_, _ = w.Write([]byte("a"))
+			_, _ = w.Write(bytes.Repeat([]byte("b"), 1<<20))
+		}, status: 200, body: "a" + string(bytes.Repeat([]byte("b"), 1<<20)), writes: []int{1, 1 << 20}, until: []time.Duration{10 * time.Second, 26 * time.Second}},
+		"a stream": {handler: func(w http.ResponseWriter) {
+			_ = httpserver.KeepOpen(w, time.Minute)
+			_, _ = w.Write([]byte("a"))
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				panic(err)
+			}
+			_, _ = w.Write([]byte("b"))
+		}, status: 200, body: "ab", writes: []int{1, 1}, until: []time.Duration{time.Minute}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := &deadlines{ResponseRecorder: httptest.NewRecorder()}
+			held := &heldAnswer{ResponseWriter: out}
+			tc.handler(held)
+			require.NoError(t, held.send())
+			require.Equal(t, tc.status, out.Code)
+			require.Equal(t, tc.body, out.Body.String())
+			require.Equal(t, tc.writes, out.writes)
+			require.Equal(t, tc.until, out.until)
+		})
+	}
+}

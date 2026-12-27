@@ -192,6 +192,7 @@ The lists of support tickets and the staff lists of customers and inventory answ
 | All guests together, except under `/auth` | 12000 in 60 s | `RATE_LIMIT_GLOBAL` |
 | One IP address | 240 in 60 s | `RATE_LIMIT_IP` |
 | One signed-in user, or one address of guests | 120 in 60 s | `RATE_LIMIT_USER` |
+| Support tickets, their messages and product questions of one customer | 60 in 3600 s | `RATE_LIMIT_WRITING` |
 | Login, password reset, email resend and two-factor together, per address | 10 in 300 s | `RATE_LIMIT_LOGIN` |
 | Wrong passwords, per account | 50 in 900 s | `RATE_LIMIT_LOGIN_ACCOUNT` |
 | New accounts, per address | 60 in 300 s | `RATE_LIMIT_REGISTER` |

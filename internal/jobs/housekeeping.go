@@ -9,6 +9,7 @@ import (
 
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/media"
+	"github.com/noah-isme/backend-toko/internal/obs"
 	"github.com/noah-isme/backend-toko/internal/recommendations"
 )
 
@@ -48,6 +49,11 @@ func (j *HousekeepingJob) Run(ctx context.Context) (Result, error) {
 	at := func(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
 	weekAgo := at(now.AddDate(0, 0, -7))
 	res := Result{}
+	size, err := j.Q.DatabaseSize(ctx)
+	if err != nil {
+		return res, fmt.Errorf("housekeeping: size of the database: %w", err)
+	}
+	obs.SetDatabaseSize(size)
 	deleted, err := j.Q.PruneExpiredAuth(ctx, dbgen.PruneExpiredAuthParams{
 		Now: at(now), UsedBefore: at(now.Add(-usedTokenRetention)), TokensBefore: weekAgo,
 	})

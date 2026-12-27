@@ -56,6 +56,6 @@ Under load, API, database and k6 together on one machine with 4 cores:
   checkout. With 450 pieces in stock, 450 were sold, and no order number was given twice.
 
 Known and accepted: `orders.cart_id`, `inventory_reservations.variant_id` and a few smaller
-foreign keys have no index. They matter only when a cart, a variant or an account is deleted,
+foreign keys have no index. Queries by variant also name the store and a period, which has an index. The missing ones matter only when a cart, a variant or an account is deleted,
 which reads the table once (60 to 100 ms with this data).
 

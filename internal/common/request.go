@@ -36,6 +36,21 @@ func UserUUID(r *http.Request) (pgtype.UUID, bool) {
 // maxAnonIDLen is the longest anonId a guest may send.
 const maxAnonIDLen = 128
 
+// Truncate cuts s to at most most characters.
+func Truncate(s string, most int) string {
+	if len(s) <= most {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if n == most {
+			return s[:i]
+		}
+		n++
+	}
+	return s
+}
+
 // CheckLength refuses a text of more than most characters.
 func CheckLength(field, text string, most int) error {
 	if utf8.RuneCountInString(text) > most {

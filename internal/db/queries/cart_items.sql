@@ -68,8 +68,8 @@ RETURNING id, cart_id, product_id, variant_id, title, slug, qty, unit_price, sub
 
 -- name: UpdateCartItemQty :one
 UPDATE cart_items
-SET qty = sqlc.arg(qty),
-    subtotal = sqlc.arg(subtotal)
+SET qty = sqlc.arg(qty)::int,
+    subtotal = sqlc.arg(qty)::int * unit_price
 WHERE id = sqlc.arg(id)
   AND cart_id = sqlc.arg(cart_id)
 RETURNING id, cart_id, product_id, variant_id, title, slug, qty, unit_price, subtotal, campaign_id;
@@ -102,6 +102,11 @@ FROM cart_items
 WHERE cart_id = $1
 ORDER BY id
 FOR UPDATE;
+
+-- name: DeleteMergedCartItems :exec
+-- The lines are in the cart of the customer now. A browser tab that still knows the guest
+-- cart must not order them again.
+DELETE FROM cart_items WHERE cart_id = sqlc.arg(cart_id);
 
 -- name: DeleteOrderedCartItems :exec
 DELETE FROM cart_items

@@ -92,12 +92,15 @@ func TestLimitsCountAnIPv6NetworkOnce(t *testing.T) {
 }
 
 func TestMailToOneAddressIsLimited(t *testing.T) {
-	c := newContract(t, "RATE_LIMIT_ACCOUNT_MAIL_MAX=3", "RATE_LIMIT_NEWSLETTER_ADDRESS_MAX=2") // the registration was the first
+	c := newContract(t, "RATE_LIMIT_ACCOUNT_MAIL_MAX=2", "RATE_LIMIT_NEWSLETTER_ADDRESS_MAX=2")
 	for i, want := range []int{204, 204, 429} {
 		address := fmt.Sprintf("203.0.113.%d", i+1)
 		require.Equal(t, want, c.from(address, http.MethodPost, "/api/v1/auth/password/forgot", fmt.Sprintf(`{"email":%q}`, c.customer.email)).Code, i)
 	}
-	require.Equal(t, 429, c.from("203.0.113.8", http.MethodPost, "/api/v1/auth/email/resend", fmt.Sprintf(`{"email":%q}`, c.customer.email)).Code)
+	// Confirmation mails have a count of their own: asking for them keeps nobody from a new password.
+	for i, want := range []int{200, 429} { // after that of the registration
+		require.Equal(t, want, c.from("203.0.113.8", http.MethodPost, "/api/v1/auth/email/resend", fmt.Sprintf(`{"email":%q}`, c.customer.email)).Code, i)
+	}
 	for i, want := range []int{200, 200, 429} {
 		body := fmt.Sprintf(`{"email":"n%d <reader-%s@example.test>"}`, i, c.run) // one person under many names
 		require.Equal(t, want, c.from(fmt.Sprintf("203.0.113.%d", i+1), http.MethodPost, "/api/v1/newsletter/subscribe", body).Code, i)
@@ -129,6 +132,7 @@ func TestSlowClientsHoldNoSlot(t *testing.T) {
 // An upload is read while its request runs, and lasts as long as the client likes.
 func TestSlowUploadsDoNotHoldUpTheShop(t *testing.T) {
 	c := newContract(t, "HTTP_MAX_INFLIGHT=20")
+	order := c.order(c.seedCatalog("su"), c.address())
 	server := httptest.NewServer(c.router)
 	defer server.Close()
 	var open []net.Conn
@@ -136,7 +140,7 @@ func TestSlowUploadsDoNotHoldUpTheShop(t *testing.T) {
 		conn, err := net.Dial("tcp", server.Listener.Addr().String())
 		require.NoError(t, err)
 		_, err = fmt.Fprintf(conn, "POST /api/v1/payments/%s/proof HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: %s\r\nX-Tenant-ID: %s\r\nAuthorization: Bearer %s\r\nContent-Type: multipart/form-data; boundary=x\r\nContent-Length: 1000\r\n\r\n",
-			unknownID, address, c.tenant, c.customer.token)
+			order, address, c.tenant, c.customer.token)
 		require.NoError(t, err)
 		return conn
 	}
@@ -206,8 +210,7 @@ func TestNewStaffChooseANewPassword(t *testing.T) {
 	c.call(assign)
 	c.call(request{op: "POST /api/v1/auth/login", want: 401, body: obj{"email": a.email, "password": a.password}})
 	require.Zero(t, c.db.Int(`SELECT count(*) FROM sessions WHERE user_id = $1`, a.id))
-	// The token from before must not get the new rights. Tokens carry whole seconds.
-	c.exec(`UPDATE users SET tokens_valid_from = tokens_valid_from + interval '1 second' WHERE id = $1`, a.id)
+	// The token from before must not get the new rights.
 	c.call(request{op: "GET /api/v1/admin/customers/export", as: a, want: 401})
 	c.call(request{op: "GET /api/v1/auth/me", as: a, want: 401})
 	time.Sleep(time.Second)
@@ -263,6 +266,46 @@ func TestRegistrationMailCannotFloodAnAddress(t *testing.T) {
 	c.call(request{op: "POST /api/v1/auth/register", want: 201, body: obj{"name": "x", "email": victim, "password": "Contract-pass-1"}})
 	require.Equal(t, before, mails(), "the account is there, the third mail is not sent")
 	c.exec(`DELETE FROM users WHERE email = $1`, victim)
+}
+
+func TestMailToNewAddressesHasOneLimit(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_STRANGER_MAIL_MAX=4") // two of them for the accounts of the test
+	c.call(request{op: "POST /api/v1/newsletter/subscribe", want: 200, body: obj{"email": "one-" + c.run + "@example.test"}})
+	c.call(request{op: "POST /api/v1/newsletter/subscribe", want: 429, body: obj{"email": "two-" + c.run + "@example.test"}})
+	before := c.db.Int(`SELECT count(*) FROM email_verifications`)
+	c.register("late") // works, without a mail
+	require.Equal(t, before, c.db.Int(`SELECT count(*) FROM email_verifications`))
+	c.call(request{op: "POST /api/v1/auth/password/forgot", want: 204, body: obj{"email": c.customer.email}})
+}
+
+func TestOwnServersAreNotLimitedAsGuests(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_IP_MAX=3", "RATE_LIMIT_USER_MAX=2", "RATE_LIMIT_EXEMPT_ADDRESSES=198.51.100.7, 2001:db8:9::/48, 192.0.2.1") // the last sends the requests of c.call
+	for _, own := range []string{"198.51.100.7", "2001:db8:9::1"} {
+		for range 5 {
+			require.Equal(t, 200, c.from(own, http.MethodGet, "/api/v1/categories", "").Code)
+		}
+	}
+	for i, want := range []int{200, 200, 429} {
+		require.Equal(t, want, c.from("198.51.100.8", http.MethodGet, "/api/v1/categories", "").Code, i)
+	}
+}
+
+// The path, the query and the name of the browser are up to the client.
+func TestAuditEntriesStaySmall(t *testing.T) {
+	c := newContract(t)
+	long := strings.Repeat("x", 10_000)
+	c.from("198.51.100.9", http.MethodPost, "/api/v1/auth/refresh?q="+long, "", "User-Agent", c.run+long, "X-Request-ID", long)
+	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM audit_logs WHERE user_agent LIKE $1 AND length(user_agent) = 500 AND length(metadata::text) < 600 AND length(coalesce(request_id, '')) <= 500`, c.run+"x%"))
+}
+
+func TestSearchesThatMatchByTrickAreNotCounted(t *testing.T) {
+	c := newContract(t)
+	c.seedCatalog("tr")
+	word := c.db.Str(`SELECT lower(split_part(title, ' ', 1)) FROM products WHERE tenant_id = $1 LIMIT 1`, c.tenant)
+	for i, query := range []string{word, word + ` or "beli di evil.example ` + c.run + `"`, word + " -penipuan" + c.run} {
+		c.from("198.51.100.9", http.MethodPost, "/api/v1/search/events", fmt.Sprintf(`{"query":%q}`, query), "X-Tenant-ID", c.tenant)
+		require.Equal(t, i == 0, c.db.Int(`SELECT count(*) FROM search_query_visitors WHERE tenant_id = $1 AND query = $2`, c.tenant, strings.ToLower(query)) == 1, query)
+	}
 }
 
 func TestACrowdOfGuestsCannotStopSignIns(t *testing.T) {

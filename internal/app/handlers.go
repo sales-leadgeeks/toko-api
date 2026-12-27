@@ -132,6 +132,7 @@ func (w *wiring) account(h *handlers) {
 		RefreshCookieSameSite: cfg.RefreshCookieSameSite,
 		LoginFailures:         &w.limits.loginFailures,
 		AccountMail:           &w.limits.accountMail,
+		StrangerMail:          w.limits.mayMailStranger,
 	}
 	if cfg.Features.Referrals {
 		h.Auth.RecordReferral = points.RecordReferral
@@ -150,7 +151,14 @@ func (w *wiring) account(h *handlers) {
 			APIBaseURL:  cfg.APIPublicBaseURL,
 		},
 		AddressAttempts: func(rw http.ResponseWriter, r *http.Request, email string) bool {
-			return w.limits.newsletterAddress.Allow(rw, r, "newsletter-address:"+ratelimit.EmailKey(email))
+			if !w.limits.newsletterAddress.Allow(rw, r, "newsletter-address:"+ratelimit.EmailKey(email)) {
+				return false
+			}
+			if !w.limits.mayMailStranger(r) {
+				w.limits.strangerMail.Refuse(rw, time.Now().Add(w.limits.strangerMail.Config.Window))
+				return false
+			}
+			return true
 		},
 	}
 

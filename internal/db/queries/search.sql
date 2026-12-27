@@ -72,7 +72,8 @@ SELECT EXISTS (
   SELECT 1 FROM products
   WHERE tenant_id = sqlc.arg(tenant_id)
     AND status = 'published'
-    AND search_vector_simple @@ websearch_to_tsquery('simple', sqlc.arg(q)::text)
+    -- Every word has to be there: with "or" and "-" any text would match.
+    AND search_vector_simple @@ plainto_tsquery('simple', sqlc.arg(q)::text)
 );
 
 -- name: RecordSearchHistory :exec

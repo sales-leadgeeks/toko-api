@@ -106,7 +106,8 @@ const maxUploadsPerAddress = 8
 
 // inFlight lets at most limit requests run at once. The others wait. Uploads are read
 // while they run and last as long as the client likes, so they have slots of their own,
-// a quarter of the others, and never hold up the shop. Health checks need no slot.
+// a quarter of the others, and never hold up the shop. Health checks need no slot. An
+// answer is sent after the slot was given back.
 func inFlight(limit int, upload func(*http.Request) bool) middleware {
 	if limit <= 0 {
 		limit = 400
@@ -132,8 +133,12 @@ func inFlight(limit int, upload func(*http.Request) bool) middleware {
 			}
 			select {
 			case slots <- struct{}{}:
-				defer func() { <-slots }()
-				next.ServeHTTP(w, r)
+				held := &heldAnswer{ResponseWriter: w}
+				func() {
+					defer func() { <-slots }()
+					next.ServeHTTP(held, r)
+				}()
+				_ = held.send() // the client is gone when this fails
 			case <-r.Context().Done():
 				common.JSONError(w, http.StatusRequestTimeout, "REQUEST_TIMEOUT", "the request was cancelled before it was served", nil)
 			}

@@ -48,8 +48,10 @@ WHERE id = sqlc.arg(id)
 -- name: ExtendCart :exec
 -- The shopper looked at the cart. updated_at and reminded_at stay: they tell when it
 -- last changed.
+-- A cart that a merge has just ended stays ended.
 UPDATE carts SET expires_at = sqlc.arg(expires_at)
-WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id);
+WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id)
+  AND (expires_at IS NULL OR expires_at > clock_timestamp());
 
 -- name: EndMergedCart :exec
 -- A guest cart whose lines moved to the customer's cart: it ends now, belongs to the

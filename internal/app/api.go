@@ -138,7 +138,7 @@ func newWiring(ctx context.Context, d Deps) (*wiring, error) {
 		}
 	}
 	w.authn = auth.Middleware{Service: authService}
-	w.limits = newLimits(d.Redis, w.authn, d.Logger)
+	w.limits = newLimits(d.Redis, w.authn, cfg.RateLimitExempt, d.Logger)
 
 	baseDomain := "localhost"
 	if base, err := url.Parse(cfg.PublicBaseURL); err == nil && base.Hostname() != "" {

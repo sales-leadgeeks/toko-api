@@ -1,16 +1,20 @@
 package qa
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/noah-isme/backend-toko/internal/audit"
 	"github.com/noah-isme/backend-toko/internal/catalog"
 	"github.com/noah-isme/backend-toko/internal/common"
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 )
 
 const (
@@ -158,4 +162,21 @@ func text(field, value string, minLen, maxLen int) (string, error) {
 		return "", common.ErrValidation(field, field+" has the wrong length")
 	}
 	return value, nil
+}
+
+// AdminDelete handles DELETE /admin/questions/{id}: staff take down a question that breaks
+// the rules of the store, with its answer.
+func (h *Handler) AdminDelete(w http.ResponseWriter, r *http.Request) {
+	tenantID, _ := common.TenantUUID(r)
+	id, _ := common.ParseUUID(chi.URLParam(r, "id"))
+	product, err := h.Svc.Q.AdminDeleteQuestion(r.Context(), dbgen.AdminDeleteQuestionParams{ID: id, TenantID: tenantID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = common.ErrNotFound("question not found")
+	}
+	if err != nil {
+		common.WriteError(w, r, err, "delete the question")
+		return
+	}
+	audit.Annotate(r.Context(), "productId", product.String())
+	w.WriteHeader(http.StatusNoContent)
 }

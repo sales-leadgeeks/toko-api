@@ -265,6 +265,8 @@ payment is still in progress and offer a refresh.
 - Voucher create and update answer `400 VALIDATION_ERROR` with `details.field`:
   a percent voucher needs `percentBps` from 1 to 10000, a fixed voucher needs
   `value` above 0.
+- A voucher without `perUserLimit` can be used once by each customer (`VOUCHER_PER_USER_LIMIT_DEFAULT`);
+  `0` means without a limit. The form shows "Tanpa batas" for an empty field today.
 
 **UI:** before cancelling a paid order, warn that the customer must be refunded
 by hand, and link to the refund list afterwards. Validate the voucher form with
@@ -724,6 +726,8 @@ could be the one before orders took or gave back pieces is refused with the same
 tells staff what to enter. When the price of the product changes, the variants that cost the same
 follow; leave `price` out of the variants staff did not edit. `409 PRICE_UNCLEAR` answers a form with
 a new price for the product and for a variant, and the old price of the product for another variant.
+A product can have 500 variants, images and specs. While large imports run, saving can answer `503
+UNAVAILABLE` after 15 seconds; nothing is saved then.
 
 **UI:** show the upload only while `features.mediaUploads` (WEB-47) is `true`; otherwise it
 answers `503`. Add an upload area with drag to reorder and an alt text field. Prefer
@@ -883,6 +887,7 @@ Once this is live in the storefront, the full lists without `page` and `limit` c
 |---|---|
 | `GET /admin/reviews?productId=&rating=&withPhotos=&page=&limit=` | `{"data": [AdminReview], "pagination"}`, newest first |
 | `DELETE /admin/reviews/{id}` | `204` |
+| `DELETE /admin/questions/{id}` | `204`: a product question with its answer |
 
 `AdminReview` is `{"id", "rating", "comment", "photos", "helpfulCount", "createdAt",
 "product": {"id", "title", "slug"}, "customer": {"id", "name"}}`.
@@ -1133,7 +1138,7 @@ customer and week. `PUT` needs all the older preferences, and leaves `cartRemind
 
 A reminder follows four hours after the last change of the cart, once until the cart
 changes again. It is an in-app notification, a push message (preference
-`promoUpdates`) and, for a confirmed address, an email.
+`types.promo_updates`) and, for a confirmed address, an email.
 
 Back-in-stock and price-drop alerts keep the `/alerts` endpoints and follow the
 same weekly limit: above it an alert is only shown in the app. New notification type:
@@ -1373,8 +1378,10 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
 
 - `POST /auth/register`, `/auth/password/forgot` and `/auth/email/resend` can answer
   `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. At most five mails an hour go to one address.
-- Registration now sends the mail that confirms the address. `/verify-email` posts its token more than
-  once; the API now answers each time with `200`.
+- Registration now sends the mail that confirms the address. `/verify-email` posts its token again after
+  every success, because its effect depends on `refreshUser`, which changes each time. The API stops
+  this for a signed-in browser with `409 EMAIL_ALREADY_VERIFIED`, whose message says that the address is
+  confirmed. **UI:** post the token once, and show both answers as a success.
 - `POST /auth/2fa/setup` answers `409 EMAIL_NOT_VERIFIED` until the address is confirmed.
 - A password has 8 to 200 characters, the subject of a support ticket at most 200 and a message
   at most 10000. A name of an account has at most 200, a phone number 50 and each text of an address
@@ -1391,8 +1398,11 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
   `enabled` of `GET /push/preferences` stays. **UI:** after a sign-in send `POST /push/subscription`
   again when the browser still has a subscription, and base the switch on that too. The body the
   storefront sends today (`{"subscription": {"endpoint", "keys"}}`) was refused; now it works, as
-  `{"endpoint", "keys"}` does.
-- Links to reset a password or to confirm an address work once. A new password ends the other
+  `{"endpoint", "keys"}` does. A customer who never chose gets `enabled: true`, so today's switch is on
+  and nobody is ever asked: subscribe when the browser has no subscription, whatever `enabled` says. The
+  kinds a customer can switch are `types.order_update`, `types.promo_updates` and `types.stock_updates`;
+  the other switches of the page do nothing and have to go.
+- A link to reset a password works once. A new password ends the other
   reset links.
 - `POST /checkout` answers `409 TOO_MANY_UNPAID_ORDERS` (`details: {"unpaid": 5}`) for a customer
   with five unpaid orders of the last three days. **UI:** show the message with a link to the orders.
@@ -1400,7 +1410,10 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
 - Somebody who is made staff for the first time is signed out everywhere and gets a mail with a link
   to `/reset-password`; the old password no longer works. Whoever chose a password through such a
   link before keeps it. **UI:** say so after `POST /admin/staff`.
-- Access tokens from before a password reset are refused (`401`), like expired ones.
+- Endpoints that need a signed-in customer refuse access tokens from before a password reset (`401`), like
+  expired ones. The cart takes them until they expire.
+- Support tickets, their messages and product questions together: at most 60 of one customer in an hour, then
+  `429`. Newsletter subscriptions answer `429` when the shop has sent 500 mails to new addresses in an hour.
 - `POST /admin/staff` answers `409 EMAIL_NOT_VERIFIED` for a user who has not confirmed the
   mail address. **UI:** ask them to confirm it first.
 - `PATCH /push/preferences` changes only the values that are sent.

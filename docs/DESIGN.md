@@ -153,7 +153,9 @@ their consent.
 | `RATE_LIMIT_LOGIN` | 10 in 300 s | address, over sign-in, password, verification mail and two-factor |
 | `RATE_LIMIT_LOGIN_ACCOUNT` | 50 in 900 s | account, wrong passwords only; not from an address that is signed in |
 | `RATE_LIMIT_REGISTER` | 60 in 300 s | address |
-| `RATE_LIMIT_ACCOUNT_MAIL` | 5 in 3600 s | mail address, over password reset and confirmation mail |
+| `RATE_LIMIT_ACCOUNT_MAIL` | 5 in 3600 s | mail address, each for password reset and confirmation mail |
+| `RATE_LIMIT_STRANGER_MAIL` | 500 in 3600 s | installation, over the mail for registrations and newsletter subscriptions |
+| `RATE_LIMIT_WRITING` | 60 in 3600 s | user, over support tickets, their messages and product questions |
 | `RATE_LIMIT_NEWSLETTER` | 30 in 300 s | address |
 | `RATE_LIMIT_NEWSLETTER_ADDRESS` | 5 in 3600 s | mail address |
 | `RATE_LIMIT_PUSH_TEST` | 5 in 60 s | user |
@@ -162,8 +164,8 @@ their consent.
 | `RATE_LIMIT_PRODUCT_VIEW`, `RATE_LIMIT_EXPOSURE` | 60 in 60 s | user, or address of a guest |
 | `RATE_LIMIT_CALLBACK` | 3000 in 60 s | address, for payment providers and couriers |
 
-Each is set by `<name>_MAX` and `<name>_WINDOW_SEC`. The first three apply to every request below `/api/v1` except the callbacks. A refused request does not count. Above a limit
-the answer is `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. The windows slide and are counted in Redis; without
+Each is set by `<name>_MAX` and `<name>_WINDOW_SEC`. The first three apply to every request below `/api/v1` except the callbacks. A refused request does not count. The
+addresses in `RATE_LIMIT_EXEMPT_ADDRESSES` do not count for the first three as guests. Above a limit the answer is `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. The windows slide and are counted in Redis; without
 Redis nothing is limited.
 
 The address of a client is the connection's own address. Only when that is a proxy listed in `TRUSTED_PROXIES`
