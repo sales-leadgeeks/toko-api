@@ -36,7 +36,7 @@ const trackingJitter = 0.2
 
 // Names lists the jobs New schedules.
 func Names() []string {
-	return []string{CheckoutExpiryJobName, ShipmentTrackingJobName, SearchAlertsJobName, HousekeepingJobName}
+	return []string{CheckoutExpiryJobName, ShipmentTrackingJobName, SearchAlertsJobName, LowStockJobName, HousekeepingJobName}
 }
 
 // New builds the periodic job runner with the jobs of Names.

@@ -78,6 +78,16 @@ var exportSections = []struct {
 		               'description', x.description, 'createdAt', x.created_at) ORDER BY x.created_at), '[]')
 		        FROM loyalty_transactions x WHERE x.user_id = l.user_id) AS transactions
 		FROM loyalty_profiles l WHERE l.user_id = $1`},
+	{key: "orderPoints", sql: `
+		SELECT o.order_number AS "orderNumber", x.earned, x.reversed, x.created_at AS "createdAt" FROM loyalty_order_points x JOIN orders o ON o.id = x.order_id
+		WHERE x.user_id = $1 ORDER BY x.created_at`},
+	{key: "referralCodes", sql: `
+		SELECT code, created_at AS "createdAt" FROM referral_codes WHERE user_id = $1 ORDER BY created_at`},
+	{key: "referrals", sql: `
+		SELECT CASE WHEN referrer_id = $1 THEN 'invited' ELSE 'was invited' END AS role, status, created_at AS "createdAt", settled_at AS "settledAt"
+		FROM referrals WHERE referrer_id = $1 OR referee_id = $1 ORDER BY created_at`},
+	{key: "reminders", sql: `
+		SELECT kind, sent_at AS "sentAt" FROM marketing_messages WHERE user_id = $1 ORDER BY sent_at`},
 	{key: "notifications", sql: `
 		SELECT type, title, body, created_at AS "createdAt", read_at AS "readAt" FROM notifications WHERE user_id = $1 ORDER BY created_at`},
 	{key: "productAlerts", sql: `
@@ -96,7 +106,7 @@ var exportSections = []struct {
 	{key: "privacyPreferences", single: true, sql: `
 		SELECT marketing_emails AS "marketingEmails", order_updates AS "orderUpdates", security_alerts AS "securityAlerts",
 		       profile_visibility AS "profileVisibility", data_processing AS "dataProcessing", analytics_tracking AS "analyticsTracking",
-		       updated_at AS "updatedAt"
+		       cart_reminders AS "cartReminders", updated_at AS "updatedAt"
 		FROM user_privacy_preferences WHERE user_id = $1`},
 	{key: "privacyChoices", sql: `
 		SELECT preferences, changed_at AS "changedAt" FROM privacy_preference_changes WHERE user_id = $1 ORDER BY changed_at`},

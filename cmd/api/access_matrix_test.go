@@ -401,7 +401,10 @@ func answer(r response, w world) string {
 // childTables are the tables without tenant_id that hold rows of a store, with
 // the condition that selects them.
 var childTables = map[string]string{
+	"bundle_items":           `bundle_id IN (SELECT id FROM bundles WHERE tenant_id = $1)`,
+	"cart_bundles":           `cart_id IN (SELECT id FROM carts WHERE tenant_id = $1)`,
 	"cart_items":             `cart_id IN (SELECT id FROM carts WHERE tenant_id = $1)`,
+	"order_bundles":          `order_id IN (SELECT id FROM orders WHERE tenant_id = $1)`,
 	"flash_sale_items":       `campaign_id IN (SELECT id FROM flash_sale_campaigns WHERE tenant_id = $1)`,
 	"flash_sale_order_items": `order_id IN (SELECT id FROM orders WHERE tenant_id = $1)`,
 	"order_items":            `order_id IN (SELECT id FROM orders WHERE tenant_id = $1)`,
@@ -452,6 +455,7 @@ func (m *matrix) fingerprintQuery() string {
 		FROM information_schema.tables t
 		WHERE t.table_schema = 'public' AND t.table_type = 'BASE TABLE' ORDER BY 1`)
 	require.NoError(m.t, err)
+	defer rows.Close() // or the pool never closes after a failure below
 	var parts []string
 	for rows.Next() {
 		var table string
@@ -480,6 +484,7 @@ func (m *matrix) snapshot() map[string]string {
 	m.t.Helper()
 	sums, err := m.db.Pool.Query(context.Background(), m.fingerprint, m.tenant, m.customer.id)
 	require.NoError(m.t, err)
+	defer sums.Close()
 	out := map[string]string{}
 	for sums.Next() {
 		var table, sum string

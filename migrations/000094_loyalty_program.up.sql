@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS referrals (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   referrer_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  referee_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  -- NULL after the new customer deleted the account; the referrer's limit still counts it.
+  referee_id uuid REFERENCES users(id) ON DELETE SET NULL,
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'rewarded', 'rejected')),
   reason text,
   order_id uuid REFERENCES orders(id) ON DELETE SET NULL,

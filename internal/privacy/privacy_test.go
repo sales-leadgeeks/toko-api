@@ -118,6 +118,11 @@ func (e env) fill(user pgtype.UUID) (order fx.Order, returnID string) {
 	e.exec(`INSERT INTO product_alert_subscriptions(tenant_id, user_id, product_id, alert_type) VALUES ($1, $2, $3, 'BACK_IN_STOCK')`, e.tenant, user, product)
 	e.exec(`INSERT INTO saved_searches(tenant_id, user_id, name, filters) VALUES ($1, $2, 'Kopi', '{}')`, e.tenant, user)
 	e.exec(`INSERT INTO search_history(tenant_id, user_id, query) VALUES ($1, $2, 'kopi')`, e.tenant, user)
+	e.exec(`INSERT INTO referral_codes(tenant_id, user_id, code) VALUES ($1, $2, 'BUDI7K2')`, e.tenant, user)
+	e.exec(`INSERT INTO referrals(tenant_id, referrer_id, referee_id) VALUES ($1, $2, $3)`, e.tenant, user, e.member("CUSTOMER"))
+	e.exec(`INSERT INTO referrals(tenant_id, referrer_id, referee_id) VALUES ($1, $2, $3)`, e.tenant, e.member("CUSTOMER"), user)
+	e.exec(`INSERT INTO loyalty_order_points(order_id, tenant_id, user_id, earned) VALUES ($1, $2, $3, 10)`, order.ID, e.tenant, user)
+	e.exec(`INSERT INTO marketing_messages(tenant_id, user_id, kind) VALUES ($1, $2, 'cart.reminder')`, e.tenant, user)
 	e.exec(`INSERT INTO user_product_views(tenant_id, user_id, product_id) VALUES ($1, $2, $3)`, e.tenant, user, product)
 	e.exec(`INSERT INTO user_recommendation_cache(tenant_id, user_id, recommendation_type, product_ids, expires_at) VALUES ($1, $2, 'personalized', '{}', now())`, e.tenant, user)
 	e.exec(`INSERT INTO newsletter_subscribers(tenant_id, email, status) SELECT $1, email, 'SUBSCRIBED' FROM users WHERE id = $2`, e.tenant, user)
@@ -178,7 +183,7 @@ func TestExportCoversEveryTable(t *testing.T) {
 	}
 	rows, err := e.d.Pool.Query(context.Background(), `
 		SELECT DISTINCT table_name::text FROM information_schema.columns
-		WHERE table_schema = 'public' AND column_name IN ('user_id', 'actor_user_id', 'author_id', 'answered_by')`)
+		WHERE table_schema = 'public' AND column_name IN ('user_id', 'actor_user_id', 'author_id', 'answered_by', 'referrer_id', 'referee_id')`)
 	require.NoError(t, err)
 	defer rows.Close()
 	var missing []string
@@ -214,7 +219,7 @@ func TestDelete(t *testing.T) {
 	// Nothing else still names the user. The audit log stays for security.
 	rows, err := e.d.Pool.Query(context.Background(), `
 		SELECT table_name::text, column_name::text FROM information_schema.columns
-		WHERE table_schema = 'public' AND udt_name = 'uuid' AND column_name IN ('user_id', 'author_id', 'answered_by')`)
+		WHERE table_schema = 'public' AND udt_name = 'uuid' AND column_name IN ('user_id', 'author_id', 'answered_by', 'referrer_id', 'referee_id')`)
 	require.NoError(t, err)
 	var columns [][2]string
 	for rows.Next() {

@@ -180,7 +180,7 @@ What to do:
 ## Worker metrics
 The worker serves `/metrics` and `/health/live` on `WORKER_METRICS_ADDR` (default `127.0.0.1:8081`, `off` for none). A port that is taken is logged as an error and does not stop the worker. In Kubernetes use `:8081` (`deploy/k8s/worker.yaml`). The API serves `/metrics` on its own port; do not publish either to the internet.
 
-- `worker_job_last_success_timestamp_seconds`, `worker_job_interval_seconds`, `worker_job_runs_total`, `worker_job_duration_seconds`, `worker_job_items_total` by `job`: `checkout_expiry`, `shipment_tracking`, `search_alerts`, `housekeeping`, `outbox_relay`, `product_sales_refresh` (worker) and `product_alerts`, `product_alert_emails` (API).
+- `worker_job_last_success_timestamp_seconds`, `worker_job_interval_seconds`, `worker_job_runs_total`, `worker_job_duration_seconds`, `worker_job_items_total` by `job`: `checkout_expiry`, `shipment_tracking`, `search_alerts`, `low_stock`, `housekeeping`, `outbox_relay`, `product_sales_refresh` (worker) and `product_alerts`, `product_alert_emails` (API).
 - `PeriodicJobStalled`: a job has not succeeded for five intervals. Read its log lines (`"job":"<name>"`), then check Redis (the lock) and PostgreSQL.
 - `PeriodicJobsMissing`: no process reports `checkout_expiry`: the worker is down or not scraped, or `WORKER_JOBS_ENABLED` is `false`.
 - `PeriodicJobItemErrors`: runs succeed but skip items with errors.

@@ -35,9 +35,9 @@ func TestRedisOutage(t *testing.T) {
 	require.Equal(t, "unavailable", ready.str("redis"))
 	require.Less(t, time.Since(start), 10*time.Second, "requests do not wait for Redis one by one")
 
-	// Provider callbacks are answered with 500, so the provider sends them again.
+	// Provider callbacks are answered with 503, so the provider sends them again.
 	paid := c.midtransCallback(order, "settlement")
-	c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 500, body: paid})
+	c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 503, body: paid})
 	require.Equal(t, 0, int(c.db.Int(`SELECT count(*) FROM orders WHERE id = $1 AND status = 'PAID'`, order)))
 	// What could not be queued stays in the outbox for the worker's relay.
 	require.Positive(t, int(c.db.Int(`SELECT count(*) FROM domain_events WHERE tenant_id = $1 AND dispatched_at IS NULL`, c.tenant)))
