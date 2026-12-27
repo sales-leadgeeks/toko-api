@@ -1,99 +1,74 @@
-# Product Requirements Document — Toko
+# Product requirements
 
-## Problem Statement
+## Problem
 
-Indonesian SMBs and independent sellers need a modern, API-first commerce backend that handles the full purchase lifecycle — from product discovery through payment, shipping, and post-sale support — without requiring custom integrations for each payment gateway, courier, or storefront.
+Small shops in Indonesia need the whole path of an online sale: products, cart, payment, shipping and
+support. Connecting a payment gateway, a courier and a web shop one by one is expensive. Toko API offers
+it as one API that a web shop can build on.
 
-## Target Users
+## Users
 
-| Persona | Description |
-|---------|-------------|
-| **Merchant / Tenant Admin** | Manages catalog, vouchers, flash sales, orders, returns, and analytics through the admin API surface. |
-| **Shopper** | Browses products, manages cart and wishlist, checks out, tracks orders, leaves reviews, and contacts support. |
-| **Frontend Developer** | Integrates via the REST API contracts documented in `docs/contracts/`. |
-| **Ops / SRE** | Monitors SLOs, responds to alerts, and operates the platform via runbooks, DLQ management, and Grafana dashboards. |
+| Who | Needs |
+|---|---|
+| Customer | Find products, order, pay, follow the parcel, return goods, get help |
+| Staff of a store | Manage products, stock, prices, orders, returns, customers and support, each with the rights of their role |
+| Owner of a store | Settings, staff, reports |
+| Frontend developer | A documented API whose answers match the documents |
+| Operator | Deploy, watch and repair the service |
 
-## Core Capabilities
+## What it does
 
-### 1. Catalog & Discovery
-- Products with variants, images, brands, and categories.
-- Full-text search with `tsvector` index.
-- Personalised and collaborative-filtering recommendations (trending, also-viewed, frequently-bought-together).
+Items marked *off* are built and off by default. The
+[README](../README.md#features-that-are-off-by-default) lists the switches.
 
-### 2. Cart & Checkout
-- Anonymous and authenticated carts; cart merge on login.
-- Voucher application with per-user limits, stackable rules, and campaign awareness.
-- Draft checkout with shipping quote (RajaOngkir) and tax calculation.
-- Atomic checkout: inventory reservation and order creation run in a single DB transaction; the payment intent is created immediately after commit, with failure cleanup releasing the reservation and cancelling the order.
+**Catalog.** Products with variants, images, brands, categories, weight and status. Search in PostgreSQL
+with facets, tolerance for typing errors, suggestions and trending searches. Saved searches with alerts.
+Related products and recommendations; better ones from orders and views (*off*). Upload of images (*off*).
 
-### 3. Payments
-- Pluggable provider interface; ships with **Midtrans** and **Xendit** adapters plus a stub for tests.
-- Idempotent webhook handlers with Redis replay protection.
-- Manual payment proof upload flow for bank transfers.
+**Cart and checkout.** Carts of guests and customers, merged after the sign-in. Current prices, with a
+notice when one changed. Shipping prices from the courier, set by the server. One order per checkout, also
+when the request is repeated. Order and stock are saved in one step. When the payment link cannot be made,
+the order stays and the customer tries again.
 
-### 4. Shipping & Tracking
-- RajaOngkir integration for cost estimation and tracking.
-- Inbound courier webhooks for status updates.
-- Email notifications on shipped / out-for-delivery / delivered.
+**Payment.** Midtrans and Xendit, or bank transfer with a proof that staff confirm. Late payments and wrong
+amounts are held for staff. Refunds, also of a part.
 
-### 5. Promotions & Loyalty
-- Voucher engine with percentage, fixed, and free-shipping discount types.
-- Flash-sale campaigns with per-item quota reservation.
-- Points-based loyalty program with earn / redeem / transaction history.
+**Shipping.** Tracking by callbacks of the courier and by asking RajaOngkir. Invoices as PDF.
 
-### 6. Multi-Tenancy
-- Tenant resolution via `X-Tenant-ID` header or subdomain.
-- Membership-gated access: authenticated requests require an `ACTIVE` tenant membership row.
-- Per-tenant onboarding flow and settings.
+**Promotions.** Vouchers with a percentage or an amount, limits and conditions; one voucher per cart. Flash
+sales with a limited quantity that start and end by themselves. Bundles and quantity prices (*off*).
 
-### 7. Customer Operations
-- Product reviews with aggregated stats.
-- Product Q&A with voting.
-- Returns and refunds workflow.
-- Support ticket system with threaded messages.
-- Favorites / wishlist.
+**Loyalty.** Points, tiers and rewards. Points for orders by the rules of the store, and referrals (*off*).
 
-### 8. Notifications & Webhooks
-- Domain event bus publishes order, payment, and shipping events.
-- Outbound webhook delivery with HMAC signing, exponential back-off, and dead-letter queue.
-- In-app notification centre with unread counts.
-- Web-push subscriptions (VAPID).
-- Transactional email (SMTP) for password reset and email verification.
+**After the order.** Returns with refund progress, support tickets with live chat (*off*), live order status
+(*off*), reviews with votes and photos, questions and answers.
 
-### 9. Admin & Analytics
-- Full CRUD for products, categories, brands.
-- Order management with status transitions and shipment creation.
-- Voucher and flash-sale management.
-- Inventory tracking and adjustment.
-- Sales analytics, top products, and materialized-view overview.
-- Audit logging with configurable sampling.
+**Messages.** Mail in Indonesian and English, in-app notifications, web push, alerts for stock and price,
+newsletter, reminders of carts (*off*). Signed webhooks for systems of the merchant.
 
-### 10. Observability & Resilience
-- Prometheus metrics, OpenTelemetry tracing, structured JSON logging (zerolog).
-- Circuit breakers and jittered retries for outbound webhook delivery; payment and shipping provider clients use bounded HTTP timeouts.
-- Concurrency guard, rate limiting (global / IP / user / login), body-size limit, CSRF, HSTS.
-- Graceful shutdown with readiness toggle.
+**Stores.** One installation serves several stores. Each has its own products, orders, customers, staff
+and look. A person has one account for all stores. Loyalty points are still shared between stores
+([ADR-012](adr/012-loyalty-per-tenant.md)).
 
-## Success Criteria
+**Administration.** Seven staff roles. Changes of many products or orders at once, import and export as CSV, reports
+as CSV and PDF, audit log. Two-factor sign-in for staff (*off*). Feature flags and experiments (*off*).
 
-| Metric | Target |
-|--------|--------|
-| HTTP p95 latency | < 250 ms |
-| HTTP error rate | < 1 % |
-| Webhook dispatch p99 | < 1 500 ms |
-| Checkout success rate | > 99 % (non-payment failures) |
-| Zero-downtime deploys | Migration job completes before rollout |
+**Privacy.** Customers see, export and delete their data. Statistics and marketing mail need their consent.
 
-## Out of Scope (current phase)
+## Targets
 
-- Frontend / storefront application (separate repo `toko-app`).
-- Marketplace multi-vendor model — current model is single-seller-per-tenant.
-- Full-text search engine (Elasticsearch / Meilisearch) — search is Postgres `tsvector` only.
-- Real-time features (WebSocket / SSE) beyond web-push.
+| What | Target |
+|---|---|
+| Answer time of public endpoints (p95) | below 250 ms |
+| Errors of public endpoints | below 1 % |
+| Delivery of a webhook (p99) | below 1500 ms |
+| Release | Migrations finish before the new version starts. A version that is not healthy is replaced by the previous one. |
 
-## References
+[SLO.md](ops/SLO.md) says how they are measured, [QUERY_TUNING.md](ops/QUERY_TUNING.md) has the last results.
 
-- [API Contracts](contracts/README.md)
-- [Quick Start for Frontend](QUICK_START_FRONTEND.md)
-- [SLO](ops/SLO.md) · [Runbook](ops/RUNBOOK.md)
-- [OpenAPI spec](../openapi.yaml)
+## Not included
+
+- The web shop and the admin pages. They are in another repository.
+- Several sellers within one store.
+- Several currencies.
+- A separate search engine.
