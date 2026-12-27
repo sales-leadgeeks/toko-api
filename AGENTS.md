@@ -31,6 +31,7 @@
 - Test files end with `*_test.go`, colocated with the package.
 - Prefer table-driven tests for handlers/services; keep mocks in `_test.go`.
 - Postgres-backed integration tests (for example `internal/campaign/handlers_integration_test.go`) are opt-in: set `TEST_DATABASE_URL` to a migrated database (`make migrate-up` first) and run `go test ./internal/campaign/ -run Integration`; they skip when it is unset.
+- `openapi.yaml` is checked against the running router (`cmd/api/contract_*_test.go`). Without a database, `go test ./cmd/api -run TestOpenAPI` compares paths and lints the document. With `TEST_DATABASE_URL` (migrated) and `REDIS_URL` set, it also calls the API and validates every response against its schema. A new endpoint must be called in a `contract_scenarios_*_test.go` scenario (`c.call(request{op: "GET /api/v1/...", as: c.customer, want: 200})`) or be listed in `notExercised` with a reason.
 - Run `make test` before PRs; use `./verify_all.sh` for end-to-end sanity checks.
 
 ## Commit & Pull Request Guidelines

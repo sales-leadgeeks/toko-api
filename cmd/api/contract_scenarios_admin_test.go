@@ -1,0 +1,180 @@
+package main
+
+import (
+	"net/url"
+	"strings"
+	"time"
+)
+
+// staffOrders covers the staff's reads of the orders shopping left behind.
+func (c *contract) staffOrders(order string) {
+	c.call(request{op: "GET /api/v1/admin/orders", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/orders", query: "status=x", as: c.owner, want: 400})
+	c.call(request{op: "GET /api/v1/admin/orders/stats", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/orders/export", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/orders/{id}", path: []string{order}, as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/orders/{id}", path: []string{unknownID}, as: c.owner, want: 404})
+	c.call(request{op: "GET /api/v1/admin/customers", as: c.owner, want: 200})
+
+	c.call(request{op: "GET /api/v1/admin/analytics/overview", as: c.owner, want: 200})
+	for _, report := range []string{
+		"GET /api/v1/admin/reports/sales-by-category", "GET /api/v1/admin/reports/sales-by-product",
+		"GET /api/v1/admin/reports/conversion", "GET /api/v1/admin/reports/customers",
+	} {
+		c.call(request{op: report, as: c.owner, want: 200})
+		c.call(request{op: report, query: "format=csv", as: c.owner, want: 200})
+		c.call(request{op: report, query: "from=x", as: c.owner, want: 400})
+	}
+	c.call(request{op: "GET /api/v1/analytics/overview", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/analytics/sales", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/analytics/sales", query: "from=x&to=y", as: c.owner, want: 400})
+	c.call(request{op: "GET /api/v1/analytics/top-products", as: c.owner, want: 200})
+}
+
+// staffCatalog covers catalog, stock and promotion management.
+func (c *contract) staffCatalog() {
+	item := c.seedCatalog("hat")
+	c.call(request{op: "GET /api/v1/admin/products", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/products", query: "status=x", as: c.owner, want: 400})
+	c.call(request{op: "POST /api/v1/admin/products", as: c.owner, want: 400, body: obj{"title": ""}})
+	c.call(request{op: "POST /api/v1/admin/products", as: c.owner, want: 409, body: obj{"title": "Again", "slug": item.slug, "price": 1}})
+	c.call(request{op: "GET /api/v1/admin/products/{id}", path: []string{unknownID}, as: c.owner, want: 404})
+	c.call(request{op: "PATCH /api/v1/admin/products/{id}", path: []string{item.id}, as: c.owner, want: 204, body: obj{"title": "Renamed", "compareAt": nil}})
+	c.call(request{op: "PATCH /api/v1/admin/products/{id}/stock", path: []string{item.id}, as: c.owner, want: 200, body: obj{"stock": 40, "inStock": true}})
+
+	c.call(request{op: "POST /api/v1/admin/products/bulk/price", as: c.owner, want: 200, body: obj{"items": list{
+		obj{"productId": item.id, "price": 90000, "compareAt": 100000, "applyTo": "product"}, obj{"variantId": item.variant, "price": 95000},
+	}}})
+	c.call(request{op: "POST /api/v1/admin/products/bulk/price", as: c.owner, want: 422, body: obj{"items": list{obj{"productId": unknownID, "price": 1}}}})
+	c.call(request{op: "POST /api/v1/admin/products/bulk/price", as: c.owner, want: 400, body: obj{"items": list{}}})
+	c.call(request{op: "POST /api/v1/admin/products/bulk/stock", as: c.owner, want: 200, body: obj{"items": list{obj{"variantId": item.variant, "delta": 5}}}})
+	c.call(request{op: "POST /api/v1/admin/products/bulk/status", as: c.owner, want: 200, body: obj{"items": list{obj{"productId": item.id, "status": "draft"}}}})
+
+	export := c.call(request{op: "GET /api/v1/admin/products/export", as: c.owner, want: 200})
+	upload, uploadType := multipartFile(c, "file", "products.csv", "text/csv", export.raw)
+	c.call(request{op: "POST /api/v1/admin/products/import", query: "type=products&dryRun=true", as: c.owner, raw: upload, contentType: uploadType, want: 200})
+	for csv, want := range map[string]int{
+		"sku,stock\r\nSKU-" + item.slug + ",12\r\n": 200, // changes a row
+		"sku,stock\r\nunknown,12\r\n":               422,
+		"sku\r\n":                                   400,
+	} {
+		upload, uploadType = multipartFile(c, "file", "stock.csv", "text/csv", []byte(csv))
+		c.call(request{op: "POST /api/v1/admin/products/import", query: "type=stock&dryRun=false", as: c.owner, raw: upload, contentType: uploadType, want: want})
+	}
+
+	c.call(request{op: "GET /api/v1/admin/inventory", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/inventory", query: "stockStatus=x", as: c.owner, want: 400})
+	c.call(request{op: "PATCH /api/v1/admin/inventory/{variantId}", path: []string{item.variant}, as: c.owner, want: 200, body: obj{"stock": 20}})
+	c.call(request{op: "PATCH /api/v1/admin/inventory/{variantId}", path: []string{item.variant}, as: c.owner, want: 200, body: obj{"delta": -5}})
+	c.call(request{op: "PATCH /api/v1/admin/inventory/{variantId}", path: []string{unknownID}, as: c.owner, want: 404, body: obj{"stock": 20}})
+
+	child := c.call(request{op: "POST /api/v1/admin/categories", as: c.owner, want: 201, body: obj{"name": "Child", "slug": "child-" + c.run, "parentId": item.category}}).str("data.id")
+	c.call(request{op: "POST /api/v1/admin/categories", as: c.owner, want: 409, body: obj{"name": "Child", "slug": "child-" + c.run}})
+	c.call(request{op: "GET /api/v1/admin/categories", as: c.owner, want: 200})
+	c.call(request{op: "PATCH /api/v1/admin/categories/{id}", path: []string{child}, as: c.owner, want: 200, body: obj{"name": "Child 2"}})
+	c.call(request{op: "DELETE /api/v1/admin/categories/{id}", path: []string{child}, as: c.owner, want: 204})
+	c.call(request{op: "DELETE /api/v1/admin/categories/{id}", path: []string{child}, as: c.owner, want: 404})
+	brand := c.call(request{op: "POST /api/v1/admin/brands", as: c.owner, want: 201, body: obj{"name": "Plain " + c.run, "slug": "plain-" + c.run}}).str("data.id")
+	c.call(request{op: "POST /api/v1/admin/brands", as: c.owner, want: 400, body: obj{"name": ""}})
+	c.call(request{op: "GET /api/v1/admin/brands", as: c.owner, want: 200})
+	c.call(request{op: "PATCH /api/v1/admin/brands/{id}", path: []string{brand}, as: c.owner, want: 200, body: obj{"name": "Plain 2 " + c.run}})
+	c.call(request{op: "DELETE /api/v1/admin/brands/{id}", path: []string{brand}, as: c.owner, want: 204})
+
+	now := time.Now().UTC().Truncate(time.Second)
+	sale := obj{
+		"name": "Flash", "slug": "flash-" + c.run, "status": "ACTIVE",
+		"startsAt": now.Add(-time.Hour), "endsAt": now.Add(time.Hour),
+		"items": list{obj{"productId": item.id, "salePrice": 50000, "stockLimit": 5}},
+	}
+	c.call(request{op: "POST /api/v1/admin/products/bulk/status", as: c.owner, want: 200, body: obj{"items": list{obj{"productId": item.id, "status": "published"}}}})
+	campaign := c.call(request{op: "POST /api/v1/admin/flash-sales", as: c.owner, want: 201, body: sale}).str("data.id")
+	c.call(request{op: "POST /api/v1/admin/flash-sales", as: c.owner, want: 400, body: obj{"name": ""}})
+	c.call(request{op: "GET /api/v1/flash-sales", want: 200})
+	c.call(request{op: "GET /api/v1/admin/flash-sales", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/flash-sales/{id}", path: []string{campaign}, as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/flash-sales/{id}", path: []string{unknownID}, as: c.owner, want: 404})
+	c.call(request{op: "PATCH /api/v1/admin/flash-sales/{id}", path: []string{campaign}, as: c.owner, want: 200, body: obj{"name": "Flash 2"}})
+	c.call(request{op: "PATCH /api/v1/admin/flash-sales/{id}", path: []string{campaign}, as: c.owner, want: 400, body: obj{"status": "x"}})
+
+	code := "PCT" + strings.ToUpper(c.run)
+	voucher := obj{
+		"code": code, "kind": "percent", "value": 0, "percentBps": 1000, "minSpend": 1000, "usageLimit": 10, "perUserLimit": 1,
+		"validFrom": now.Add(-time.Hour), "validTo": now.Add(time.Hour), "productIds": list{item.id}, "categoryIds": list{}, "brandIds": list{},
+		"combinable": true, "priority": 1,
+	}
+	c.call(request{op: "POST /api/v1/admin/vouchers", as: c.owner, want: 201, body: voucher})
+	c.call(request{op: "POST /api/v1/admin/vouchers", as: c.owner, want: 409, body: voucher})
+	c.call(request{op: "POST /api/v1/admin/vouchers", as: c.owner, want: 400, body: obj{"code": ""}})
+	c.call(request{op: "PUT /api/v1/admin/vouchers/{code}", path: []string{code}, as: c.owner, want: 200, body: voucher})
+	c.call(request{op: "PUT /api/v1/admin/vouchers/{code}", path: []string{"UNKNOWN"}, as: c.owner, want: 404, body: voucher})
+	c.call(request{op: "POST /api/v1/admin/vouchers/preview", as: c.owner, want: 200, body: obj{"code": code, "cartTotal": 100000, "items": list{obj{"productId": item.id, "subtotal": 100000}}}})
+	c.call(request{op: "POST /api/v1/admin/vouchers/preview", as: c.owner, want: 404, body: obj{"code": "UNKNOWN", "cartTotal": 1, "items": list{obj{"productId": item.id, "subtotal": 1}}}})
+	c.call(request{op: "GET /api/v1/vouchers", want: 200})
+	c.call(request{op: "GET /api/v1/admin/vouchers", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/vouchers/stats", as: c.owner, want: 200})
+	c.call(request{op: "DELETE /api/v1/admin/vouchers/{code}", path: []string{code}, as: c.owner, want: 204})
+	c.call(request{op: "DELETE /api/v1/admin/vouchers/{code}", path: []string{code}, as: c.owner, want: 404})
+
+	c.call(request{op: "DELETE /api/v1/admin/products/{id}", path: []string{c.seedCatalog("unused").id}, as: c.owner, want: 204})
+	c.call(request{op: "DELETE /api/v1/admin/products/{id}", path: []string{unknownID}, as: c.owner, want: 404})
+}
+
+// store covers the tenant, its settings and staff, and the newsletter list.
+func (c *contract) store() {
+	c.call(request{op: "GET /api/v1/tenant", as: c.customer, want: 200})
+	slug := "contract-" + c.run
+	c.call(request{op: "POST /api/v1/onboarding", as: c.owner, want: 201, body: obj{"name": "Contract", "slug": slug}})
+	c.call(request{op: "POST /api/v1/onboarding", as: c.owner, want: 409, body: obj{"name": "Contract", "slug": slug}})
+	c.call(request{op: "POST /api/v1/onboarding", as: c.owner, want: 400, body: obj{"name": ""}})
+
+	c.call(request{op: "GET /api/v1/admin/settings", as: c.owner, want: 200})
+	c.call(request{op: "PATCH /api/v1/admin/settings", as: c.owner, want: 200, body: obj{"inventory": obj{"lowStockThreshold": 7}, "theme": "dark"}})
+	c.call(request{op: "PATCH /api/v1/admin/settings", as: c.owner, want: 400, body: obj{"inventory": obj{"lowStockThreshold": -1}}})
+	c.call(request{op: "POST /api/v1/admin/onboarding", as: c.owner, want: 200, body: obj{"step": "done"}})
+
+	c.call(request{op: "GET /api/v1/admin/roles", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/roles", as: c.customer, want: 403})
+	member := c.register("member")
+	c.call(request{op: "POST /api/v1/admin/staff", as: c.owner, want: 201, body: obj{"email": member.email, "role": "support"}})
+	c.call(request{op: "POST /api/v1/admin/staff", as: c.owner, want: 409, body: obj{"email": member.email, "role": "support"}})
+	c.call(request{op: "POST /api/v1/admin/staff", as: c.owner, want: 404, body: obj{"email": "nobody@example.test", "role": "support"}})
+	c.call(request{op: "GET /api/v1/admin/staff", as: c.owner, want: 200})
+	c.call(request{op: "PATCH /api/v1/admin/staff/{userId}", path: []string{member.id}, as: c.owner, want: 200, body: obj{"role": "manager"}})
+	c.call(request{op: "PATCH /api/v1/admin/staff/{userId}", path: []string{member.id}, as: c.owner, want: 400, body: obj{"role": "x"}})
+	c.call(request{op: "DELETE /api/v1/admin/staff/{userId}", path: []string{member.id}, as: c.owner, want: 204})
+	c.call(request{op: "DELETE /api/v1/admin/staff/{userId}", path: []string{member.id}, as: c.owner, want: 404})
+
+	c.call(request{op: "POST /api/v1/newsletter/subscribe", want: 200, body: obj{"email": "list-" + c.run + "@example.test"}})
+	c.call(request{op: "GET /api/v1/admin/newsletter/subscribers", as: c.owner, want: 200})
+}
+
+// platformOperations covers what only a platform administrator may use:
+// webhooks, the job queue and the audit log.
+func (c *contract) platformOperations() {
+	endpoint := obj{"name": "ERP", "url": "https://erp.example.test/hook", "secret": "s3cret", "active": true, "topics": list{"order.paid"}}
+	hook := c.call(request{op: "POST /api/v1/admin/webhooks", as: c.platform, want: 201, body: endpoint}).str("id")
+	c.call(request{op: "POST /api/v1/admin/webhooks", as: c.platform, want: 400, body: obj{"name": ""}})
+	c.call(request{op: "GET /api/v1/admin/webhooks", as: c.platform, want: 200})
+	c.call(request{op: "GET /api/v1/admin/webhooks", as: c.owner, want: 403})
+	c.call(request{op: "PUT /api/v1/admin/webhooks/{id}", path: []string{hook}, as: c.platform, want: 200, body: endpoint})
+	c.call(request{op: "PUT /api/v1/admin/webhooks/{id}", path: []string{unknownID}, as: c.platform, want: 404, body: endpoint})
+	event := c.db.Str(`INSERT INTO domain_events(topic, aggregate_id, payload, tenant_id) VALUES ('order.paid', $1, '{}', $2) RETURNING id::text`, unknownID, c.tenant)
+	delivery := c.db.Str(`INSERT INTO webhook_deliveries(endpoint_id, event_id, status, attempt, max_attempt) VALUES ($1, $2, 'FAILED', 1, 3) RETURNING id::text`, hook, event)
+	c.call(request{op: "GET /api/v1/admin/webhook-deliveries", query: "endpointId=" + hook, as: c.platform, want: 200})
+	c.call(request{op: "POST /api/v1/admin/webhook-deliveries/{id}/replay", path: []string{delivery}, as: c.platform, want: 200})
+	c.call(request{op: "POST /api/v1/admin/webhook-deliveries/{id}/replay", path: []string{unknownID}, as: c.platform, want: 404})
+	c.call(request{op: "DELETE /api/v1/admin/webhooks/{id}", path: []string{hook}, as: c.platform, want: 204})
+	c.call(request{op: "DELETE /api/v1/admin/webhooks/{id}", path: []string{hook}, as: c.platform, want: 404})
+
+	kind := "contract-" + c.run
+	dead := c.db.Str(`INSERT INTO queue_dlq(kind, idem_key, payload, attempts, last_error)
+		VALUES ($1::text, 'key', convert_to(json_build_object('kind', $1::text, 'payload', json_build_object('a', 1), 'key', 'key', 'attempt', 1, 'max', 3)::text, 'UTF8'), 1, 'boom') RETURNING id::text`, kind)
+	c.call(request{op: "GET /api/v1/admin/queue/dlq", query: "kind=" + url.QueryEscape(kind), as: c.platform, want: 200})
+	c.call(request{op: "GET /api/v1/admin/queue/stats", query: "kind=" + url.QueryEscape(kind), as: c.platform, want: 200})
+	c.call(request{op: "GET /api/v1/admin/queue/stats", as: c.platform, want: 400})
+	c.call(request{op: "POST /api/v1/admin/queue/dlq/replay", as: c.platform, want: 200, body: obj{"ids": list{dead, unknownID}}})
+	c.call(request{op: "POST /api/v1/admin/queue/dlq/replay", as: c.platform, want: 400, body: obj{}})
+
+	c.call(request{op: "GET /api/v1/admin/audit-logs", as: c.platform, want: 200})
+	c.call(request{op: "GET /api/v1/admin/audit-logs", query: "userId=x", as: c.platform, want: 400})
+}
