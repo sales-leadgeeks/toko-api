@@ -11,6 +11,22 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const getStorefrontTenant = `-- name: GetStorefrontTenant :one
+SELECT slug::text AS slug, name FROM tenants WHERE id = $1 AND status = 'active'
+`
+
+type GetStorefrontTenantRow struct {
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+}
+
+func (q *Queries) GetStorefrontTenant(ctx context.Context, id pgtype.UUID) (GetStorefrontTenantRow, error) {
+	row := q.db.QueryRow(ctx, getStorefrontTenant, id)
+	var i GetStorefrontTenantRow
+	err := row.Scan(&i.Slug, &i.Name)
+	return i, err
+}
+
 const getTenantTimezone = `-- name: GetTenantTimezone :one
 SELECT timezone FROM tenants WHERE id = $1
 `

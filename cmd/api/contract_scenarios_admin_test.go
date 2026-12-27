@@ -119,6 +119,11 @@ func (c *contract) staffCatalog() {
 	campaign := c.call(request{op: "POST /api/v1/admin/flash-sales", as: c.owner, want: 201, body: sale}).str("data.id")
 	c.call(request{op: "POST /api/v1/admin/flash-sales", as: c.owner, want: 400, body: obj{"name": ""}})
 	c.call(request{op: "GET /api/v1/flash-sales", want: 200})
+	c.call(request{op: "PATCH /api/v1/admin/settings", as: c.owner, want: 200, body: obj{
+		"branding": obj{"primaryColor": "#2563eb"}, "contact": obj{"whatsapp": "+62 812 0000"}, "social": obj{"tiktok": "https://example.com/toko"},
+	}})
+	c.call(request{op: "PATCH /api/v1/admin/settings", as: c.owner, want: 400, body: obj{"branding": obj{"primaryColor": "blue"}}})
+	c.call(request{op: "GET /api/v1/storefront/config", want: 200})
 	c.call(request{op: "GET /api/v1/admin/flash-sales", as: c.owner, want: 200})
 	c.call(request{op: "GET /api/v1/admin/flash-sales/{id}", path: []string{campaign}, as: c.owner, want: 200})
 	c.call(request{op: "GET /api/v1/admin/flash-sales/{id}", path: []string{unknownID}, as: c.owner, want: 404})

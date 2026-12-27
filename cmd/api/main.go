@@ -64,6 +64,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/search"
 	"github.com/noah-isme/backend-toko/internal/security"
 	"github.com/noah-isme/backend-toko/internal/shipping"
+	"github.com/noah-isme/backend-toko/internal/storefront"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 	"github.com/noah-isme/backend-toko/internal/user"
 	"github.com/noah-isme/backend-toko/internal/voucher"
@@ -367,6 +368,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	voucherSvc := &voucher.Service{Q: queries, DefaultPerUserLimit: cfg.VoucherPerUserLimit}
 	voucherHandler := &voucher.Handler{Q: queries, Svc: voucherSvc, Pool: pool, DefaultPriority: cfg.VoucherDefaultPriority, CatalogCache: catalogCache, Analytics: nil}
 	campaignHandler := &campaign.Handler{Pool: pool}
+	storefrontHandler := &storefront.Handler{Q: queries, Features: cfg.Features, Currency: cfg.CurrencyCode}
 	// One Quoter prices shipping for the quote endpoint, the checkout draft
 	// and the checkout; its client is chosen with the shipping provider below.
 	shippingQuoter := &shipping.Quoter{
@@ -932,6 +934,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		v.Get("/products/{slug}/related", catalogHandler.Related)
 		v.Get("/vouchers", voucherHandler.PublicList)
 		v.Get("/flash-sales", campaignHandler.Public)
+		v.Get("/storefront/config", storefrontHandler.Config)
 		v.Post("/newsletter/subscribe", newsletterHandler.Subscribe)
 
 		// Recommendations

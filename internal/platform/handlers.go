@@ -26,6 +26,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/common"
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/payment"
+	"github.com/noah-isme/backend-toko/internal/storefront"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
@@ -642,6 +643,12 @@ func (h *Handler) SettingsUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if raw, ok := settings[catalog.InventorySettingsKey]; ok {
 		if err := validateInventorySettings(raw); err != nil {
+			common.WriteError(w, r, err, "read settings")
+			return
+		}
+	}
+	for key, raw := range settings {
+		if err := storefront.ValidateSetting(key, raw); err != nil {
 			common.WriteError(w, r, err, "read settings")
 			return
 		}

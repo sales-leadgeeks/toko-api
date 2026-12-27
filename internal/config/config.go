@@ -17,6 +17,7 @@ import (
 	"github.com/knadh/koanf/v2"
 
 	"github.com/noah-isme/backend-toko/internal/events"
+	"github.com/noah-isme/backend-toko/internal/features"
 )
 
 // Config holds application configuration loaded from the environment.
@@ -60,8 +61,9 @@ type Config struct {
 	// StaffTwoFactorEnabled lets staff protect their account with an
 	// authenticator app (STAFF_2FA_ENABLED); it needs TwoFactorEncryptionKey.
 	StaffTwoFactorEnabled     bool
-	TwoFactorEncryptionKey    string // TWO_FACTOR_ENCRYPTION_KEY: 32 random bytes in base64
-	TwoFactorIssuer           string // TWO_FACTOR_ISSUER: the name an authenticator app shows
+	TwoFactorEncryptionKey    string       // TWO_FACTOR_ENCRYPTION_KEY: 32 random bytes in base64
+	TwoFactorIssuer           string       // TWO_FACTOR_ISSUER: the name an authenticator app shows
+	Features                  features.Set // the *_ENABLED switches of optional features
 	MidtransServerKey         string
 	MidtransClientKey         string
 	MidtransBaseURL           string
@@ -262,6 +264,18 @@ func Load() (*Config, error) {
 		StaffTwoFactorEnabled:    parseBool(k.String("STAFF_2FA_ENABLED")),
 		TwoFactorEncryptionKey:   strings.TrimSpace(k.String("TWO_FACTOR_ENCRYPTION_KEY")),
 		TwoFactorIssuer:          strings.TrimSpace(valueOrDefault(k.String("TWO_FACTOR_ISSUER"), "Toko")),
+		Features: features.Set{
+			OrderEvents:       parseBool(k.String("ORDER_EVENTS_ENABLED")),
+			SupportChat:       parseBool(k.String("SUPPORT_CHAT_ENABLED")),
+			RecommendationsV2: parseBool(k.String("RECOMMENDATIONS_V2_ENABLED")),
+			Experiments:       parseBool(k.String("EXPERIMENTS_ENABLED")),
+			CartReminders:     parseBool(k.String("CART_REMINDERS_ENABLED")),
+			LoyaltyProgram:    parseBool(k.String("LOYALTY_PROGRAM_ENABLED")),
+			Referrals:         parseBool(k.String("REFERRALS_ENABLED")) && parseBool(k.String("LOYALTY_PROGRAM_ENABLED")),
+			Bundles:           parseBool(k.String("BUNDLES_ENABLED")),
+			QuantityPricing:   parseBool(k.String("QUANTITY_PRICING_ENABLED")),
+			StaffTwoFactor:    parseBool(k.String("STAFF_2FA_ENABLED")),
+		},
 		MidtransServerKey:        k.String("MIDTRANS_SERVER_KEY"),
 		MidtransClientKey:        k.String("MIDTRANS_CLIENT_KEY"),
 		MidtransBaseURL:          strings.TrimSpace(k.String("MIDTRANS_BASE_URL")),

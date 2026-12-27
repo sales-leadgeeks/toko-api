@@ -63,7 +63,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | A5 | Cart, stock and price notifications | todo | |
 | A6 | Loyalty rules, tiers and referrals | todo | |
 | A7 | Bundles and quantity pricing | todo | |
-| A8 | Tenant branding and settings | todo | |
+| A8 | Tenant branding and settings | done | `internal/storefront`, `internal/features`; WEB-47 |
 | Q1 | Performance evidence | todo | |
 | Q2 | Test coverage targets | todo | |
 | Q3 | Wiring in `internal/app`, dead code, docs | todo | |

@@ -1549,6 +1549,18 @@ type `inventory.low_stock` with `data` `{productId, variantId, sku, stock, thres
 follows after the variant was above the threshold. More than 10 variants in one check share a
 notification with `data` `{count}`. Settings replace the whole `inventory` object.
 
+## 6.43 Branding, Contact and Social Links
+
+`PATCH /api/v1/admin/settings` with any of these keys changes what the public
+`GET /api/v1/storefront/config` shows. A key is replaced as a whole and takes no other fields;
+`null` or `""` clears a value. Invalid values answer `400 VALIDATION_ERROR` with `details.field`.
+
+| Key | Fields |
+|---|---|
+| `branding` | `logoUrl`, `faviconUrl` (https), `primaryColor` (`#rrggbb`), `tagline` (at most 160 characters) |
+| `contact` | `email`, `phone`, `whatsapp`, `address` (at most 500 characters) |
+| `social` | `instagram`, `facebook`, `tiktok` (https) |
+
 ## 6.42 Reviews
 
 `GET /api/v1/admin/reviews` (`productId`, `rating`, `withPhotos`, `page`, `limit`) lists reviews

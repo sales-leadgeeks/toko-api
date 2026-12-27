@@ -53,6 +53,7 @@ func accessRoutes() []route {
 		{op: "GET /api/v1/products/{slug}/related", path: id("$slug"), want: 200},
 		{op: "GET /api/v1/vouchers", want: 200},
 		{op: "GET /api/v1/flash-sales", want: 200},
+		{op: "GET /api/v1/storefront/config", want: 200},
 		{op: "POST /api/v1/newsletter/subscribe", body: obj{"email": "$newEmail"}, want: 200},
 		{op: "GET /api/v1/recommendations/personalized", want: 200},
 		{op: "GET /api/v1/recommendations/trending", want: 200},

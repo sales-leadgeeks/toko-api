@@ -1089,7 +1089,7 @@ prices returned by the cart and the draft.
 
 ### WEB-47 Storefront configuration and branding
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoint:** `GET /storefront/config`
 - **Role:** public
 - **Flag:** none
@@ -1103,8 +1103,9 @@ prices returned by the cart and the draft.
     "social": { "instagram": null, "facebook": null, "tiktok": null },
     "locale": { "default": "id", "currency": "IDR" },
     "features": {
-      "orderEvents": false, "supportChat": false, "experiments": false, "referrals": false,
-      "loyaltyProgram": false, "bundles": false, "quantityPricing": false,
+      "orderEvents": false, "supportChat": false, "recommendationsV2": false,
+      "experiments": false, "cartReminders": false, "loyaltyProgram": false,
+      "referrals": false, "bundles": false, "quantityPricing": false,
       "newsletterDoubleOptIn": false, "staffTwoFactor": false
     }
   }
@@ -1114,6 +1115,9 @@ prices returned by the cart and the draft.
 Cached for 60 seconds. Staff edit `branding`, `contact` and `social` with the
 existing `PATCH /admin/settings` under keys of the same names. Colours are
 `#rrggbb`; links must be `https`. Invalid values return `400 VALIDATION_ERROR`.
+A key is replaced as a whole and takes no other fields. `contact.email`, `contact.phone`
+and the name fall back to `contactEmail`, `contactPhone` and `storeName` of today's
+settings page.
 Unknown features must be read as `false`.
 
 **UI:** load it in the root layout on the server, use the values with today's

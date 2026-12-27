@@ -3891,6 +3891,24 @@ paths:
                     required: [serverTime]
                     properties:
                       serverTime: { type: string, format: date-time, description: Correct a countdown with it }
+  /api/v1/storefront/config:
+    get:
+      summary: How the store looks and which optional features are on
+      description: |
+        Public and cached for 60 seconds. Staff set `branding`, `contact` and `social`
+        with `PATCH /admin/settings`. A value that is not set or not usable is null.
+      responses:
+        '200':
+          description: The store's configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/StorefrontConfig' }
+        '400': { description: '`MISSING_TENANT`' }
+        '404': { description: Unknown or inactive store }
   /api/v1/newsletter/subscribe:
     post:
       summary: Subscribe to the store newsletter
@@ -6565,6 +6583,9 @@ paths:
       description: |
         Upserts each top-level key. `inventory.lowStockThreshold` must be an
         integer 0..1000000 (0 disables "low"); anything else is 400.
+        `branding`, `contact` and `social` are shown by `GET /storefront/config` and
+        take only its fields: links are https, `primaryColor` is `#rrggbb`. Each key is
+        replaced as a whole.
         Example: `{"inventory": {"lowStockThreshold": 10}}`.
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -6582,7 +6603,7 @@ paths:
                 required: [data]
                 properties:
                   data: { type: object, additionalProperties: true, description: Every settings key of the tenant }
-        '400': { description: Body is not an object, or an invalid inventory setting }
+        '400': { description: 'Body is not an object, or an invalid setting (`VALIDATION_ERROR`, `details: {field}`)' }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
   /api/v1/admin/onboarding:
@@ -7154,6 +7175,62 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/FlashSaleItem' }
+    StorefrontConfig:
+      type: object
+      required: [tenant, branding, contact, social, locale, features]
+      properties:
+        tenant:
+          type: object
+          required: [id, slug, name]
+          properties:
+            id: { type: string, format: uuid }
+            slug: { type: string }
+            name: { type: string }
+        branding:
+          type: object
+          required: [logoUrl, faviconUrl, primaryColor, tagline]
+          properties:
+            logoUrl: { type: [string, 'null'] }
+            faviconUrl: { type: [string, 'null'] }
+            primaryColor: { type: [string, 'null'] }
+            tagline: { type: [string, 'null'] }
+        contact:
+          type: object
+          required: [email, phone, whatsapp, address]
+          properties:
+            email: { type: [string, 'null'] }
+            phone: { type: [string, 'null'] }
+            whatsapp: { type: [string, 'null'] }
+            address: { type: [string, 'null'] }
+        social:
+          type: object
+          required: [instagram, facebook, tiktok]
+          properties:
+            instagram: { type: [string, 'null'] }
+            facebook: { type: [string, 'null'] }
+            tiktok: { type: [string, 'null'] }
+        locale:
+          type: object
+          required: [default, currency]
+          properties:
+            default: { type: string, enum: [id, en] }
+            currency: { type: string }
+        features:
+          type: object
+          description: Optional features. Read a missing one as false.
+          required: [orderEvents, supportChat, recommendationsV2, experiments, cartReminders, loyaltyProgram, referrals, bundles, quantityPricing, newsletterDoubleOptIn, staffTwoFactor]
+          properties:
+            orderEvents: { type: boolean }
+            supportChat: { type: boolean }
+            recommendationsV2: { type: boolean }
+            experiments: { type: boolean }
+            cartReminders: { type: boolean }
+            loyaltyProgram: { type: boolean }
+            referrals: { type: boolean }
+            bundles: { type: boolean }
+            quantityPricing: { type: boolean }
+            newsletterDoubleOptIn: { type: boolean }
+            staffTwoFactor: { type: boolean }
     PublicFlashSale:
       type: object
       required: [id, name, slug, status, phase, startsAt, endsAt, items]
@@ -9081,7 +9158,7 @@ components:
       description: >-
         Everything stored about the person. The sections other than profile and
         orders are meant to be read by people and may gain fields.
-      required: [profile, orders, exportedAt, activityLog, addresses, answers, carts, favorites, helpfulVotes, loyalty, newsletter, notifications, privacyChoices, privacyPreferences, productAlerts, pushDevices, pushPreferences, questions, returns, reviews, savedSearches, searchHistory, sessions, stores, supportAnswers, supportTickets, viewedProducts, voucherUses]
+      required: [profile, orders, exportedAt, activityLog, addresses, answers, carts, favorites, helpfulVotes, loyalty, newsletter, notifications, orderPoints, privacyChoices, privacyPreferences, productAlerts, pushDevices, pushPreferences, questions, referralCodes, referrals, reminders, returns, reviews, savedSearches, searchHistory, sessions, stores, supportAnswers, supportTickets, viewedProducts, voucherUses]
       properties:
         profile:
           type: object
@@ -9172,6 +9249,22 @@ components:
         searchHistory:
           type: array
           description: Recent searches
+          items: { type: object, additionalProperties: true }
+        orderPoints:
+          type: array
+          description: Points earned with orders
+          items: { type: object, additionalProperties: true }
+        referralCodes:
+          type: array
+          description: The person's own referral codes
+          items: { type: object, additionalProperties: true }
+        referrals:
+          type: array
+          description: Referrals the person took part in, without the other person
+          items: { type: object, additionalProperties: true }
+        reminders:
+          type: array
+          description: Reminders and alerts that were sent
           items: { type: object, additionalProperties: true }
         viewedProducts:
           type: array
