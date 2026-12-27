@@ -1,36 +1,34 @@
-# k6 Load Tests
+# Load tests
 
-This folder contains reusable k6 scenarios to measure key SLOs, and `perf/seed_large.sql`, which
-fills an empty database with the volume of a store after two years. `docs/ops/QUERY_TUNING.md` has
-the last results.
+[k6](https://k6.io) scripts, and `seed_large.sql`, which fills an empty, migrated database with the volume of a
+store after two years. The last results are in [QUERY_TUNING.md](../docs/ops/QUERY_TUNING.md). Never run them
+against a store that is used for anything else, or with keys of a real provider.
 
-## Scenarios
-- `perf/k6/read_heavy.js` – catalogue listing & detail read-through.
-- `perf/k6/store_mix.js` – visitors, customers and staff on all important routes; the target counts for each route.
-- `perf/k6/mixed_checkout.js` – shoppers with an account each buy the same few products: add to cart, draft, checkout.
-- `perf/k6/webhook_burst.js` – webhook delivery burst throughput.
+| Script | What it does | Needs |
+|---|---|---|
+| `k6/read_heavy.js` | product list and one product; also the check `perf-smoke` of pull requests | `go run ./cmd/tools/seeder`, or `TEST_SLUG` |
+| `k6/store_mix.js` | visitors, customers and staff on all important routes; the target counts for each route | `seed_large.sql`; `CUSTOMER_TOKEN`, `STAFF_TOKEN` |
+| `k6/mixed_checkout.js` | shoppers with an account each buy the same few products | `seed_large.sql` or the seeder |
+| `k6/webhook_burst.js` | courier callbacks in a burst. The order id in the script does not exist, so every request gets `400`: put the id of an order into it first | |
 
-Each scenario honours the following environment variables:
-- `BASE_URL` (default: ${PERF_K6_BASE_URL})
-- `VUS` (default: scenario specific)
-- `DURATION` (default: scenario specific)
-- `HTTP_P95`, `HTTP_P99` (optional) for latency budgets.
+## Run
 
-## Smoke PR (CI budget)
+Start the API with test providers and with request limits above the load:
+
 ```bash
-BASE_URL=${PERF_K6_BASE_URL} \\
-VUS=${PERF_K6_VUS_SMOKE} \\
-DURATION=${PERF_K6_DURATION_SMOKE} \\
-k6 run perf/k6/read_heavy.js
+PAYMENT_PROVIDER=stub SHIPPING_PROVIDER=rajaongkir-mock \
+RATE_LIMIT_GLOBAL_MAX=1000000 RATE_LIMIT_IP_MAX=1000000 RATE_LIMIT_USER_MAX=1000000 \
+RATE_LIMIT_LOGIN_MAX=1000000 go run ./cmd/api
 ```
 
-## Full Baseline
 ```bash
-k6 run -e BASE_URL=$URL -e VUS=100 -e DURATION=5m perf/k6/read_heavy.js
-k6 run -e BASE_URL=$URL -e VUS=40 -e DURATION=5m perf/k6/mixed_checkout.js
-k6 run -e BASE_URL=$URL -e VUS=60 -e DURATION=3m perf/k6/webhook_burst.js
+k6 run -e BASE_URL=http://localhost:8080 -e VUS=20 -e DURATION=45s perf/k6/read_heavy.js
+k6 run -e BASE_URL=http://localhost:8080 -e CUSTOMER_TOKEN=... -e STAFF_TOKEN=... perf/k6/store_mix.js
+k6 run -e BASE_URL=http://localhost:8080 -e VUS=30 -e HOT=3 perf/k6/mixed_checkout.js
 ```
 
-## Reports
-- Smoke summary is exported to `perf/smoke.json` in CI.
-- Baseline summaries should be stored under `perf/results/` for trend analysis.
+The variables `VUS`, `DURATION` and `HTTP_P95` have defaults in each script. `store_mix.js` reads `VISITORS`,
+`CUSTOMERS` and `STAFF` instead of `VUS`.
+
+Keep summaries for comparison in `perf/results/` (`--summary-export <file>`). `chaos/` describes what happens when
+a dependency fails.
