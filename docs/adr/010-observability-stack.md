@@ -24,3 +24,8 @@ Prometheus alert rule files (`deploy/prometheus/alerts.yml` and `deploy/promethe
 - **Positive:** Dashboard JSON and alert rule files ship with the repo, providing repeatable configuration for operators.
 - **Negative:** Prometheus requires a scrape target; OTLP requires a collector endpoint.
 - **Negative:** High cardinality labels (e.g., per-route metrics) need care to avoid metric explosion.
+
+## Updates
+
+- 2026-12: The worker serves its own metrics on `WORKER_METRICS_ADDR`, with rules in `alerts_jobs.yml` and the
+  dashboard `jobs.json`. `METRICS_TOKEN` protects `/metrics` of the API.

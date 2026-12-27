@@ -71,3 +71,8 @@ authorization boundary at the tenant membership.
   checkout, settlement, CSV import, seeder) is tenant-scoped. Rolling the drop
   migrations back fails once two tenants share a value (see
   docs/ops/RUNBOOK.md).
+
+## Updates
+
+- 2026-11: `/analytics/*` belongs to the store of the request and needs `analytics:read`. Only webhooks, webhook
+  deliveries, the job queue and audit logs still need the platform admin.

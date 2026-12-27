@@ -1,355 +1,169 @@
-# Design Guide — Toko API
+# API design
 
-This document describes how the API should behave from the frontend's perspective: response shapes, error conventions, authentication flows, and UX-critical interaction patterns.
+The rules every endpoint follows. [`openapi.yaml`](../openapi.yaml) has the details of each endpoint,
+[contracts](contracts/README.md) has examples, and the
+[quick start](QUICK_START_FRONTEND.md) has code for a frontend.
 
-## API Conventions
+## Addresses
 
-### Base URL & Versioning
+Endpoints are below `/api/v1`, without a slash at the end. Outside of it are `/health/live`, `/health/ready`,
+`/metrics` (`OBS_ENABLE_PROMETHEUS`, on by default) and `/debug/pprof` (`OBS_ENABLE_PPROF`, off by default).
 
-Application endpoints are mounted below `/api/v1`. The operational endpoints are
-root-level exceptions:
+Fields are added to an answer at any time. Nothing is renamed or removed without an entry in
+[WEB_HANDOFF.md](WEB_HANDOFF.md).
 
-- `GET /health/live` returns the liveness probe.
-- `GET /health/ready` returns dependency readiness.
-- `GET /metrics` is exposed when Prometheus metrics are enabled.
-- `/debug/pprof/*` is exposed only when pprof is enabled (and can be protected
-  with HTTP Basic authentication).
+## Answers
 
-Collection roots are registered with a trailing slash for `/api/v1/carts/`,
-`/api/v1/favorites/`, and `/api/v1/users/me/addresses/`; address item routes
-also end in `/` (for example, `/api/v1/users/me/addresses/{addressID}/`). Other
-routes use the non-slash form shown below. The router does not provide a
-universal trailing-slash policy, so clients should use the exact route
-documented by each contract.
-
-### Response Envelope
-
-There is no single envelope for every successful response. Most application
-handlers wrap their result in a `data` property:
+Most endpoints answer with `data`, lists also with `pagination`:
 
 ```json
 {
-  "data": {
-    "id": "uuid",
-    "name": "Product Name",
-    "createdAt": "2024-01-15T10:30:00Z"
-  }
+  "data": [],
+  "pagination": { "page": 1, "perPage": 20, "totalItems": 142 }
 }
 ```
 
-Paginated handlers return `data` (an array) and `pagination`. The common
-pagination field names are `page`, `perPage`, and `totalItems`:
+Older endpoints keep the form their clients read. Check the spec for:
 
-```json
-{
-  "data": [...],
-  "pagination": {
-    "page": 1,
-    "perPage": 20,
-    "totalItems": 142
-  }
-}
-```
+- reviews, favorites, saved searches, push, loyalty profile, webhooks and the queue: the value without `data`;
+- Q&A and loyalty transactions: `data` with `meta: {page, limit, total, total_pages}`;
+- tickets, customers, inventory and bundles: `data` with `meta: {page, limit, total}`.
 
-This convention is route-specific. Some handlers return a raw JSON value
-(including reviews, product questions, favorites, and loyalty endpoints), the
-refresh endpoint returns a raw `{"accessToken":"..."}` object, and `204`
-responses have no body. Check the endpoint contract before decoding a response.
+| Kind | Rule |
+|---|---|
+| Names | camelCase. Older answers have snake_case, for example reviews, Q&A, loyalty, favorites, webhooks and `/analytics`. |
+| Money | Integer number of rupiah |
+| Percentages | Basis points: `1000` is 10% |
+| Times | RFC 3339 in UTC |
+| Pages | `?page=1&limit=20`. The usual limit is 20, at most 100; a larger number is cut to the maximum. |
 
-### Error Shape
+`204` has no body. Exports answer with a CSV or PDF file, live updates with `text/event-stream`.
 
-Application handlers normally use this JSON error shape:
+## Errors
+
+Every error has this form, also for unknown addresses, wrong methods, CSRF, limits and panics:
 
 ```json
 {
   "error": {
     "code": "VALIDATION_ERROR",
-    "message": "Human-readable description",
-    "details": { ... }
+    "message": "text for a developer",
+    "details": { "field": "email" }
   }
 }
 ```
 
-Codes are route-specific; common examples include `BAD_REQUEST`,
-`VALIDATION_ERROR`, `NOT_FOUND`, `UNAUTHORIZED`, `FORBIDDEN`,
-`TENANT_FORBIDDEN`, `CONFLICT`, and `INTERNAL`. Middleware-level failures are
-not all JSON-enveloped: CSRF, body-size, CORS, and rate-limit rejections use
-plain text, while readiness returns a small `{ "db": ..., "redis": ... }`
-JSON object. The idempotency replay response is a JSON error with its own
-`IDEMPOTENT_REPLAY` code.
+Clients decide by `code`. `message` can change. `/health/ready` is the exception: its `503` names the state of
+the database and Redis.
 
-### HTTP Status Codes
+| Status | When |
+|---|---|
+| `400` | The request is wrong: `BAD_REQUEST`, `VALIDATION_ERROR` with `details.field`, or a code of its own |
+| `401` | No valid access token, or no valid refresh cookie |
+| `403` | `CSRF_FAILED`, `TENANT_FORBIDDEN` (no member of the store), `FORBIDDEN` (`details.required` names the permission) |
+| `404` | It does not exist, or it belongs to somebody else or another store. `FEATURE_DISABLED`: the feature is off. |
+| `409` | It does not fit the current state, for example `PRICE_CHANGED`, `INVALID_STATE` or `IDEMPOTENT_REPLAY` |
+| `413`, `415` | The body is too large, or a file has the wrong type |
+| `422` | An import or bulk change has wrong rows, or an `Idempotency-Key` was used for another request |
+| `429` | A rate limit, or too many streams |
+| `5xx` | Our fault or that of a provider. The cause is only in the log. `details.requestId` finds it. |
 
-| Status | Meaning |
-|--------|---------|
-| `200` | Successful request (common for GET/PATCH and some POST endpoints) |
-| `201` | Created (selected POST endpoints, including registration, cart creation, and checkout) |
-| `204` | No response body (selected logout, reset, forgot-password, delete, and status-transition endpoints) |
-| `400` | Invalid input or validation failure |
-| `401` | Missing/invalid bearer token or missing/invalid refresh cookie |
-| `403` | CSRF failure, missing tenant membership, or insufficient role |
-| `404` | Resource not found |
-| `409` | Resource conflict or idempotency replay |
-| `413` | Request body exceeds the configured limit (JSON `PAYLOAD_TOO_LARGE`) |
-| `429` | Rate limit exceeded (plain-text response) |
-| `502` | Upstream shipping-provider failure |
-| `503` | Readiness or selected provider is unavailable |
-| `500` | Internal server error |
+Every answer has `X-Request-Id`. A request may bring its own.
 
-## Authentication Flow
+## Signing in
 
-```
-┌─────────┐                         ┌─────────┐
-│  Client  │                         │   API   │
-└────┬────┘                         └────┬────┘
-     │ POST /api/v1/auth/register         │
-     │───────────────────────────────────▶│
-     │◀──────── 201 { data: user }────────│
-     │                                    │
-     │ POST /api/v1/auth/login             │
-     │───────────────────────────────────▶│
-     │◀────── 200 { data: { user,          │
-     │       accessToken, ... } }─────────│
-     │          Set-Cookie: rt (default)  │
-     │                                    │
-     │ GET /api/v1/products               │
-     │ Authorization: Bearer <access>     │
-     │───────────────────────────────────▶│
-     │◀──────── 200 { data }──────────────│
-     │                                    │
-     │ POST /api/v1/auth/refresh           │
-     │ Cookie: rt (default)               │
-     │───────────────────────────────────▶│
-     │◀────── 200 { accessToken }─────────│
-     │          Set-Cookie: rt (rotated)  │
-     │                                    │
-     │ POST /api/v1/auth/logout            │
-     │ Cookie: rt (optional)               │
-     │───────────────────────────────────▶│
-     │◀──── 204; refresh cookie cleared ──│
-```
+1. `POST /auth/register` creates the account and answers with the user. It gives no token.
+2. `POST /auth/login` answers with `accessToken` and sets the refresh cookie. An account with
+   two-factor sign-in gets `401 TWO_FACTOR_REQUIRED` and finishes with `POST /auth/2fa/verify`.
+3. Send `Authorization: Bearer <accessToken>`. The token lasts 15 minutes (`ACCESS_TOKEN_TTL`).
+4. `POST /auth/refresh` exchanges the cookie for a new access token and a new cookie. The old cookie works
+   for 30 more seconds; after that it ends the session.
+5. `POST /auth/logout` ends this session, `POST /auth/logout/all` every session of the account.
 
-- **Registration** returns `201` with `{"data": user}`. It does not issue an
-  access or refresh token.
-- **Access token**: a short-lived JWT sent in the `Authorization: Bearer`
-  header. The default lifetime is 15 minutes (`ACCESS_TOKEN_TTL`). Protected
-  routes require this header; the API's configured auth middleware does not
-  read an access-token cookie.
-- **Refresh token**: never returned in the JSON body. Login and refresh set an
-  `HttpOnly` cookie whose name defaults to `rt` and is configurable with
-  `REFRESH_COOKIE_NAME`; its path defaults to `/api/v1/auth`. `Secure` and
-  `SameSite` are controlled by `REFRESH_COOKIE_SECURE` and
-  `REFRESH_COOKIE_SAMESITE` (default `Lax`), and the token is rotated on every
-  refresh. The default refresh lifetime is 720 hours (`REFRESH_TOKEN_TTL`).
-- `/api/v1/auth/refresh` authenticates with that refresh cookie only; it returns
-  a raw `{"accessToken":"..."}` object and rotates the cookie.
-- `/api/v1/auth/logout` is not bearer-protected. It revokes the refresh cookie
-  when present, clears it, and returns `204`. `/api/v1/auth/me`,
-  `/api/v1/auth/sessions`, and `/api/v1/auth/logout/all` require a valid bearer
-  token and active tenant membership.
-- `/api/v1/auth/password/forgot` and `/api/v1/auth/password/reset` return
-  `204` without a response body. `/api/v1/auth/email/verify` and
-  `/api/v1/auth/email/resend` return `200` with a `data` object; the resend
-  endpoint intentionally does not reveal whether an address is registered.
+The refresh cookie is `HttpOnly`, named `rt`, limited to `/api/v1/auth` and lasts 30 days
+(`REFRESH_COOKIE_*`, `REFRESH_TOKEN_TTL`).
 
-### CSRF
+**CSRF.** A `POST`, `PUT`, `PATCH` or `DELETE` without a bearer token needs the header `X-CSRF-Token` with the value of
+the cookie of the same name. Any `GET` sets the cookie, and JavaScript can read it. Callbacks of providers
+and the one-click unsubscribe of mail programs need none, because they carry a secret of their own. Settings:
+`SECURITY_CSRF_*`.
 
-When `SECURITY_CSRF_ENABLED` is true (the API default), the CSRF middleware is
-applied globally. It skips `GET`, `HEAD`, `OPTIONS`, and `TRACE`, and it also
-skips any request whose `Authorization` value starts with `Bearer ` (case
-insensitive). Every other method must provide both:
+## Stores
 
-1. the configured header (`SECURITY_CSRF_HEADER`, default `X-CSRF-Token`); and
-2. a cookie with the same name and exactly the same value.
+The store of a request is the id in `X-Tenant-ID`. Without the header:
 
-Safe requests that reach this middleware (`GET`, `HEAD`, `OPTIONS`, and `TRACE`)
-bootstrap a cryptographically random token when the same-name cookie is absent.
-The cookie is intentionally readable by browser JavaScript (`HttpOnly=false`)
-so a client can copy its value into the configured header. It defaults to
-`Path=/`, `SameSite=Lax`, and a 24-hour lifetime; `Secure`, `SameSite`, `Domain`,
-`Path`, and lifetime are configurable with `SECURITY_CSRF_COOKIE_SECURE`,
-`SECURITY_CSRF_COOKIE_SAMESITE`, `SECURITY_CSRF_COOKIE_DOMAIN`,
-`SECURITY_CSRF_COOKIE_PATH`, and `SECURITY_CSRF_COOKIE_MAX_AGE_SEC`. The
-`Secure` default is enabled outside development, and should remain enabled for
-HTTPS staging/production deployments.
+- When the API's host is a subdomain of the host in `PUBLIC_BASE_URL`, the subdomain is taken as the id. A slug, or a
+  name like `api`, is no id and finds no store. So send the header when the API runs on `api.` of the shop's domain.
+- Otherwise it is the default store (`TENANT_DEFAULT_ID`, or the store with the slug `default`).
 
-Inbound provider webhooks under `/api/v1/webhooks/*` are exempt because they
-authenticate through provider signatures/tokens rather than browser cookies.
-CSRF rejections are `403` plain-text responses. A bearer request still needs a
-valid token wherever the route requires authentication; the bearer exemption
-only skips this CSRF check.
+Who may do what:
 
-## Cart & Checkout UX
+- The catalog and guest carts need no account.
+- Everything that belongs to a person needs a token and an active membership in the store.
+  Otherwise the answer is `403 TENANT_FORBIDDEN`.
+- `/admin` and `/analytics` need a staff role with the permission of the endpoint. Webhooks, webhook deliveries,
+  the job queue and audit logs need the global role `admin` instead.
+  The roles are in [contracts/auth.md](contracts/auth.md#112-roles--permissions).
 
-### Routes and Authentication
+## Repeating a request
 
-```
-1. Shopper creates a guest cart → `POST /api/v1/carts/` (the collection route
-   includes the trailing slash).
-2. Shopper adds or changes items → `POST /api/v1/carts/{id}/items`,
-   `PATCH /api/v1/carts/{id}/items/{itemId}`, or
-   `DELETE /api/v1/carts/{id}/items/{itemId}`.
-3. Shopper applies/removes a voucher → `POST /api/v1/carts/{id}/apply-voucher`
-   or `DELETE /api/v1/carts/{id}/voucher`.
-4. Shopper requests quotes → `POST /api/v1/carts/{id}/quote/shipping` or
-   `POST /api/v1/carts/{id}/quote/tax`.
-5. Shopper logs in and merges the guest cart → `POST /api/v1/carts/merge`.
-   This route requires a bearer token and active tenant membership.
-6. Shopper previews checkout → `POST /api/v1/checkout/draft`. This route
-   requires a bearer token and active tenant membership, returns `201` with
-   `data`, and persists no order.
-7. Shopper confirms → `POST /api/v1/checkout`. This route has the same auth and
-   tenant requirements and returns `201` with `data` containing the order
-   result.
-```
+A client that got no answer must be able to send the same request again.
 
-- Cart creation and cart item/voucher/quote writes are guest-capable routes;
-  they are not wrapped in `RequireAuth`. `GET /api/v1/carts/` resolves an
-  anonymous cart from the `anonId` query parameter when no user context is
-  already present. Tenant and ownership checks are route-specific; handlers
-  use the resolved tenant for the operations whose database queries accept a
-  tenant scope.
-- Checkout commits the order, order items, and inventory reservations in a
-  database transaction. Payment-intent creation happens after that commit;
-  if it fails, the service attempts to release reservations and cancel the
-  order. The checkout operation is therefore not one transaction spanning the
-  payment provider.
+- **Checkout** keeps the `Idempotency-Key` on the order. The same key answers `200` with the same order and
+  `Idempotent-Replayed: true`. With another content it is `422 IDEMPOTENCY_KEY_REUSED`.
+- **Loyalty redemption** keeps its key in the ledger and works the same way.
+- **Other writes** of carts, returns, refunds, cancellation and payment intents remember the key in Redis for
+  10 minutes (`IDEMPOTENCY_TTL_SEC`). While the first request runs, and after it succeeded, the same key answers
+  `409 IDEMPOTENT_REPLAY`. After an error it can be used again. The first answer is not repeated. The key counts
+  per store, user, method and path.
 
-### Idempotency
+Without the header a request is handled normally.
 
-The Redis-backed `Idem` middleware wraps all mutating routes in the `/carts`
-group, `POST /api/v1/checkout/draft`, and `POST /api/v1/payments/intent`.
-`POST /api/v1/checkout` keeps its key on the order instead and replays it (see
-[contracts/checkout.md](contracts/checkout.md#idempotency-key)). Clients may
-send an `Idempotency-Key` header. With no header, or when Redis is not
-configured, the request proceeds without an idempotency check.
+## Checkout
 
-The first request stores a lock for the configured TTL (default 600 seconds,
-`IDEMPOTENCY_TTL_SEC`). A later request with the same key receives `409` and
-this JSON body; the original response is not saved or replayed:
+1. The cart always has the current prices. `priceChanges` names what changed since the last look.
+2. `POST /checkout/draft` calculates everything and saves nothing.
+3. `POST /checkout` locks the lines of the cart, checks prices, stock and voucher, and creates the order and its
+   reservations in one transaction. The customer never pays more than the cart showed: a higher price is refused
+   once with `PRICE_CHANGED`.
+4. The payment link is made after the transaction. When the provider fails, the order stays and
+   `paymentUrl` is empty; `POST /payments/intent` tries again.
+5. An order that is not paid in time becomes `expired` and gives back its stock. The worker does this
+   ([periodic jobs](ops/RUNBOOK.md#periodic-jobs-worker)).
 
-```json
-{
-  "error": {
-    "code": "IDEMPOTENT_REPLAY",
-    "message": "duplicate request"
-  }
-}
-```
+## Messages to customers
 
-The Redis key is scoped to the tenant, the signed-in user, the method and the
-path, so the same header value on another route or by another user is a separate
-operation. When Redis fails, the request is served without the check and counted
-in `toko_idempotency_fail_open_total`.
+| Channel | About | Who decides |
+|---|---|---|
+| In-app | Payment, cancellation, shipment, saved searches, product alerts, cart reminders | |
+| Mail | Orders, payment, shipment, returns, product alerts, cart reminders; account and newsletter | `/users/me/privacy`; `NOTIFY_EMAIL_*` for the whole installation |
+| Web push | Payment, cancellation, shipment, cart reminders | `/push/preferences` |
+| Webhooks | Events of a store for systems of the merchant | `/admin/webhooks` |
 
-## Multi-Tenant UX
+Customers can stop mail about the parcel, but not about the order, its payment and refunds. Marketing mail needs
+their consent.
 
-- Every `/api/v1` request passes through tenant resolution. The resolver checks
-  `X-Tenant-ID`, then a subdomain of the configured root domain, then the
-  default tenant resolved at startup (`TENANT_DEFAULT_ID` or the database row
-  with slug `default`).
-- Public catalog browsing works without authentication; it uses the resolved
-  tenant, including the default when no header or matching subdomain is sent.
-- Protected user, checkout, payment, analytics, and admin routes require a
-  valid bearer token and an `ACTIVE` membership in the resolved tenant. The
-  guest cart and public auth routes are deliberate exceptions; cart merge and
-  checkout are protected.
-- Frontend should store the tenant context and send `X-Tenant-ID` on every
-  authenticated request when it is not using a tenant subdomain.
-- If membership is missing or suspended: `403 TENANT_FORBIDDEN`.
+## Limits
 
-## Notification Channels
+| Limit | Default | Counted per |
+|---|---|---|
+| `RATE_LIMIT_GLOBAL` | 1200 in 60 s | installation |
+| `RATE_LIMIT_IP` | 240 in 60 s | address |
+| `RATE_LIMIT_USER` | 120 in 60 s | user, or address of a guest |
+| `RATE_LIMIT_LOGIN` | 10 in 300 s | address, over sign-in, password, verification mail and two-factor |
+| `RATE_LIMIT_LOGIN_ACCOUNT` | 20 in 900 s | account that somebody signs in to |
+| `RATE_LIMIT_NEWSLETTER` | 30 in 300 s | address |
+| `RATE_LIMIT_NEWSLETTER_ADDRESS` | 5 in 3600 s | mail address |
+| `RATE_LIMIT_PUSH_TEST` | 5 in 60 s | user |
+| `RATE_LIMIT_VOTE` | 30 in 60 s | user |
+| `RATE_LIMIT_PRODUCT_VIEW`, `RATE_LIMIT_EXPOSURE` | 60 in 60 s | user, or address of a guest |
 
-| Channel | Trigger | User control |
-|---------|---------|-------------|
-| **In-app** | Order status changes, support replies | `/api/v1/notifications` endpoints |
-| **Email** | Password reset, email verification, shipping updates | `NOTIFY_EMAIL_ENABLED` and `NOTIFY_EMAIL_TOPIC_*` settings |
-| **Web push** | Configurable per user | `/api/v1/push/preferences` |
-| **Webhook** | Configured domain events delivered to merchant endpoints | `/api/v1/admin/webhooks` management |
+Each is set by `<name>_MAX` and `<name>_WINDOW_SEC`. The first three apply to every request below `/api/v1`. Above a limit
+the answer is `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. The windows slide and are counted in Redis; without
+Redis nothing is limited.
 
-## Admin Panel Patterns
+The address of a client is the connection's own address. Only when that is a proxy listed in `TRUSTED_PROXIES`
+(default: the same machine) the API reads `X-Forwarded-For`, from the right, and takes the first address that is
+not a listed proxy. List every proxy between the internet and the API, otherwise all clients share one limit.
 
-Admin endpoints (`/api/v1/admin/*`) require, in this order:
-1. Valid JWT.
-2. Active tenant membership.
-3. The exact lowercase `admin` role in the user record's roles.
-
-The admin and `/api/v1/auth/*` route groups are passed through the HTTP audit
-recorder. Persistence is controlled by `AUDIT_ENABLED` and
-`AUDIT_SAMPLING_RATE` (default enabled with a sampling rate of `1.0`), so a
-disabled or sampled-out request is not guaranteed to have a stored audit row.
-
-### CRUD Resources
-
-| Resource | List | Create | Read | Update | Delete |
-|----------|------|--------|------|--------|--------|
-| Products | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Categories | ✓ | ✓ | – | ✓ | ✓ |
-| Brands | ✓ | ✓ | – | ✓ | ✓ |
-| Orders | ✓ | – | ✓ | status | – |
-| Vouchers | ✓ | ✓ | – | ✓ | ✓ |
-| Flash Sales | ✓ | ✓ | ✓ | ✓ | – |
-| Webhooks | ✓ | ✓ | – | ✓ | ✓ |
-
-### Analytics
-
-- `GET /api/v1/analytics/sales` — daily sales with date range (admin only).
-- `GET /api/v1/analytics/top-products` — top N by revenue (admin only).
-- `GET /api/v1/analytics/overview` and
-  `GET /api/v1/admin/analytics/overview` — dashboard summaries (admin only).
-
-## Rate Limiting Behaviour
-
-The `/api/v1` router applies three Redis-backed sliding-window limiters to
-every request. Defaults are configurable with the corresponding environment
-variables:
-
-| Scope | Default window and maximum | Redis key |
-|-------|----------------------------|-----------|
-| Global | 60 seconds / 1200 requests | `global` |
-| Per IP | 60 seconds / 240 requests | `ip:<client-ip>` |
-| User or anonymous IP | 60 seconds / 120 requests | `user:<id>` or `anon:<client-ip>` |
-
-`POST /api/v1/auth/login`, `/api/v1/auth/password/forgot`,
-`/api/v1/auth/password/reset`, `/api/v1/auth/email/resend` and the `/api/v1/auth/2fa`
-writes also use a per-IP limiter of 10 requests per 300 seconds. Sign-in has a
-second limit of 20 attempts per 900 seconds for one account
-(`RATE_LIMIT_LOGIN_ACCOUNT_*`). The global, IP, user, and login limits use
-`RATE_LIMIT_*_WINDOW_SEC` and `RATE_LIMIT_*_MAX` settings.
-
-The user limiter runs before the routes require a sign-in; it reads the user from
-a valid access token itself.
-
-Client-IP identity is the direct network peer (`RemoteAddr`). When that peer is a
-trusted proxy (`TRUSTED_PROXIES`, by default only the same machine), the client is
-the last address in `X-Forwarded-For` that is not itself a trusted proxy
-(`internal/security/clientip.go`). Entries before it are the caller's own claim and
-are ignored, as is `X-Real-IP`, so a caller cannot choose its rate-limit, login or
-audit identity. Every proxy between the internet and the API must be listed,
-otherwise all its clients share one limit.
-
-Allowed responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and
-`X-RateLimit-Reset`. When a request is rejected, the response is `429`
-`RATE_LIMIT_EXCEEDED` with a `Retry-After` header. If Redis is unavailable or a limiter call
-errors, the middleware logs the error and fails open by allowing the request.
-
-
-## Pagination
-
-Standard paginated catalog, order, notification, admin, and admin flash-sale
-list endpoints accept `?page=N&limit=N` and return `pagination.page`,
-`pagination.perPage`, and `pagination.totalItems`. Their usual default is page
-`1`, 20 items, with a maximum of 100 (individual endpoints may use different
-bounds; for example, audit logs default to 50 and allow up to 200).
-Non-paginated list handlers do not add pagination metadata, so clients must
-follow each endpoint contract.
-
-## Timestamps
-
-All timestamps are ISO 8601 / RFC 3339 in UTC: `2024-01-15T10:30:00Z`.
-
-## Frontend Integration Resources
-
-- [API Contracts](contracts/README.md) — full endpoint documentation
-- [Quick Start for Frontend](QUICK_START_FRONTEND.md) — Bahasa Indonesia quick guide
-- [TypeScript Types](types.ts) — generated TS interfaces for all API shapes
+A body may have 1 MiB (`SECURITY_BODY_LIMIT_BYTES`). Imports and file uploads have limits of their own.

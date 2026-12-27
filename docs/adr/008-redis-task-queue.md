@@ -27,3 +27,10 @@ The `cmd/worker` binary currently consumes the `webhook-delivery` task kind from
 - **Positive:** Admin DLQ endpoints enable operational recovery without shell access.
 - **Negative:** Redis persistence (RDB/AOF) is required to avoid task loss on restart.
 - **Negative:** This custom queue has no benchmark-backed throughput guarantee; validate capacity for any materially higher workload.
+
+## Updates
+
+- 2026-10: The worker also handles `email-delivery` and `push-delivery`. The API sends only account and newsletter
+  mail itself. Analytics reads use live queries; the materialized views are gone (migration 000042).
+- 2026-12: Taking a task from the queue and marking it as in progress is one Lua script, so a crash between the two
+  no longer loses it.

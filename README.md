@@ -1,197 +1,167 @@
-# Backend Toko API
+# Toko API
 
-Backend service powering catalogue, checkout, and webhook flows for Toko.
+Backend of a web shop that can serve several stores: catalog, cart, checkout, payments, shipping,
+returns, support, loyalty and administration. Written in Go, with PostgreSQL and Redis. The
+storefront and the admin pages live in another repository.
 
-## 📚 Documentation
+## Documentation
 
-- **[API Contract](docs/API_CONTRACT.md)** - Complete API documentation for frontend integration
-- **[Quick Start for Frontend](docs/QUICK_START_FRONTEND.md)** - Quick guide for frontend developers (Bahasa Indonesia)
-- **[TypeScript Types](docs/types.ts)** - TypeScript type definitions for API contracts
-- **[Operations SLO](docs/ops/SLO.md)** - Service Level Objectives and performance targets
-- **[Runbook](docs/ops/RUNBOOK.md)** - Operations and incident response guide
+| Read | For |
+|---|---|
+| [openapi.yaml](openapi.yaml) | Every endpoint. Tests compare it with the router and with real answers. |
+| [docs/QUICK_START_FRONTEND.md](docs/QUICK_START_FRONTEND.md) | The first steps for a frontend, with [types](docs/types.ts) and [HTTP examples](docs/API_EXAMPLES.http) |
+| [docs/contracts/README.md](docs/contracts/README.md) | The API by topic, with examples |
+| [docs/WEB_HANDOFF.md](docs/WEB_HANDOFF.md) | API changes the storefront should adopt |
+| [docs/DESIGN.md](docs/DESIGN.md) | Rules all endpoints follow: answers, errors, sign-in, stores, limits |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Programs, packages, data, jobs and events |
+| [docs/adr](docs/adr/README.md) | Why it is built this way |
+| [docs/PRD.md](docs/PRD.md), [docs/ROADMAP.md](docs/ROADMAP.md) | What the product does, and what is open |
+| [docs/ops/RUNBOOK.md](docs/ops/RUNBOOK.md) | Operation: release, incidents, jobs, migrations |
+| [docs/ops/DISASTER_RECOVERY.md](docs/ops/DISASTER_RECOVERY.md), [SLO.md](docs/ops/SLO.md), [DATA_PROTECTION.md](docs/ops/DATA_PROTECTION.md), [QUERY_TUNING.md](docs/ops/QUERY_TUNING.md) | Backup and restore, targets and alerts, personal data, performance |
+| [docs/OPERATOR_TODO.md](docs/OPERATOR_TODO.md) | Tasks only a person with access to production can do |
+| [AGENTS.md](AGENTS.md) | Conventions for code, tests and commits |
 
-## Observability & Performance
-- **SLO**: public HTTP endpoints p95 < 250 ms and error rate < 0.01; webhook dispatch p99 < 1500 ms. See [`docs/ops/SLO.md`](docs/ops/SLO.md).
-- **Prometheus alerts**: defined in [`deploy/prometheus/alerts.yml`](deploy/prometheus/alerts.yml) covering latency, error rate, HTTP saturation, Redis errors, and DB pool saturation. Tune thresholds via environment variables or by editing the rule file.
-- **Grafana dashboards**: import JSON definitions from [`deploy/grafana/dashboards`](deploy/grafana/dashboards) (`overview`, `api`, `db_redis`, `webhook`, `queue_breaker`, `jobs`). Each uses auto interval and descriptive legends.
-- **Load tests**: scenarios under [`perf/k6`](perf/k6) with execution guidance in [`perf/README.md`](perf/README.md). CI smoke runs via the `perf-smoke` workflow and fails if latency or error budgets regress.
+## Run it locally
 
-## Operability
-- **Operations**: [runbook](docs/ops/RUNBOOK.md) (release and rollback, Redis outage, periodic jobs) and [disaster recovery](docs/ops/DISASTER_RECOVERY.md) (backup, restore, drill). The worker serves its metrics on `WORKER_METRICS_ADDR`.
-- Queue & breaker metrics diekspos melalui dashboard [`queue_breaker.json`](deploy/grafana/dashboards/queue_breaker.json) dan alert Prometheus [`alerts_queue_breaker.yml`](deploy/prometheus/alerts_queue_breaker.yml).
-- Admin DLQ endpoints tersedia di `/api/v1/admin/queue/*` untuk list, replay, dan stats antrean.
-
-## Operations
-- Database tuning indexes shipped in `migrations/000015_perf_indexes.up.sql`.
-- Connection pool, statement cache, and concurrency guard configurable via environment variables (`DB_MAX_OPEN_CONNS`, `DB_MAX_IDLE_CONNS`, `DB_CONN_MAX_LIFETIME_MIN`, `DB_STATEMENT_CACHE_CAPACITY`, `HTTP_MAX_INFLIGHT`).
-- Redis cache prefix & TTLs adjustable (`REDIS_CACHE_PREFIX`, `CATALOG_CACHE_TTL_SEC`, `ANALYTICS_CACHE_TTL_SEC`).
-
-## Scalability & Resilience
-- Outbound Payment, Shipping, and Webhook clients run through circuit breakers with jittered retries and request timeouts.
-- Background workers run in `cmd/worker` for webhook, email, and analytics tasks; the API only publishes jobs.
-- Redis-backed distributed locks guard idempotent delivery and settlement replay flows.
-- Graceful shutdown toggles readiness and drains inflight HTTP requests and queue jobs.
-- Chaos playbooks live under `perf/chaos` to rehearse provider, Redis, and DB failure scenarios.
-
-## 🛠 Development
-
-### Prerequisites
-- Go 1.22+
-- Docker & Docker Compose
-- [Air](https://github.com/cosmtrek/air) (for live reload)
-
-### Local Development
-1. Start infrastructure: `docker-compose up -d`
-2. Run with live reload:
-   ```bash
-   make dev
-   ```
-   Or run directly with air:
-   ```bash
-   air
-   ```
-
-The example configuration uses deterministic mock shipping rates. In
-`development`, the API also falls back to `rajaongkir-mock` when
-`SHIPPING_PROVIDER=rajaongkir` has no `RAJAONGKIR_API_KEY`. To run the
-storefront's real-API E2E suite without changing `.env` or requiring external
-shipping credentials, start the API with:
+You need Docker and the Go version named in `go.mod`.
 
 ```bash
-make dev-e2e
+cp .env.example .env
+docker compose up -d            # PostgreSQL 16 and Redis 7
+make migrate-up                 # create the schema; reads DATABASE_URL from .env
+go run ./cmd/tools/seeder       # optional: demo data
+make dev                        # API on :8080, restarts when code changes
+go run ./cmd/worker             # in another terminal: mail, push, webhooks, jobs
 ```
 
-This target overrides `SHIPPING_PROVIDER` for the API process only. Mock
-shipping providers are rejected when `APP_ENV=production`.
+The demo data has the accounts `admin@toko.com` and `budi@example.com` with the password
+`password123`. Never run the seeder against a real database.
 
-Shipping is priced on the server. The cart quote endpoint, `POST /checkout/draft`
-and `POST /checkout` share one quoter, configured by:
+- Without `RAJAONGKIR_API_KEY`, the API uses fixed shipping prices while `APP_ENV=development`.
+- Set `PAYMENT_PROVIDER=stub` to get payment links without a payment provider.
+- Without a trace collector on your machine, set `OBS_ENABLE_TRACING=false` to avoid export errors in the log.
+- `make dev-e2e` starts the API with fixed shipping prices, for the end-to-end tests of the storefront.
+
+`make test` and `make lint` check a change. [AGENTS.md](AGENTS.md) explains the tests that need a database.
+
+## Features that are off by default
+
+These are built and tested, but a new installation does not use them. Each is an environment
+variable that is `false` until you set it. Settings marked with **W** must have the same value for
+the API and the worker. [OPERATOR_TODO.md](docs/OPERATOR_TODO.md) says what to do before switching one on.
+
+| Variable | What it adds |
+|---|---|
+| `ORDER_EVENTS_ENABLED` | Live order status as server-sent events |
+| `SUPPORT_CHAT_ENABLED` | Live messages in support tickets |
+| `RECOMMENDATIONS_V2_ENABLED` **W** | Recommendations from orders and product views |
+| `EXPERIMENTS_ENABLED` | Feature flags and experiments per store |
+| `CART_REMINDERS_ENABLED` **W** | Reminders of carts customers left, and a weekly limit for them and for alert mail |
+| `LOYALTY_PROGRAM_ENABLED` **W** | Points for delivered orders, by the rules of the store. `LOYALTY_PROGRAM_STORES` **W** names the stores that may use it (default: the default store). |
+| `REFERRALS_ENABLED` **W** | Points for inviting customers; needs the loyalty program |
+| `BUNDLES_ENABLED` | A lower price for products bought together |
+| `QUANTITY_PRICING_ENABLED` | Lower unit prices for larger quantities |
+| `NEWSLETTER_DOUBLE_OPT_IN` | New subscribers confirm their address |
+| `STAFF_2FA_ENABLED` | Two-factor sign-in for staff; needs `TWO_FACTOR_ENCRYPTION_KEY` |
+| `MEDIA_STORAGE_ENABLED` **W** | Image uploads to an S3-compatible bucket; needs `MEDIA_S3_*` and `MEDIA_PUBLIC_BASE_URL` |
+| `VOUCHER_RESERVE_AT_CHECKOUT` | A voucher use counts when the order is created, not when it is paid |
+| `CHECKOUT_REQUIRE_IDEMPOTENCY_KEY` | `POST /checkout` refuses requests without an `Idempotency-Key` |
+| `WORKER_JOBS_ENABLED` | The periodic jobs of the worker. **Switch it on in production:** without it, unpaid orders keep their stock and shipments are not tracked. |
+
+The first eleven are also in `features` of `GET /api/v1/storefront/config`, so the storefront can
+hide what is off. An endpoint that belongs to one of them answers `404 FEATURE_DISABLED` while it is
+off. Web push is off until its keys are set, and mail until `SMTP_HOST` is set.
+
+## Configuration
+
+Settings are environment variables. `.env.example` has the common ones, `internal/config` and
+`internal/app` read them all. With `APP_ENV=production` the programs refuse to start with
+unsafe settings: a short `JWT_SECRET`, `REFRESH_COOKIE_SECURE` off, a payment sandbox, mock
+shipping, no `SMTP_HOST` (unless `NOTIFY_EMAIL_ENABLED=false`), or `PUBLIC_BASE_URL` or
+`CORS_ALLOWED_ORIGINS` without `https`.
+
+**Payment.** `PAYMENT_PROVIDER` takes new payments. `midtrans` (default) needs `MIDTRANS_SERVER_KEY`,
+which also verifies its callbacks. `xendit` needs `XENDIT_SECRET_KEY` and `XENDIT_CALLBACK_TOKEN`; the
+API does not start without the token. `PAYMENT_BANK_NAME`, `PAYMENT_BANK_ACCOUNT_NAME`,
+`PAYMENT_BANK_ACCOUNT_NUMBER` and `PAYMENT_QR_URL` are shown to customers who pay by transfer.
+
+**Shipping.** The server sets the price of shipping. The quote endpoint, `POST /checkout/draft` and
+`POST /checkout` use the same prices.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SHIPPING_DEFAULT_WEIGHT_GRAM` | `1000` | Weight of one unit without a `weightGram` of its own or its product's. A cart where no line has a weight is one parcel of this weight. The client's `weightGram` is ignored. |
-| `SHIPPING_COURIERS` | `jne` | Comma-separated courier allow-list. |
-| `SHIPPING_QUOTE_CACHE_TTL` | `15m` | How long a quote is cached in Redis (Go duration; `0` disables). |
+| `SHIPPING_DEFAULT_WEIGHT_GRAM` | `1000` | Weight of a unit that has none of its own. A cart where no line has a weight is one parcel of this weight. |
+| `SHIPPING_COURIERS` | `jne` | Couriers to offer, separated by commas |
+| `SHIPPING_QUOTE_CACHE_TTL` | `15m` | How long a quote stays in Redis; `0` switches the cache off |
+| `SHIPPING_WEBHOOK_SECRET` | none | Couriers send it in `X-Webhook-Secret`. Without it their callbacks are refused outside development. |
 
-### Database Migrations
-Migrations are embedded into a dedicated binary (`cmd/migrate`, see `embed.go`),
-so no external CLI is required and a built image always carries exactly the
-schema its code expects.
+**Mail.** Without `SMTP_HOST` a development server starts with a warning and sends nothing, not
+even password reset links.
 
 ```bash
-export DATABASE_URL=postgres://postgres:postgres@localhost:5432/toko?sslmode=disable
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587                          # 465 with SMTP_IMPLICIT_TLS=true
+SMTP_USERNAME=...                      # leave out for a relay without sign-in
+SMTP_PASSWORD=...
+SMTP_FROM=no-reply@toko.example
+PUBLIC_BASE_URL=https://toko.example   # the storefront; links in mails start with it
+```
+
+The API sends account and newsletter mail itself. The worker sends mail and pushes about orders,
+payments, shipments, returns, carts and product alerts, so give both programs the same `SMTP_*`,
+`PUBLIC_BASE_URL` and `PUSH_VAPID_*` settings. `NOTIFY_EMAIL_TOPIC_<TOPIC>=false` switches one mail off,
+for example `NOTIFY_EMAIL_TOPIC_RETURN_APPROVED=false`.
+
+**Web push.** `make vapid-keys` prints a key pair. Set both keys or none: one key alone, or a pair
+that does not belong together, is a startup error. Keep the pair, because a new one ends every
+subscription of a browser.
+
+```bash
+PUSH_VAPID_PUBLIC_KEY=...     # browsers get it from GET /api/v1/push/vapid-key
+PUSH_VAPID_PRIVATE_KEY=...    # secret
+PUSH_VAPID_SUBJECT=mailto:ops@toko.example   # default: NOTIFY_FROM_EMAIL
+```
+
+Without keys, `GET /push/vapid-key` and `POST /push/send-test` answer `503 PUSH_DISABLED`. The other `PUSH_*`
+settings are explained in `.env.example`.
+
+## Database migrations
+
+`cmd/migrate` contains the SQL files of `migrations/`, so a build always brings the schema its code
+expects.
+
+```bash
 make migrate-up        # apply everything pending
 make migrate-version   # show the current version
 make migrate-down      # roll back one migration
 ```
 
-A dirty schema (a previous run that failed partway) exits non-zero rather than
-continuing; resolve it manually, then `go run ./cmd/migrate force <version>`.
+A migration that fails leaves the schema "dirty", and the next run stops with an error. The
+[runbook](docs/ops/RUNBOOK.md) describes, by migration, how to continue.
 
-The current commerce feature migrations are applied in order after the base
-schema:
+## Deployment
 
-- `000027_inventory_reservations` — inventory reservation support.
-- `000028_customer_operations` — returns, refunds, and support tickets.
-- `000029_tenant_memberships` — tenant membership and role enforcement.
-- `000030_campaigns` — voucher/flash-sale campaign data.
-- `000031_privacy_preferences` — persisted account privacy controls.
-- `000032_payment_proofs` — private payment-proof storage.
-- `000033_flash_sale_cart_items` — campaign-aware cart reservations.
-- `000034_flash_sale_order_items` — atomic flash-sale quota reservations tied to orders.
-- `000047_outbox_columns` — `domain_events` outbox columns (`dispatched_at`, `dispatch_attempts`, `last_dispatch_error`) and `notifications.event_id`.
-- `000048_notifications_event_user_unique` — unique `(event_id, user_id)` index on `notifications`, built `CONCURRENTLY`.
+A push to `main` runs `.github/workflows/deploy.yml`: tests, build, upload, and `deploy/release.sh` on
+the host, which puts the previous release back when the new one is not healthy. See
+[Release and rollback](docs/ops/RUNBOOK.md#release-and-rollback).
 
-Rollback for 000047/000048: roll the `api`/`worker` binaries back first, then
-`migrate down`; the new binaries write the columns these migrations add. Dirty
-state recovery is described in `docs/ops/RUNBOOK.md`.
-
-Payment instructions use the merchant values in `.env`/`.env.example`:
-`PAYMENT_BANK_NAME`, `PAYMENT_BANK_ACCOUNT_NAME`,
-`PAYMENT_BANK_ACCOUNT_NUMBER`, and optional `PAYMENT_QR_URL`.
-
-`PAYMENT_PROVIDER` selects the payment gateway. `midtrans` (default) needs
-`MIDTRANS_SERVER_KEY`, which also verifies its notifications. `xendit` needs
-`XENDIT_SECRET_KEY` and `XENDIT_CALLBACK_TOKEN`: the API refuses to start without
-the callback token, and Xendit callbacks are accepted only with it.
-
-### Transactional Email
-Password reset and email verification links are only delivered when SMTP is
-configured. Without `SMTP_HOST` the API still starts, but logs a warning and
-drops the messages — the tokens are created and nobody receives them.
-
-```bash
-SMTP_HOST=smtp.example.com
-SMTP_PORT=587            # 465 with SMTP_IMPLICIT_TLS=true
-SMTP_USERNAME=...        # optional, omit for an unauthenticated relay
-SMTP_PASSWORD=...
-SMTP_FROM=no-reply@toko.example
-PUBLIC_BASE_URL=https://toko.example   # storefront origin used to build the links
-```
-
-`PUBLIC_BASE_URL` matters: without it the emailed links are relative and no mail
-client can follow them.
-
-### Background delivery (worker)
-Order, payment, shipment and return emails and web pushes are not sent by the API. The
-API stores each domain event (outbox) and enqueues opaque `email-delivery` /
-`push-delivery` tasks; `cmd/worker` renders and sends them, retrying with
-backoff (`QUEUE_BACKOFF_*`) and parking a task in the dead-letter queue
-(`GET /api/v1/admin/queue/dlq?kind=email-delivery`) after `QUEUE_MAX_ATTEMPTS`.
-Each email has a switch, `NOTIFY_EMAIL_TOPIC_<TOPIC>` (for example
-`NOTIFY_EMAIL_TOPIC_RETURN_APPROVED=false`).
-The worker also runs the outbox relay, which re-dispatches events whose fan-out
-failed (`OUTBOX_RELAY_*`). Run the worker with the same `SMTP_*`,
-`PUBLIC_BASE_URL` and `PUSH_VAPID_*` settings as the API, or these messages are never delivered.
-Password reset and verification mails stay synchronous in the API.
-
-### Web Push
-Web push uses VAPID. Generate a key pair once per environment:
-
-```bash
-make vapid-keys          # prints PUSH_VAPID_PUBLIC_KEY=... and PUSH_VAPID_PRIVATE_KEY=...
-```
-
-```bash
-PUSH_VAPID_PUBLIC_KEY=...     # served to browsers by GET /api/v1/push/vapid-key
-PUSH_VAPID_PRIVATE_KEY=...    # secret
-PUSH_VAPID_SUBJECT=mailto:ops@toko.example   # or ops@toko.example, or https://toko.example/contact; default mailto:<NOTIFY_FROM_EMAIL>
-PUSH_TTL_SEC=86400            # how long push services keep an undelivered message
-PUSH_ENDPOINT_ALLOWED_HOSTS=  # empty = fcm.googleapis.com,.push.services.mozilla.com,.notify.windows.com,web.push.apple.com,.push.apple.com ("." = any subdomain, "*" = any https DNS host)
-PUSH_MAX_SUBSCRIPTIONS_PER_USER=10   # least recently (re)subscribed beyond this are evicted
-RATE_LIMIT_PUSH_TEST_MAX=5           # POST /push/send-test calls per user per window
-RATE_LIMIT_PUSH_TEST_WINDOW_SEC=60
-QUEUE_CONCURRENCY_PUSH=4
-```
-
-Both keys must be set together; with neither set the API and worker boot with
-push disabled (a warning is logged), `GET /push/vapid-key` and
-`POST /push/send-test` return `503 PUSH_DISABLED`, and no pushes are queued.
-Setting only one key is a startup error, and so is an unusable pair: both keys
-must be base64url (URL-safe alphabet, padding optional, no quotes), the private
-key must decode to 32 bytes, the public key to a 65-byte uncompressed P-256
-point, and the public key must be the one derived from the private key. Keep the
-same key pair: rotating it invalidates every stored browser subscription.
-
-When `APP_ENV=production`, startup rejects unsafe or incomplete configuration.
-Use a random `JWT_SECRET` of at least 32 bytes, set
-`REFRESH_COOKIE_SECURE=true`, provide HTTPS `PUBLIC_BASE_URL` and
-`CORS_ALLOWED_ORIGINS`, disable `PAYMENT_SANDBOX`, and configure the selected
-payment, shipping, and SMTP providers with real credentials. TLS verification
-must remain enabled.
-
-### Deployment
-The image builds three entrypoints — `/app/api`, `/app/worker` and
-`/app/migrate`, and runs as an unprivileged user. Build and push an immutable
-release tag, then replace `RELEASE_TAG` in the three Kubernetes manifests with
-that same tag. Run migrations to completion before rolling out:
+`deploy/k8s` is a second way, which no workflow uses. The image has `/app/api`, `/app/worker` and
+`/app/migrate`. Replace `RELEASE_TAG` in the manifests with the tag of the image, then:
 
 ```bash
 kubectl create -f deploy/k8s/migrate-job.yaml
 kubectl wait --for=condition=complete --timeout=300s job -l app=backend-toko-migrate
-kubectl apply -f deploy/k8s/deployment.yaml -f deploy/k8s/worker.yaml
+kubectl apply -f deploy/k8s/deployment.yaml -f deploy/k8s/worker.yaml -f deploy/k8s/hpa.yaml
 ```
 
-The migration Job is deliberately a Job and not an initContainer: initContainers
-run once per pod, so replicas would race concurrent migrations against one
-database.
+Migrations are a Job and not an init container: every pod would run its init container, and several
+migrations at once get in each other's way.
+
+## Monitoring and load tests
+
+- The API serves `/metrics` (protected by `METRICS_TOKEN` when it is set), `/health/live` and
+  `/health/ready`. The worker serves `/metrics` and `/health/live` on `WORKER_METRICS_ADDR` (default `127.0.0.1:8081`).
+- Prometheus rules are in `deploy/prometheus`, Grafana dashboards in `deploy/grafana/dashboards`. Load
+  them into your own installation.
+- Traces of the API go to `OBS_OTLP_ENDPOINT` as OTLP over HTTP. `OBS_ENABLE_TRACING=false` switches them off.
+- Load tests are in [perf](perf/README.md), failure drills in [perf/chaos](perf/chaos/README.md).

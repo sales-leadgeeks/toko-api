@@ -29,3 +29,10 @@ Shared concerns:
 - **Positive:** The stub provider enables full checkout integration tests without network calls.
 - **Negative:** Status normalisation (`normaliseMidtransStatus`, `normaliseXenditStatus`) must be maintained per provider.
 - **Negative:** Provider-specific fields (e.g., Midtrans `snap_token`) leak into the generic response; kept behind nullable fields.
+
+## Updates
+
+- 2026-10: Refunds are optional interfaces next to `Provider`: `RefundProvider`, and `RefundLookupProvider`, which asks
+  the gateway about a refund whose outcome is unknown.
+- 2026-10: A Redis lock per order keeps two requests from creating two intents.
+- 2026-12: Each gateway has its own circuit breaker ([ADR-009](009-circuit-breaker-resilience.md)).
