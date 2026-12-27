@@ -10,8 +10,10 @@ import (
 	"strings"
 )
 
-// tenantGuard scans admin SQL query files and ensures SELECT/UPDATE/DELETE
-// against required tenant-bearing tables contain a tenant_id filter.
+// tenantGuard scans the SQL query files. In admin_*.sql a SELECT/UPDATE/DELETE on
+// a tenant-bearing table must contain a tenant_id filter. In every other file a
+// statement that selects a customer's rows (user_id = ...) from such a table must
+// contain one too: a customer can shop in several stores.
 // Exit code 0 = ok, 1 = violation, 2 = other error.
 func main() {
 	root := "internal/db/queries"
@@ -63,9 +65,9 @@ var exemptTables = map[string]bool{
 }
 
 // Tables that MUST have tenant_id in admin SELECT/UPDATE/DELETE queries. The
-// guard is intentionally limited to admin_*.sql: the remaining query files
-// include system jobs and parent-key-scoped operations that need a more
-// complete SQL parser and table inventory before they can be checked safely.
+// remaining query files include system jobs and parent-key-scoped operations that
+// need a more complete SQL parser and table inventory before all of them can be
+// checked safely; there only the reads and writes of a customer's rows are.
 var requiresTenantIDTables = map[string]bool{
 	"brands":     true,
 	"categories": true,
@@ -78,7 +80,16 @@ var requiresTenantIDTables = map[string]bool{
 	"tenant_memberships": true,
 }
 
+// customerTables hold rows of a customer in one store.
+var customerTables = map[string]bool{
+	"carts": true, "favorites": true, "notifications": true, "orders": true, "payments": true,
+	"product_alert_subscriptions": true, "product_questions": true, "refunds": true, "returns": true,
+	"reviews": true, "shipments": true, "support_tickets": true, "tenant_memberships": true,
+	"user_product_views": true, "user_recommendation_cache": true,
+}
+
 var (
+	reUserFilter = regexp.MustCompile(`(?i)\b(?:\w+\.)?user_id\s*=`)
 	// reSelect also matches statements that open with a CTE (WITH ... SELECT),
 	// otherwise every CTE-based admin read would skip the check entirely.
 	reSelect   = regexp.MustCompile(`(?i)^\s*(?:with|select)\b`)
@@ -123,9 +134,7 @@ func checkFile(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !isAdminQueryFile(path) {
-		return true, nil
-	}
+	admin := isAdminQueryFile(path)
 
 	violations := 0
 	for _, rawStatement := range strings.Split(string(contents), ";") {
@@ -135,7 +144,11 @@ func checkFile(path string) (bool, error) {
 		}
 		if reSelect.MatchString(statement) || reUpdate.MatchString(statement) || reDelete.MatchString(statement) {
 			// Check if this query references a table that requires tenant_id
-			if requiresTenantID(statement) && !hasTenantID(statement) {
+			needed := requiresTenantID(statement)
+			if !admin {
+				needed = reUserFilter.MatchString(statement) && referencesAny(statement, customerTables)
+			}
+			if needed && !hasTenantID(statement) {
 				violations++
 			}
 		}
@@ -177,6 +190,15 @@ func requiresTenantID(query string) bool {
 			if exemptTables[table] {
 				continue
 			}
+		}
+	}
+	return false
+}
+
+func referencesAny(query string, tables map[string]bool) bool {
+	for _, m := range reTableRef.FindAllStringSubmatch(query, -1) {
+		if tables[strings.ToLower(m[2])] {
+			return true
 		}
 	}
 	return false
