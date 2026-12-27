@@ -123,6 +123,9 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
+// Unwrap lets http.ResponseController reach the server's writer.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
 // Handle processes webhook callbacks for the configured payment provider(s).
 //
 // Race safety: the settlement transaction locks the order row first (see the

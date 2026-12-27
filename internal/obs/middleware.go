@@ -37,6 +37,10 @@ func (sr *StatusRecorder) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// Unwrap lets http.ResponseController reach the server's writer (flush,
+// deadlines).
+func (sr *StatusRecorder) Unwrap() http.ResponseWriter { return sr.ResponseWriter }
+
 // Status returns the response status code.
 func (sr *StatusRecorder) Status() int { return sr.status }
 

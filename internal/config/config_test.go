@@ -459,3 +459,31 @@ func TestValidateAPIRequiresXenditCallbackToken(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadServerTimeouts(t *testing.T) {
+	setProductionEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string][2]time.Duration{
+		"read header": {cfg.HTTPReadHeaderTimeout, 10 * time.Second},
+		"read":        {cfg.HTTPReadTimeout, 60 * time.Second},
+		"write":       {cfg.HTTPWriteTimeout, 90 * time.Second},
+		"idle":        {cfg.HTTPIdleTimeout, 120 * time.Second},
+		"drain":       {cfg.APIShutdownDrain, 5 * time.Second},
+		"grace":       {cfg.APIMaxShutdownGrace, 30 * time.Second},
+	} {
+		if got[0] != got[1] {
+			t.Errorf("%s = %s, want %s", name, got[0], got[1])
+		}
+	}
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("API_MAX_SHUTDOWN_GRACE_SEC", "0")
+	if cfg, err = Load(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.APIShutdownDrain != 0 || cfg.APIMaxShutdownGrace != 30*time.Second {
+		t.Errorf("development: drain %s, grace %s", cfg.APIShutdownDrain, cfg.APIMaxShutdownGrace)
+	}
+}

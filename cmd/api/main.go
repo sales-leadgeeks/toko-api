@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/pprof"
 	"net/url"
@@ -40,6 +41,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/favorites"
 	"github.com/noah-isme/backend-toko/internal/health"
+	"github.com/noah-isme/backend-toko/internal/httpserver"
 	"github.com/noah-isme/backend-toko/internal/invoice"
 	"github.com/noah-isme/backend-toko/internal/lock"
 	"github.com/noah-isme/backend-toko/internal/loyalty"
@@ -108,7 +110,8 @@ func main() {
 			tracingEnabled = false
 		} else {
 			defer func() {
-				ctx := context.Background()
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
 				if err := shutdown(ctx); err != nil {
 					logger.Error().Err(err).Msg("shutdown tracer")
 				}
@@ -160,7 +163,11 @@ func main() {
 	if err != nil {
 		logger.Fatal().Err(err).Msg("connect database")
 	}
-	defer pool.Close()
+	defer func() {
+		if !httpserver.CloseWithin(5*time.Second, pool.Close) {
+			logger.Warn().Msg("database connections still in use at exit")
+		}
+	}()
 
 	if err := pool.Ping(ctx); err != nil {
 		logger.Fatal().Err(err).Msg("ping database")
@@ -240,47 +247,35 @@ func main() {
 		logger.Fatal().Err(err).Msg("build api")
 	}
 
-	srv := &http.Server{
-		Addr:    cfg.HTTPAddr(),
-		Handler: app.Router,
+	ln, err := net.Listen("tcp", cfg.HTTPAddr())
+	if err != nil {
+		logger.Fatal().Err(err).Msg("listen")
 	}
+	srv := httpserver.New(app.Router, httpserver.Timeouts{
+		ReadHeader: cfg.HTTPReadHeaderTimeout,
+		Read:       cfg.HTTPReadTimeout,
+		Write:      cfg.HTTPWriteTimeout,
+		Idle:       cfg.HTTPIdleTimeout,
+	})
 
 	app.Alerts.Start(context.Background())
 	app.AlertsMail.Start(context.Background())
 
-	health.SetReady(true)
-	logger.Info().Str("addr", srv.Addr).Msg("server starting")
-	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Fatal().Err(err).Msg("server exited unexpectedly")
-		}
-	}()
-
-	shutdownCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	runCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	<-shutdownCtx.Done()
-	health.SetReady(false)
-	ctxTimeout := cfg.APIMaxShutdownGrace
-	if ctxTimeout <= 0 {
-		ctxTimeout = 15 * time.Second
-	}
-	shutdownTimeout, cancel := context.WithTimeout(context.Background(), ctxTimeout)
-	defer cancel()
-	// Stop starting new alert passes and wait, within the same grace period
-	// and in parallel with the HTTP drain, for the in-flight ones. Emails not
-	// sent when the grace period ends stay in product_alert_deliveries (leased
-	// rows become due again when their lease expires) and are sent by the next
-	// process.
-	alertsStopped := make(chan error, 2)
-	go func() { alertsStopped <- app.Alerts.Stop(shutdownTimeout) }()
-	go func() { alertsStopped <- app.AlertsMail.Stop(shutdownTimeout) }()
-	if err := srv.Shutdown(shutdownTimeout); err != nil {
-		logger.Error().Err(err).Msg("server shutdown")
-	}
-	for i := 0; i < 2; i++ {
-		if err := <-alertsStopped; err != nil {
-			logger.Warn().Err(err).Msg("alerts runner did not finish before shutdown grace elapsed")
-		}
+	// A second signal ends the process at once.
+	context.AfterFunc(runCtx, stop)
+	// Emails the alert runners did not send within the grace period stay in
+	// product_alert_deliveries (leased rows become due again when their lease
+	// expires) and are sent by the next process.
+	if err := httpserver.Serve(runCtx, srv, ln, httpserver.Options{
+		SetReady: health.SetReady,
+		Drain:    cfg.APIShutdownDrain,
+		Grace:    cfg.APIMaxShutdownGrace,
+		Stop:     []func(context.Context) error{app.Alerts.Stop, app.AlertsMail.Stop},
+		Logger:   logger,
+	}); err != nil {
+		logger.Fatal().Err(err).Msg("server exited unexpectedly")
 	}
 }
 

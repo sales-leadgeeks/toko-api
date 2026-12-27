@@ -32,6 +32,10 @@ type Config struct {
 	DBConnMaxLifetime         time.Duration
 	DBStatementCacheCapacity  int
 	HTTPMaxInFlight           int
+	HTTPReadHeaderTimeout     time.Duration // HTTP_READ_HEADER_TIMEOUT_SEC, default 10
+	HTTPReadTimeout           time.Duration // HTTP_READ_TIMEOUT_SEC, default 60
+	HTTPWriteTimeout          time.Duration // HTTP_WRITE_TIMEOUT_SEC, default 90; longer than the slowest handler (a refund: 45 s)
+	HTTPIdleTimeout           time.Duration // HTTP_IDLE_TIMEOUT_SEC, default 120
 	JWTSecret                 string
 	JWTIssuer                 string
 	JWTAudience               string
@@ -136,7 +140,8 @@ type Config struct {
 	WorkerShutdownGrace           time.Duration
 	WorkerHeartbeatInterval       time.Duration
 	WorkerJobSoftDeadline         time.Duration
-	APIMaxShutdownGrace           time.Duration
+	APIMaxShutdownGrace           time.Duration // API_MAX_SHUTDOWN_GRACE_SEC, default 30: longer than one payment provider call (15 s)
+	APIShutdownDrain              time.Duration // API_SHUTDOWN_DRAIN_SEC, default 5 (0 in development)
 	EnableAPIEmbeddedWorkers      bool
 	AdminDLQPageSize              int
 	ProductSalesRefresh           time.Duration // worker recompute interval for product_sales (popularity sort); 0 disables
@@ -212,6 +217,10 @@ func Load() (*Config, error) {
 		DBConnMaxLifetime:        time.Duration(parsePositiveIntAllowZero(k.String("DB_CONN_MAX_LIFETIME_MIN"), 30)) * time.Minute,
 		DBStatementCacheCapacity: parsePositiveIntAllowZero(k.String("DB_STATEMENT_CACHE_CAPACITY"), 256),
 		HTTPMaxInFlight:          parsePositiveIntAllowZero(k.String("HTTP_MAX_INFLIGHT"), 400),
+		HTTPReadHeaderTimeout:    time.Duration(parsePositiveIntAllowZero(k.String("HTTP_READ_HEADER_TIMEOUT_SEC"), 10)) * time.Second,
+		HTTPReadTimeout:          time.Duration(parsePositiveIntAllowZero(k.String("HTTP_READ_TIMEOUT_SEC"), 60)) * time.Second,
+		HTTPWriteTimeout:         time.Duration(parsePositiveIntAllowZero(k.String("HTTP_WRITE_TIMEOUT_SEC"), 90)) * time.Second,
+		HTTPIdleTimeout:          time.Duration(parsePositiveIntAllowZero(k.String("HTTP_IDLE_TIMEOUT_SEC"), 120)) * time.Second,
 		JWTSecret:                k.String("JWT_SECRET"),
 		JWTIssuer:                strings.TrimSpace(valueOrDefault(k.String("JWT_ISSUER"), "backend-toko")),
 		JWTAudience:              strings.TrimSpace(valueOrDefault(k.String("JWT_AUDIENCE"), "toko-frontend")),
@@ -312,7 +321,7 @@ func Load() (*Config, error) {
 		WorkerShutdownGrace:        time.Duration(parsePositiveIntAllowZero(k.String("WORKER_SHUTDOWN_GRACE_SEC"), 25)) * time.Second,
 		WorkerHeartbeatInterval:    time.Duration(parsePositiveIntAllowZero(k.String("WORKER_HEARTBEAT_SEC"), 5)) * time.Second,
 		WorkerJobSoftDeadline:      time.Duration(parsePositiveIntAllowZero(k.String("WORKER_JOB_SOFT_DEADLINE_SEC"), 20)) * time.Second,
-		APIMaxShutdownGrace:        time.Duration(parsePositiveIntAllowZero(k.String("API_MAX_SHUTDOWN_GRACE_SEC"), 15)) * time.Second,
+		APIMaxShutdownGrace:        time.Duration(parsePositiveIntAllowZero(k.String("API_MAX_SHUTDOWN_GRACE_SEC"), 30)) * time.Second,
 		EnableAPIEmbeddedWorkers:   parseBoolWithDefault(k.String("ENABLE_API_EMBEDDED_WORKERS"), false),
 		AdminDLQPageSize:           parsePositiveIntAllowZero(k.String("ADMIN_DLQ_PAGE_SIZE"), 50),
 		ProductSalesRefresh:        time.Duration(parsePositiveIntAllowZero(k.String("PRODUCT_SALES_REFRESH_SEC"), 300)) * time.Second,
@@ -337,6 +346,14 @@ func Load() (*Config, error) {
 		ShippingCouriers:          parseCouriers(k.String("SHIPPING_COURIERS")),
 		ShippingQuoteCacheTTL:     parseDuration(k.String("SHIPPING_QUOTE_CACHE_TTL"), "15m"),
 	}
+	if cfg.APIMaxShutdownGrace <= 0 {
+		cfg.APIMaxShutdownGrace = 30 * time.Second
+	}
+	drain := 5
+	if strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "development") {
+		drain = 0 // no load balancer, and restarts should be quick
+	}
+	cfg.APIShutdownDrain = time.Duration(parsePositiveIntAllowZero(k.String("API_SHUTDOWN_DRAIN_SEC"), drain)) * time.Second
 	cfg.ShippingProvider = resolveShippingProvider(cfg.AppEnv, cfg.ShippingProvider, cfg.RajaOngkirAPIKey)
 	cfg.JobsConfig = loadJobsConfig(k)
 
