@@ -25,6 +25,7 @@ type ContentStore interface {
 	GetShipmentForMail(ctx context.Context, arg dbgen.GetShipmentForMailParams) (dbgen.GetShipmentForMailRow, error)
 	GetReturnForMail(ctx context.Context, arg dbgen.GetReturnForMailParams) (dbgen.GetReturnForMailRow, error)
 	GetMailRecipient(ctx context.Context, id pgtype.UUID) (dbgen.GetMailRecipientRow, error)
+	GetCartForReminder(ctx context.Context, arg dbgen.GetCartForReminderParams) ([]dbgen.GetCartForReminderRow, error)
 }
 
 // Content is what a mail shows and its language.
@@ -71,8 +72,11 @@ func (c EmailContent) Load(ctx context.Context, event dbgen.DomainEvent) (Conten
 	content := Content{Data: mail.Data{Store: store.Name, Contact: store.Contact, At: event.OccurredAt.Time}}
 
 	load := c.loadOrder
-	if event.Topic == events.TopicAlertBackInStock || event.Topic == events.TopicAlertPriceDrop {
+	switch event.Topic {
+	case events.TopicAlertBackInStock, events.TopicAlertPriceDrop:
 		load = c.loadAlert
+	case events.TopicCartReminder:
+		load = c.loadCart
 	}
 	ok, err := load(ctx, tenantID, event, payload, &content)
 	return content, ok, err
@@ -87,6 +91,24 @@ func (c EmailContent) loadAlert(ctx context.Context, _ pgtype.UUID, _ dbgen.Doma
 	content.Locale, content.Data.Name = user.Locale, user.Name
 	content.Data.Product = &mail.Product{Title: payload.ProductTitle, Price: payload.Price, PreviousPrice: payload.PreviousPrice}
 	content.Data.Link = mail.Page(c.BaseURL, "/products/"+url.PathEscape(payload.ProductSlug))
+	return true, nil
+}
+
+// maxCartLines is how many lines of a cart a reminder shows.
+const maxCartLines = 5
+
+func (c EmailContent) loadCart(ctx context.Context, tenantID pgtype.UUID, event dbgen.DomainEvent, payload emailPayload, content *Content) (bool, error) {
+	userID, _ := common.ParseUUID(payload.UserID)
+	rows, err := c.Q.GetCartForReminder(ctx, dbgen.GetCartForReminderParams{ID: event.AggregateID, TenantID: tenantID, UserID: userID})
+	if err != nil || len(rows) == 0 {
+		return false, err
+	}
+	content.Locale, content.Data.Name = rows[0].CustomerLocale, rows[0].CustomerName
+	for _, row := range rows[:min(len(rows), maxCartLines)] {
+		content.Data.Cart = append(content.Data.Cart, mail.Item{Title: oneLine(row.Title), Qty: row.Qty, Subtotal: row.Subtotal})
+	}
+	content.Data.Link = mail.Page(c.BaseURL, "/cart")
+	content.Data.Unsubscribe = mail.Page(c.BaseURL, "/account/privacy")
 	return true, nil
 }
 

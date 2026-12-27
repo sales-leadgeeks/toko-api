@@ -608,12 +608,11 @@ type LoyaltyTransaction struct {
 }
 
 type MarketingMessage struct {
-	ID        pgtype.UUID        `json:"id"`
-	TenantID  pgtype.UUID        `json:"tenant_id"`
-	UserID    pgtype.UUID        `json:"user_id"`
-	Kind      string             `json:"kind"`
-	Reference pgtype.UUID        `json:"reference"`
-	SentAt    pgtype.Timestamptz `json:"sent_at"`
+	ID       pgtype.UUID        `json:"id"`
+	TenantID pgtype.UUID        `json:"tenant_id"`
+	UserID   pgtype.UUID        `json:"user_id"`
+	Kind     string             `json:"kind"`
+	SentAt   pgtype.Timestamptz `json:"sent_at"`
 }
 
 type MediaDeletion struct {

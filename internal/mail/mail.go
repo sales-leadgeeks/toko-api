@@ -55,8 +55,9 @@ type Data struct {
 	Return   *Return
 	Product  *Product
 	Voucher  *Voucher
+	Cart     []Item // what a cart reminder shows
 
-	// Unsubscribe is the page that ends a newsletter subscription.
+	// Unsubscribe is the page that ends a newsletter subscription or the reminders.
 	// UnsubscribeOneClick is the API address a mail program posts to (RFC 8058).
 	Unsubscribe         string
 	UnsubscribeOneClick string

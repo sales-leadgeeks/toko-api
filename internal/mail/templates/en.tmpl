@@ -142,6 +142,19 @@ You receive this email because you asked to be notified about this product.
 {{end}}
 {{define "alert.price_drop.button"}}View product{{end}}
 
+{{define "cart.reminder.subject"}}Your cart at {{.Store}} is still waiting{{end}}
+{{define "cart.reminder.body"}}
+You left something in your cart:
+
+{{range .Cart}}{{.Qty}} x {{.Title}}: {{rupiah .Subtotal}}
+
+{{end}}
+We do not hold the stock for you, and prices can change.
+
+You receive this email because you switched on cart reminders.
+{{end}}
+{{define "cart.reminder.button"}}Open cart{{end}}
+
 {{define "account.verify_email.subject"}}Confirm your email address{{end}}
 {{define "account.verify_email.body"}}
 Press the button below to confirm that this email address is yours. The link works for

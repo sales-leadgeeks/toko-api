@@ -76,8 +76,12 @@ func TestPreferences(t *testing.T) {
 	choice := `{"marketingEmails":true,"orderUpdates":true,"securityAlerts":true,"profileVisibility":"private","dataProcessing":true,"analyticsTracking":true}`
 	saved := e.do(user, http.MethodPut, "/privacy", choice)
 	require.Equal(t, http.StatusOK, saved.Status)
-	require.JSONEq(t, `{"data":`+choice+`}`, saved.Raw)
+	require.JSONEq(t, `{"data":`+strings.Replace(choice, "}", `,"cartReminders":false}`, 1)+`}`, saved.Raw)
 	require.JSONEq(t, saved.Raw, e.do(user, http.MethodGet, "/privacy", "").Raw)
+	withReminders := e.do(user, http.MethodPut, "/privacy", strings.Replace(choice, "}", `,"cartReminders":true}`, 1))
+	require.Equal(t, true, withReminders.Get(t, "data", "cartReminders"))
+	older := e.do(user, http.MethodPut, "/privacy", choice)
+	require.Equal(t, true, older.Get(t, "data", "cartReminders"), "a client that does not know the choice keeps it")
 	allowed, err = e.svc.AllowsAnalytics(context.Background(), user)
 	require.NoError(t, err)
 	require.True(t, allowed)
@@ -85,7 +89,7 @@ func TestPreferences(t *testing.T) {
 	require.Equal(t, http.StatusOK, e.do(user, http.MethodPut, "/privacy", strings.Replace(choice, `"analyticsTracking":true`, `"analyticsTracking":false`, 1)).Status)
 	require.Equal(t, http.StatusBadRequest, e.do(user, http.MethodPut, "/privacy", `{"profileVisibility":"everyone"}`).Status)
 	require.Equal(t, http.StatusBadRequest, e.do(user, http.MethodPut, "/privacy", `[`).Status)
-	require.Equal(t, "true,false", e.d.Str(
+	require.Equal(t, "true,true,true,false", e.d.Str(
 		`SELECT string_agg(preferences->>'analyticsTracking', ',' ORDER BY changed_at) FROM privacy_preference_changes WHERE user_id = $1`, user),
 		"every choice is kept")
 }
@@ -319,5 +323,5 @@ func TestDeleteKeepsOneOwner(t *testing.T) {
 func TestDefaultsMatchTheirJSON(t *testing.T) {
 	raw, err := json.Marshal(Defaults())
 	require.NoError(t, err)
-	require.JSONEq(t, `{"marketingEmails":false,"orderUpdates":true,"securityAlerts":true,"profileVisibility":"private","dataProcessing":true,"analyticsTracking":false}`, string(raw))
+	require.JSONEq(t, `{"marketingEmails":false,"orderUpdates":true,"securityAlerts":true,"profileVisibility":"private","dataProcessing":true,"analyticsTracking":false,"cartReminders":false}`, string(raw))
 }

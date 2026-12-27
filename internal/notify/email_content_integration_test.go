@@ -26,6 +26,7 @@ type mailShop struct {
 	email                     string
 	order                     fx.Order
 	shipment, returnID, alert string
+	cart                      string
 	outbox                    *common.InMemoryEmail
 	worker                    *notify.EmailWorker
 }
@@ -47,6 +48,9 @@ func newMailShop(t *testing.T) *mailShop {
 	s.returnID = d.Str(`INSERT INTO returns(tenant_id, order_id, user_id, reason) VALUES ($1, $2, $3, 'Kemasan sobek') RETURNING id::text`, s.store, s.order.ID, s.user)
 	s.exec(`INSERT INTO refunds(tenant_id, return_id, order_id, provider, provider_ref, amount, status) VALUES ($1, $2, $3, 'stub', 'r', 15000, 'SUCCEEDED')`, s.store, s.returnID, s.order.ID)
 	s.alert = d.Str(`INSERT INTO product_alert_subscriptions(tenant_id, user_id, product_id, alert_type) VALUES ($1, $2, $3, 'BACK_IN_STOCK') RETURNING id::text`, s.store, s.user, product)
+	s.cart = d.Str(`INSERT INTO carts(tenant_id, user_id) VALUES ($1, $2) RETURNING id::text`, s.store, s.user)
+	s.exec(`INSERT INTO cart_items(cart_id, product_id, title, slug, qty, unit_price, subtotal) VALUES ($1, $2, '<script>Teh</script>', 'teh', 3, 4000, 12000)`, s.cart, product)
+	s.exec(`INSERT INTO user_privacy_preferences(user_id, cart_reminders) VALUES ($1, true)`, s.user)
 	s.worker = &notify.EmailWorker{
 		Events: d.Q, Content: notify.EmailContent{Q: d.Q, BaseURL: "https://shop.example"}, Mail: s.outbox, Enabled: true,
 	}
@@ -73,6 +77,8 @@ func (s *mailShop) event(topic string, store pgtype.UUID) []byte {
 		aggregate = s.shipment
 	case events.TopicAlertBackInStock, events.TopicAlertPriceDrop:
 		aggregate = s.alert
+	case events.TopicCartReminder:
+		aggregate = s.cart
 	}
 	raw, err := json.Marshal(payload)
 	require.NoError(s, err)
@@ -119,6 +125,7 @@ func TestEmailWorkerIntegration(t *testing.T) {
 		events.TopicReturnRefunded:         {returns, "ORD-77", "Rp15.000"},
 		events.TopicAlertBackInStock:       {"https://shop.example/products/kopi", "Rp8.000"},
 		events.TopicAlertPriceDrop:         {"https://shop.example/products/kopi", "Rp10.000", "Rp8.000"},
+		events.TopicCartReminder:           {"https://shop.example/cart", "https://shop.example/account/privacy", "3 x <script>Teh</script>: Rp12.000"},
 	}
 	for _, topic := range events.DefaultTopics() {
 		require.Contains(t, shows, topic)
@@ -139,7 +146,7 @@ func TestEmailWorkerIntegration(t *testing.T) {
 
 func TestEmailWorkerHonoursOrderUpdates(t *testing.T) {
 	s := newMailShop(t)
-	s.exec(`INSERT INTO user_privacy_preferences(user_id, order_updates) VALUES ($1, false)`, s.user)
+	s.exec(`UPDATE user_privacy_preferences SET order_updates = false WHERE user_id = $1`, s.user)
 	optional := map[string]bool{
 		events.TopicShipmentShipped: true, events.TopicShipmentOutForDelivery: true, events.TopicShipmentDelivered: true,
 	}
@@ -168,10 +175,20 @@ func TestEmailWorkerSendsWithoutOptionalValues(t *testing.T) {
 	for _, topic := range events.DefaultTopics() {
 		sent := s.one(topic)
 		require.Contains(t, sent.Text, "IT tenant", topic)
-		if topic != events.TopicAlertBackInStock && topic != events.TopicAlertPriceDrop {
+		if topic != events.TopicAlertBackInStock && topic != events.TopicAlertPriceDrop && topic != events.TopicCartReminder {
 			require.Contains(t, sent.Subject, short, topic)
 		}
 	}
+}
+
+func TestCartReminderNeedsACartAndConsent(t *testing.T) {
+	s := newMailShop(t)
+	s.exec(`UPDATE user_privacy_preferences SET cart_reminders = false WHERE user_id = $1`, s.user)
+	require.Empty(t, s.mail(events.TopicCartReminder), "switched off since")
+	s.exec(`UPDATE user_privacy_preferences SET cart_reminders = true WHERE user_id = $1`, s.user)
+	s.one(events.TopicCartReminder)
+	s.exec(`DELETE FROM cart_items WHERE cart_id = $1`, s.cart)
+	require.Empty(t, s.mail(events.TopicCartReminder), "bought or emptied since")
 }
 
 func TestEmailWorkerSkipsOtherStoresAndDeletedUsers(t *testing.T) {

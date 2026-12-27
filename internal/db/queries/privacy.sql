@@ -7,19 +7,21 @@ SELECT * FROM user_privacy_preferences WHERE user_id = $1;
 -- name: SavePrivacyPreferences :exec
 WITH saved AS (
   INSERT INTO user_privacy_preferences AS p
-    (user_id, marketing_emails, order_updates, security_alerts, profile_visibility, data_processing, analytics_tracking, updated_at)
+    (user_id, marketing_emails, order_updates, security_alerts, profile_visibility, data_processing, analytics_tracking, cart_reminders, updated_at)
   VALUES (sqlc.arg(user_id), sqlc.arg(marketing_emails), sqlc.arg(order_updates), sqlc.arg(security_alerts),
-          sqlc.arg(profile_visibility), sqlc.arg(data_processing), sqlc.arg(analytics_tracking), now())
+          sqlc.arg(profile_visibility), sqlc.arg(data_processing), sqlc.arg(analytics_tracking), sqlc.arg(cart_reminders), now())
   ON CONFLICT (user_id) DO UPDATE
   SET marketing_emails = EXCLUDED.marketing_emails, order_updates = EXCLUDED.order_updates,
       security_alerts = EXCLUDED.security_alerts, profile_visibility = EXCLUDED.profile_visibility,
-      data_processing = EXCLUDED.data_processing, analytics_tracking = EXCLUDED.analytics_tracking, updated_at = now()
+      data_processing = EXCLUDED.data_processing, analytics_tracking = EXCLUDED.analytics_tracking,
+      cart_reminders = EXCLUDED.cart_reminders, updated_at = now()
   RETURNING p.*
 )
 INSERT INTO privacy_preference_changes (user_id, preferences)
 SELECT saved.user_id, jsonb_build_object(
   'marketingEmails', saved.marketing_emails, 'orderUpdates', saved.order_updates, 'securityAlerts', saved.security_alerts,
-  'profileVisibility', saved.profile_visibility, 'dataProcessing', saved.data_processing, 'analyticsTracking', saved.analytics_tracking)
+  'profileVisibility', saved.profile_visibility, 'dataProcessing', saved.data_processing, 'analyticsTracking', saved.analytics_tracking,
+  'cartReminders', saved.cart_reminders)
 FROM saved;
 
 -- name: LockUserForDeletion :one

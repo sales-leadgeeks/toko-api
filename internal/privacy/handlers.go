@@ -23,9 +23,23 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 // Update handles PUT /users/me/privacy.
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	h.own(w, r, "save privacy preferences", func(user pgtype.UUID) (any, error) {
-		var p Preferences
-		if err := common.DecodeJSON(r, &p); err != nil {
+		var in struct {
+			Preferences
+			// Clients from before this choice existed do not send it.
+			CartReminders *bool `json:"cartReminders"`
+		}
+		if err := common.DecodeJSON(r, &in); err != nil {
 			return nil, common.NewAppError("BAD_REQUEST", "invalid privacy preferences", http.StatusBadRequest, nil)
+		}
+		p := in.Preferences
+		if in.CartReminders != nil {
+			p.CartReminders = *in.CartReminders
+		} else {
+			saved, err := h.Svc.Get(r.Context(), user)
+			if err != nil {
+				return nil, err
+			}
+			p.CartReminders = saved.CartReminders
 		}
 		return p, h.Svc.Save(r.Context(), user, p)
 	})

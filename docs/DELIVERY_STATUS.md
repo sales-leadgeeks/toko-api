@@ -60,7 +60,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | A2 | Live support chat | done | `SUPPORT_CHAT_ENABLED` (off); `internal/support`, `TestEventsMissNothing`; WEB-41, OP-22 |
 | A3 | Recommendations | todo | |
 | A4 | Feature flags and experiments | todo | |
-| A5 | Cart, stock and price notifications | todo | |
+| A5 | Cart, stock and price notifications | done | `CART_REMINDERS_ENABLED` (off); `internal/marketing/reminders_test.go`; WEB-44, OP-23 |
 | A6 | Loyalty rules, tiers and referrals | todo | |
 | A7 | Bundles and quantity pricing | todo | |
 | A8 | Tenant branding and settings | done | `internal/storefront`, `internal/features`; WEB-47 |
@@ -149,3 +149,6 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 - 2026-12-27: Event streams read the database every second or two with one query for all
   open streams of a process. Every change is noticed whoever makes it, and nothing depends
   on Redis.
+- 2026-12-27: Cart reminders need the customer's own choice (`cartReminders`), separate
+  from `marketingEmails`. The weekly limit of three messages also holds for alert mail,
+  but only while the reminders are switched on, so that nothing changes before.

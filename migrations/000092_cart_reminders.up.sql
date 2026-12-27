@@ -10,8 +10,6 @@ CREATE TABLE IF NOT EXISTS marketing_messages (
   tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   kind text NOT NULL,
-  reference uuid,
   sent_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_marketing_messages_user ON marketing_messages (user_id, tenant_id, sent_at);
-CREATE UNIQUE INDEX IF NOT EXISTS uq_marketing_messages_reference ON marketing_messages (user_id, kind, reference) WHERE reference IS NOT NULL;

@@ -148,6 +148,19 @@ Anda menerima email ini karena meminta pemberitahuan untuk produk ini.
 {{end}}
 {{define "alert.price_drop.button"}}Lihat produk{{end}}
 
+{{define "cart.reminder.subject"}}Keranjang Anda di {{.Store}} masih menunggu{{end}}
+{{define "cart.reminder.body"}}
+Masih ada barang di keranjang Anda:
+
+{{range .Cart}}{{.Qty}} x {{.Title}}: {{rupiah .Subtotal}}
+
+{{end}}
+Kami tidak menyimpan stoknya untuk Anda, dan harganya bisa berubah.
+
+Anda menerima email ini karena mengaktifkan pengingat keranjang.
+{{end}}
+{{define "cart.reminder.button"}}Buka keranjang{{end}}
+
 {{define "account.verify_email.subject"}}Konfirmasi alamat email Anda{{end}}
 {{define "account.verify_email.body"}}
 Tekan tombol di bawah untuk memastikan bahwa alamat email ini milik Anda. Tautannya berlaku

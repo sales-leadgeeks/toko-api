@@ -28,6 +28,7 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/obs"
 	"github.com/noah-isme/backend-toko/internal/queue"
 	"github.com/noah-isme/backend-toko/internal/resilience"
@@ -57,7 +58,7 @@ func (d *Dispatcher) Schedule(ctx context.Context, event dbgen.DomainEvent) erro
 	if d == nil || !d.Enabled || d.Store == nil {
 		return nil
 	}
-	if strings.TrimSpace(event.Topic) == "" {
+	if strings.TrimSpace(event.Topic) == "" || events.IsCustomerOnly(event.Topic) {
 		return nil
 	}
 	// The event's own tenant (stamped by events.Bus) wins; ctx is the fallback

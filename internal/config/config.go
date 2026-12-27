@@ -64,6 +64,7 @@ type Config struct {
 	TwoFactorEncryptionKey    string       // TWO_FACTOR_ENCRYPTION_KEY: 32 random bytes in base64
 	TwoFactorIssuer           string       // TWO_FACTOR_ISSUER: the name an authenticator app shows
 	Features                  features.Set // the *_ENABLED switches of optional features
+	MarketingMaxPerWeek       int          // MARKETING_MAX_PER_WEEK, see MarketingPerWeek
 	MidtransServerKey         string
 	MidtransClientKey         string
 	MidtransBaseURL           string
@@ -266,6 +267,7 @@ func Load() (*Config, error) {
 		StaffTwoFactorEnabled:    parseBool(k.String("STAFF_2FA_ENABLED")),
 		TwoFactorEncryptionKey:   strings.TrimSpace(k.String("TWO_FACTOR_ENCRYPTION_KEY")),
 		TwoFactorIssuer:          strings.TrimSpace(valueOrDefault(k.String("TWO_FACTOR_ISSUER"), "Toko")),
+		MarketingMaxPerWeek:      max(parsePositiveInt(k.String("MARKETING_MAX_PER_WEEK"), 3), 1),
 		Features: features.Set{
 			OrderEvents:       parseBool(k.String("ORDER_EVENTS_ENABLED")),
 			SupportChat:       parseBool(k.String("SUPPORT_CHAT_ENABLED")),
@@ -1036,4 +1038,13 @@ func restoreEnv(values map[string]string) error {
 		return fmt.Errorf("restore env: %s", strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+// MarketingPerWeek is how many cart reminders and alert mails a customer gets in
+// seven days. The limit came with cart reminders: without them it is 0, no limit.
+func (c *Config) MarketingPerWeek() int {
+	if !c.Features.CartReminders {
+		return 0
+	}
+	return c.MarketingMaxPerWeek
 }

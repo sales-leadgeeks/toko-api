@@ -10,13 +10,16 @@ All endpoints need a signed-in user and concern only their own account.
 
 ```json
 { "data": { "marketingEmails": false, "orderUpdates": true, "securityAlerts": true,
-  "profileVisibility": "private", "dataProcessing": true, "analyticsTracking": false } }
+  "profileVisibility": "private", "dataProcessing": true, "analyticsTracking": false,
+  "cartReminders": false } }
 ```
 
 These are the values until the customer saves a choice: marketing and tracking are off
 because they need consent. `PUT` replaces every preference; an omitted flag is stored
 as `false`. Every saved choice is kept with its time.
 
+- `cartReminders`: a reminder of a cart the customer left, by notification, push and email. A `PUT`
+  without this field leaves it as it is.
 - `analyticsTracking`: the customer's searches count towards the popular searches.
   Without it they appear only in the customer's own recent searches.
 

@@ -23,7 +23,8 @@ const (
 
 // HousekeepingJob deletes data whose purpose has ended: expired sessions,
 // password reset and verification tokens and unconfirmed newsletter addresses a
-// week after they expired, and audit logs past their retention. docs/ops/DATA_PROTECTION.md lists the periods.
+// week after they expired, the record of marketing messages after a year, and audit
+// logs past their retention. docs/ops/DATA_PROTECTION.md lists the periods.
 type HousekeepingJob struct {
 	Q *dbgen.Queries
 	// AuditRetention keeps audit logs this long; zero keeps them.
@@ -54,6 +55,10 @@ func (j *HousekeepingJob) Run(ctx context.Context) (Result, error) {
 		return res, fmt.Errorf("housekeeping: newsletter: %w", err)
 	}
 	res.Add("newsletter_rows_deleted", int(deleted))
+
+	if _, err := j.Q.PruneMarketingMessages(ctx, at(now.AddDate(-1, 0, 0))); err != nil {
+		return res, fmt.Errorf("housekeeping: marketing messages: %w", err)
+	}
 
 	for j.AuditRetention > 0 {
 		deleted, err := j.Q.DeleteOldAuditLogs(ctx, dbgen.DeleteOldAuditLogsParams{Before: at(now.Add(-j.AuditRetention)), Batch: auditBatchSize})

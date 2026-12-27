@@ -188,6 +188,7 @@ func (q *Queries) GetCartByIDForUpdate(ctx context.Context, arg GetCartByIDForUp
 const touchCart = `-- name: TouchCart :exec
 UPDATE carts
 SET updated_at = now(),
+    reminded_at = NULL,
     expires_at = $1
 WHERE id = $2
   AND tenant_id = $3

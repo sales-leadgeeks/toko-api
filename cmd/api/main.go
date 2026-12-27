@@ -500,6 +500,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		Q:        queries,
 		Mailer:   alertsMailRunner,
 		Currency: cfg.CurrencyCode,
+		PerWeek:  cfg.MarketingPerWeek(),
 		OnError: func(err error) {
 			logger.Error().Err(err).Msg("product alerts maintenance")
 		},

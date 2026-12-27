@@ -27,10 +27,11 @@ type Preferences struct {
 	ProfileVisibility string `json:"profileVisibility"`
 	DataProcessing    bool   `json:"dataProcessing"`
 	AnalyticsTracking bool   `json:"analyticsTracking"`
+	CartReminders     bool   `json:"cartReminders"`
 }
 
-// Defaults apply until a customer saves a choice. Marketing and tracking need
-// consent, so they are off.
+// Defaults apply until a customer saves a choice. Marketing, tracking and reminders
+// need consent, so they are off.
 func Defaults() Preferences {
 	return Preferences{OrderUpdates: true, SecurityAlerts: true, ProfileVisibility: "private", DataProcessing: true}
 }
@@ -52,6 +53,7 @@ func (s *Service) Get(ctx context.Context, user pgtype.UUID) (Preferences, error
 	return Preferences{
 		MarketingEmails: row.MarketingEmails, OrderUpdates: row.OrderUpdates, SecurityAlerts: row.SecurityAlerts,
 		ProfileVisibility: row.ProfileVisibility, DataProcessing: row.DataProcessing, AnalyticsTracking: row.AnalyticsTracking,
+		CartReminders: row.CartReminders,
 	}, err
 }
 
@@ -72,6 +74,7 @@ func (s *Service) Save(ctx context.Context, user pgtype.UUID, p Preferences) err
 	return s.Q.SavePrivacyPreferences(ctx, dbgen.SavePrivacyPreferencesParams{
 		UserID: user, MarketingEmails: p.MarketingEmails, OrderUpdates: p.OrderUpdates, SecurityAlerts: p.SecurityAlerts,
 		ProfileVisibility: p.ProfileVisibility, DataProcessing: p.DataProcessing, AnalyticsTracking: p.AnalyticsTracking,
+		CartReminders: p.CartReminders,
 	})
 }
 

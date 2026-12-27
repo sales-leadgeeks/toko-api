@@ -325,3 +325,18 @@ to verify and how to roll back.
   `toko_event_streams_open` shows the streams and `toko_event_streams_refused_total` stays
   at 0.
 - **Roll back:** set the variables to `false` and restart.
+
+## OP-23 Switch on cart reminders
+
+- **What:** `CART_REMINDERS_ENABLED=true` in the environment of `toko-api` and
+  `toko-worker`. Optional: `CART_REMINDER_AFTER_HOURS` (4) and `MARKETING_MAX_PER_WEEK` (3).
+- **Why:** customers who choose it in their privacy settings are reminded of a cart they
+  left.
+- **When:** after the storefront has released WEB-44, and with `WORKER_JOBS_ENABLED=true`
+  (OP-02).
+- **How:** set the variable for both services and run
+  `sudo systemctl restart toko-api toko-worker`.
+- **Verify:** switch reminders on for an account of your own, leave something in the cart,
+  and wait for `CART_REMINDER_AFTER_HOURS`. The notification and the email arrive once.
+  `worker_job_items_total{job="cart_reminders"}` counts them.
+- **Roll back:** set the variable to `false` and restart both.

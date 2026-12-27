@@ -708,7 +708,7 @@ paths:
             schema:
               type: object
               required: [profileVisibility]
-              description: Replaces every preference; an omitted flag is stored as false.
+              description: Replaces every preference; an omitted flag is stored as false, except cartReminders, which then stays as it is.
               properties:
                 marketingEmails: { type: boolean }
                 orderUpdates: { type: boolean }
@@ -716,6 +716,7 @@ paths:
                 profileVisibility: { type: string, enum: [public, friends, private] }
                 dataProcessing: { type: boolean }
                 analyticsTracking: { type: boolean }
+                cartReminders: { type: boolean }
       responses:
         '200':
           description: The saved preferences
@@ -9349,7 +9350,7 @@ components:
           description: Absent keeps the current flag.
     PrivacyPreferences:
       type: object
-      required: [marketingEmails, orderUpdates, securityAlerts, profileVisibility, dataProcessing, analyticsTracking]
+      required: [marketingEmails, orderUpdates, securityAlerts, profileVisibility, dataProcessing, analyticsTracking, cartReminders]
       properties:
         marketingEmails: { type: boolean }
         orderUpdates: { type: boolean }
@@ -9357,6 +9358,7 @@ components:
         profileVisibility: { type: string, enum: [public, friends, private] }
         dataProcessing: { type: boolean }
         analyticsTracking: { type: boolean }
+        cartReminders: { type: boolean, description: 'Reminders of a cart the customer left; off until they choose it' }
     DataExport:
       type: object
       description: >-

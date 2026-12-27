@@ -21,6 +21,7 @@ It is not legal advice: have a lawyer confirm the periods and texts below.
 | Recent and saved searches | `search_history`, `saved_searches` | convenience | the customer clears them, 180 days (history), or the account is deleted |
 | Popular searches | `search_query_visitors` | statistics | 30 days; the visitor is a keyed hash |
 | Product views | `user_product_views` | recommendations | the account is deleted |
+| Reminders and alert mail: kind and time | `marketing_messages` | the weekly limit of messages | the account is deleted; after a year |
 | Newsletter: address, language, times of confirmation and unsubscribe | `newsletter_subscribers` | marketing; the times are evidence of consent | the account is deleted; an address nobody confirmed: a week after its link expired |
 | Sessions, sign-in tokens | `sessions`, `password_resets`, `email_verifications` | security | expiry (sessions) or a week after expiry; job `housekeeping` |
 | Two-factor secrets | `user_two_factor`, `user_recovery_codes` | security | switched off or the account is deleted; encrypted or hashed |

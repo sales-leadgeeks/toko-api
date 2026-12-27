@@ -93,13 +93,16 @@ func samples() map[string]Data {
 		events.TopicReturnRefunded:         order("/returns", ret),
 		events.TopicAlertBackInStock:       with(func(d *Data) { d.Product, d.Link = product, shop+"/products/kaos" }),
 		events.TopicAlertPriceDrop:         with(func(d *Data) { d.Product, d.Link = product, shop+"/products/kaos" }),
-		VerifyEmail:                        with(token("/verify-email", 72*time.Hour)),
-		ResetPassword:                      with(token("/reset-password", time.Hour)),
-		PasswordChanged:                    with(reset),
-		TwoFactorEnabled:                   with(reset),
-		TwoFactorDisabled:                  with(reset),
-		AccountDeleted:                     base,
-		NewsletterConfirm:                  newsletter(token("/newsletter/confirm", 7*24*time.Hour)),
+		events.TopicCartReminder: with(func(d *Data) {
+			d.Cart, d.Link, d.Unsubscribe = sampleOrder().Items, shop+"/cart", shop+"/account/privacy"
+		}),
+		VerifyEmail:       with(token("/verify-email", 72*time.Hour)),
+		ResetPassword:     with(token("/reset-password", time.Hour)),
+		PasswordChanged:   with(reset),
+		TwoFactorEnabled:  with(reset),
+		TwoFactorDisabled: with(reset),
+		AccountDeleted:    base,
+		NewsletterConfirm: newsletter(token("/newsletter/confirm", 7*24*time.Hour)),
 		NewsletterWelcome: newsletter(func(d *Data) {
 			d.Voucher, d.Link = &Voucher{Code: "WELCOME50K", Amount: 50000}, shop+"/products"
 		}),

@@ -22,7 +22,7 @@ func (n *Notifier) Notify(ctx context.Context, event dbgen.DomainEvent) error {
 	if n == nil || !n.Enabled || n.Enqueue == nil {
 		return nil
 	}
-	if _, ok := templates[event.Topic]; !ok {
+	if _, ok := templates[event.Topic]; !ok && event.Topic != events.TopicCartReminder {
 		return nil
 	}
 	eventID := uuidString(event.ID)
@@ -47,6 +47,11 @@ var templates = map[string]template{
 	events.TopicShipmentShipped:        {title: "Pesanan dikirim", body: "Pesanan Anda telah dikirim."},
 	events.TopicShipmentOutForDelivery: {title: "Pesanan dalam pengiriman", body: "Kurir sedang mengantar pesanan Anda."},
 	events.TopicShipmentDelivered:      {title: "Pesanan tiba", body: "Pesanan Anda telah sampai di tujuan."},
+}
+
+var cartReminder = Message{
+	Title: "Keranjang Anda menunggu", Body: "Masih ada barang di keranjang Anda.", Tag: "cart",
+	Data: map[string]any{"url": "/cart", "topic": events.TopicCartReminder},
 }
 
 // BuildMessage renders the push for an event about orderID. It returns the

@@ -34,6 +34,8 @@ const (
 	// scheduler); see internal/alerts.
 	TopicAlertBackInStock = "alert.back_in_stock"
 	TopicAlertPriceDrop   = "alert.price_drop"
+	// TopicCartReminder reminds a customer of a cart they left (internal/marketing).
+	TopicCartReminder = "cart.reminder"
 
 	// Catalog topics, emitted by the admin catalog handlers (single, bulk and
 	// import paths) through Bus.EmitForTenant so webhook deliveries are scoped
@@ -63,6 +65,7 @@ func DefaultTopics() []string {
 		TopicReturnRefunded,
 		TopicAlertBackInStock,
 		TopicAlertPriceDrop,
+		TopicCartReminder,
 	}
 }
 
@@ -83,6 +86,10 @@ func RelayTopics() []string {
 	}
 	return append(out, TopicProductPriceChanged, TopicProductStockChanged, TopicProductStatusChanged)
 }
+
+// IsCustomerOnly reports whether a topic is a message to one customer and nothing
+// that happened in the store. Webhook endpoints never receive it.
+func IsCustomerOnly(topic string) bool { return topic == TopicCartReminder }
 
 // IsCustomerSilent reports whether a topic is an internal/ops signal that must
 // never produce a customer notification, whatever its payload carries.

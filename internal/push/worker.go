@@ -62,32 +62,21 @@ func (w *Worker) Handle(ctx context.Context, payload []byte) error {
 		}
 		return fmt.Errorf("push worker: load event: %w", err)
 	}
-	orderID, ok := events.OrderIDFor(event)
-	if !ok {
-		return nil
-	}
-	order, err := w.Orders.GetOrderByID(ctx, orderID)
+	userID, msg, category, err := w.message(ctx, event)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		return fmt.Errorf("push worker: load order: %w", err)
+		return err
 	}
-	if !order.UserID.Valid {
+	if !userID.Valid {
 		return nil
 	}
-	msg, category, ok := BuildMessage(event, order.ID)
-	if !ok {
-		return nil
-	}
-	allowed, err := w.Svc.Allowed(ctx, order.UserID, category)
+	allowed, err := w.Svc.Allowed(ctx, userID, category)
 	if err != nil {
 		return fmt.Errorf("push worker: load preferences: %w", err)
 	}
 	if !allowed {
 		return nil
 	}
-	result, err := w.Svc.SendToUser(logger.WithContext(ctx), order.UserID, msg)
+	result, err := w.Svc.SendToUser(logger.WithContext(ctx), userID, msg)
 	if errors.Is(err, ErrNoSubscriptions) {
 		return nil
 	}
@@ -104,6 +93,31 @@ func (w *Worker) Handle(ctx context.Context, payload []byte) error {
 			result.Failed, result.Sent+result.Failed+result.Pruned, err)
 	}
 	return nil
+}
+
+// message finds who gets the push of an event and what it says. The user is not
+// valid when nobody does.
+func (w *Worker) message(ctx context.Context, event dbgen.DomainEvent) (pgtype.UUID, Message, string, error) {
+	if event.Topic == events.TopicCartReminder {
+		userID, _ := events.UserIDOf(event)
+		return userID, cartReminder, CategoryPromoUpdates, nil
+	}
+	orderID, ok := events.OrderIDFor(event)
+	if !ok {
+		return pgtype.UUID{}, Message{}, "", nil
+	}
+	order, err := w.Orders.GetOrderByID(ctx, orderID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return pgtype.UUID{}, Message{}, "", nil
+	}
+	if err != nil {
+		return pgtype.UUID{}, Message{}, "", fmt.Errorf("push worker: load order: %w", err)
+	}
+	msg, category, ok := BuildMessage(event, order.ID)
+	if !ok {
+		return pgtype.UUID{}, Message{}, "", nil
+	}
+	return order.UserID, msg, category, nil
 }
 
 func (w *Worker) logger() *zerolog.Logger {

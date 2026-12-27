@@ -38,6 +38,7 @@ WHERE id = sqlc.arg(id)
 -- name: TouchCart :exec
 UPDATE carts
 SET updated_at = now(),
+    reminded_at = NULL,
     expires_at = sqlc.arg(expires_at)
 WHERE id = sqlc.arg(id)
   AND tenant_id = sqlc.arg(tenant_id);

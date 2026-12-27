@@ -325,6 +325,9 @@ type Querier interface {
 	// Checkout locks the cart first, so two checkouts of one cart run one after the
 	// other. Carts come before orders in the lock order of internal/reservation.
 	GetCartByIDForUpdate(ctx context.Context, arg GetCartByIDForUpdateParams) (Cart, error)
+	// What is in the cart when the mail is sent. No row when it is empty or the customer
+	// does not want reminders any more.
+	GetCartForReminder(ctx context.Context, arg GetCartForReminderParams) ([]GetCartForReminderRow, error)
 	GetCartItem(ctx context.Context, arg GetCartItemParams) (CartItem, error)
 	GetCategoryByID(ctx context.Context, arg GetCategoryByIDParams) (GetCategoryByIDRow, error)
 	GetCategoryBySlug(ctx context.Context, arg GetCategoryBySlugParams) (GetCategoryBySlugRow, error)
@@ -474,6 +477,11 @@ type Querier interface {
 	ListBrands(ctx context.Context, tenantID pgtype.UUID) ([]ListBrandsRow, error)
 	// weight_gram is the variant's weight, else the product's, else 0.
 	ListCartItems(ctx context.Context, cartID pgtype.UUID) ([]ListCartItemsRow, error)
+	// The newest cart of customers who want reminders, left alone since left_before,
+	// with something in it that can still be bought. A cart that expires within a day is
+	// left out: it may be gone when the customer comes. An order placed since then means
+	// the customer came back.
+	ListCartsToRemind(ctx context.Context, arg ListCartsToRemindParams) ([]ListCartsToRemindRow, error)
 	ListCategories(ctx context.Context, tenantID pgtype.UUID) ([]ListCategoriesRow, error)
 	// Like every query here, it lists all domain_events columns in table order so
 	// sqlc maps rows onto dbgen.DomainEvent.
@@ -626,6 +634,7 @@ type Querier interface {
 	MarkAlertEventsProcessed(ctx context.Context, ids []int64) error
 	MarkAlertSubscriptionNotified(ctx context.Context, arg MarkAlertSubscriptionNotifiedParams) (int64, error)
 	MarkAllNotificationsRead(ctx context.Context, arg MarkAllNotificationsReadParams) error
+	MarkCartReminded(ctx context.Context, arg MarkCartRemindedParams) error
 	MarkDelivered(ctx context.Context, arg MarkDeliveredParams) error
 	MarkDelivering(ctx context.Context, id pgtype.UUID) error
 	MarkDomainEventDispatched(ctx context.Context, id pgtype.UUID) error
@@ -653,6 +662,8 @@ type Querier interface {
 	// System-level retention job: deletes a bounded batch of delivered or
 	// abandoned rows older than the cutoff.
 	PruneFinishedAlertDeliveries(ctx context.Context, arg PruneFinishedAlertDeliveriesParams) (int64, error)
+	// The limit looks back a week; the rest is kept for the customer's data export.
+	PruneMarketingMessages(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	// System-level retention job (cross-tenant on purpose): deletes a bounded
 	// batch of events processed before the cutoff.
 	PruneProcessedAlertEvents(ctx context.Context, arg PruneProcessedAlertEventsParams) (int64, error)
@@ -660,6 +671,11 @@ type Querier interface {
 	PruneSearchQueries(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	QueryMatchesProduct(ctx context.Context, arg QueryMatchesProductParams) (bool, error)
 	RecordDomainEventDispatchFailure(ctx context.Context, arg RecordDomainEventDispatchFailureParams) error
+	// Messages customers did not ask for at that moment: cart reminders and product
+	// alerts by mail. They share a limit per customer, store and week.
+	// No row when the customer had max_per_week messages in the last seven days. Two
+	// messages at the very same moment can exceed the limit by one.
+	RecordMarketingMessage(ctx context.Context, arg RecordMarketingMessageParams) (int64, error)
 	RecordSearchHistory(ctx context.Context, arg RecordSearchHistoryParams) error
 	RecordSearchQuery(ctx context.Context, arg RecordSearchQueryParams) error
 	RecountQuestionVotes(ctx context.Context, id pgtype.UUID) (int32, error)

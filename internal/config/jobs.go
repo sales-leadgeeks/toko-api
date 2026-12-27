@@ -37,7 +37,10 @@ type JobsConfig struct {
 	// long after its first proof.
 	JobCheckoutProofHold time.Duration
 
-	JobShipmentTrackingInterval  time.Duration
+	JobShipmentTrackingInterval time.Duration
+	// CartReminderAfter is how long a cart is left before its reminder.
+	CartReminderAfter            time.Duration
+	JobCartRemindersInterval     time.Duration
 	ShipmentTrackBackoffBase     time.Duration
 	ShipmentTrackBackoffMax      time.Duration
 	ShipmentTrackMaxCallsPerTick int
@@ -65,6 +68,8 @@ func loadJobsConfig(k *koanf.Koanf) JobsConfig {
 		JobSearchAlertsInterval:      sec("JOB_SEARCH_ALERTS_INTERVAL_SEC", 900),
 		JobLowStockInterval:          sec("JOB_LOW_STOCK_INTERVAL_SEC", 300),
 		JobHousekeepingInterval:      sec("JOB_HOUSEKEEPING_INTERVAL_SEC", 3600),
+		JobCartRemindersInterval:     sec("JOB_CART_REMINDERS_INTERVAL_SEC", 600),
+		CartReminderAfter:            max(hours("CART_REMINDER_AFTER_HOURS", 4), time.Hour),
 		AuditLogRetention:            hours("AUDIT_LOG_RETENTION_DAYS", 0) * 24,
 		JobCheckoutExpiryGrace:       sec("JOB_CHECKOUT_EXPIRY_GRACE_SEC", 600),
 		JobCheckoutExpirySilentAfter: hours("JOB_CHECKOUT_EXPIRY_SILENT_AFTER_HOURS", 24),
@@ -94,6 +99,9 @@ func loadJobsConfig(k *koanf.Koanf) JobsConfig {
 	}
 	if c.JobHousekeepingInterval < minJobInterval {
 		c.JobHousekeepingInterval = minJobInterval
+	}
+	if c.JobCartRemindersInterval < minJobInterval {
+		c.JobCartRemindersInterval = minJobInterval
 	}
 	if c.JobShipmentTrackingInterval < minJobInterval {
 		c.JobShipmentTrackingInterval = minJobInterval

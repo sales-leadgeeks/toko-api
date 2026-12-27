@@ -243,19 +243,21 @@ func (q *Queries) LockUserForDeletion(ctx context.Context, id pgtype.UUID) (Lock
 const savePrivacyPreferences = `-- name: SavePrivacyPreferences :exec
 WITH saved AS (
   INSERT INTO user_privacy_preferences AS p
-    (user_id, marketing_emails, order_updates, security_alerts, profile_visibility, data_processing, analytics_tracking, updated_at)
+    (user_id, marketing_emails, order_updates, security_alerts, profile_visibility, data_processing, analytics_tracking, cart_reminders, updated_at)
   VALUES ($1, $2, $3, $4,
-          $5, $6, $7, now())
+          $5, $6, $7, $8, now())
   ON CONFLICT (user_id) DO UPDATE
   SET marketing_emails = EXCLUDED.marketing_emails, order_updates = EXCLUDED.order_updates,
       security_alerts = EXCLUDED.security_alerts, profile_visibility = EXCLUDED.profile_visibility,
-      data_processing = EXCLUDED.data_processing, analytics_tracking = EXCLUDED.analytics_tracking, updated_at = now()
+      data_processing = EXCLUDED.data_processing, analytics_tracking = EXCLUDED.analytics_tracking,
+      cart_reminders = EXCLUDED.cart_reminders, updated_at = now()
   RETURNING p.user_id, p.marketing_emails, p.order_updates, p.security_alerts, p.profile_visibility, p.data_processing, p.analytics_tracking, p.updated_at, p.cart_reminders
 )
 INSERT INTO privacy_preference_changes (user_id, preferences)
 SELECT saved.user_id, jsonb_build_object(
   'marketingEmails', saved.marketing_emails, 'orderUpdates', saved.order_updates, 'securityAlerts', saved.security_alerts,
-  'profileVisibility', saved.profile_visibility, 'dataProcessing', saved.data_processing, 'analyticsTracking', saved.analytics_tracking)
+  'profileVisibility', saved.profile_visibility, 'dataProcessing', saved.data_processing, 'analyticsTracking', saved.analytics_tracking,
+  'cartReminders', saved.cart_reminders)
 FROM saved
 `
 
@@ -267,6 +269,7 @@ type SavePrivacyPreferencesParams struct {
 	ProfileVisibility string      `json:"profile_visibility"`
 	DataProcessing    bool        `json:"data_processing"`
 	AnalyticsTracking bool        `json:"analytics_tracking"`
+	CartReminders     bool        `json:"cart_reminders"`
 }
 
 func (q *Queries) SavePrivacyPreferences(ctx context.Context, arg SavePrivacyPreferencesParams) error {
@@ -278,6 +281,7 @@ func (q *Queries) SavePrivacyPreferences(ctx context.Context, arg SavePrivacyPre
 		arg.ProfileVisibility,
 		arg.DataProcessing,
 		arg.AnalyticsTracking,
+		arg.CartReminders,
 	)
 	return err
 }

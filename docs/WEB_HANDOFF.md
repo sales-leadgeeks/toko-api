@@ -1008,7 +1008,7 @@ shown.
 
 ### WEB-44 Cart reminders and alert preferences
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoints:** `GET /users/me/privacy`, `PUT /users/me/privacy`
 - **Role:** signed in
 - **Flag:** `CART_REMINDERS_ENABLED`
@@ -1017,8 +1017,14 @@ The preferences gain `cartReminders` (boolean, default `false`). Reminders are s
 only when it is on, for carts left with items for some hours, with a limit per
 customer and week. `PUT` leaves `cartReminders` unchanged when it is missing.
 
+A reminder follows four hours after the last change of the cart, once until the cart
+changes again. It is an in-app notification, a push message (preference
+`promoUpdates`) and, for a confirmed address, an email.
+
 Back-in-stock and price-drop alerts keep the `/alerts` endpoints and follow the
-same weekly limit. New notification type: `cart.reminder` with `data: {"cartId"}`.
+same weekly limit: above it an alert is only shown in the app. New notification type:
+`cart.reminder` with `data: {"cartId", "topic"}`. The email also links to
+`/account/privacy`, where the customer can switch it off.
 
 **UI:** add the switch to privacy settings with a short explanation. Link the
 notification and email to `/cart`.

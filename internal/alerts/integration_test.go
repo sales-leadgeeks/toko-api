@@ -457,6 +457,22 @@ func TestIntegrationPreferenceOptOut(t *testing.T) {
 	require.Equal(t, 1, e.count(`SELECT count(*) FROM product_alert_subscriptions WHERE id=$1 AND notified_at IS NOT NULL`, sub))
 }
 
+func TestIntegrationWeeklyLimitStopsTheMailOnly(t *testing.T) {
+	e := newEnv(t)
+	user, _ := e.insertUser()
+	d := e.dispatcher(0, 0)
+	d.PerWeek = 2
+	queued := 0
+	for range 3 {
+		prod := e.insertProduct(e.tenA, "Jaket", 300000, false)
+		_, _ = e.subscribe(e.tenA, user, map[string]any{"productId": prod, "type": "BACK_IN_STOCK"})
+		e.exec(`UPDATE products SET in_stock=true WHERE id=$1`, prod)
+		queued += e.flushAll(d).Queued
+	}
+	require.Equal(t, 3, e.notifications(user, alerts.KindBackInStock))
+	require.Equal(t, 2, queued)
+}
+
 func TestIntegrationTenantIsolation(t *testing.T) {
 	e := newEnv(t)
 	user, _ := e.insertUser()
