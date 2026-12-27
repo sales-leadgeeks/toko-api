@@ -75,3 +75,11 @@ func TestUpWaitsForATableInUse(t *testing.T) {
 	require.NoError(t, err)
 	require.Error(t, run([]string{"up"}))
 }
+
+func TestOnlyFilesWithALockTimeoutAreRepeated(t *testing.T) {
+	for version, want := range map[uint]bool{101: true, 104: true, 103: false} {
+		again, err := canRunAgain(version)
+		require.NoError(t, err)
+		require.Equal(t, want, again, version)
+	}
+}

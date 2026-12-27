@@ -572,7 +572,8 @@ UNSUPPORTED_MEDIA_TYPE` for anything but an image or a PDF, and `409
 PROOF_LIMIT_REACHED` when the order has 10 proofs. The current storefront already
 translates the `415`.
 
-**UI:** on the admin order page, next to "confirm payment", list the proofs. Load a
+**UI:** on the admin order page list the proofs, next to the button "confirm payment", which has to be
+built too (WEB-48). Load a
 file with `fetch` and the token, then show it from a blob URL. `image/heic` files
 have no preview in most browsers: offer the download.
 
@@ -721,7 +722,8 @@ stock then stays when nobody changed it, and `409 STOCK_CHANGED` (`details: {"va
 again. Without `stockBaseline` the server cannot tell an old number from a new one: a stock that
 could be the one before orders took or gave back pieces is refused with the same error, and its message
 tells staff what to enter. When the price of the product changes, the variants that cost the same
-follow; leave `price` out of the variants staff did not edit.
+follow; leave `price` out of the variants staff did not edit. `409 PRICE_UNCLEAR` answers a form with
+a new price for the product and for a variant, and the old price of the product for another variant.
 
 **UI:** show the upload only while `features.mediaUploads` (WEB-47) is `true`; otherwise it
 answers `503`. Add an upload area with drag to reorder and an alt text field. Prefer
@@ -1340,7 +1342,7 @@ PAYMENT_AMBIGUOUS` with `details.payments` (`paymentId`, `provider`, `reference`
 
 A provider can give up a refund days after it accepted it. The return is then `APPROVED` again
 (`CANCELLED` when the order has another open return), its refund `FAILED`, and staff with `refunds:write` get a notification of type `refund.failed` with
-`data: {"returnId", "orderId", "refundId", "amount", "code"}`. Link it to the return.
+`data: {"returnId", "adminOrderId", "refundId", "amount", "code"}`. Link it to the return.
 
 An order that was refunded in full before it was packed cannot be packed any more: `409
 ORDER_REFUNDED` from `PATCH /admin/orders/{id}/status` and `POST /admin/orders/{id}/shipment`.
@@ -1348,16 +1350,19 @@ Offer to cancel it, which returns its stock. A `PACKED` order can be cancelled t
 refunded in full or the provider took its payment back.
 
 Two more notifications for staff with `refunds:write`: `payment.proof_uploaded` (`data:
-{"orderId", "orderNumber"}`), the first transfer proof of an order, and `payment.reversed`
-(`data: {"orderId", "orderNumber", "paymentId"}`), a captured payment the provider took back.
-Link both to the order in the admin area
-(`/admin/orders`), also `refund.failed`: today `src/entities/notifications/href.ts` turns `orderId`
-into the customer's order page, which staff cannot open.
+{"adminOrderId", "orderNumber"}`), the first transfer proof of an order, and `payment.reversed`
+(`data: {"adminOrderId", "orderNumber", "paymentId"}`), a captured payment the provider took back.
+Link both to the order in the admin area (`/admin/orders`). The key is not `orderId`, because
+`src/entities/notifications/href.ts` turns that into the customer's order page, which staff cannot
+open; until it knows the new key it opens the list.
 
 The conversion report has `expiredOrders`: orders that were never paid in time. They
 used to be missing; `cancelledOrders` are the cancelled ones only.
 
-**UI:** ask staff in both dialogs how the money came or went, with the default selected.
+**UI:** neither dialog exists today: the admin area never calls `confirm-payment`, and the refund is a
+button that sends no body. Build both, for staff with `refunds:write`. "Confirm payment" belongs to an
+order in `PENDING_PAYMENT` and sends `{"method", "note", "paymentId"}`, all optional; "Refund" sends
+`{"method"}`. Ask in both how the money came or went, with the default selected.
 After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund that the shop sends no money.
 
 ### WEB-49 Account limits and stores by subdomain
@@ -1368,7 +1373,8 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
 
 - `POST /auth/register`, `/auth/password/forgot` and `/auth/email/resend` can answer
   `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. At most five mails an hour go to one address.
-- Registration now sends the mail that confirms the address; `/verify-email` stays as it is.
+- Registration now sends the mail that confirms the address. `/verify-email` posts its token more than
+  once; the API now answers each time with `200`.
 - `POST /auth/2fa/setup` answers `409 EMAIL_NOT_VERIFIED` until the address is confirmed.
 - A password has 8 to 200 characters, the subject of a support ticket at most 200 and a message
   at most 10000. A name of an account has at most 200, a phone number 50 and each text of an address
@@ -1383,7 +1389,9 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
   order was not returned.
 - `POST /auth/logout/all` and a password reset delete the push subscriptions of the account, while
   `enabled` of `GET /push/preferences` stays. **UI:** after a sign-in send `POST /push/subscription`
-  again when the browser still has a subscription, and base the switch on that too.
+  again when the browser still has a subscription, and base the switch on that too. The body the
+  storefront sends today (`{"subscription": {"endpoint", "keys"}}`) was refused; now it works, as
+  `{"endpoint", "keys"}` does.
 - Links to reset a password or to confirm an address work once. A new password ends the other
   reset links.
 - `POST /checkout` answers `409 TOO_MANY_UNPAID_ORDERS` (`details: {"unpaid": 5}`) for a customer

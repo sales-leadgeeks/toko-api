@@ -489,7 +489,7 @@ Advances the order status using state-machine validation. The `{id}` path parame
 
 - `PENDING_PAYMENT` → `CANCELLED` (to mark a pending order paid, use 6.8a, which also settles stock)
 - `PAID` → `PACKED`, `CANCELLED`
-- `PACKED` → `SHIPPED`
+- `PACKED` → `SHIPPED`, and `CANCELLED` once the payment was refunded in full or taken back by the provider
 - `SHIPPED` → `OUT_FOR_DELIVERY`
 - `OUT_FOR_DELIVERY` → `DELIVERED`
 
@@ -1569,8 +1569,9 @@ FEATURE_DISABLED` while `LOYALTY_PROGRAM_ENABLED` is off and for stores that
   adds a new variant, and the variants that are not listed stay. No endpoint deletes a single variant.
 - A new variant without a `price` costs what the product does. The cart charges the price of the variant: when `price` of the
   product changes, the variants that cost the same as the product before get the new price too, and an only variant always
-  does. Another variant with a price of its own keeps it. A price that is sent with the stored value counts as left out, unless
-  the price of another variant in the request differs from the stored one: then all sent prices are taken as they are.
+  does. Another variant with a price of its own keeps it. A price that is sent with the stored value counts as left out. When
+  the product and a variant get new prices in one request while another variant is sent with the old price of the product, the
+  answer is `409 PRICE_UNCLEAR` and nothing is saved: leave the price of that variant out, or save the product first.
 - Send `stockBaseline` with the `stock` of a variant: the stock the form was opened with. When both are equal the stock
   stays; when the stock changed since, the answer is `409 STOCK_CHANGED` (`details: {variantId, stock}`) and
   nothing is saved. Without it, a `stock` that could be the one before orders took or gave back pieces in the last 12 hours is refused with the

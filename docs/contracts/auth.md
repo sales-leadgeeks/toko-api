@@ -250,7 +250,8 @@ Content-Type: application/json
 }
 ```
 
-**Response:** `200 OK`
+**Response:** `200 OK`, also when the same token is sent again: a page may do that. After 72 hours it is
+`400 INVALID_TOKEN`, as an unknown one.
 ```json
 {
   "data": {

@@ -243,8 +243,11 @@ go test ./... && git commit && git push
 After a rollback to the release that ended with migration 000070, links in password reset and confirmation mails of the newer release stop
 working: customers ask for a new mail. A payment through the second or a later Midtrans link of an order is refused by the
 older release (`400 INVALID_ORDER_ID` in the provider's dashboard): confirm it by hand. When the first link of such an order expires, the older release ends the order; then the payment can only be
-returned. The older release cannot refund such a payment at Midtrans either: refund it in the dashboard and record it with
-`POST /api/v1/admin/payments/{id}/mark-refunded`. Order numbers go on in the older, lower range of the day.
+returned. The older release cannot refund such a payment at Midtrans either: refund it in the dashboard. Its
+`POST /api/v1/admin/payments/{id}/mark-refunded` records that only for an expired or cancelled order; leave a return open
+until the newer release is back, which can record it (`{"method": "manual"}`). Order numbers go on in the older, lower range of the day.
+With `VOUCHER_RESERVE_AT_CHECKOUT=true` switch that off first, and go back only when
+`SELECT count(*) FROM voucher_usages WHERE status = 'RESERVED'` is 0: the older release never gives such a use back.
 
 **Settings** (GitHub environment `production`): `DEPLOY_HEALTH_PORT` when the API's port is not `PORT` of `/opt/toko-api/.env` (default 8080); `DEPLOY_KNOWN_HOSTS` with the host's public keys (`ssh-keyscan -p <port> <host>`, compared with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host). The deploy user needs `sudo systemctl restart` and `is-active` for both services, and `curl` or `wget` on the host.
 
@@ -266,8 +269,11 @@ The running release keeps serving. On the host:
    ```sh
    psql "$DATABASE_URL" -c 'DROP INDEX CONCURRENTLY IF EXISTS <index>'
    ```
-4. Another error: read the comment at the top of `migrations/<N>_*.up.sql` first.
-5. Run the workflow "Deploy Production" again, at a quiet time. The query of
+4. **Nothing happens for minutes:** building an index waits for every older transaction, for example a forgotten
+   `BEGIN` in `psql`. `SELECT pid, application_name, state, xact_start, query FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start;`
+   shows the oldest; end it there, or with `SELECT pg_terminate_backend(<pid>);`. The migration goes on by itself.
+5. Another error: read the comment at the top of `migrations/<N>_*.up.sql` first.
+6. Run the workflow "Deploy Production" again, at a quiet time. The query of
    [Database connections used up](#database-connections-used-up), without the condition on
    `application_name`, shows who holds a transaction open.
 
@@ -301,7 +307,7 @@ Alerts: `PeriodicJobStalled`, `PeriodicJobFailing`, `PeriodicJobsMissing`, `Peri
 | `outbox_relay` | 15 s | [Outbox relay](#outbox-relay) |
 | `product_alerts`, `product_alert_emails` | 15 s | In the API: [Product alerts](#product-alerts) |
 
-The first eight run only with `WORKER_JOBS_ENABLED=true` (default `false`). A job whose feature is
+The jobs up to `housekeeping` run only with `WORKER_JOBS_ENABLED=true` (default `false`). A job whose feature is
 off runs and does nothing. The intervals are `JOB_*_INTERVAL_SEC`, `PRODUCT_SALES_REFRESH_SEC` and
 `OUTBOX_RELAY_INTERVAL_SEC`.
 

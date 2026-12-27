@@ -142,7 +142,7 @@ type Querier interface {
 	// SHARE on the product (inventory_reservations.product_id FK check), which
 	// FOR UPDATE would conflict with and turn into a deadlock cycle.
 	AdminLockProductsOfVariants(ctx context.Context, arg AdminLockProductsOfVariantsParams) ([]pgtype.UUID, error)
-	AdminLockVariantStock(ctx context.Context, arg AdminLockVariantStockParams) (int32, error)
+	AdminLockVariantStock(ctx context.Context, arg AdminLockVariantStockParams) (AdminLockVariantStockRow, error)
 	// FOR NO KEY UPDATE: serializes against checkout's ReserveVariantStock and
 	// other catalog writers, but not against FK checks (cart_items.variant_id,
 	// inventory_reservations.variant_id), so add-to-cart does not block on it.
@@ -513,6 +513,8 @@ type Querier interface {
 	GetUserByEmail(ctx context.Context, email string) (GetUserByEmailRow, error)
 	GetUserByID(ctx context.Context, id pgtype.UUID) (GetUserByIDRow, error)
 	GetUserProductViews(ctx context.Context, arg GetUserProductViewsParams) ([]GetUserProductViewsRow, error)
+	// The user a used token has verified. The page behind the link can send it twice.
+	GetUserVerifiedBy(ctx context.Context, arg GetUserVerifiedByParams) (GetUserVerifiedByRow, error)
 	GetVariantForCart(ctx context.Context, arg GetVariantForCartParams) (GetVariantForCartRow, error)
 	// Voucher codes are unique per tenant (uq_vouchers_tenant_code), so a code is
 	// only ever resolved within one tenant.

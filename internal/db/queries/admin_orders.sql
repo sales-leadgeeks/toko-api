@@ -5,13 +5,12 @@
 -- name: AdminCountOrders :one
 SELECT COUNT(*)
 FROM orders o
-LEFT JOIN users u ON u.id = o.user_id
 WHERE o.tenant_id = sqlc.arg(tenant_id)
   AND (sqlc.narg(status)::order_status IS NULL OR o.status = sqlc.arg(status)::order_status)
   AND (sqlc.narg(search)::text IS NULL
        OR o.order_number ILIKE '%' || sqlc.arg(search)::text || '%'
-       OR u.email ILIKE '%' || sqlc.arg(search)::text || '%'
-       OR u.name ILIKE '%' || sqlc.arg(search)::text || '%')
+       OR o.user_id IN (SELECT u.id FROM users u
+                        WHERE u.email ILIKE '%' || sqlc.arg(search)::text || '%' OR u.name ILIKE '%' || sqlc.arg(search)::text || '%'))
   AND (sqlc.narg(start_at)::timestamptz IS NULL OR o.created_at >= sqlc.arg(start_at)::timestamptz)
   AND (sqlc.narg(end_at)::timestamptz IS NULL OR o.created_at < sqlc.arg(end_at)::timestamptz);
 
@@ -20,13 +19,12 @@ WHERE o.tenant_id = sqlc.arg(tenant_id)
 WITH page AS (
   SELECT o.id
   FROM orders o
-  LEFT JOIN users u ON u.id = o.user_id
   WHERE o.tenant_id = sqlc.arg(tenant_id)
     AND (sqlc.narg(status)::order_status IS NULL OR o.status = sqlc.arg(status)::order_status)
     AND (sqlc.narg(search)::text IS NULL
          OR o.order_number ILIKE '%' || sqlc.arg(search)::text || '%'
-         OR u.email ILIKE '%' || sqlc.arg(search)::text || '%'
-         OR u.name ILIKE '%' || sqlc.arg(search)::text || '%')
+         OR o.user_id IN (SELECT u.id FROM users u
+                          WHERE u.email ILIKE '%' || sqlc.arg(search)::text || '%' OR u.name ILIKE '%' || sqlc.arg(search)::text || '%'))
     AND (sqlc.narg(start_at)::timestamptz IS NULL OR o.created_at >= sqlc.arg(start_at)::timestamptz)
     AND (sqlc.narg(end_at)::timestamptz IS NULL OR o.created_at < sqlc.arg(end_at)::timestamptz)
   ORDER BY o.created_at DESC, o.id

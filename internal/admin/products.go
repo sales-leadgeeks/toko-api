@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -142,28 +143,35 @@ func (p productPayload) validateVariants() error {
 	return nil
 }
 
-// dropRepeatedPrices forgets the prices of variants that were sent unchanged, because the
-// product form always sends them: those variants follow the product. When one of the
-// prices was changed, somebody looked at them, and all are meant.
-func (p productPayload) dropRepeatedPrices(before []dbgen.ProductVariant) {
+// dropRepeatedPrices forgets the prices of variants that were sent unchanged when the
+// product gets a new price: the product form always sends them, and the variants that cost
+// the same as the product follow it. When another variant was given a new price in the same
+// form, nobody can tell which of the two is meant for those, so staff have to say.
+func (p productPayload) dropRepeatedPrices(before []dbgen.ProductVariant, oldPrice int64) error {
 	stored := make(map[pgtype.UUID]int64, len(before))
 	for _, b := range before {
 		stored[b.ID] = b.Price
 	}
-	var repeated []int
+	changed, following := false, false
 	for i, v := range p.Variants {
 		if v.ID == nil || v.Price == nil {
 			continue
 		}
 		id, _ := common.ParseUUID(*v.ID)
 		if price, ok := stored[id]; !ok || price != *v.Price {
-			return
+			changed = true
+			continue
 		}
-		repeated = append(repeated, i)
-	}
-	for _, i := range repeated {
+		following = following || *v.Price == oldPrice
 		p.Variants[i].Price = nil
 	}
+	if changed && following {
+		return &common.AppError{
+			HTTPStatus: http.StatusConflict, Code: "PRICE_UNCLEAR",
+			Message: "the product and a variant got new prices while other variants still have the old one: save the price of the product first, then those of the variants",
+		}
+	}
+	return nil
 }
 
 func (v variantPayload) lockOrder() string {
@@ -626,7 +634,10 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if repriced {
-		payload.dropRepeatedPrices(oldVariants)
+		if err := payload.dropRepeatedPrices(oldVariants, existing.Price); err != nil {
+			common.WriteError(w, r, err, "update product")
+			return
+		}
 	}
 	err = h.inTx(ctx, func(q dbgen.Querier) error {
 		if _, err := q.AdminUpdateProduct(ctx, params); err != nil {
@@ -950,7 +961,8 @@ func stockToSet(ctx context.Context, q dbgen.Querier, tenantID, productID, varia
 		return pgtype.Int4{}, nil
 	}
 	want := pgtype.Int4{Int32: *sent.Stock, Valid: true}
-	stock, err := q.AdminLockVariantStock(ctx, dbgen.AdminLockVariantStockParams{ID: variantID, ProductID: productID, TenantID: tenantID})
+	locked, err := q.AdminLockVariantStock(ctx, dbgen.AdminLockVariantStockParams{ID: variantID, ProductID: productID, TenantID: tenantID})
+	stock := locked.Stock
 	if err != nil || stock == *sent.Stock {
 		return want, err
 	}
@@ -961,7 +973,7 @@ func stockToSet(ctx context.Context, q dbgen.Querier, tenantID, productID, varia
 		case stock:
 			return want, nil
 		}
-		return want, errStockChanged(variantID, stock)
+		return want, errStockChanged(variantID, locked)
 	}
 	// The product form sends every variant with the stock it was opened with. When that
 	// is what orders have taken or given back since, it can be old or meant: staff have to
@@ -976,18 +988,38 @@ func stockToSet(ctx context.Context, q dbgen.Querier, tenantID, productID, varia
 		return want, err
 	}
 	if old {
-		return want, errStockChanged(variantID, stock)
+		return want, errStockChanged(variantID, locked)
 	}
 	return want, nil
 }
 
 // errStockChanged is shown by the product form as it is.
-func errStockChanged(variantID pgtype.UUID, stock int32) error {
+func errStockChanged(variantID pgtype.UUID, now dbgen.AdminLockVariantStockRow) error {
 	return &common.AppError{
 		HTTPStatus: http.StatusConflict, Code: "STOCK_CHANGED",
-		Message: fmt.Sprintf("orders have changed the stock of a variant to %d: enter %d to keep it, or set a new stock on the inventory page", stock, stock),
-		Details: map[string]any{"variantId": uuidString(variantID), "stock": stock},
+		Message: fmt.Sprintf("orders have changed the stock of variant %s to %d: enter %d to keep it, or set a new stock on the inventory page", variantName(now), now.Stock, now.Stock),
+		Details: map[string]any{"variantId": uuidString(variantID), "stock": now.Stock},
 	}
+}
+
+// variantName is how staff know a variant: "TS-01 (M, hitam)".
+func variantName(v dbgen.AdminLockVariantStockRow) string {
+	var attributes map[string]any
+	_ = json.Unmarshal(v.Attributes, &attributes)
+	var values []string
+	for _, key := range slices.Sorted(maps.Keys(attributes)) {
+		values = append(values, fmt.Sprint(attributes[key]))
+	}
+	described := strings.Join(values, ", ")
+	switch {
+	case v.Sku.String == "" && described == "":
+		return "without a SKU"
+	case v.Sku.String == "":
+		return "(" + described + ")"
+	case described == "":
+		return v.Sku.String
+	}
+	return v.Sku.String + " (" + described + ")"
 }
 
 // inTx runs f in one transaction, so a product is saved with all its parts or not

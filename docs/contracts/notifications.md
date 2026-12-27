@@ -34,7 +34,9 @@ number and links to the storefront.
 | Return requested, approved, rejected, received, cancelled, refunded | once per event | no, it is part of the sale |
 | Shipped, out for delivery, delivered | once per event | yes: `orderUpdates` of `PUT /users/me/privacy` |
 | Back in stock, price drop | once per subscription | yes: the alert, or `stockUpdates` of the push preferences |
-| Verify address, reset password | on request | |
+| Verify address | after the registration, and on request | |
+| Reset password | on request | |
+| Choose a password | to somebody who becomes staff for the first time | no |
 | Password changed, two-factor sign-in on or off, account deleted | at once, by the API | no, it protects the account |
 | Newsletter | see [Newsletter](newsletter.md) | yes: the link in every mail |
 
@@ -86,9 +88,9 @@ sees the notifications of their own account in the store of the request.
 | `cart.reminder`            | A cart was left (only for customers who switched reminders on); `data: {cartId, topic}`, link to `/cart`. |
 | `back_in_stock`            | A product/variant the user subscribed to is sellable again (see [Product Alerts](alerts.md)). |
 | `saved_search.match`       | New products match a saved search with its alert on (see [Search](search.md#alerts)). |
-| `payment.proof_uploaded`   | For staff with `refunds:write`: the first transfer proof of an order (`orderId`, `orderNumber`). |
-| `payment.reversed`         | For staff with `refunds:write`: the provider took a captured payment back (`orderId`, `orderNumber`, `paymentId`). |
-| `refund.failed`            | For staff with `refunds:write`: the payment provider gave up a refund it had accepted. `data` has `returnId`, `orderId`, `refundId`, `amount` and `code`; the return is `APPROVED` again, or `CANCELLED` when the order has another open return. |
+| `payment.proof_uploaded`   | For staff with `refunds:write`: the first transfer proof of an order (`adminOrderId`, `orderNumber`). |
+| `payment.reversed`         | For staff with `refunds:write`: the provider took a captured payment back (`adminOrderId`, `orderNumber`, `paymentId`). |
+| `refund.failed`            | For staff with `refunds:write`: the payment provider gave up a refund it had accepted. `data` has `returnId`, `adminOrderId`, `refundId`, `amount` and `code`; the return is `APPROVED` again, or `CANCELLED` when the order has another open return. |
 | `inventory.low_stock`      | For staff with `inventory:read`: a variant reached its low-stock threshold ([Admin](admin.md#641-low-stock-alerts)). `data` has `variantId`, or `count` when more than 10 did at once. |
 | `loyalty_points_earned`    | A delivered order gave points. `data`: `{orderId, points}` (see [Loyalty](loyalty.md)). |
 | `loyalty_referral_reward`  | A referral was rewarded. `data`: `{points}`. |

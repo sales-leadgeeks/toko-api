@@ -138,6 +138,11 @@ func (f *RefundFollowUp) reopen(ctx context.Context, att refundAttempt, reason e
 			if _, err := tx.Exec(ctx, `INSERT INTO payment_events(payment_id,status,payload) VALUES($1,$2::payment_status,$3::jsonb || '{"event":"refund.failed"}')`, att.paymentID, status, payload); err != nil {
 				return fmt.Errorf("insert payment event: %w", err)
 			}
+			delete(data, "orderId")
+			data[rbac.StaffOrderKey] = cart.UUIDString(att.orderID)
+			if payload, err = json.Marshal(data); err != nil {
+				return err
+			}
 			if _, err := dbgen.New(tx).NotifyStaff(ctx, dbgen.NotifyStaffParams{
 				Type: RefundFailedType, Title: "Pengembalian dana gagal", Data: payload, TenantID: att.tenantID, Roles: rbac.RolesWith(rbac.PermRefundsWrite),
 				Body: "Penyedia pembayaran membatalkan pengembalian dana. Pelanggan belum menerima uangnya: buka retur ini dan ulangi.",

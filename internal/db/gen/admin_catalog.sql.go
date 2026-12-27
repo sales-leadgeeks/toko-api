@@ -1105,7 +1105,7 @@ func (q *Queries) AdminListProducts(ctx context.Context, arg AdminListProductsPa
 }
 
 const adminLockVariantStock = `-- name: AdminLockVariantStock :one
-SELECT stock FROM product_variants
+SELECT stock, sku, attributes FROM product_variants
 WHERE id = $1 AND product_id = $2 AND tenant_id = $3
 FOR NO KEY UPDATE
 `
@@ -1116,11 +1116,17 @@ type AdminLockVariantStockParams struct {
 	TenantID  pgtype.UUID `json:"tenant_id"`
 }
 
-func (q *Queries) AdminLockVariantStock(ctx context.Context, arg AdminLockVariantStockParams) (int32, error) {
+type AdminLockVariantStockRow struct {
+	Stock      int32       `json:"stock"`
+	Sku        pgtype.Text `json:"sku"`
+	Attributes []byte      `json:"attributes"`
+}
+
+func (q *Queries) AdminLockVariantStock(ctx context.Context, arg AdminLockVariantStockParams) (AdminLockVariantStockRow, error) {
 	row := q.db.QueryRow(ctx, adminLockVariantStock, arg.ID, arg.ProductID, arg.TenantID)
-	var stock int32
-	err := row.Scan(&stock)
-	return stock, err
+	var i AdminLockVariantStockRow
+	err := row.Scan(&i.Stock, &i.Sku, &i.Attributes)
+	return i, err
 }
 
 const adminReplaceProductImages = `-- name: AdminReplaceProductImages :exec

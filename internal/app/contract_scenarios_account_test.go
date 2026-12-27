@@ -52,7 +52,9 @@ func (c *contract) accounts() {
 	c.call(request{op: "POST /api/v1/auth/login", want: 429, body: guess})
 
 	c.call(request{op: "POST /api/v1/auth/email/resend", want: 200, body: obj{"email": a.email}})
-	c.call(request{op: "POST /api/v1/auth/email/verify", want: 200, body: obj{"token": c.mailedToken(a, "/verify-email")}})
+	confirm := request{op: "POST /api/v1/auth/email/verify", want: 200, body: obj{"token": c.mailedToken(a, "/verify-email")}}
+	c.call(confirm)
+	c.call(confirm) // the page of the storefront sends it more than once
 	c.call(request{op: "POST /api/v1/auth/email/verify", want: 400, body: obj{"token": "unknown"}})
 
 	c.call(request{op: "GET /api/v1/auth/me", as: a, want: 200})

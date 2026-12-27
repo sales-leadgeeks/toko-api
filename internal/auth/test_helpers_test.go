@@ -678,6 +678,10 @@ func (f *fakeQueries) GetTwoFactor(context.Context, pgtype.UUID) (dbgen.UserTwoF
 	return dbgen.UserTwoFactor{}, pgx.ErrNoRows
 }
 
+func (f *fakeQueries) GetUserVerifiedBy(context.Context, dbgen.GetUserVerifiedByParams) (dbgen.GetUserVerifiedByRow, error) {
+	return dbgen.GetUserVerifiedByRow{}, pgx.ErrNoRows
+}
+
 func (f *fakeQueries) VerifyUserEmail(_ context.Context, arg dbgen.VerifyUserEmailParams) (dbgen.VerifyUserEmailRow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

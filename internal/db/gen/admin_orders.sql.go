@@ -50,13 +50,12 @@ const adminCountOrders = `-- name: AdminCountOrders :one
 
 SELECT COUNT(*)
 FROM orders o
-LEFT JOIN users u ON u.id = o.user_id
 WHERE o.tenant_id = $1
   AND ($2::order_status IS NULL OR o.status = $2::order_status)
   AND ($3::text IS NULL
        OR o.order_number ILIKE '%' || $3::text || '%'
-       OR u.email ILIKE '%' || $3::text || '%'
-       OR u.name ILIKE '%' || $3::text || '%')
+       OR o.user_id IN (SELECT u.id FROM users u
+                        WHERE u.email ILIKE '%' || $3::text || '%' OR u.name ILIKE '%' || $3::text || '%'))
   AND ($4::timestamptz IS NULL OR o.created_at >= $4::timestamptz)
   AND ($5::timestamptz IS NULL OR o.created_at < $5::timestamptz)
 `
@@ -320,13 +319,12 @@ const adminListOrders = `-- name: AdminListOrders :many
 WITH page AS (
   SELECT o.id
   FROM orders o
-  LEFT JOIN users u ON u.id = o.user_id
   WHERE o.tenant_id = $1
     AND ($2::order_status IS NULL OR o.status = $2::order_status)
     AND ($3::text IS NULL
          OR o.order_number ILIKE '%' || $3::text || '%'
-         OR u.email ILIKE '%' || $3::text || '%'
-         OR u.name ILIKE '%' || $3::text || '%')
+         OR o.user_id IN (SELECT u.id FROM users u
+                          WHERE u.email ILIKE '%' || $3::text || '%' OR u.name ILIKE '%' || $3::text || '%'))
     AND ($4::timestamptz IS NULL OR o.created_at >= $4::timestamptz)
     AND ($5::timestamptz IS NULL OR o.created_at < $5::timestamptz)
   ORDER BY o.created_at DESC, o.id

@@ -192,6 +192,11 @@ func (c *contract) engagement() {
 		"endpoint": "https://fcm.googleapis.com/fcm/send/" + c.run,
 		"keys":     obj{"p256dh": "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM", "auth": "tBHItJI5svbpez7KI4CCXg"},
 	}})
+	c.call(request{op: "POST /api/v1/push/subscription", as: c.customer, want: 200, body: obj{"subscription": obj{ // as the storefront sends it
+		"endpoint": "https://fcm.googleapis.com/fcm/send/" + c.run + "-2",
+		"keys":     obj{"p256dh": "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM", "auth": "tBHItJI5svbpez7KI4CCXg"},
+	}, "userAgent": "x"}})
+	require.Equal(c.t, 2, c.db.Int(`SELECT count(*) FROM push_subscriptions WHERE user_id = $1`, c.customer.id))
 	c.call(request{op: "POST /api/v1/push/subscription", as: c.customer, want: 400, body: obj{"endpoint": "https://example.test/x", "keys": obj{"p256dh": "a", "auth": "b"}}})
 	c.call(request{op: "DELETE /api/v1/push/subscription", as: c.customer, want: 200})
 

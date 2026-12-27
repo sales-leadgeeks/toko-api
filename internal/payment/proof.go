@@ -120,7 +120,7 @@ func notifyOfProof(ctx context.Context, q *dbgen.Queries, tenantID, orderID pgty
 	if err != nil {
 		return fmt.Errorf("load order number: %w", err)
 	}
-	data, err := json.Marshal(map[string]any{"orderId": orderID.String(), "orderNumber": number.String})
+	data, err := json.Marshal(map[string]any{rbac.StaffOrderKey: orderID.String(), "orderNumber": number.String})
 	if err != nil {
 		return err
 	}

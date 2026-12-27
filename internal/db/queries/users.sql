@@ -90,3 +90,14 @@ SET email_verified_at = COALESCE(u.email_verified_at, now()), updated_at = now()
 FROM claimed
 WHERE u.id = claimed.verified_user
 RETURNING u.id, u.name, u.email, u.phone, u.roles, u.email_verified_at, u.locale, u.created_at, u.updated_at;
+
+-- name: GetUserVerifiedBy :one
+-- The user a used token has verified. The page behind the link can send it twice.
+SELECT u.id, u.name, u.email, u.phone, u.roles, u.email_verified_at, u.locale, u.created_at, u.updated_at
+FROM email_verifications v
+JOIN users u ON u.id = v.user_id
+WHERE v.token IN (sqlc.arg(token_hash)::text, sqlc.arg(raw_token)::text)
+  AND v.used_at IS NOT NULL
+  AND v.expires_at > sqlc.arg(now)
+  AND u.email_verified_at IS NOT NULL;
+

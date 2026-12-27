@@ -28,7 +28,7 @@ The favorite products of the customer in this store, the latest first, without p
 ]
 ```
 
-`image_url` is `null` when the product has no picture.
+`image_url` is `""` when the product has no picture.
 
 ---
 

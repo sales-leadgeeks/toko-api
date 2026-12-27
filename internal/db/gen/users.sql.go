@@ -143,6 +143,52 @@ func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (GetUserByIDR
 	return i, err
 }
 
+const getUserVerifiedBy = `-- name: GetUserVerifiedBy :one
+SELECT u.id, u.name, u.email, u.phone, u.roles, u.email_verified_at, u.locale, u.created_at, u.updated_at
+FROM email_verifications v
+JOIN users u ON u.id = v.user_id
+WHERE v.token IN ($1::text, $2::text)
+  AND v.used_at IS NOT NULL
+  AND v.expires_at > $3
+  AND u.email_verified_at IS NOT NULL
+`
+
+type GetUserVerifiedByParams struct {
+	TokenHash string             `json:"token_hash"`
+	RawToken  string             `json:"raw_token"`
+	Now       pgtype.Timestamptz `json:"now"`
+}
+
+type GetUserVerifiedByRow struct {
+	ID              pgtype.UUID        `json:"id"`
+	Name            string             `json:"name"`
+	Email           string             `json:"email"`
+	Phone           pgtype.Text        `json:"phone"`
+	Roles           []string           `json:"roles"`
+	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
+	Locale          string             `json:"locale"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+// The user a used token has verified. The page behind the link can send it twice.
+func (q *Queries) GetUserVerifiedBy(ctx context.Context, arg GetUserVerifiedByParams) (GetUserVerifiedByRow, error) {
+	row := q.db.QueryRow(ctx, getUserVerifiedBy, arg.TokenHash, arg.RawToken, arg.Now)
+	var i GetUserVerifiedByRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Email,
+		&i.Phone,
+		&i.Roles,
+		&i.EmailVerifiedAt,
+		&i.Locale,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const requireNewPassword = `-- name: RequireNewPassword :execrows
 WITH ended AS (
   UPDATE users u SET password_hash = '!', updated_at = now(), tokens_valid_from = date_trunc('second', $1::timestamptz)

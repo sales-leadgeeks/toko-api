@@ -13,8 +13,10 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strconv"
 	"strings"
@@ -156,7 +158,22 @@ func stepBack(databaseURL string) (version uint, err error) {
 	if err != nil || !dirty {
 		return version, errors.Join(err, fmt.Errorf("version %d is not marked as failed", version))
 	}
+	if again, err := canRunAgain(version); err != nil || !again {
+		return version, errors.Join(err, fmt.Errorf("migration %d failed half way and is not repeated", version))
+	}
 	return version, migrator.Force(int(version) - 1)
+}
+
+// canRunAgain says whether a file sets a lock_timeout. The others build an index, which can
+// also run into a timeout of the database: an unfinished index stays then, and a second run
+// would keep it.
+func canRunAgain(version uint) (bool, error) {
+	names, err := fs.Glob(toko.Migrations, fmt.Sprintf("migrations/%06d_*.up.sql", version))
+	if err != nil || len(names) != 1 {
+		return false, errors.Join(err, fmt.Errorf("find migration %d", version))
+	}
+	content, err := toko.Migrations.ReadFile(names[0])
+	return bytes.Contains(content, []byte("lock_timeout")), err
 }
 
 // schemaIsNewer reports a schema that a later release has migrated already. Migrations

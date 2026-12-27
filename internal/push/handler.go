@@ -69,18 +69,26 @@ func (h *Handler) Subscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req struct {
+	type subscription struct {
 		Endpoint string `json:"endpoint"`
 		Keys     struct {
 			P256dh string `json:"p256dh"`
 			Auth   string `json:"auth"`
 		} `json:"keys"`
 	}
+	var req struct {
+		subscription
+		// Subscription is how the storefront sends the same.
+		Subscription *subscription `json:"subscription"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		common.JSONError(w, http.StatusBadRequest, "INVALID_BODY", "invalid request body", nil)
 		return
 	}
 
+	if req.Subscription != nil {
+		req.subscription = *req.Subscription
+	}
 	if req.Endpoint == "" || req.Keys.P256dh == "" || req.Keys.Auth == "" {
 		common.JSONError(w, http.StatusBadRequest, "MISSING_FIELDS", "endpoint and keys are required", nil)
 		return

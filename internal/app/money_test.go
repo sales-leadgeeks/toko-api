@@ -85,8 +85,17 @@ func TestNewPriceReachesTheCart(t *testing.T) {
 	patch(204, obj{"variants": list{obj{"id": variant, "price": 60000}, obj{"sku": "XL-" + c.run, "stock": 5}}})
 	patch(204, obj{"price": 90000})
 	require.Equal(t, 60000, price(), "a price of its own stays")
-	patch(204, obj{"price": 85000, "variants": list{obj{"id": variant, "price": 85000}, obj{"id": c.db.Str(`SELECT id::text FROM product_variants WHERE sku = $1`, "XL-"+c.run), "price": 90000}}})
-	require.Equal(t, 90000, c.db.Int(`SELECT price FROM product_variants WHERE sku = $1`, "XL-"+c.run), "staff changed one price, so they mean the other as well")
+	other := c.db.Str(`SELECT id::text FROM product_variants WHERE sku = $1`, "XL-"+c.run)
+	both := func(product, first, second int) obj {
+		return obj{"price": product, "variants": list{obj{"id": variant, "price": first}, obj{"id": other, "price": second}}}
+	}
+	patch(409, both(85000, 85000, 90000)) // is 90000 meant, or the old price of the product?
+	require.Equal(t, 60000, price())
+	patch(204, both(85000, 60000, 90000))
+	require.Equal(t, 85000, c.db.Int(`SELECT price FROM product_variants WHERE id = $1`, other))
+	patch(204, both(85000, 95000, 90000))
+	require.Equal(t, 95000, price())
+	patch(204, both(90000, 60000, 90000)) // none of them had the price of the product
 	patch(204, obj{"price": 90000, "variants": list{obj{"id": variant, "price": 60000}}})
 	require.Equal(t, 90000, c.db.Int(`SELECT price FROM product_variants WHERE sku = $1`, "XL-"+c.run), "without a price it costs what the product does")
 	c.call(request{op: "POST /api/v1/carts/{id}/items", path: []string{cart}, want: 400, body: obj{"productId": id, "qty": 1}})
@@ -108,7 +117,7 @@ func TestSavingAProductKeepsSales(t *testing.T) {
 		}
 		return c.call(request{op: "PATCH /api/v1/admin/products/{id}", path: []string{item.id}, as: c.owner, want: want, body: obj{"description": "baru", "variants": list{v}}})
 	}
-	require.Contains(t, save(409, 50, nil).str("error.message"), "enter 48", "two were sold since")
+	require.Contains(t, save(409, 50, nil).str("error.message"), "of variant "+c.db.Str(`SELECT sku FROM product_variants WHERE id = $1`, item.variant)+" (red) to 48: enter 48", "two were sold since")
 	require.Equal(t, "Bahan katun", c.db.Str(`SELECT description FROM products WHERE id = $1`, item.id), "nothing is saved")
 	save(204, 48, nil)
 	save(204, 50, 50)
@@ -123,7 +132,7 @@ func TestSavingAProductKeepsSales(t *testing.T) {
 	c.order(item, c.address())
 	c.exec(`UPDATE payments SET expires_at = now() - interval '1 hour' WHERE status = 'PENDING' AND tenant_id = $1`, c.tenant)
 	c.expireOrders()
-	require.Contains(t, save(409, 43, nil).str("error.message"), "enter 45")
+	require.Contains(t, save(409, 43, nil).str("error.message"), "to 45: enter 45")
 	save(204, 43, 45)
 	require.Equal(t, 43, c.stock(item.variant))
 }
@@ -181,7 +190,7 @@ func TestUnpaidOrdersHoldLittleStock(t *testing.T) {
 	upload := request{op: "POST /api/v1/payments/{orderId}/proof", path: []string{first}, as: c.customer, raw: proof, contentType: kind, want: 201}
 	c.call(upload)
 	c.call(upload)
-	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM notifications WHERE type = 'payment.proof_uploaded' AND user_id = $1 AND data->>'orderId' = $2`, c.owner.id, first))
+	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM notifications WHERE type = 'payment.proof_uploaded' AND user_id = $1 AND data->>'adminOrderId' = $2`, c.owner.id, first))
 	c.exec(`INSERT INTO payment_proofs(order_id, user_id, filename, content_type, content) SELECT $1, $2, 'x', 'image/png', 'x' FROM generate_series(1, 18)`, second, c.customer.id)
 	upload.want = 409
 	require.Equal(t, "PROOF_LIMIT_REACHED", c.call(upload).str("error.code"))
@@ -246,7 +255,7 @@ func TestCardUnderReviewKeepsItsOrder(t *testing.T) {
 	c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(order, "chargeback")})
 	require.Equal(t, "PAID PAID", c.status(order))
 	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM payment_events e JOIN payments p ON p.id = e.payment_id WHERE p.order_id = $1 AND e.status = 'FAILED'`, order))
-	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'orderId' = $2`, c.owner.id, order))
+	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2`, c.owner.id, order))
 }
 
 // Midtrans takes an order id for one payment. A second link needs its own.

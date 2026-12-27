@@ -356,7 +356,7 @@ FROM (
 WHERE v.id = same.id;
 
 -- name: AdminLockVariantStock :one
-SELECT stock FROM product_variants
+SELECT stock, sku, attributes FROM product_variants
 WHERE id = sqlc.arg(id) AND product_id = sqlc.arg(product_id) AND tenant_id = sqlc.arg(tenant_id)
 FOR NO KEY UPDATE;
 

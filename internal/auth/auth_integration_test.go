@@ -293,12 +293,22 @@ func TestMailedTokensIntegration(t *testing.T) {
 		requireCode(t, f.svc.Reset(ctx, f.lastMailToken(), "Brand-new-pass-1"), "INVALID_TOKEN")
 	})
 
-	t.Run("a verification token works once", func(t *testing.T) {
+	t.Run("a verification token gives the same answer until it expires", func(t *testing.T) {
 		f := newAuthFixture(t)
 		require.NoError(t, f.svc.SendEmailVerification(ctx, f.email))
 		user, err := f.svc.VerifyEmail(ctx, f.lastMailToken())
 		require.NoError(t, err)
 		require.True(t, user.EmailVerified)
+		again, err := f.svc.VerifyEmail(ctx, f.lastMailToken())
+		require.NoError(t, err)
+		require.Equal(t, user, again, "nothing changes")
+
+		_, err = f.db.Pool.Exec(ctx, `UPDATE users SET email_verified_at = NULL WHERE id = $1`, f.user)
+		require.NoError(t, err)
+		_, err = f.svc.VerifyEmail(ctx, f.lastMailToken())
+		requireCode(t, err, "INVALID_TOKEN") // it verifies an address once only
+		f.confirmEmail()
+		f.now = f.now.Add(emailVerificationTTL + time.Second)
 		_, err = f.svc.VerifyEmail(ctx, f.lastMailToken())
 		requireCode(t, err, "INVALID_TOKEN")
 	})

@@ -55,6 +55,7 @@ type QueryStore interface {
 	GetUserByID(context.Context, pgtype.UUID) (db.GetUserByIDRow, error)
 	ListSessions(context.Context, db.ListSessionsParams) ([]db.Session, error)
 	VerifyUserEmail(context.Context, db.VerifyUserEmailParams) (db.VerifyUserEmailRow, error)
+	GetUserVerifiedBy(context.Context, db.GetUserVerifiedByParams) (db.GetUserVerifiedByRow, error)
 	RotateSessionToken(context.Context, db.RotateSessionTokenParams) (db.RotateSessionTokenRow, error)
 	ResetPassword(context.Context, db.ResetPasswordParams) (db.ResetPasswordRow, error)
 	HasSessionFrom(context.Context, db.HasSessionFromParams) (bool, error)
@@ -466,7 +467,8 @@ func (s *Service) SendEmailVerification(ctx context.Context, email string) error
 	return nil
 }
 
-// VerifyEmail consumes a verification token and marks the address verified.
+// VerifyEmail consumes a verification token and marks the address verified. The same
+// token again gives the same answer until it expires.
 func (s *Service) VerifyEmail(ctx context.Context, token string) (User, error) {
 	trimmed := strings.TrimSpace(token)
 	if trimmed == "" {
@@ -476,7 +478,12 @@ func (s *Service) VerifyEmail(ctx context.Context, token string) (User, error) {
 	hash, raw := storedToken(trimmed)
 	updated, err := s.queries.VerifyUserEmail(ctx, db.VerifyUserEmailParams{Now: pgTimestamp(s.now()), TokenHash: hash, RawToken: raw})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return User{}, common.NewAppError("INVALID_TOKEN", "invalid or expired token", httpStatusBadRequest, nil)
+		var before db.GetUserVerifiedByRow
+		before, err = s.queries.GetUserVerifiedBy(ctx, db.GetUserVerifiedByParams{Now: pgTimestamp(s.now()), TokenHash: hash, RawToken: raw})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return User{}, common.NewAppError("INVALID_TOKEN", "invalid or expired token", httpStatusBadRequest, nil)
+		}
+		updated = db.VerifyUserEmailRow(before)
 	}
 	if err != nil {
 		return User{}, fmt.Errorf("verify email: %w", err)

@@ -39,6 +39,7 @@ checkout of the repository: `scp -r docs/ops/reports scripts/ops <user>@<host>:/
 | | [OP-07](#op-07-validate-the-loyalty-balance-constraint) Check loyalty balances | recommended |
 | | [OP-19](#op-19-send-webhook-deliveries-again-that-stayed-failed) Old failed webhooks | only with webhook endpoints |
 | | [OP-29](#op-29-decide-where-traces-go) Traces | optional |
+| | [OP-31](#op-31-show-staff-how-to-confirm-a-transfer) How to confirm a transfer | with bank transfers |
 | 5. Decisions | [OP-13](#op-13-decide-how-long-audit-logs-are-kept) How long audit logs are kept | yes |
 | | [OP-08](#op-08-decide-how-loyalty-balances-move-to-tenants) Loyalty points per store | before a second store gives points |
 | 6. When the storefront is ready | [OP-06](#op-06-require-an-idempotency-key-on-checkout) Require a key on checkout | recommended |
@@ -63,7 +64,7 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 - **Before:** OP-30, OP-16 (at least one backup), OP-15, OP-03 and OP-12. On the host,
   `cd /opt/toko-api && ./bin/migrate version` prints `current schema: version 70`. With a lower number
   read [Migrations 000040-000070](ops/RUNBOOK.md#migrations-000040-000070-older-databases) first; the
-  release applies 000071 to 000104. Do not release during the nightly backup: `pg_dump` holds locks
+  release applies 000071 to 000105. Do not release during the nightly backup: `pg_dump` holds locks
   that make a migration give up.
   1. Build one index before, while the shop is open. Without it the order list of the running
      release holds tables for seconds and can stop the migrations:
@@ -73,10 +74,13 @@ The entries follow in the order of their numbers. Remove an entry when it is don
   2. A subdomain now selects the store with that slug. This must return nothing; give such a store
      another slug first:
      `SELECT id, slug, name FROM tenants WHERE slug IN ('admin','api','app','assets','cdn','mail','media','smtp','static','www');`
-  3. The running release changes the price of a product in the lists only, not in the cart. List the
-     products that show a price nobody pays, and repair them with
-     `POST /api/v1/admin/products/bulk/price` (`"applyTo": "both"`):
-     `SELECT p.id, p.slug, p.price, min(v.price) AS cart FROM products p JOIN product_variants v ON v.product_id = p.id WHERE p.status = 'published' GROUP BY p.id HAVING bool_and(v.price <> p.price);`
+  3. The running release changes the price of a product in the lists only, not in the cart, which
+     charges the price of the variant. List the products that show a price nobody pays:
+     `SELECT p.id, p.slug, p.price AS shown, array_agg(v.price ORDER BY v.price) AS charged FROM products p JOIN product_variants v ON v.product_id = p.id WHERE p.status = 'published' GROUP BY p.id HAVING bool_and(v.price <> p.price);`
+     Decide for each which price is right, and use `POST /api/v1/admin/products/bulk/price`. When the
+     charged ones are right, send the lowest with `"applyTo": "product"`. When the shown one is right and
+     there is one charged price, send the shown one with `"applyTo": "both"`; that gives **all** variants
+     this price, so correct variants with different prices one by one (`variantId`).
   4. If the periodic jobs are on already, the new job `housekeeping` starts right after the release. It deletes
      expired sessions, what is in guest carts 90 days after they expired, and failed tasks older than
      `QUEUE_DLQ_RETENTION_DAYS` (90). A value of that variable in an old `.env` was ignored before and
@@ -304,14 +308,17 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 
 ## OP-15 Prepare the host for the release check
 
-- **What:** `curl` or `wget` on the host, and at least 45 seconds of stop time for both services.
+- **What:** `APP_ENV=production`, `curl` or `wget` on the host, and at least 45 seconds of stop time for both services.
   Optional: `DEPLOY_HEALTH_PORT` and `DEPLOY_KNOWN_HOSTS` as variables of the GitHub environment
   `production`.
 - **Why:** the deploy now checks `/health/ready` and puts the previous programs back when the check
   fails. A wrong port would roll back a good release.
-- **How:** on the host:
+- **How:** on the host. `APP_ENV` must be `production`: without it the server runs with the settings for
+  development, which accept courier callbacks without a secret, webhooks to private addresses and the
+  sample accounts.
 
   ```sh
+  grep '^APP_ENV=' /opt/toko-api/.env
   command -v curl wget
   systemctl show -p TimeoutStopUSec toko-api toko-worker   # 1min 30s is the default and enough
   grep '^PORT=' /opt/toko-api/.env; sudo ss -ltnp | grep api
@@ -570,3 +577,28 @@ The entries follow in the order of their numbers. Remove an entry when it is don
   nothing, and `SELECT u.email, m.role FROM tenant_memberships m JOIN users u ON u.id = m.user_id WHERE m.role <> 'CUSTOMER';`
   lists only people you know. Check the audit log for actions of the sample accounts.
 - **Roll back:** not needed; the accounts stay as customers.
+
+## OP-31 Show staff how to confirm a transfer
+
+- **What:** a way for staff to confirm bank transfers and to record their refunds until the storefront has
+  the two dialogs (WEB-48 in the [handoff](WEB_HANDOFF.md)).
+- **Why:** staff are told now when a customer uploads a transfer proof, but the admin area has no button to
+  confirm the payment, and its refund button works for payments of the provider only. An order with a proof
+  expires after three days.
+- **How:** with the account of an owner, administrator or manager:
+  ```sh
+  api=https://<address of the API>; store=<id of the store>
+  read -r -p 'Email: ' email; read -r -s -p 'Password: ' password; echo
+  token=$(jq -n --arg e "$email" --arg p "$password" '{email: $e, password: $p}' |
+    curl -sf "$api/api/v1/auth/login" -H "X-Tenant-ID: $store" -H 'Content-Type: application/json' -d @- | jq -r .data.accessToken)
+  staff() { curl -s -X "$1" "$api/api/v1/admin/$2" -H "X-Tenant-ID: $store" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' "${@:3}"; }
+
+  staff GET "orders?search=<order number>" | jq '.data[] | {id, status, total}'
+  staff GET "orders/<id>/payment-proofs" | jq .                          # then compare with the bank statement
+  staff GET "orders/<id>/payment-proofs/<proofId>" -o proof              # the file
+  staff POST "orders/<id>/confirm-payment" -d '{"note": "<reference of the bank>"}'
+  staff POST "returns/<returnId>/refund" -d '{"method": "manual"}'       # after the money was sent back
+  ```
+- **Verify:** the order is `PAID` in the admin area.
+- **Roll back:** nothing to roll back. A payment confirmed by mistake is refunded with the last command, or
+  the order is cancelled and the payment closed in the list of refunds.

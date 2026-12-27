@@ -101,7 +101,7 @@ An unpaid order keeps its stock reserved until its payment deadline (the latest 
 ```
 pending_payment → paid → packed → shipped → out_for_delivery → delivered
       │   │        ↓
-      │   └──→ cancelled   (from paid: staff only)
+      │   └──→ cancelled   (from paid: staff only; from packed: staff, once the money went back)
       └──────→ expired   (system only: payment deadline + grace passed, or provider expiry)
 ```
 
@@ -114,8 +114,8 @@ Status values are returned in **lowercase** (e.g. `pending_payment`, not `PENDIN
 ### Errors
 
 Nothing is ordered after an error, and the cart keeps its lines. The checks run in this order: the fields of the request, the
-`Idempotency-Key` (a repeated request is answered here), address and cart, prices, shipping, products, voucher,
-total, stock.
+`Idempotency-Key` (a repeated request is answered here), address and cart, prices, shipping, the number of unpaid
+orders, products, voucher, total, stock.
 
 | HTTP | Code | Meaning |
 |------|------|-------------|

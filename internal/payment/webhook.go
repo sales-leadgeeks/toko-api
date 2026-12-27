@@ -664,7 +664,7 @@ func (h Webhook) announce(ctx context.Context, providerLabel string, res settlem
 const PaymentReversedType = "payment.reversed"
 
 func notifyOfReversal(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment) error {
-	data, err := json.Marshal(map[string]any{"orderId": cart.UUIDString(order.ID), "paymentId": cart.UUIDString(payment.ID), "orderNumber": order.OrderNumber.String})
+	data, err := json.Marshal(map[string]any{rbac.StaffOrderKey: cart.UUIDString(order.ID), "paymentId": cart.UUIDString(payment.ID), "orderNumber": order.OrderNumber.String})
 	if err != nil {
 		return err
 	}
