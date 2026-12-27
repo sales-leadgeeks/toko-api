@@ -17,6 +17,19 @@ jobs:
       - run: go build ./...
       - run: go test ./... -v
 
+  lint:
+    # Same command as `make lint`. The version is pinned so a new linter release
+    # cannot fail an unrelated change; bump it here together with local installs.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.14.0
+
   integration:
     # Runs the integration-tagged tests (DB and Redis backed) that the plain
     # `go test` in the build job skips, plus the larger group of Postgres tests
