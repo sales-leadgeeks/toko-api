@@ -340,3 +340,18 @@ to verify and how to roll back.
   and wait for `CART_REMINDER_AFTER_HOURS`. The notification and the email arrive once.
   `worker_job_items_total{job="cart_reminders"}` counts them.
 - **Roll back:** set the variable to `false` and restart both.
+
+## OP-24 Switch on bundles and quantity prices
+
+- **What:** `BUNDLES_ENABLED=true` and `QUANTITY_PRICING_ENABLED=true` in the environment
+  of `toko-api`.
+- **Why:** staff can then sell several products for one price, and larger quantities for
+  less.
+- **When:** after the storefront has released WEB-46, since a shopper has to see these
+  prices before paying.
+- **How:** set the variables and run `sudo systemctl restart toko-api`. Then create the
+  bundles in the admin.
+- **Verify:** `GET /api/v1/storefront/config` shows the features as `true`. A test bundle
+  in a cart shows `pricing.bundleDiscount`, and the draft has the same total.
+- **Roll back:** set the variables to `false` and restart. Carts return to normal prices
+  and shoppers are told once. Orders keep what they paid.

@@ -1068,7 +1068,7 @@ registration. Add a "Share" card on the loyalty page.
 
 ### WEB-46 Bundles and quantity pricing
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** public to read, `promotions:read` and `promotions:write` for admin
 - **Flag:** `BUNDLES_ENABLED`, `QUANTITY_PRICING_ENABLED`
 
@@ -1080,22 +1080,35 @@ registration. Add a "Share" card on the loyalty page.
   "bundles": [
     {
       "id": "be01...", "name": "Paket Lari", "price": 450000, "savings": 50000,
-      "items": [{ "productId": "91f2...", "variantId": "33c0...", "title": "Sepatu Lari Adira", "slug": "sepatu-lari-adira", "qty": 1 }]
+      "items": [{ "productId": "91f2...", "variantId": "33c0...", "title": "Sepatu Lari Adira", "slug": "sepatu-lari-adira",
+                  "qty": 1, "unitPrice": 350000, "thumbnail": null }]
     }
   ]
 }
 ```
 
+- Both lists are always there, and empty while their feature is off. `bundles` has only
+  bundles that can be bought now.
 - Quantity prices are applied by the server: the cart line's `unitPrice` is the
-  price for its quantity, and the line gains `baseUnitPrice`.
+  price for its quantity, and the line gains `baseUnitPrice`, the normal price of one
+  piece. Each cart line counts on its own. A variant that costs less than the quantity
+  price keeps its price, and a flash-sale line has the sale price.
 - `POST /carts/{id}/bundles` with `{"bundleId", "qty": 1}` adds every item of the
   bundle and returns the cart. The cart gains
   `bundles: [{"bundleId", "name", "qty", "discount"}]` and
-  `pricing.bundleDiscount`. Removing one of its items ends the bundle price.
+  `pricing.bundleDiscount`, which is part of `pricing.discount`. `qty` is the number of
+  complete sets the cart has now. Removing one of its items ends the bundle price, and
+  adding it again brings it back. A voucher applies to what the bundles leave.
+- The draft has the same `bundles`. `409 PRICE_CHANGED` (WEB-26) also comes when a bundle
+  saves less than shown, for example because it ended: then `details.bundles` has
+  `[{"bundleId", "name", "from", "to"}]`, its discount before and now.
 - Orders show the bundle discount in `pricing.discount`.
 
 Admin: `GET`/`POST /admin/bundles`, `GET`/`PATCH`/`DELETE /admin/bundles/{id}`, and
-`PUT /admin/products/{id}/price-tiers` with `{"tiers": [{"minQty", "unitPrice"}]}`.
+`GET`/`PUT /admin/products/{id}/price-tiers` with `{"tiers": [{"minQty", "unitPrice"}]}`. A
+bundle is `{"name", "price", "active", "startsAt", "endsAt", "items": [{"variantId", "qty"}]}`
+with 2 to 10 different variants, and `price` must be lower than the sum of the items.
+Rules and errors: [promotions.md](contracts/promotions.md).
 
 Errors: `404 NOT_FOUND`, `409 BUNDLE_UNAVAILABLE`, `409 OUT_OF_STOCK`.
 

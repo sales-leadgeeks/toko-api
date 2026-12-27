@@ -62,7 +62,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | A4 | Feature flags and experiments | todo | |
 | A5 | Cart, stock and price notifications | done | `CART_REMINDERS_ENABLED` (off); `internal/marketing/reminders_test.go`; WEB-44, OP-23 |
 | A6 | Loyalty rules, tiers and referrals | todo | |
-| A7 | Bundles and quantity pricing | todo | |
+| A7 | Bundles and quantity pricing | done | `BUNDLES_ENABLED`, `QUANTITY_PRICING_ENABLED` (off); `internal/cart/pricer.go`, `internal/pricing/bundles_test.go`, `internal/checkout/bundles_test.go`; WEB-46, OP-24 |
 | A8 | Tenant branding and settings | done | `internal/storefront`, `internal/features`; WEB-47 |
 | Q1 | Performance evidence | todo | |
 | Q2 | Test coverage targets | todo | |
@@ -152,3 +152,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 - 2026-12-27: Cart reminders need the customer's own choice (`cartReminders`), separate
   from `marketingEmails`. The weekly limit of three messages also holds for alert mail,
   but only while the reminders are switched on, so that nothing changes before.
+- 2026-12-27: A bundle is a discount on ordinary cart lines, not a line of its own. Stock,
+  shipping weight, returns and reports work as before.
+- 2026-12-27: Bundle savings come off before a voucher. Otherwise a percentage voucher
+  would give a discount on money nobody pays.

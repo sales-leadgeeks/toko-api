@@ -507,10 +507,12 @@ func (h Webhook) settlePaid(ctx context.Context, q *dbgen.Queries, order dbgen.O
 	}
 	if h.Voucher != nil && order.AppliedVoucherCode.Valid {
 		if code := strings.TrimSpace(order.AppliedVoucherCode.String); code != "" {
-			amount := order.PricingDiscount
-			if amount < 0 {
-				amount = 0
+			// The order's discount is that of its bundles and its voucher.
+			bundles, err := q.SumOrderBundleDiscount(ctx, order.ID)
+			if err != nil {
+				return false, nil, 0, fmt.Errorf("sum bundle discounts: %w", err)
 			}
+			amount := max(order.PricingDiscount-bundles, 0)
 			// On the settlement transaction (vouchers are last in the lock
 			// order): a failure rolls back the whole settlement.
 			if err := h.Voucher.SettleTx(ctx, q, order.TenantID, code, order.ID, order.UserID, amount); err != nil {

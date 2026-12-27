@@ -80,6 +80,8 @@ type Service struct {
 	defaultLimit int
 	maxLimit     int
 	priceEdges   []int64
+	tiers        OfferQueries
+	bundles      OfferQueries
 }
 
 // ServiceConfig groups Service dependencies.
@@ -93,6 +95,9 @@ type ServiceConfig struct {
 	DefaultPage      int
 	DefaultLimit     int
 	MaxLimit         int
+	// PriceTiers and Bundles, when set, add the offers to the product detail.
+	PriceTiers OfferQueries
+	Bundles    OfferQueries
 }
 
 // ListParams captures filters for product listing.
@@ -153,6 +158,7 @@ type ProductDetail struct {
 	Specs        []Spec        `json:"specs"`
 	Brand        *Mini         `json:"brand,omitempty"`
 	CategoryPath []string      `json:"categoryPath,omitempty"`
+	Offers
 }
 
 // Variant describes a product variant.
@@ -287,6 +293,8 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		defaultLimit: defaultLimit,
 		maxLimit:     maxLimit,
 		priceEdges:   append([]int64(nil), edges...),
+		tiers:        cfg.PriceTiers,
+		bundles:      cfg.Bundles,
 	}, nil
 }
 
@@ -760,8 +768,19 @@ func (s *Service) suggest(ctx context.Context, q QueryProvider, query string) ([
 	return suggestions, nil
 }
 
-// GetProductDetail returns product detail, variants, images, specs, and metadata.
+// GetProductDetail returns a product with the offers of this moment, which are not
+// cached: they start and end by the clock.
 func (s *Service) GetProductDetail(ctx context.Context, slug string) (ProductDetail, error) {
+	detail, err := s.productDetail(ctx, slug)
+	if err != nil {
+		return detail, err
+	}
+	detail.Offers, err = s.offers(ctx, detail)
+	return detail, err
+}
+
+// productDetail returns product detail, variants, images, specs, and metadata.
+func (s *Service) productDetail(ctx context.Context, slug string) (ProductDetail, error) {
 	slug = strings.TrimSpace(slug)
 	if slug == "" {
 		return ProductDetail{}, badRequest("slug", "slug is required", nil)

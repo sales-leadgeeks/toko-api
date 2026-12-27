@@ -29,6 +29,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/analytics"
 	"github.com/noah-isme/backend-toko/internal/audit"
 	"github.com/noah-isme/backend-toko/internal/auth"
+	"github.com/noah-isme/backend-toko/internal/bundles"
 	"github.com/noah-isme/backend-toko/internal/campaign"
 	"github.com/noah-isme/backend-toko/internal/cart"
 	"github.com/noah-isme/backend-toko/internal/catalog"
@@ -286,14 +287,21 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	mailer, queries := d.Mailer, dbgen.New(pool)
 
 	catalogCache := catalog.NewCache(redisClient, cfg.CatalogCacheTTL, cfg.RedisCachePrefix)
-	catalogService, err := catalog.NewService(catalog.ServiceConfig{
+	catalogConfig := catalog.ServiceConfig{
 		Queries:      queries,
 		FuzzyRunner:  catalog.PoolFuzzyRunner{Pool: pool},
 		Cache:        catalogCache,
 		DefaultPage:  cfg.CatalogDefaultPage,
 		DefaultLimit: cfg.CatalogDefaultLimit,
 		MaxLimit:     cfg.CatalogMaxLimit,
-	})
+	}
+	if cfg.Features.QuantityPricing {
+		catalogConfig.PriceTiers = queries
+	}
+	if cfg.Features.Bundles {
+		catalogConfig.Bundles = queries
+	}
+	catalogService, err := catalog.NewService(catalogConfig)
 	if err != nil {
 		return nil, fmt.Errorf("initialise catalog service: %w", err)
 	}
@@ -367,6 +375,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		TTL:                        cfg.CartTTL,
 		VoucherPerUserLimitDefault: cfg.VoucherPerUserLimit,
 		DefaultTenantID:            defaultTenantID,
+		Pricer:                     cart.Pricer{QuantityPricing: cfg.Features.QuantityPricing, Bundles: cfg.Features.Bundles},
 	}
 	voucherSvc := &voucher.Service{Q: queries, DefaultPerUserLimit: cfg.VoucherPerUserLimit}
 	voucherHandler := &voucher.Handler{Q: queries, Svc: voucherSvc, Pool: pool, DefaultPriority: cfg.VoucherDefaultPriority, CatalogCache: catalogCache, Analytics: nil}
@@ -629,6 +638,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		Events:                  bus,
 		InventoryReservationTTL: cfg.PaymentIntentTTL,
 		ReserveVouchers:         cfg.VoucherReserveAtCheckout,
+		Pricer:                  cartSvc.Pricer,
 		RequireIdempotencyKey:   cfg.CheckoutRequireIdempotencyKey,
 		Logger:                  &logger,
 	}
@@ -1103,6 +1113,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 				g.Post("/{id}/items", cartHandler.AddItem)
 				g.Patch("/{id}/items/{itemId}", cartHandler.UpdateItem)
 				g.Delete("/{id}/items/{itemId}", cartHandler.RemoveItem)
+				g.Post("/{id}/bundles", features.Only(cfg.Features.Bundles, cartHandler.AddBundle))
 				g.Post("/{id}/apply-voucher", cartHandler.ApplyVoucher)
 				g.Delete("/{id}/voucher", cartHandler.RemoveVoucher)
 				g.Post("/{id}/quote/shipping", cartHandler.QuoteShipping)
@@ -1174,6 +1185,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 			AuditLogs:      auditHandler,
 			Platform:       platformHandler,
 			Support:        supportHandler,
+			Bundles:        &bundles.Handler{Q: queries, Pool: pool},
 			Features:       cfg.Features,
 			Catalog:        adminCatalog,
 			AdminOrders:    adminOrders,

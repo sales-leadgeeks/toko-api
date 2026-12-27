@@ -8,6 +8,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/admin"
 	"github.com/noah-isme/backend-toko/internal/analytics"
 	"github.com/noah-isme/backend-toko/internal/audit"
+	"github.com/noah-isme/backend-toko/internal/bundles"
 	"github.com/noah-isme/backend-toko/internal/campaign"
 	"github.com/noah-isme/backend-toko/internal/features"
 	"github.com/noah-isme/backend-toko/internal/invoice"
@@ -50,6 +51,7 @@ type adminDeps struct {
 	AuditLogs      audit.Handler
 	Platform       *platform.Handler
 	Support        *support.Handler
+	Bundles        *bundles.Handler
 	Features       features.Set
 	Catalog        *admin.CatalogHandler
 	AdminOrders    *admin.OrdersHandler
@@ -110,6 +112,13 @@ func registerAdminRoutes(a chi.Router, d adminDeps) {
 	a.Method(get, "/flash-sales", rbac.Require(rbac.PermPromotionsRead, d.Campaigns.AdminList))
 	a.Method(get, "/flash-sales/{id}", rbac.Require(rbac.PermPromotionsRead, d.Campaigns.AdminGet))
 	a.Method(patch, "/flash-sales/{id}", rbac.Require(rbac.PermPromotionsWrite, d.Campaigns.AdminUpdate))
+	a.Method(get, "/bundles", rbac.Require(rbac.PermPromotionsRead, features.Only(d.Features.Bundles, d.Bundles.List)))
+	a.Method(post, "/bundles", rbac.Require(rbac.PermPromotionsWrite, features.Only(d.Features.Bundles, d.Bundles.Create)))
+	a.Method(get, "/bundles/{id}", rbac.Require(rbac.PermPromotionsRead, features.Only(d.Features.Bundles, d.Bundles.Get)))
+	a.Method(patch, "/bundles/{id}", rbac.Require(rbac.PermPromotionsWrite, features.Only(d.Features.Bundles, d.Bundles.Update)))
+	a.Method(del, "/bundles/{id}", rbac.Require(rbac.PermPromotionsWrite, features.Only(d.Features.Bundles, d.Bundles.Delete)))
+	a.Method(get, "/products/{id}/price-tiers", rbac.Require(rbac.PermPromotionsRead, features.Only(d.Features.QuantityPricing, d.Bundles.Tiers)))
+	a.Method(put, "/products/{id}/price-tiers", rbac.Require(rbac.PermPromotionsWrite, features.Only(d.Features.QuantityPricing, d.Bundles.SetTiers)))
 
 	// Orders. "/orders/stats" and "/orders/export" are registered before
 	// "/orders/{id}" so chi does not treat them as ids. The export file holds

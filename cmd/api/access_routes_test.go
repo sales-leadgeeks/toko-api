@@ -120,6 +120,7 @@ func accessRoutes() []route {
 		{op: "POST /api/v1/carts/{id}/items", path: id("$cart"), body: obj{"productId": "$product", "variantId": "$variant", "qty": 1}, want: 200, owned: true},
 		{op: "PATCH /api/v1/carts/{id}/items/{itemId}", path: id("$cart", "$item"), body: obj{"qty": 2}, want: 200, owned: true},
 		{op: "DELETE /api/v1/carts/{id}/items/{itemId}", path: id("$cart", "$item"), want: 200, owned: true},
+		{op: "POST /api/v1/carts/{id}/bundles", path: id("$cart"), body: obj{"bundleId": "$bundle", "qty": 1}, want: 200, owned: true},
 		{op: "POST /api/v1/carts/{id}/apply-voucher", path: id("$cart"), body: obj{"code": "$voucher"}, want: 200, owned: true},
 		{op: "DELETE /api/v1/carts/{id}/voucher", path: id("$cart"), want: 200, owned: true},
 		{op: "POST /api/v1/carts/{id}/quote/shipping", path: id("$cart"), body: obj{"destination": "Jakarta", "courier": "jne"}, want: 200, owned: true},
@@ -193,6 +194,13 @@ func staffRoutes() []route {
 		{op: "POST /api/v1/admin/flash-sales", body: sale, want: 201, foreign: 400},
 		{op: "GET /api/v1/admin/flash-sales/{id}", path: id("$campaign"), want: 200},
 		{op: "PATCH /api/v1/admin/flash-sales/{id}", path: id("$campaign"), body: obj{"name": "Renamed"}, want: 200},
+		{op: "GET /api/v1/admin/bundles", want: 200},
+		{op: "POST /api/v1/admin/bundles", body: obj{"name": "Set", "price": 15000, "items": list{obj{"variantId": "$variant", "qty": 1}, obj{"variantId": "$variant2", "qty": 1}}}, want: 201, foreign: 400},
+		{op: "GET /api/v1/admin/bundles/{id}", path: id("$bundle"), want: 200},
+		{op: "PATCH /api/v1/admin/bundles/{id}", path: id("$bundle"), body: obj{"name": "Renamed"}, want: 200},
+		{op: "DELETE /api/v1/admin/bundles/{id}", path: id("$bundle"), want: 204},
+		{op: "GET /api/v1/admin/products/{id}/price-tiers", path: id("$product"), want: 200},
+		{op: "PUT /api/v1/admin/products/{id}/price-tiers", path: id("$product"), body: obj{"tiers": list{obj{"minQty": 3, "unitPrice": 9000}}}, want: 200},
 
 		// Orders and payments.
 		{op: "GET /api/v1/admin/orders", want: 200},

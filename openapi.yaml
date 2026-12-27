@@ -2408,6 +2408,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+  /api/v1/carts/{id}/bundles:
+    post:
+      summary: Add a bundle to the cart
+      description: |
+        Adds every item of the bundle `qty` times, or nothing. The cart keeps the bundle
+        price for as many complete sets as its lines have.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bundleId]
+              properties:
+                bundleId: { type: string, format: uuid }
+                qty: { type: integer, minimum: 1, default: 1 }
+      responses:
+        '200':
+          description: The cart
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Cart' }
+        '400': { description: Invalid id or qty }
+        '401': { description: '`UNAUTHORIZED`: the cart belongs to a customer who is not signed in' }
+        '404': { description: '`NOT_FOUND` (cart or bundle), or `FEATURE_DISABLED` while the feature is off' }
+        '409': { description: '`BUNDLE_UNAVAILABLE` (over, or an item is not for sale) | `OUT_OF_STOCK` (`details: {productId, variantId, slug}`)' }
   /api/v1/carts/{id}/apply-voucher:
     post:
       summary: Apply voucher
@@ -2711,8 +2743,9 @@ paths:
             `PRICE_CHANGED`: a price is higher than the cart showed, for example
             because a flash sale ended. Nothing is ordered. The cart has the new
             prices; show them and send the request again. `details: {items, retryable:
-            true}`, `items` as in `priceChanges` of the cart. A lower price is charged
-            without asking.
+            true}`, `items` as in `priceChanges` of the cart. When a bundle saves less than
+            shown, `details.bundles` has `[{bundleId, name, from, to}]`, its discount before
+            and now. A lower price is charged without asking.
 
             `CONFLICT`: the cart kept changing during the checkout, or the
             checkout lost a row-lock race (deadlock, lock
@@ -4085,6 +4118,172 @@ paths:
                       offset: { type: integer }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
+  /api/v1/admin/bundles:
+    get:
+      x-permission: promotions:read
+      summary: List bundles, newest first
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          description: Bundles with their items
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Bundle' }
+                  meta:
+                    type: object
+                    required: [page, limit, total]
+                    properties:
+                      page: { type: integer }
+                      limit: { type: integer }
+                      total: { type: integer, format: int64 }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: '`NOT_FOUND`, or `FEATURE_DISABLED` while the feature is off' }
+    post:
+      x-permission: promotions:write
+      summary: Create a bundle
+      description: |
+        Several variants for one price. `price` must be below the sum of the items at
+        today's prices.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BundleRequest' }
+      responses:
+        '201':
+          description: The bundle
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Bundle' }
+        '400': { description: '`VALIDATION_ERROR` (`details: {field}`), `INVALID_BODY` or an invalid id' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: '`NOT_FOUND`, or `FEATURE_DISABLED` while the feature is off' }
+  /api/v1/admin/bundles/{id}:
+    get:
+      x-permission: promotions:read
+      summary: Get a bundle
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The bundle
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Bundle' }
+        '400': { description: '`VALIDATION_ERROR` (`details: {field}`), `INVALID_BODY` or an invalid id' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: '`NOT_FOUND`, or `FEATURE_DISABLED` while the feature is off' }
+    patch:
+      x-permission: promotions:write
+      summary: Change a bundle
+      description: Absent fields stay as they are; `items` replaces all items. Null for a time removes it.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BundleUpdateRequest' }
+      responses:
+        '200':
+          description: The bundle after the change
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Bundle' }
+        '400': { description: '`VALIDATION_ERROR` (`details: {field}`), `INVALID_BODY` or an invalid id' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: '`NOT_FOUND`, or `FEATURE_DISABLED` while the feature is off' }
+    delete:
+      x-permission: promotions:write
+      summary: Delete a bundle
+      description: Carts lose its discount. Orders keep theirs.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Deleted }
+        '400': { description: '`VALIDATION_ERROR` (`details: {field}`), `INVALID_BODY` or an invalid id' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: '`NOT_FOUND`, or `FEATURE_DISABLED` while the feature is off' }
+  /api/v1/admin/products/{id}/price-tiers:
+    get:
+      x-permission: promotions:read
+      summary: Quantity prices of a product
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The tiers, smallest quantity first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/PriceTiers' }
+        '400': { description: '`VALIDATION_ERROR` (`details: {field}`), `INVALID_BODY` or an invalid id' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: '`NOT_FOUND`, or `FEATURE_DISABLED` while the feature is off' }
+    put:
+      x-permission: promotions:write
+      summary: Replace the quantity prices of a product
+      description: |
+        At most 10 tiers. Every tier needs a larger `minQty` and a lower `unitPrice` than
+        the one before, and the first one a lower price than the product. An empty list
+        removes them.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PriceTiers' }
+      responses:
+        '200':
+          description: The saved tiers
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/PriceTiers' }
+        '400': { description: '`VALIDATION_ERROR` (`details: {field}`), `INVALID_BODY` or an invalid id' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: '`NOT_FOUND`, or `FEATURE_DISABLED` while the feature is off' }
   /api/v1/admin/flash-sales:
     get:
       x-permission: promotions:read
@@ -8079,8 +8278,12 @@ components:
           description: Optional order notes
     CheckoutDraft:
       type: object
-      required: [cartId, address, shippingOption, totals]
+      required: [cartId, address, shippingOption, totals, bundles]
       properties:
+        bundles:
+          type: array
+          description: Bundles whose price the order gets; what they save is part of `totals.discount`
+          items: { $ref: '#/components/schemas/CartBundle' }
         cartId: { type: string, format: uuid }
         address:
           type: object
@@ -9069,8 +9272,16 @@ components:
           type: string
     ProductDetail:
       type: object
-      required: [id, title, slug, description, price, inStock, stock, badges, variants, images, imageDetails, specs]
+      required: [id, title, slug, description, price, inStock, stock, badges, variants, images, imageDetails, specs, priceTiers, bundles]
       properties:
+        priceTiers:
+          type: array
+          description: Lower unit prices for larger quantities in one cart line; empty while the feature is off
+          items: { $ref: '#/components/schemas/PriceTier' }
+        bundles:
+          type: array
+          description: Bundles with this product that can be bought now; empty while the feature is off
+          items: { $ref: '#/components/schemas/BundleOffer' }
         id:
           type: string
           format: uuid
@@ -9118,10 +9329,119 @@ components:
           type: array
           items:
             type: string
+    PriceTiers:
+      type: object
+      required: [tiers]
+      properties:
+        tiers:
+          type: array
+          maxItems: 10
+          items: { $ref: '#/components/schemas/PriceTier' }
+    PriceTier:
+      type: object
+      required: [minQty, unitPrice]
+      properties:
+        minQty: { type: integer, minimum: 2, maximum: 10000 }
+        unitPrice: { type: integer, format: int64, minimum: 1 }
+    BundleRequest:
+      type: object
+      required: [name, price, items]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        price: { type: integer, format: int64, minimum: 1 }
+        active: { type: boolean, default: true }
+        startsAt: { type: [string, 'null'], format: date-time }
+        endsAt: { type: [string, 'null'], format: date-time }
+        items:
+          type: array
+          minItems: 2
+          maxItems: 10
+          items:
+            type: object
+            required: [variantId, qty]
+            properties:
+              variantId: { type: string, format: uuid }
+              qty: { type: integer, minimum: 1, maximum: 99 }
+    BundleUpdateRequest:
+      type: object
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        price: { type: integer, format: int64, minimum: 1 }
+        active: { type: boolean }
+        startsAt: { type: [string, 'null'], format: date-time }
+        endsAt: { type: [string, 'null'], format: date-time }
+        items:
+          type: array
+          minItems: 2
+          maxItems: 10
+          items:
+            type: object
+            required: [variantId, qty]
+            properties:
+              variantId: { type: string, format: uuid }
+              qty: { type: integer, minimum: 1, maximum: 99 }
+    Bundle:
+      type: object
+      required: [id, name, price, savings, active, startsAt, endsAt, createdAt, updatedAt, items]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        price: { type: integer, format: int64 }
+        savings: { type: integer, format: int64, description: What one set saves at today's prices }
+        active: { type: boolean }
+        startsAt: { type: [string, 'null'], format: date-time }
+        endsAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        items:
+          type: array
+          items:
+            type: object
+            required: [productId, variantId, sku, title, slug, qty, unitPrice, stock, published]
+            properties:
+              productId: { type: string, format: uuid }
+              variantId: { type: string, format: uuid }
+              sku: { type: string }
+              title: { type: string }
+              slug: { type: string }
+              qty: { type: integer }
+              unitPrice: { type: integer, format: int64 }
+              stock: { type: integer }
+              published: { type: boolean, description: False when the product is not for sale; the bundle cannot be bought then }
+    BundleOffer:
+      type: object
+      required: [id, name, price, savings, items]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        price: { type: integer, format: int64 }
+        savings: { type: integer, format: int64 }
+        items:
+          type: array
+          items:
+            type: object
+            required: [productId, variantId, title, slug, qty, unitPrice, thumbnail]
+            properties:
+              productId: { type: string, format: uuid }
+              variantId: { type: string, format: uuid }
+              title: { type: string }
+              slug: { type: string }
+              qty: { type: integer }
+              unitPrice: { type: integer, format: int64 }
+              thumbnail: { type: [string, 'null'] }
+    CartBundle:
+      type: object
+      required: [bundleId, name, qty, discount]
+      properties:
+        bundleId: { type: string, format: uuid }
+        name: { type: string }
+        qty: { type: integer, description: Complete sets that have the bundle price }
+        discount: { type: integer, format: int64, description: What these sets save }
     CartItem:
       type: object
-      required: [id, productId, title, slug, qty, unitPrice, subtotal]
+      required: [id, productId, title, slug, qty, unitPrice, baseUnitPrice, subtotal]
       properties:
+        baseUnitPrice: { type: integer, format: int64, description: The price of one piece without a flash sale or a quantity price }
         id:
           type: string
           format: uuid
@@ -9153,8 +9473,9 @@ components:
             line, so it follows the product. Null when the product has none.
     CartPricing:
       type: object
-      required: [subtotal, discount, tax, shipping, total]
+      required: [subtotal, discount, bundleDiscount, tax, shipping, total]
       properties:
+        bundleDiscount: { type: integer, format: int64, description: The part of `discount` that comes from bundles }
         subtotal:
           type: integer
           format: int64
@@ -9173,8 +9494,12 @@ components:
           format: int64
     Cart:
       type: object
-      required: [id, items, pricing, currency, priceChanges]
+      required: [id, items, pricing, currency, priceChanges, bundles]
       properties:
+        bundles:
+          type: array
+          description: Bundles whose price the cart has now
+          items: { $ref: '#/components/schemas/CartBundle' }
         id:
           type: string
           format: uuid

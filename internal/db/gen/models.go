@@ -406,10 +406,11 @@ type Cart struct {
 }
 
 type CartBundle struct {
-	CartID   pgtype.UUID        `json:"cart_id"`
-	BundleID pgtype.UUID        `json:"bundle_id"`
-	Qty      int32              `json:"qty"`
-	AddedAt  pgtype.Timestamptz `json:"added_at"`
+	CartID        pgtype.UUID        `json:"cart_id"`
+	BundleID      pgtype.UUID        `json:"bundle_id"`
+	Qty           int32              `json:"qty"`
+	ShownDiscount int64              `json:"shown_discount"`
+	AddedAt       pgtype.Timestamptz `json:"added_at"`
 }
 
 type CartItem struct {

@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS cart_bundles (
   cart_id uuid NOT NULL REFERENCES carts(id) ON DELETE CASCADE,
   bundle_id uuid NOT NULL REFERENCES bundles(id) ON DELETE CASCADE,
   qty integer NOT NULL CHECK (qty >= 1),
+  -- What the shopper last saw it save. The checkout asks again when it saves less.
+  shown_discount bigint NOT NULL DEFAULT 0,
   added_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (cart_id, bundle_id)
 );

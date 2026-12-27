@@ -106,8 +106,11 @@ func (s *Service) cartFor(ctx context.Context, cartID string, who access) (dbgen
 // touch restarts the cart's expiry. A cart that could not be touched only expires
 // earlier, so an error is not returned.
 func (s *Service) touch(ctx context.Context, cart dbgen.Cart) {
-	expires := pgtype.Timestamptz{Time: s.now().Add(s.ttl()), Valid: true}
-	_ = s.Q.TouchCart(ctx, dbgen.TouchCartParams{ID: cart.ID, TenantID: cart.TenantID, ExpiresAt: expires})
+	_ = s.Q.TouchCart(ctx, dbgen.TouchCartParams{ID: cart.ID, TenantID: cart.TenantID, ExpiresAt: s.expiry()})
+}
+
+func (s *Service) expiry() pgtype.Timestamptz {
+	return pgtype.Timestamptz{Time: s.now().Add(s.ttl()), Valid: true}
 }
 
 // Service encapsulates cart domain operations.
@@ -118,6 +121,7 @@ type Service struct {
 	VoucherPerUserLimitDefault int
 	DefaultTenantID            pgtype.UUID
 	Pool                       *pgxpool.Pool
+	Pricer                     Pricer
 }
 
 // resolveTenant is the request's tenant, or the default one for a call without a
@@ -265,7 +269,7 @@ func (s *Service) addItem(ctx context.Context, cartID string, productID string, 
 	if unitPrice < 0 {
 		unitPrice = 0
 	}
-	if _, err := s.Q.CreateCartItem(ctx, dbgen.CreateCartItemParams{
+	created, err := s.Q.CreateCartItem(ctx, dbgen.CreateCartItemParams{
 		CartID:     cart.ID,
 		ProductID:  pID,
 		VariantID:  vID,
@@ -275,11 +279,12 @@ func (s *Service) addItem(ctx context.Context, cartID string, productID string, 
 		Qty:        int32(qty),
 		UnitPrice:  unitPrice,
 		Subtotal:   int64(qty) * unitPrice,
-	}); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("create cart item: %w", err)
 	}
 	s.touch(ctx, cart)
-	return nil
+	return s.Pricer.afterEdit(ctx, s.Q, cart.ID, created.ID)
 }
 
 // setQty changes a line of the cart after checking that the stock allows it.
@@ -318,7 +323,7 @@ func (s *Service) setQty(ctx context.Context, cart dbgen.Cart, item dbgen.CartIt
 		return fmt.Errorf("update cart item: %w", err)
 	}
 	s.touch(ctx, cart)
-	return nil
+	return s.Pricer.afterEdit(ctx, s.Q, cart.ID, item.ID)
 }
 
 func (s *Service) product(ctx context.Context, id pgtype.UUID) (dbgen.GetProductForCartRow, error) {
@@ -386,34 +391,6 @@ func (s *Service) UpdateQty(ctx context.Context, cartID, itemID string, qty int)
 	return s.setQty(ctx, cart, item, int32(qty))
 }
 
-// PriceChange is a line whose price is another one than the cart last showed.
-type PriceChange struct {
-	ItemID    string  `json:"itemId"`
-	ProductID string  `json:"productId"`
-	VariantID *string `json:"variantId"`
-	Title     string  `json:"title"`
-	From      int64   `json:"from"`
-	To        int64   `json:"to"`
-}
-
-// RefreshPrices gives the lines of a cart their current prices and returns what
-// changed. The shopper sees the new prices before paying them: reading the cart and
-// the checkout draft call it, and the checkout refuses a price that rose since.
-func RefreshPrices(ctx context.Context, q *dbgen.Queries, cartID pgtype.UUID) ([]PriceChange, error) {
-	rows, err := q.RefreshCartPrices(ctx, cartID)
-	if err != nil {
-		return nil, fmt.Errorf("refresh cart prices: %w", err)
-	}
-	changes := make([]PriceChange, 0, len(rows))
-	for _, row := range rows {
-		changes = append(changes, PriceChange{
-			ItemID: UUIDString(row.ID), ProductID: UUIDString(row.ProductID), VariantID: nullableUUID(row.VariantID),
-			Title: row.Title, From: row.OldPrice, To: row.Price,
-		})
-	}
-	return changes, nil
-}
-
 // RemoveItem deletes a line of the cart. Removing a line that is already gone is
 // not an error.
 func (s *Service) RemoveItem(ctx context.Context, cartID string, itemID string) error {
@@ -429,12 +406,13 @@ func (s *Service) RemoveItem(ctx context.Context, cartID string, itemID string) 
 		return fmt.Errorf("delete cart item: %w", err)
 	}
 	s.touch(ctx, cart)
-	return nil
+	return s.Pricer.afterEdit(ctx, s.Q, cart.ID, pgtype.UUID{})
 }
 
 // AppliedVoucher is a voucher that applies to the cart's current lines.
 type AppliedVoucher struct {
-	Voucher  dbgen.Voucher
+	Voucher dbgen.Voucher
+	// Subtotal is what the lines cost before the voucher, after bundle discounts.
 	Subtotal int64
 	Discount int64
 }
@@ -535,6 +513,11 @@ func (s *Service) Merge(ctx context.Context, guestCartID string, userID string) 
 			return "", err
 		}
 	}
+	if s.Pricer.Bundles {
+		if err := s.Q.MoveCartBundles(ctx, dbgen.MoveCartBundlesParams{ToCart: userCart.ID, FromCart: guestCart.ID}); err != nil {
+			return "", fmt.Errorf("move bundles: %w", err)
+		}
+	}
 	s.touch(ctx, userCart)
 	_ = s.Q.TouchCart(ctx, dbgen.TouchCartParams{ID: guestCart.ID, TenantID: guestCart.TenantID, ExpiresAt: pgtype.Timestamptz{Time: s.now(), Valid: true}})
 	_ = s.setVoucher(ctx, guestCart, pgtype.Text{})
@@ -579,15 +562,22 @@ func (s *Service) evaluateVoucher(ctx context.Context, cart dbgen.Cart, code str
 	if code == "" {
 		return AppliedVoucher{}, invalidInput("voucher code required")
 	}
-	items, subtotal, err := s.loadCartItems(ctx, cart.ID)
+	priced, err := s.Pricer.Load(ctx, s.Q, cart.ID)
 	if err != nil {
 		return AppliedVoucher{}, err
 	}
+	if len(priced.Items) == 0 {
+		return AppliedVoucher{}, invalidInput("cart empty")
+	}
+	return s.voucherOn(ctx, cart, priced, code)
+}
+
+func (s *Service) voucherOn(ctx context.Context, cart dbgen.Cart, priced Priced, code string) (AppliedVoucher, error) {
 	ev, err := voucher.Evaluate(ctx, s.Q, s.now(), s.VoucherPerUserLimitDefault, voucher.EvaluateInput{
 		TenantID: s.resolveTenant(ctx),
 		Code:     code,
 		UserID:   cart.UserID,
-		Lines:    VoucherLines(items),
+		Lines:    priced.VoucherLines(),
 	})
 	if err != nil {
 		var rejection *voucher.Rejection
@@ -596,17 +586,7 @@ func (s *Service) evaluateVoucher(ctx context.Context, cart dbgen.Cart, code str
 		}
 		return AppliedVoucher{}, err
 	}
-	return AppliedVoucher{Voucher: ev.Voucher, Subtotal: subtotal, Discount: ev.Discount}, nil
-}
-
-// VoucherLines converts cart lines to the lines a voucher is evaluated on, with
-// the amounts pricing.Compute charges for them.
-func VoucherLines(items []dbgen.ListCartItemsRow) []voucher.Line {
-	lines := make([]voucher.Line, 0, len(items))
-	for _, it := range items {
-		lines = append(lines, voucher.Line{ProductID: it.ProductID, Subtotal: int64(it.Qty) * it.UnitPrice})
-	}
-	return lines
+	return AppliedVoucher{Voucher: ev.Voucher, Subtotal: priced.Subtotal() - priced.BundleDiscount(), Discount: ev.Discount}, nil
 }
 
 // WeightLines converts cart lines to the lines shipping is quoted for.
@@ -616,21 +596,6 @@ func WeightLines(items []dbgen.ListCartItemsRow) []shipping.WeightLine {
 		lines = append(lines, shipping.WeightLine{Qty: it.Qty, WeightGram: it.WeightGram})
 	}
 	return lines
-}
-
-func (s *Service) loadCartItems(ctx context.Context, cartID pgtype.UUID) ([]dbgen.ListCartItemsRow, int64, error) {
-	items, err := s.Q.ListCartItems(ctx, cartID)
-	if err != nil {
-		return nil, 0, err
-	}
-	if len(items) == 0 {
-		return nil, 0, invalidInput("cart empty")
-	}
-	var subtotal int64
-	for _, it := range items {
-		subtotal += int64(it.Qty) * it.UnitPrice
-	}
-	return items, subtotal, nil
 }
 
 func toUUID(value string) (pgtype.UUID, error) {

@@ -489,6 +489,25 @@ func (e *webhookEnv) withVoucher(t *testing.T, orderID pgtype.UUID) func() strin
 	}
 }
 
+// The order's discount holds what its bundles saved too. That is no use of the
+// voucher.
+func TestWebhookIntegration_VoucherAmountWithoutBundles(t *testing.T) {
+	e := newWebhookEnv(t)
+	e.h.Voucher = &voucher.Service{Q: e.h.Q}
+	r := chi.NewRouter()
+	r.Post("/webhooks/payment/{provider}", e.h.Handle)
+	e.router = r
+	o := e.order(dbgen.OrderStatusPENDINGPAYMENT, dbgen.PaymentStatusPENDING, dbgen.InventoryReservationStatusRESERVED)
+	state := e.withVoucher(t, o.ID)
+	_, err := e.d.Pool.Exec(context.Background(), `UPDATE orders SET pricing_discount = 500 + 1200 WHERE id = $1`, o.ID)
+	require.NoError(t, err)
+	_, err = e.d.Pool.Exec(context.Background(), `INSERT INTO order_bundles(order_id, bundle_id, name, qty, discount) VALUES ($1, gen_random_uuid(), 'A', 1, 700), ($1, gen_random_uuid(), 'B', 1, 500)`, o.ID)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusNoContent, e.post(t, o.ID, "PAID", 1))
+	require.Equal(t, "usages=1 used_count=1", state())
+	require.Equal(t, 500, e.d.Int(`SELECT amount::int FROM voucher_usages WHERE order_id = $1`, o.ID))
+}
+
 // The voucher is settled on the webhook's settlement transaction: a PAID
 // delivery records one usage, and a duplicate delivery adds nothing.
 func TestWebhookIntegration_PaidSettlesVoucherOnce(t *testing.T) {

@@ -122,7 +122,7 @@ Status values are returned in **lowercase** (e.g. `pending_payment`, not `PENDIN
 | 400 | `MISSING_TENANT` | The request names no store |
 | 401 | `UNAUTHORIZED` | Missing or invalid auth token |
 | 403 | `TENANT_FORBIDDEN` | The user is not a member of the store |
-| 409 | `PRICE_CHANGED` | A price is higher than the cart showed (`details: {items: [{itemId, productId, variantId, title, from, to}], retryable: true}`). The cart has the new prices: show them, then send the request again. A lower price is charged without asking |
+| 409 | `PRICE_CHANGED` | A price is higher than the cart showed (`details: {items: [{itemId, productId, variantId, title, from, to}], retryable: true}`). The cart has the new prices: show them, then send the request again. When a bundle saves less than shown, `details.bundles` has `[{bundleId, name, from, to}]`. A lower price is charged without asking |
 | 409 | `PRODUCT_UNAVAILABLE` | A cart line's product is no longer published (`details: {productId, slug}`) |
 | 409 | `CONFLICT` | The cart kept changing during the checkout, or it lost a row-lock race (deadlock, lock timeout, serialization failure) with another checkout or an admin catalog write; nothing was committed, retry (`details: {retryable: true}`) |
 | 409 | `SHIPPING_COST_CHANGED` | `shippingCost` was sent and differs from the server's quote; nothing was ordered. `details: {expected, actual}`: `expected` is the value the client sent, `actual` the server rate. Re-quote and show the new price. Negative values are refused the same way. |

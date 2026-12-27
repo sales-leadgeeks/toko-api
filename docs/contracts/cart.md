@@ -94,6 +94,11 @@ has enough left, else the price of the variant or product. `priceChanges` lists 
 whose price changed since the cart was last read (`[{"itemId", "productId", "variantId",
 "title", "from", "to"}]`), and is empty otherwise.
 
+`baseUnitPrice` of a line is the price of one piece without a flash sale or a quantity price.
+`bundles` (`[{"bundleId", "name", "qty", "discount"}]`) are the bundles whose price the cart has
+now, and `pricing.bundleDiscount` is what they save, as part of `pricing.discount`. See
+[Promotions](promotions.md).
+
 ---
 
 ## 3.3 Add Item to Cart

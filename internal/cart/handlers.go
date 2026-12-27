@@ -70,56 +70,63 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "cart expired", nil)
 		return
 	}
-	changes, err := RefreshPrices(r.Context(), h.Svc.Q, cart.ID)
+	h.writeCart(w, r, cart)
+}
+
+// writeCart answers with the cart at its current prices.
+func (h *Handler) writeCart(w http.ResponseWriter, r *http.Request, cart dbgen.Cart) {
+	pricer := h.Svc.Pricer
+	changes, err := pricer.Refresh(r.Context(), h.Svc.Q, cart.ID)
+	var priced Priced
+	if err == nil {
+		priced, err = pricer.Load(r.Context(), h.Svc.Q, cart.ID)
+	}
 	if err != nil {
 		common.WriteError(w, r, err, "load cart items")
 		return
 	}
-	items, err := h.Svc.Q.ListCartItems(r.Context(), cart.ID)
-	if err != nil {
-		common.WriteError(w, r, err, "load cart items")
-		return
-	}
-	responseItems := make([]map[string]any, 0, len(items))
-	pricingItems := make([]pricing.Item, 0, len(items))
-	for _, it := range items {
-		responseItems = append(responseItems, map[string]any{
-			"id":        UUIDString(it.ID),
-			"productId": UUIDString(it.ProductID),
-			"variantId": nullableUUID(it.VariantID),
-			"title":     it.Title,
-			"slug":      it.Slug,
-			"qty":       it.Qty,
-			"unitPrice": it.UnitPrice,
-			"subtotal":  it.Subtotal,
-			"imageUrl":  nullableText(it.ImageUrl),
+	items := make([]map[string]any, 0, len(priced.Items))
+	for _, it := range priced.Items {
+		items = append(items, map[string]any{
+			"id":            UUIDString(it.ID),
+			"productId":     UUIDString(it.ProductID),
+			"variantId":     nullableUUID(it.VariantID),
+			"title":         it.Title,
+			"slug":          it.Slug,
+			"qty":           it.Qty,
+			"unitPrice":     it.UnitPrice,
+			"baseUnitPrice": it.BaseUnitPrice,
+			"subtotal":      it.Subtotal,
+			"imageUrl":      nullableText(it.ImageUrl),
 		})
-		pricingItems = append(pricingItems, pricing.Item{Qty: int(it.Qty), UnitPrice: pricing.Money(it.UnitPrice)})
 	}
 	var discount int64
-	if cart.AppliedVoucherCode.Valid && cart.AppliedVoucherCode.String != "" {
+	if cart.AppliedVoucherCode.Valid && cart.AppliedVoucherCode.String != "" && len(priced.Items) > 0 {
 		// A voucher that stopped applying gives no discount here; the checkout
 		// draft tells the shopper why.
-		if applied, err := h.Svc.evaluateVoucher(r.Context(), cart, cart.AppliedVoucherCode.String); err == nil {
+		if applied, err := h.Svc.voucherOn(r.Context(), cart, priced, cart.AppliedVoucherCode.String); err == nil {
 			discount = applied.Discount
 		}
 	}
-	summary := pricing.Compute(pricingItems, discount, h.TaxBps, 0)
+	summary := priced.Summary(discount, h.TaxBps, 0)
 	common.JSON(w, http.StatusOK, map[string]any{
 		"data": map[string]any{
 			"id":      UUIDString(cart.ID),
 			"anonId":  nullableText(cart.AnonID),
 			"voucher": nullableText(cart.AppliedVoucherCode),
-			"items":   responseItems,
+			"items":   items,
+			"bundles": priced.Bundles,
 			"pricing": map[string]any{
 				"subtotal": summary.Subtotal,
 				"discount": summary.Discount,
 				"tax":      summary.Tax,
 				"shipping": summary.Shipping,
 				"total":    summary.Total,
+
+				"bundleDiscount": priced.BundleDiscount(),
 			},
 			"currency":     h.Currency,
-			"priceChanges": changes,
+			"priceChanges": changes.Lines,
 		},
 	})
 }
@@ -309,6 +316,30 @@ func (h *Handler) promoResult(applied AppliedVoucher) map[string]any {
 	}
 }
 
+// AddBundle handles POST /carts/{id}/bundles and answers with the cart.
+func (h *Handler) AddBundle(w http.ResponseWriter, r *http.Request) {
+	const action = "add bundle"
+	cartID := chi.URLParam(r, "id")
+	in := struct {
+		BundleID string `json:"bundleId"`
+		Qty      int    `json:"qty"`
+	}{Qty: 1}
+	if err := common.DecodeJSON(r, &in); err != nil {
+		common.WriteError(w, r, err, action)
+		return
+	}
+	if err := h.Svc.AddBundle(r.Context(), cartID, in.BundleID, in.Qty); err != nil {
+		common.WriteError(w, r, err, action)
+		return
+	}
+	cart, err := h.Svc.cartFor(r.Context(), cartID, ownerOnly)
+	if err != nil {
+		common.WriteError(w, r, err, "load cart")
+		return
+	}
+	h.writeCart(w, r, cart)
+}
+
 // QuoteShipping returns shipping rates from the configured provider through
 // the shared Quoter. The courier must be allow-listed; the body's weightGram
 // is accepted for compatibility but ignored: the weight comes from the cart
@@ -377,16 +408,12 @@ func (h *Handler) QuoteTax(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "load cart")
 		return
 	}
-	items, err := h.Svc.Q.ListCartItems(r.Context(), cart.ID)
+	priced, err := h.Svc.Pricer.Load(r.Context(), h.Svc.Q, cart.ID)
 	if err != nil {
 		common.WriteError(w, r, err, "load cart items")
 		return
 	}
-	pricingItems := make([]pricing.Item, 0, len(items))
-	for _, it := range items {
-		pricingItems = append(pricingItems, pricing.Item{Qty: int(it.Qty), UnitPrice: pricing.Money(it.UnitPrice)})
-	}
-	summary := pricing.Compute(pricingItems, 0, h.TaxBps, 0)
+	summary := priced.Summary(0, h.TaxBps, 0)
 	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{"tax": summary.Tax}})
 }
 

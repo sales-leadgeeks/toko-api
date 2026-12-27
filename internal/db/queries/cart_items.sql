@@ -2,10 +2,12 @@
 -- Gives every line its current price and returns the lines that changed. This is
 -- the only place that decides what a line costs: a flash-sale line the sale price
 -- while the sale runs and has enough left, any other line the price of its variant
--- or product. A flash-sale line whose sale is over becomes an ordinary line.
+-- or product, or the price for its quantity when that is lower (with_tiers). A
+-- flash-sale line whose sale is over becomes an ordinary line. item_id limits it to
+-- one line.
 WITH current AS (
   SELECT i.id, i.unit_price AS old_price, i.campaign_id AS old_campaign,
-         sale.campaign_id, GREATEST(COALESCE(sale.price, v.price, p.price), 0) AS price
+         sale.campaign_id, GREATEST(COALESCE(sale.price, LEAST(COALESCE(v.price, p.price), tier.unit_price)), 0) AS price
   FROM cart_items i
   JOIN carts c ON c.id = i.cart_id
   JOIN products p ON p.id = i.product_id AND p.tenant_id = c.tenant_id
@@ -18,7 +20,14 @@ WITH current AS (
       AND fc.status IN ('SCHEDULED', 'ACTIVE') AND now() >= fc.starts_at AND now() < fc.ends_at
       AND (fi.stock_limit IS NULL OR fi.sold_count + i.qty <= fi.stock_limit)
   ) sale ON true
-  WHERE i.cart_id = sqlc.arg(cart_id)
+  LEFT JOIN LATERAL (
+    SELECT t.unit_price
+    FROM product_price_tiers t
+    WHERE sqlc.arg(with_tiers)::boolean AND t.product_id = p.id AND t.tenant_id = p.tenant_id AND t.min_qty <= i.qty
+    ORDER BY t.min_qty DESC
+    LIMIT 1
+  ) tier ON true
+  WHERE i.cart_id = sqlc.arg(cart_id) AND (sqlc.narg(item_id)::uuid IS NULL OR i.id = sqlc.narg(item_id)::uuid)
 ), changed AS (
   UPDATE cart_items i
   SET unit_price = current.price, subtotal = current.price * i.qty, campaign_id = current.campaign_id
@@ -36,6 +45,7 @@ ORDER BY title, id;
 -- weight_gram is the variant's weight, else the product's, else 0.
 SELECT ci.id, ci.cart_id, ci.product_id, ci.variant_id, ci.campaign_id, ci.title, ci.slug,
        ci.qty, ci.unit_price, ci.subtotal,
+       COALESCE(pv.price, p.price, ci.unit_price)::bigint AS base_unit_price,
        p.thumbnail AS image_url,
        COALESCE(pv.weight_gram, p.weight_gram, 0)::int AS weight_gram
 FROM cart_items ci

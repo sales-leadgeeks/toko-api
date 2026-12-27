@@ -199,6 +199,47 @@ func (c *contract) order(item catalogItem, address string) string {
 	}}).str("data.orderId")
 }
 
+// offers covers bundles and quantity prices, for staff and in a guest cart.
+func (c *contract) offers(item catalogItem, cart string) {
+	other := c.seedCatalog("scarf")
+	tiers := "/api/v1/admin/products/{id}/price-tiers"
+	c.call(request{op: "PUT " + tiers, path: []string{item.id}, as: c.owner, want: 200, body: obj{"tiers": list{obj{"minQty": 5, "unitPrice": 1000}, obj{"minQty": 3, "unitPrice": 2000}}}})
+	c.call(request{op: "PUT " + tiers, path: []string{item.id}, as: c.owner, want: 400, body: obj{"tiers": list{obj{"minQty": 1, "unitPrice": 2000}}}})
+	c.call(request{op: "PUT " + tiers, path: []string{unknownID}, as: c.owner, want: 404, body: obj{"tiers": list{}}})
+	require.EqualValues(c.t, 3, c.call(request{op: "GET " + tiers, path: []string{item.id}, as: c.owner, want: 200}).at("data.tiers.0.minQty"))
+	c.call(request{op: "GET " + tiers, path: []string{unknownID}, as: c.owner, want: 404})
+
+	const bundles = "/api/v1/admin/bundles"
+	parts := list{obj{"variantId": item.variant, "qty": 1}, obj{"variantId": other.variant, "qty": 1}}
+	set := c.call(request{op: "POST " + bundles, as: c.owner, want: 201, body: obj{"name": "Set", "price": 1000, "items": parts}}).str("data.id")
+	for _, bad := range []obj{
+		{"price": 1000, "items": parts}, {"name": "Set", "price": 0, "items": parts}, {"name": "Set", "price": 1000, "items": parts[:1]},
+		{"name": "Set", "price": 999999999999, "items": parts}, {"name": "Set", "price": 1000, "items": list{parts[0], parts[0]}},
+		{"name": "Set", "price": 1000, "items": list{parts[0], obj{"variantId": unknownID, "qty": 1}}},
+		{"name": "Set", "price": 1000, "items": parts, "startsAt": "2027-01-02T00:00:00Z", "endsAt": "2027-01-01T00:00:00Z"},
+	} {
+		c.call(request{op: "POST " + bundles, as: c.owner, want: 400, body: bad})
+	}
+	c.call(request{op: "GET " + bundles, as: c.owner, want: 200})
+	c.call(request{op: "GET " + bundles + "/{id}", path: []string{set}, as: c.owner, want: 200})
+	c.call(request{op: "PATCH " + bundles + "/{id}", path: []string{set}, as: c.owner, want: 200, body: obj{"name": "Set hemat", "endsAt": nil, "items": parts}})
+	c.call(request{op: "PATCH " + bundles + "/{id}", path: []string{unknownID}, as: c.owner, want: 404, body: obj{"name": "x"}})
+
+	detail := c.call(request{op: "GET /api/v1/products/{slug}", path: []string{item.slug}, want: 200})
+	require.Len(c.t, detail.at("data.priceTiers"), 2)
+	require.Equal(c.t, set, detail.at("data.bundles.0.id"))
+	added := c.call(request{op: "POST /api/v1/carts/{id}/bundles", path: []string{cart}, want: 200, body: obj{"bundleId": set}})
+	require.Equal(c.t, "Set hemat", added.at("data.bundles.0.name"))
+	require.Empty(c.t, added.at("data.priceChanges"), "the shopper changed the cart")
+	c.call(request{op: "POST /api/v1/carts/{id}/bundles", path: []string{cart}, want: 409, body: obj{"bundleId": set, "qty": 999}})
+	c.call(request{op: "POST /api/v1/carts/{id}/bundles", path: []string{cart}, want: 404, body: obj{"bundleId": unknownID}})
+	c.call(request{op: "PATCH " + bundles + "/{id}", path: []string{set}, as: c.owner, want: 200, body: obj{"active": false}})
+	c.call(request{op: "POST /api/v1/carts/{id}/bundles", path: []string{cart}, want: 409, body: obj{"bundleId": set}})
+	c.call(request{op: "DELETE " + bundles + "/{id}", path: []string{set}, as: c.owner, want: 204})
+	c.call(request{op: "DELETE " + bundles + "/{id}", path: []string{set}, as: c.owner, want: 404})
+	c.call(request{op: "PUT " + tiers, path: []string{item.id}, as: c.owner, want: 200, body: obj{"tiers": list{}}})
+}
+
 // shopping covers cart, checkout, payment, fulfilment, returns and refunds,
 // from both the customer's and the staff's side.
 func (c *contract) shopping() {
@@ -212,6 +253,7 @@ func (c *contract) shopping() {
 	cart := c.cart(item)
 	c.call(request{op: "GET /api/v1/carts/{id}", path: []string{unknownID}, want: 404})
 	line := c.call(request{op: "GET /api/v1/carts/{id}", path: []string{cart}, want: 200}).str("data.items.0.id")
+	c.offers(item, cart)
 	c.call(request{op: "POST /api/v1/carts/{id}/items", path: []string{cart}, want: 400, body: obj{"productId": item.id, "qty": 0}})
 	c.call(request{op: "PATCH /api/v1/carts/{id}/items/{itemId}", path: []string{cart, line}, want: 200, body: obj{"qty": 3}})
 	c.call(request{op: "POST /api/v1/carts/{id}/apply-voucher", path: []string{cart}, want: 200, body: obj{"code": code}})

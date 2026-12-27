@@ -30,6 +30,13 @@ var expectedAdminRoutes = map[string]string{
 	"DELETE /api/v1/admin/vouchers/{code}":                   "promotions:write",
 	"POST /api/v1/admin/flash-sales":                         "promotions:write",
 	"GET /api/v1/admin/flash-sales":                          "promotions:read",
+	"GET /api/v1/admin/bundles":                              "promotions:read",
+	"POST /api/v1/admin/bundles":                             "promotions:write",
+	"GET /api/v1/admin/bundles/{id}":                         "promotions:read",
+	"PATCH /api/v1/admin/bundles/{id}":                       "promotions:write",
+	"DELETE /api/v1/admin/bundles/{id}":                      "promotions:write",
+	"GET /api/v1/admin/products/{id}/price-tiers":            "promotions:read",
+	"PUT /api/v1/admin/products/{id}/price-tiers":            "promotions:write",
 	"GET /api/v1/admin/flash-sales/{id}":                     "promotions:read",
 	"PATCH /api/v1/admin/flash-sales/{id}":                   "promotions:write",
 	"GET /api/v1/admin/orders":                               "orders:read",
@@ -174,7 +181,7 @@ func TestAdminRoutesAreGuarded(t *testing.T) {
 	got, problems := collectGuards(buildAdminRouter(testDeps()))
 	assert.Empty(t, problems)
 	assert.Equal(t, expectedAdminRoutes, got)
-	assert.Len(t, got, 89)
+	assert.Len(t, got, 96)
 }
 
 func TestAdminRouteGuardDetectsUnwrappedRoute(t *testing.T) {

@@ -154,6 +154,8 @@ func newContract(t *testing.T) *contract {
 		"STAFF_2FA_ENABLED":           "true",
 		"ORDER_EVENTS_ENABLED":        "true",
 		"SUPPORT_CHAT_ENABLED":        "true",
+		"BUNDLES_ENABLED":             "true",
+		"QUANTITY_PRICING_ENABLED":    "true",
 		"MEDIA_STORAGE_ENABLED":       "true",
 		"MEDIA_S3_ENDPOINT":           bucket.URL,
 		"MEDIA_S3_BUCKET":             "media",

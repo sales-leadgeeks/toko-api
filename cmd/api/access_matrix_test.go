@@ -497,7 +497,7 @@ func (m *matrix) snapshot() map[string]string {
 
 // worldNames are the names newWorld fills in.
 var worldNames = world{
-	"address": unknownID, "alert": unknownID, "approvedReturn": unknownID, "brand": unknownID, "campaign": unknownID,
+	"address": unknownID, "alert": unknownID, "approvedReturn": unknownID, "brand": unknownID, "bundle": unknownID, "variant2": unknownID, "campaign": unknownID,
 	"captured": unknownID, "cart": unknownID, "category": unknownID, "colleague": unknownID, "delivery": unknownID,
 	"guestCart": unknownID, "image": unknownID, "proof": unknownID, "savedSearch": unknownID, "item": unknownID, "memberEmail": "nobody@example.test", "notification": unknownID,
 	"order": unknownID, "paid": unknownID, "pending": unknownID, "product": unknownID, "question": unknownID,
@@ -530,7 +530,7 @@ func (m *matrix) newWorld() world {
 	w["product"], w["variant"] = str(product), str(variant)
 	m.exec(`UPDATE products SET slug = $2, category_id = $3, brand_id = $4 WHERE id = $1`, product, w["slug"], w["category"], w["brand"])
 	m.exec(`UPDATE product_variants SET sku = $2 WHERE id = $1`, variant, w["sku"])
-	reviewed, _ := db.Variant(store, 5)
+	reviewed, reviewedVariant := db.Variant(store, 5)
 	spare, _ := db.Variant(store, 5)
 	w["reviewed"], w["spareProduct"] = str(reviewed), str(spare)
 
@@ -574,6 +574,11 @@ func (m *matrix) newWorld() world {
 	m.exec(`INSERT INTO vouchers(code, value, kind, tenant_id) VALUES ($1, 1000, 'fixed_amount', $2)`, w["voucher"], store)
 	w["campaign"] = insert(`INSERT INTO flash_sale_campaigns(tenant_id, name, slug, status, starts_at, ends_at) VALUES ($1, 'Sale', $2, 'ACTIVE', now() - interval '1 hour', now() + interval '1 hour')`, store, "sale-"+suffix)
 	m.exec(`INSERT INTO flash_sale_items(campaign_id, product_id, sale_price, stock_limit) VALUES ($1, $2, 5000, 10)`, w["campaign"], product)
+
+	w["variant2"] = str(reviewedVariant)
+	w["bundle"] = insert(`INSERT INTO bundles(tenant_id, name, price) VALUES ($1, 'Set', 15000)`, store)
+	m.exec(`INSERT INTO bundle_items(bundle_id, variant_id, qty) VALUES ($1, $2, 1), ($1, $3, 1)`, w["bundle"], variant, reviewedVariant)
+	m.exec(`INSERT INTO product_price_tiers(product_id, tenant_id, min_qty, unit_price) VALUES ($1, $2, 5, 9000)`, product, store)
 
 	w["webhook"] = insert(`INSERT INTO webhook_endpoints(name, url, secret, topics, tenant_id) VALUES ('ERP', 'https://erp.example.test/hook', 's', '{}', $1)`, store)
 	event := insert(`INSERT INTO domain_events(topic, aggregate_id, payload, tenant_id) VALUES ('order.paid', $1, '{}', $2)`, delivered.ID, store)

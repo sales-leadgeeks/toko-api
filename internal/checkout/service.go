@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -94,6 +93,8 @@ type DraftOutput struct {
 	Totals         DraftTotals         `json:"totals"`
 	// Voucher is present when the cart has a voucher.
 	Voucher *DraftVoucher `json:"voucher,omitempty"`
+	// Bundles are part of the discount in Totals.
+	Bundles []cart.Bundle `json:"bundles"`
 }
 
 // DraftVoucher tells the review page whether the cart's voucher applies.
@@ -155,6 +156,8 @@ type Service struct {
 	// ReserveVouchers counts a voucher use when the order is created instead of
 	// when it is paid (VOUCHER_RESERVE_AT_CHECKOUT).
 	ReserveVouchers bool
+	// Pricer is the one of the cart.
+	Pricer cart.Pricer
 	// RequireIdempotencyKey refuses checkouts without an Idempotency-Key
 	// (CHECKOUT_REQUIRE_IDEMPOTENCY_KEY). Without it they are served and counted.
 	RequireIdempotencyKey bool
@@ -346,15 +349,17 @@ var errCartChanged = &common.AppError{
 
 // errPriceChanged asks the shopper to look at the new prices, which the cart
 // already has. A price that fell is simply charged.
-func errPriceChanged(changes []cart.PriceChange) error {
+func errPriceChanged(changes cart.Changes) error {
+	details := map[string]any{"items": changes.Lines, "retryable": true}
+	if len(changes.Bundles) > 0 {
+		details["bundles"] = changes.Bundles
+	}
 	return &common.AppError{
 		HTTPStatus: http.StatusConflict, Code: "PRICE_CHANGED",
 		Message: "prices in the cart have changed, please check the new total",
-		Details: map[string]any{"items": changes, "retryable": true},
+		Details: details,
 	}
 }
-
-func rose(change cart.PriceChange) bool { return change.To > change.From }
 
 // shippingQuote is a server quote and the parcel weight it was made for.
 type shippingQuote struct {
@@ -371,11 +376,11 @@ func (s *Service) placeOrder(ctx context.Context, att attempt, cartID pgtype.UUI
 	for try := 1; ; try++ {
 		// Outside the transaction, so that the new prices stay when the order is
 		// refused.
-		changes, err := cart.RefreshPrices(ctx, s.Q, cartID)
+		changes, err := s.Pricer.Refresh(ctx, s.Q, cartID)
 		if err != nil {
 			return dbgen.Order{}, err
 		}
-		if slices.ContainsFunc(changes, rose) {
+		if changes.CostMore() {
 			return dbgen.Order{}, errPriceChanged(changes)
 		}
 		// The provider is asked outside the transaction: no lock is held while
@@ -449,15 +454,16 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	if _, err := qtx.LockCartItems(ctx, cID); err != nil {
 		return zeroOrder, err
 	}
-	if changes, err := cart.RefreshPrices(ctx, qtx, cID); err != nil {
+	if changes, err := s.Pricer.Refresh(ctx, qtx, cID); err != nil {
 		return zeroOrder, err
-	} else if len(changes) > 0 {
+	} else if changes.Any() {
 		return zeroOrder, errCartChanged // since placeOrder looked; it looks again
 	}
-	items, err := qtx.ListCartItems(ctx, cID)
+	priced, err := s.Pricer.Load(ctx, qtx, cID)
 	if err != nil {
 		return zeroOrder, err
 	}
+	items := priced.Items
 	if len(items) == 0 {
 		return zeroOrder, common.ErrBadRequest("cart is empty")
 	}
@@ -488,16 +494,12 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 			}
 		}
 	}
-	pricingItems := make([]pricing.Item, 0, len(items))
-	for _, it := range items {
-		pricingItems = append(pricingItems, pricing.Item{Qty: int(it.Qty), UnitPrice: pricing.Money(it.UnitPrice)})
-	}
-	voucherInput := voucherInputFor(tID, uID, cartRow.AppliedVoucherCode, items)
+	voucherInput := voucherInputFor(tID, uID, cartRow.AppliedVoucherCode, priced)
 	applied, err := s.evaluateVoucher(ctx, qtx, voucherInput)
 	if err != nil {
 		return zeroOrder, voucherAppError(err)
 	}
-	summary := pricing.Compute(pricingItems, pricing.Money(applied.Discount), s.TaxBps, pricing.Money(quote.Price))
+	summary := priced.Summary(applied.Discount, s.TaxBps, quote.Price)
 	// No payment provider accepts an intent for 0, so such an order could
 	// never be paid: refuse it before any row is written.
 	if summary.Total <= 0 {
@@ -544,6 +546,14 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 			Qty:       it.Qty,
 			UnitPrice: it.UnitPrice,
 			Subtotal:  it.Subtotal,
+		}); err != nil {
+			return zeroOrder, err
+		}
+	}
+	for _, b := range priced.Bundles {
+		bundleID, _ := common.ParseUUID(b.BundleID)
+		if err := qtx.CreateOrderBundle(ctx, dbgen.CreateOrderBundleParams{
+			OrderID: order.ID, BundleID: bundleID, Name: b.Name, Qty: int32(b.Qty), Discount: b.Discount,
 		}); err != nil {
 			return zeroOrder, err
 		}
@@ -625,8 +635,8 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	return order, nil
 }
 
-// clearOrderedLines removes exactly the lines that were ordered, and the voucher,
-// from the cart. A line added while the checkout ran stays.
+// clearOrderedLines removes exactly the lines that were ordered, the voucher and the
+// bundles from the cart. A line added while the checkout ran stays.
 func clearOrderedLines(ctx context.Context, q *dbgen.Queries, cartID pgtype.UUID, items []dbgen.ListCartItemsRow) error {
 	ids := make([]pgtype.UUID, 0, len(items))
 	for _, it := range items {
@@ -637,6 +647,9 @@ func clearOrderedLines(ctx context.Context, q *dbgen.Queries, cartID pgtype.UUID
 	}
 	if err := q.ClearCartVoucher(ctx, cartID); err != nil {
 		return fmt.Errorf("clear cart voucher: %w", err)
+	}
+	if err := q.ClearCartBundles(ctx, cartID); err != nil {
+		return fmt.Errorf("clear cart bundles: %w", err)
 	}
 	return nil
 }
@@ -709,13 +722,14 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 	if err != nil {
 		return DraftOutput{}, err
 	}
-	if _, err := cart.RefreshPrices(ctx, s.Q, cID); err != nil {
+	if _, err := s.Pricer.Refresh(ctx, s.Q, cID); err != nil {
 		return DraftOutput{}, err
 	}
-	items, err := s.Q.ListCartItems(ctx, cID)
+	priced, err := s.Pricer.Load(ctx, s.Q, cID)
 	if err != nil {
 		return DraftOutput{}, err
 	}
+	items := priced.Items
 	if len(items) == 0 {
 		return DraftOutput{}, common.ErrBadRequest("cart is empty")
 	}
@@ -726,18 +740,14 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 		return DraftOutput{}, err
 	}
 
-	pricingItems := make([]pricing.Item, 0, len(items))
-	for _, it := range items {
-		pricingItems = append(pricingItems, pricing.Item{Qty: int(it.Qty), UnitPrice: pricing.Money(it.UnitPrice)})
-	}
-	applied, err := s.evaluateVoucher(ctx, s.Q, voucherInputFor(tID, uID, cartRow.AppliedVoucherCode, items))
+	applied, err := s.evaluateVoucher(ctx, s.Q, voucherInputFor(tID, uID, cartRow.AppliedVoucherCode, priced))
 	var rejection *voucher.Rejection
 	if err != nil && !errors.As(err, &rejection) {
 		return DraftOutput{}, err
 	}
 	// A total of 0 or less is still returned (Create refuses it with
 	// ORDER_TOTAL_NOT_PAYABLE), so the storefront can explain why.
-	summary := pricing.Compute(pricingItems, pricing.Money(applied.Discount), s.TaxBps, pricing.Money(rate.Price))
+	summary := priced.Summary(applied.Discount, s.TaxBps, rate.Price)
 
 	return DraftOutput{
 		CartID: in.CartID,
@@ -770,15 +780,16 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 			Total:    int64(summary.Total),
 		},
 		Voucher: draftVoucher(cartRow.AppliedVoucherCode, applied, rejection),
+		Bundles: priced.Bundles,
 	}, nil
 }
 
-func voucherInputFor(tenantID, userID pgtype.UUID, code pgtype.Text, items []dbgen.ListCartItemsRow) voucher.EvaluateInput {
+func voucherInputFor(tenantID, userID pgtype.UUID, code pgtype.Text, priced cart.Priced) voucher.EvaluateInput {
 	return voucher.EvaluateInput{
 		TenantID: tenantID,
 		Code:     strings.TrimSpace(code.String),
 		UserID:   userID,
-		Lines:    cart.VoucherLines(items),
+		Lines:    priced.VoucherLines(),
 	}
 }
 
