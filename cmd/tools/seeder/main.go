@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"math/rand"
 	"os"
 	"time"
 
@@ -1228,8 +1227,4 @@ func seedLoyalty(db *sql.DB, userIDs map[string]string) {
 				($1, 'bonus', 250, $2, 'Bonus ulang tahun member', 'promo', NOW() - INTERVAL '5 days');
 		`, userID, p.Points)
 	}
-}
-
-func init() {
-	rand.Seed(time.Now().UnixNano())
 }

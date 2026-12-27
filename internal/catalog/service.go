@@ -444,7 +444,7 @@ func (s *Service) ListProducts(ctx context.Context, params ListParams) (ProductL
 			return nil
 		})
 		if err != nil {
-			if !(errors.Is(err, ErrFuzzyTimeout) || isStatementTimeout(err)) || ctx.Err() != nil {
+			if (!errors.Is(err, ErrFuzzyTimeout) && !isStatementTimeout(err)) || ctx.Err() != nil {
 				return ProductListResult{}, fmt.Errorf("fuzzy search: %w", err)
 			}
 			// The fuzzy pass hit its statement timeout or pass deadline: answer with the

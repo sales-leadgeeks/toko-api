@@ -22,12 +22,11 @@ func newUUID() pgtype.UUID { return pgtype.UUID{Bytes: uuid.New(), Valid: true} 
 
 // fakeShipQueries backs a real shipping.Service.
 type fakeShipQueries struct {
-	mu            sync.Mutex
-	orders        map[pgtype.UUID]dbgen.Order
-	shipments     map[pgtype.UUID]dbgen.Shipment // by order id
-	inserted      []dbgen.InsertShipmentEventParams
-	orderUpdates  []dbgen.OrderStatus
-	mailRecipient string
+	mu           sync.Mutex
+	orders       map[pgtype.UUID]dbgen.Order
+	shipments    map[pgtype.UUID]dbgen.Shipment // by order id
+	inserted     []dbgen.InsertShipmentEventParams
+	orderUpdates []dbgen.OrderStatus
 }
 
 func newFakeShipQueries() *fakeShipQueries {

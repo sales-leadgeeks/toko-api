@@ -158,17 +158,15 @@ func (noRefundProvider) VerifyWebhook(*http.Request, []byte) (payment.WebhookVer
 // Harness
 
 type rtest struct {
-	t         *testing.T
-	pool      *pgxpool.Pool
-	router    http.Handler
-	handler   *platform.Handler
-	gw        *fakeGateway
-	tenA      string
-	tenB      string
-	userA     string
-	userB     string
-	midtransS *httptest.Server
-	xenditS   *httptest.Server
+	t       *testing.T
+	pool    *pgxpool.Pool
+	router  http.Handler
+	handler *platform.Handler
+	gw      *fakeGateway
+	tenA    string
+	tenB    string
+	userA   string
+	userB   string
 }
 
 type seeded struct {
