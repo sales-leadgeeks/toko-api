@@ -282,12 +282,16 @@ func (q *Queries) LockCartItems(ctx context.Context, cartID pgtype.UUID) ([]pgty
 
 const refreshCartPrices = `-- name: RefreshCartPrices :many
 WITH current AS (
-  SELECT i.id, i.unit_price AS old_price, i.campaign_id AS old_campaign,
+  SELECT i.id, i.unit_price AS old_price, i.campaign_id AS old_campaign, COALESCE(i.variant_id, only_one.id) AS variant_id,
          sale.campaign_id, GREATEST(LEAST(sale.price, COALESCE(v.price, p.price), tier.unit_price), 0) AS price
   FROM cart_items i
   JOIN carts c ON c.id = i.cart_id
   JOIN products p ON p.id = i.product_id AND p.tenant_id = c.tenant_id
-  LEFT JOIN product_variants v ON v.id = i.variant_id
+  LEFT JOIN LATERAL (
+    SELECT (array_agg(x.id))[1] AS id FROM product_variants x
+    WHERE i.variant_id IS NULL AND x.product_id = i.product_id HAVING count(*) = 1
+  ) only_one ON true
+  LEFT JOIN product_variants v ON v.id = COALESCE(i.variant_id, only_one.id)
   LEFT JOIN LATERAL (
     SELECT fc.id AS campaign_id, fi.sale_price AS price
     FROM flash_sale_items fi
@@ -306,10 +310,11 @@ WITH current AS (
   WHERE i.cart_id = $2 AND ($3::uuid IS NULL OR i.id = $3::uuid)
 ), changed AS (
   UPDATE cart_items i
-  SET unit_price = current.price, subtotal = current.price * i.qty, campaign_id = current.campaign_id
+  SET unit_price = current.price, subtotal = current.price * i.qty, campaign_id = current.campaign_id, variant_id = current.variant_id
   FROM current
   WHERE i.id = current.id
-    AND (current.price <> current.old_price OR current.campaign_id IS DISTINCT FROM current.old_campaign)
+    AND (current.price <> current.old_price OR current.campaign_id IS DISTINCT FROM current.old_campaign
+         OR i.variant_id IS DISTINCT FROM current.variant_id)
   RETURNING i.id, i.product_id, i.variant_id, i.title, current.old_price, current.price
 )
 SELECT id, product_id, variant_id, title, old_price::bigint AS old_price, price::bigint AS price
@@ -338,7 +343,8 @@ type RefreshCartPricesRow struct {
 // while the sale runs and has enough left, any other line the price of its variant
 // or product, or the price for its quantity when that is lower (with_tiers). A sale
 // never makes a cheaper variant dearer. A
-// flash-sale line whose sale is over becomes an ordinary line. item_id limits it to
+// flash-sale line whose sale is over becomes an ordinary line. A line without a variant
+// gets the only variant of its product, since an order needs one. item_id limits it to
 // one line.
 func (q *Queries) RefreshCartPrices(ctx context.Context, arg RefreshCartPricesParams) ([]RefreshCartPricesRow, error) {
 	rows, err := q.db.Query(ctx, refreshCartPrices, arg.WithTiers, arg.CartID, arg.ItemID)

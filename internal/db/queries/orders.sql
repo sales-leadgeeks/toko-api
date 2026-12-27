@@ -35,6 +35,9 @@ VALUES (
 ON CONFLICT (day) DO UPDATE SET last_value = c.last_value + 1
 RETURNING last_value;
 
+-- name: CountUnpaidOrders :one
+SELECT count(*) FROM orders WHERE tenant_id = sqlc.arg(tenant_id) AND user_id = sqlc.arg(user_id) AND status = 'PENDING_PAYMENT';
+
 -- name: CreateOrderItem :exec
 INSERT INTO order_items (order_id, product_id, variant_id, title, slug, qty, unit_price, subtotal)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8);

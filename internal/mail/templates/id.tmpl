@@ -179,6 +179,14 @@ Jika Anda tidak memintanya, abaikan email ini. Kata sandi Anda tidak berubah.
 {{end}}
 {{define "account.reset_password.button"}}Atur ulang kata sandi{{end}}
 
+{{define "account.staff_invited.subject"}}Anda sekarang staf {{.Store}}{{end}}
+{{define "account.staff_invited.body"}}
+Anda kini memiliki akses ke halaman admin {{.Store}}. Buat kata sandi baru lewat tautan di bawah sebelum masuk;
+kata sandi lama tidak berlaku lagi. Tautan hanya bisa dipakai sekali, selama {{duration .ValidFor}}. Setelah itu,
+gunakan "Lupa kata sandi" di halaman masuk.
+{{end}}
+{{define "account.staff_invited.button"}}Buat kata sandi{{end}}
+
 {{define "account.password_changed.subject"}}Kata sandi Anda sudah diganti{{end}}
 {{define "account.password_changed.body"}}
 Kata sandi akun Anda di {{.Store}} diganti pada {{datetime .At}}. Semua perangkat yang sebelumnya masuk

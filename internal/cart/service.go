@@ -264,6 +264,9 @@ func (s *Service) addItem(ctx context.Context, cartID string, productID string, 
 		if !vID.Valid {
 			// Product cards and flash sales add a product without naming a variant, but
 			// an order needs one.
+			if _, err := s.product(ctx, pID); err != nil {
+				return err
+			}
 			variants, err := s.Q.ListVariantsByProduct(ctx, pID)
 			if err != nil {
 				return fmt.Errorf("list variants: %w", err)

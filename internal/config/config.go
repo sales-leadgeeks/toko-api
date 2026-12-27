@@ -121,24 +121,26 @@ type Config struct {
 	// CheckoutRequireIdempotencyKey refuses POST /checkout without an
 	// Idempotency-Key header.
 	CheckoutRequireIdempotencyKey bool
-	AnalyticsCacheTTL             time.Duration
-	AnalyticsDefaultRange         int
-	NotifyEmailEnabled            bool
-	NotifyEmailFrom               string
-	NotifyEmailTopics             map[string]bool
-	SMTPHost                      string
-	SMTPPort                      int
-	SMTPUsername                  string
-	SMTPPassword                  string
-	SMTPFrom                      string
-	SMTPImplicitTLS               bool
-	SMTPAllowInsecureTLS          bool
-	SMTPTimeout                   time.Duration
-	WebhookDeliveryEnabled        bool
-	WebhookDefaultMaxAttempts     int
-	WebhookBackoffBaseSec         int
-	WebhookRequestTimeout         time.Duration
-	WebhookAllowInsecureTLS       bool
+	// CheckoutMaxUnpaidOrders limits the orders of one customer that hold stock; 0 is no limit.
+	CheckoutMaxUnpaidOrders   int
+	AnalyticsCacheTTL         time.Duration
+	AnalyticsDefaultRange     int
+	NotifyEmailEnabled        bool
+	NotifyEmailFrom           string
+	NotifyEmailTopics         map[string]bool
+	SMTPHost                  string
+	SMTPPort                  int
+	SMTPUsername              string
+	SMTPPassword              string
+	SMTPFrom                  string
+	SMTPImplicitTLS           bool
+	SMTPAllowInsecureTLS      bool
+	SMTPTimeout               time.Duration
+	WebhookDeliveryEnabled    bool
+	WebhookDefaultMaxAttempts int
+	WebhookBackoffBaseSec     int
+	WebhookRequestTimeout     time.Duration
+	WebhookAllowInsecureTLS   bool
 	// WebhookAllowPrivateTargets lets webhooks reach loopback and private
 	// addresses (WEBHOOK_ALLOW_PRIVATE_TARGETS); on in development only.
 	WebhookAllowPrivateTargets bool
@@ -327,6 +329,7 @@ func Load() (*Config, error) {
 
 		VoucherReserveAtCheckout:      parseBool(k.String("VOUCHER_RESERVE_AT_CHECKOUT")),
 		CheckoutRequireIdempotencyKey: parseBool(k.String("CHECKOUT_REQUIRE_IDEMPOTENCY_KEY")),
+		CheckoutMaxUnpaidOrders:       parsePositiveIntAllowZero(k.String("CHECKOUT_MAX_UNPAID_ORDERS"), 5),
 		AnalyticsCacheTTL:             time.Duration(analyticsTTL) * time.Second,
 		AnalyticsDefaultRange:         parsePositiveIntAllowZero(k.String("ANALYTICS_DEFAULT_RANGE_DAYS"), 30),
 		NotifyEmailEnabled:            parseBoolWithDefault(k.String("NOTIFY_EMAIL_ENABLED"), true),

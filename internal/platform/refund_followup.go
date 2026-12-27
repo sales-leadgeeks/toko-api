@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -43,6 +44,7 @@ type RefundCounts struct{ Checked, Paid, Failed, Unknown int }
 // Run looks every open refund up once, those that waited longest first.
 func (f *RefundFollowUp) Run(ctx context.Context) (RefundCounts, error) {
 	var counts RefundCounts
+	var failed []error
 	rows, err := f.Pool.Query(ctx, `SELECT f.id, f.tenant_id, f.return_id, f.order_id, f.payment_id, f.provider, f.amount, f.attempt, COALESCE(f.reason,''),
 	        COALESCE(p.intent_token,''), COALESCE(p.provider_reference,'')
 	   FROM refunds f JOIN payments p ON p.id = f.payment_id
@@ -65,10 +67,14 @@ func (f *RefundFollowUp) Run(ctx context.Context) (RefundCounts, error) {
 		}
 		counts.Checked++
 		if err := f.follow(ctx, att, &counts); err != nil {
-			return counts, fmt.Errorf("follow refund %s: %w", cart.UUIDString(att.refundID), err)
+			// The others must not wait for it, nor stand behind it in the next run.
+			failed = append(failed, fmt.Errorf("follow refund %s: %w", cart.UUIDString(att.refundID), err))
+			if _, err := f.Pool.Exec(ctx, `UPDATE refunds SET updated_at=now() WHERE id=$1`, att.refundID); err != nil {
+				failed = append(failed, err)
+			}
 		}
 	}
-	return counts, nil
+	return counts, errors.Join(failed...)
 }
 
 func (f *RefundFollowUp) follow(ctx context.Context, att refundAttempt, counts *RefundCounts) error {
@@ -117,7 +123,11 @@ func (f *RefundFollowUp) reopen(ctx context.Context, att refundAttempt, reason e
 			  WHERE id=$1 AND refunded_amount >= $2 RETURNING status::text`, att.paymentID, att.amount).Scan(&status); err != nil {
 				return fmt.Errorf("update payment: %w", err)
 			}
-			if _, err := tx.Exec(ctx, `UPDATE returns SET status='APPROVED', updated_at=now() WHERE id=$1 AND status='REFUNDED'`, att.returnID); err != nil {
+			// An order has one open return. When the customer has asked for another one since,
+			// that one can get the amount.
+			if _, err := tx.Exec(ctx, `UPDATE returns r SET updated_at=now(), status=CASE WHEN EXISTS (
+			        SELECT 1 FROM returns o WHERE o.order_id=r.order_id AND o.id<>r.id AND o.status IN ('REQUESTED','APPROVED','RECEIVED')) THEN 'CANCELLED' ELSE 'APPROVED' END
+			  WHERE r.id=$1 AND r.status='REFUNDED'`, att.returnID); err != nil {
 				return fmt.Errorf("reopen return: %w", err)
 			}
 			data := map[string]any{"returnId": cart.UUIDString(att.returnID), "orderId": cart.UUIDString(att.orderID), "refundId": cart.UUIDString(att.refundID), "amount": att.amount, "code": code}

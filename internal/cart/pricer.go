@@ -119,6 +119,9 @@ func (p Pricer) Refresh(ctx context.Context, q *dbgen.Queries, cartID pgtype.UUI
 	}
 	changes := Changes{Lines: make([]PriceChange, 0, len(rows))}
 	for _, row := range rows {
+		if row.OldPrice == row.Price {
+			continue // only the sale or the variant of the line changed
+		}
 		changes.Lines = append(changes.Lines, PriceChange{
 			ItemID: UUIDString(row.ID), ProductID: UUIDString(row.ProductID), VariantID: nullableUUID(row.VariantID),
 			Title: row.Title, From: row.OldPrice, To: row.Price,

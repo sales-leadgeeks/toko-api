@@ -22,7 +22,8 @@ checkout of the repository: `scp -r docs/ops/reports scripts/ops <user>@<host>:/
 
 | When | Entry | Needed? |
 |---|---|---|
-| 1. Before the release | [OP-16](#op-16-back-up-the-database-every-night) Back up the database; at least one backup | yes |
+| 1. Before the release | [OP-30](#op-30-use-accounts-of-your-own) Accounts of your own; do this first | yes |
+| | [OP-16](#op-16-back-up-the-database-every-night) Back up the database; at least one backup | yes |
 | | [OP-15](#op-15-prepare-the-host-for-the-release-check) Prepare the host for the release check | yes |
 | | [OP-03](#op-03-set-the-xendit-callback-token-before-the-release) Xendit callback token | only with Xendit |
 | | [OP-12](#op-12-check-webhook-endpoints-on-private-addresses) Webhooks to private addresses | only with such endpoints |
@@ -59,7 +60,7 @@ The entries follow in the order of their numbers. Remove an entry when it is don
   `noah-isme/toko-api`.
 - **Why:** the work was done in the fork. A push to `main` of `noah-isme/toko-api` is what deploys to
   production.
-- **Before:** OP-16 (at least one backup), OP-15, OP-03 and OP-12. On the host,
+- **Before:** OP-30, OP-16 (at least one backup), OP-15, OP-03 and OP-12. On the host,
   `cd /opt/toko-api && ./bin/migrate version` prints `current schema: version 70`. With a lower number
   read [Migrations 000040-000070](ops/RUNBOOK.md#migrations-000040-000070-older-databases) first; the
   release applies 000071 to 000104. Do not release during the nightly backup: `pg_dump` holds locks
@@ -70,7 +71,11 @@ The entries follow in the order of their numbers. Remove an entry when it is don
   2. A subdomain now selects the store with that slug. This must return nothing; give such a store
      another slug first:
      `SELECT id, slug, name FROM tenants WHERE slug IN ('admin','api','app','assets','cdn','mail','media','smtp','static','www');`
-  3. If the periodic jobs are on already, the new job `housekeeping` starts right after the release. It deletes
+  3. The running release changes the price of a product in the lists only, not in the cart. List the
+     products that show a price nobody pays, and repair them with
+     `POST /api/v1/admin/products/bulk/price` (`"applyTo": "both"`):
+     `SELECT p.id, p.slug, p.price, min(v.price) AS cart FROM products p JOIN product_variants v ON v.product_id = p.id WHERE p.status = 'published' GROUP BY p.id HAVING bool_and(v.price <> p.price);`
+  4. If the periodic jobs are on already, the new job `housekeeping` starts right after the release. It deletes
      expired sessions, what is in guest carts 90 days after they expired, and failed tasks older than
      `QUEUE_DLQ_RETENTION_DAYS` (90). A value of that variable in an old `.env` was ignored before and
      counts now.
@@ -509,18 +514,19 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 
 ## OP-28 Set the request limits for the real traffic
 
-- **What:** `RATE_LIMIT_GLOBAL_MAX` for `toko-api`: how many requests all guests together may send per
-  minute. Signed-in customers and staff have only their own limits. The default is 1200, that is 20 per second.
-- **Why:** a page of the shop sends several requests. In a busy hour customers would get `429`.
-- **How:** look at the busiest minute of a normal week and set about five times that number, for
-  example `RATE_LIMIT_GLOBAL_MAX=12000`, and run `sudo systemctl restart toko-api`. The limits for one
-  address (`RATE_LIMIT_IP_MAX`, 240) and one user or guest address (`RATE_LIMIT_USER_MAX`, 120) can stay
-  when OP-10 is right and the storefront's server does not render product pages from one address. It
-  does today, without a token: at more than about 60 product pages a minute they come without title
-  and description. Set both limits above what that server sends, for example 3000.
-  Limits do not stop an attack from many addresses; that needs a proxy or CDN in front. In Prometheus: `max_over_time(sum(rate(toko_http_requests_total[5m]))[7d:1m]) * 60`.
+- **What:** `RATE_LIMIT_IP_MAX` and `RATE_LIMIT_USER_MAX` for `toko-api`, and `RATE_LIMIT_GLOBAL_MAX` if it
+  is set in `/opt/toko-api/.env`.
+- **Why:** the server of the storefront renders product pages with requests from its one address and
+  without a token. At more than about 60 product pages a minute they come without title and
+  description, because one guest address may send 120 requests a minute. `RATE_LIMIT_GLOBAL_MAX` (12000
+  a minute by default) counts all guests together; an old, lower value refuses customers in a busy hour.
+- **How:** when the storefront's server calls the API over the internet, set both limits above what it
+  sends in the busiest minute, for example 3000. Remove a `RATE_LIMIT_GLOBAL_MAX` below 12000. Then
+  `sudo systemctl restart toko-api`. OP-10 has to be right, or all visitors have one address. In Prometheus:
+  `max_over_time(sum(rate(toko_http_requests_total[5m]))[7d:1m]) * 60`.
+  Limits do not stop an attack from many addresses; that needs a proxy or CDN in front.
 - **Verify:** `sum(increase(toko_http_requests_total{status="429"}[1d]))` stays close to 0.
-- **Roll back:** remove the variable and restart.
+- **Roll back:** remove the variables and restart.
 
 ## OP-29 Decide where traces go
 
@@ -531,3 +537,32 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 - **How:** set one of the variables and run `sudo systemctl restart toko-api`.
 - **Verify:** `journalctl -u toko-api --since '10 min ago' -o cat | grep -c 'traces export'` prints `0`.
 - **Roll back:** remove the variable and restart.
+
+## OP-30 Use accounts of your own
+
+- **What:** staff accounts with addresses of your own, and none of the sample data.
+- **Why:** migration 000026 creates accounts for development, two of them with the role `admin`. They are for
+  development only: with `APP_ENV=production` or `staging` the new release does not let them sign in.
+- **How:** before the release:
+  1. Register in the shop with your own address, and confirm it.
+  2. On the host ([DATABASE_URL](ops/RUNBOOK.md#the-host)):
+     ```sql
+     UPDATE users SET roles = '{customer,admin}', email_verified_at = COALESCE(email_verified_at, now()) WHERE email = '<your address>';
+     INSERT INTO tenant_memberships (tenant_id, user_id, role, status)
+     SELECT t.id, u.id, 'OWNER', 'ACTIVE' FROM tenants t, users u WHERE t.slug = 'default' AND u.email = '<your address>'
+     ON CONFLICT (tenant_id, user_id) DO UPDATE SET role = 'OWNER', status = 'ACTIVE';
+     ```
+  3. Sign in with it and open the admin area.
+  4. Take the rights from the sample accounts:
+     ```sql
+     BEGIN;
+     CREATE TEMP TABLE sample AS SELECT id FROM users WHERE password_hash LIKE '%+mDMDRHMbSFiWfl2PbBX7g$%';
+     DELETE FROM sessions WHERE user_id IN (SELECT id FROM sample);
+     UPDATE tenant_memberships SET role = 'CUSTOMER' WHERE user_id IN (SELECT id FROM sample);
+     UPDATE users SET roles = '{customer}', password_hash = '!' WHERE id IN (SELECT id FROM sample);
+     COMMIT;
+     ```
+- **Verify:** `SELECT email, roles FROM users WHERE password_hash LIKE '%+mDMDRHMbSFiWfl2PbBX7g$%';` returns
+  nothing, and `SELECT u.email, m.role FROM tenant_memberships m JOIN users u ON u.id = m.user_id WHERE m.role <> 'CUSTOMER';`
+  lists only people you know. Check the audit log for actions of the sample accounts.
+- **Roll back:** not needed; the accounts stay as customers.

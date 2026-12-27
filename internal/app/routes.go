@@ -178,8 +178,9 @@ func (w *wiring) buyingRoutes(v chi.Router, h *handlers) {
 	})
 
 	// Without once: checkout keeps the Idempotency-Key on the order itself.
-	member.Post("/checkout", h.Checkout.Checkout)
-	member.With(once).Post("/checkout/draft", h.Checkout.CreateDraft)
+	// Both ask the courier service for the rate.
+	member.With(w.limits.quote).Post("/checkout", h.Checkout.Checkout)
+	member.With(w.limits.quote, once).Post("/checkout/draft", h.Checkout.CreateDraft)
 
 	member.Get("/orders", h.CustomerOrders.List)
 	member.Get("/orders/{orderId}", h.CustomerOrders.Get)

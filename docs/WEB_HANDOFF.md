@@ -621,7 +621,10 @@ the product's only variant. For a product with several it answers `400 VARIANT_R
 the line was added and the checkout refused it. Product cards, the quick view, flash sales,
 "saved for later" and "order again" send no variant today.
 
-**UI:** on `VARIANT_REQUIRED` open the product page to let the shopper choose. When the refresh after a `401` fails, the session is over: forget the stored cart
+**UI:** send the `variantId` wherever it is known: "order again" has `items[].variantId` of the
+order, "saved for later" should keep that of the line. On `VARIANT_REQUIRED` let the shopper choose
+on the product page. For a flash sale take the `campaignId` along and send it with the chosen
+`variantId`; without it the line costs the normal price. When the refresh after a `401` fails, the session is over: forget the stored cart
 id and create a guest cart. Send the token with `GET /carts/{id}`, `apply-voucher` and `DELETE voucher` as
 well when the shopper is signed in (`requiresAuth: true`).
 
@@ -714,8 +717,10 @@ removes uploads.
 The same form sends every variant with the stock and price it was opened with. Send
 `stockBaseline`, the stock when the form was opened, next to `stock` in each variant. The
 stock then stays when nobody changed it, and `409 STOCK_CHANGED` (`details: {"variantId",
-"stock", "stockBaseline"}`) says that it changed while staff wanted to change it too: show the
-new number and ask again. When the price of the product changes, the variants that cost the same
+"stock"}`) says that it changed while staff wanted to change it too: show the new number and ask
+again. Without `stockBaseline` the server cannot tell an old number from a new one: a stock that
+could be the one before some of today's orders is refused with the same error, and its message
+tells staff what to enter. When the price of the product changes, the variants that cost the same
 follow; leave `price` out of the variants staff did not edit.
 
 **UI:** show the upload only while `features.mediaUploads` (WEB-47) is `true`; otherwise it
@@ -803,8 +808,8 @@ order is handled on its own with the rules of `PATCH /admin/orders/{id}/status`:
 }
 ```
 
-The status is `200` even when some orders failed. `CANCELLED` is not allowed in
-bulk and returns `400 VALIDATION_ERROR`.
+The status is `200` even when some orders failed. `CANCELLED` works for unpaid orders only;
+a paid one is listed in `failed` with `INVALID_STATE`.
 
 **UI:** add checkboxes and a status action to the order list. List failures by
 order number.
@@ -1333,13 +1338,21 @@ With `gateway`, an order that has several payments at the provider answers `409
 PAYMENT_AMBIGUOUS` with `details.payments` (`paymentId`, `provider`, `reference`, `status`,
 `createdAt`). Let staff choose the one that was paid and send it as `paymentId`.
 
-A provider can give up a refund days after it accepted it. The return is then `APPROVED` again,
-its refund `FAILED`, and staff with `refunds:write` get a notification of type `refund.failed` with
+A provider can give up a refund days after it accepted it. The return is then `APPROVED` again
+(`CANCELLED` when the order has another open return), its refund `FAILED`, and staff with `refunds:write` get a notification of type `refund.failed` with
 `data: {"returnId", "orderId", "refundId", "amount", "code"}`. Link it to the return.
 
 An order that was refunded in full before it was packed cannot be packed any more: `409
 ORDER_REFUNDED` from `PATCH /admin/orders/{id}/status` and `POST /admin/orders/{id}/shipment`.
-Offer to cancel it, which returns its stock.
+Offer to cancel it, which returns its stock. A `PACKED` order can be cancelled too once it was
+refunded in full.
+
+Two more notifications for staff with `refunds:write`: `payment.proof_uploaded` (`data:
+{"orderId", "orderNumber"}`), the first transfer proof of an order, and `payment.reversed`
+(`data: {"orderId", "orderNumber", "paymentId"}`), a captured payment the provider took back.
+Link both to the order in the admin area
+(`/admin/orders`), also `refund.failed`: today `src/entities/notifications/href.ts` turns `orderId`
+into the customer's order page, which staff cannot open.
 
 The conversion report has `expiredOrders`: orders that were never paid in time. They
 used to be missing; `cancelledOrders` are the cancelled ones only.
@@ -1360,12 +1373,21 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
 - A password has 8 to 200 characters, the subject of a support ticket at most 200 and a message
   at most 10000. `POST /onboarding` takes a name of at most 100 characters, and answers `409
   LIMIT_REACHED` for an account that owns ten stores.
-- `POST /carts/{id}/quote/shipping` answers `429` after 30 quotes in a minute, and an upload
+- `POST /carts/{id}/quote/shipping`, `POST /checkout/draft` and `POST /checkout` together answer
+  `429` after 30 requests of one customer in a minute, and an upload
   `429` while eight others from the same address are under way.
 - `DELETE /users/me` answers `409 ACCOUNT_HAS_OPEN_ORDERS` also while the money of a cancelled
   order was not returned.
+- `POST /auth/logout/all` and a password reset delete the push subscriptions of the account, while
+  `enabled` of `GET /push/preferences` stays. **UI:** after a sign-in send `POST /push/subscription`
+  again when the browser still has a subscription, and base the switch on that too.
 - Links to reset a password or to confirm an address work once. A new password ends the other
   reset links.
+- `POST /checkout` answers `409 TOO_MANY_UNPAID_ORDERS` (`details: {"unpaid": 5}`) for a customer
+  with five unpaid orders. **UI:** show the message with a link to the orders.
+- `POST /auth/register` answers `400 VALIDATION_ERROR` for something that is not an address.
+- Somebody who is made staff is signed out everywhere and gets a mail with a link to
+  `/reset-password`; the old password no longer works. **UI:** say so after `POST /admin/staff`.
 - `POST /admin/staff` answers `409 EMAIL_NOT_VERIFIED` for a user who has not confirmed the
   mail address. **UI:** ask them to confirm it first.
 - `PATCH /push/preferences` changes only the values that are sent.

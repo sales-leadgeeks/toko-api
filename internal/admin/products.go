@@ -134,17 +134,27 @@ func (p productPayload) validateVariants() error {
 	return nil
 }
 
-// dropRepeatedPrices forgets the prices of variants that cost what the product did and
-// were sent unchanged: the product form always sends them. They follow the product.
-func (p productPayload) dropRepeatedPrices(before []dbgen.ProductVariant, oldPrice int64) {
+// dropRepeatedPrices forgets the prices of variants that were sent unchanged, because the
+// product form always sends them: those variants follow the product. When one of the
+// prices was changed, somebody looked at them, and all are meant.
+func (p productPayload) dropRepeatedPrices(before []dbgen.ProductVariant) {
+	stored := make(map[pgtype.UUID]int64, len(before))
+	for _, b := range before {
+		stored[b.ID] = b.Price
+	}
+	var repeated []int
 	for i, v := range p.Variants {
-		if v.ID == nil || v.Price == nil || *v.Price != oldPrice {
+		if v.ID == nil || v.Price == nil {
 			continue
 		}
 		id, _ := common.ParseUUID(*v.ID)
-		if slices.ContainsFunc(before, func(b dbgen.ProductVariant) bool { return b.ID == id && b.Price == oldPrice }) {
-			p.Variants[i].Price = nil
+		if price, ok := stored[id]; !ok || price != *v.Price {
+			return
 		}
+		repeated = append(repeated, i)
+	}
+	for _, i := range repeated {
+		p.Variants[i].Price = nil
 	}
 }
 
@@ -608,7 +618,7 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if repriced {
-		payload.dropRepeatedPrices(oldVariants, existing.Price)
+		payload.dropRepeatedPrices(oldVariants)
 	}
 	err = h.inTx(ctx, func(q dbgen.Querier) error {
 		if _, err := q.AdminUpdateProduct(ctx, params); err != nil {
@@ -943,20 +953,29 @@ func stockToSet(ctx context.Context, q dbgen.Querier, tenantID, productID, varia
 		case stock:
 			return want, nil
 		}
-		return want, &common.AppError{
-			HTTPStatus: http.StatusConflict, Code: "STOCK_CHANGED", Message: "the stock changed in the meantime, please check it",
-			Details: map[string]any{"variantId": uuidString(variantID), "stock": stock, "stockBaseline": *sent.StockBaseline},
-		}
+		return want, errStockChanged(variantID, stock)
 	}
 	// The product form sends every variant with the stock it was opened with. When that
-	// is what orders have taken since, nobody meant to change it.
+	// is what orders have taken since, it can be old or meant: staff have to say.
 	if *sent.Stock > stock {
 		sold, err := q.AdminSoldSince(ctx, dbgen.AdminSoldSinceParams{TenantID: tenantID, VariantID: variantID, Qty: int64(*sent.Stock) - int64(stock)})
-		if err != nil || sold {
-			return pgtype.Int4{}, err
+		if err != nil {
+			return want, err
+		}
+		if sold {
+			return want, errStockChanged(variantID, stock)
 		}
 	}
 	return want, nil
+}
+
+// errStockChanged is shown by the product form as it is.
+func errStockChanged(variantID pgtype.UUID, stock int32) error {
+	return &common.AppError{
+		HTTPStatus: http.StatusConflict, Code: "STOCK_CHANGED",
+		Message: fmt.Sprintf("orders have changed the stock of a variant to %d: enter %d to keep it, or set a new stock on the inventory page", stock, stock),
+		Details: map[string]any{"variantId": uuidString(variantID), "stock": stock},
+	}
 }
 
 // inTx runs f in one transaction, so a product is saved with all its parts or not

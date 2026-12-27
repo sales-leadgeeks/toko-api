@@ -1,10 +1,14 @@
 package order
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 
 	"github.com/noah-isme/backend-toko/internal/common"
@@ -36,9 +40,8 @@ func (h *AdminHandler) BulkStatus(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 	case len(req.OrderIDs) == 0 || len(req.OrderIDs) > maxBulkOrders:
 		err = common.ErrValidation("orderIds", "orderIds must have 1 to 100 ids")
-	case target == dbgen.OrderStatusCANCELLED || !isAllowedAdminTarget(target):
-		// Cancelling gives back stock and may need a refund, so it is done one by one.
-		err = common.ErrValidation("status", "status must be PACKED, SHIPPED, OUT_FOR_DELIVERY or DELIVERED")
+	case !isAllowedAdminTarget(target):
+		err = common.ErrValidation("status", "status must be PACKED, SHIPPED, OUT_FOR_DELIVERY, DELIVERED or CANCELLED")
 	}
 	if err != nil {
 		common.WriteError(w, r, err, "update order status")
@@ -53,7 +56,7 @@ func (h *AdminHandler) BulkStatus(w http.ResponseWriter, r *http.Request) {
 		done = append(done, raw)
 		err := error(common.ErrNotFound("order not found"))
 		if id, ok := common.ParseUUID(raw); ok {
-			err = h.changeStatus(r.Context(), tenantID, id, target)
+			err = h.changeBulk(r.Context(), tenantID, id, target)
 		}
 		var appErr *common.AppError
 		switch {
@@ -67,4 +70,22 @@ func (h *AdminHandler) BulkStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{"updated": updated, "failed": failed}})
+}
+
+// changeBulk cancels unpaid orders only: a paid one needs a refund, so staff decide about
+// each.
+func (h *AdminHandler) changeBulk(ctx context.Context, tenantID, id pgtype.UUID, target dbgen.OrderStatus) error {
+	if target == dbgen.OrderStatusCANCELLED {
+		status, err := h.Q.AdminGetOrderStatus(ctx, dbgen.AdminGetOrderStatusParams{ID: id, TenantID: tenantID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return common.ErrNotFound("order not found")
+		}
+		if err != nil {
+			return fmt.Errorf("load order: %w", err)
+		}
+		if status != dbgen.OrderStatusPENDINGPAYMENT {
+			return common.NewAppError("INVALID_STATE", "only unpaid orders can be cancelled together", http.StatusConflict, nil)
+		}
+	}
+	return h.changeStatus(ctx, tenantID, id, target)
 }

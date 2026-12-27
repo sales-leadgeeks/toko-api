@@ -129,7 +129,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   person. Every other customer query names the store.
 - 2026-12-27: Low stock is found by a worker job and not where stock changes. Checkout
   stays fast and every way to change stock is covered.
-- 2026-12-27: Orders are not cancelled in bulk, since each may need a refund.
+- 2026-12-27: Only unpaid orders are cancelled in bulk, since a paid one may need a refund.
 - 2026-12-27: Flash sales and vouchers follow their times in every query. No job has to
   switch them, so a stopped worker cannot leave a sale on.
 - 2026-12-27: Cart lines have the current price instead of the price at the time they
@@ -189,8 +189,9 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 - 2026-12-27: The limit for all callers together counts guests only. Customers and staff have
   their own limits and must not be locked out by a crowd.
 - 2026-12-27: The product form of the storefront sends every variant with the stock and price
-  it was opened with. The server treats a stock that equals the one before the latest sales,
-  and a price that equals the old one of the product, as not meant. `stockBaseline` makes it exact.
+  it was opened with. A stock that could be the one before the latest sales is refused with an
+  explanation, and a price that equals the old one of the product follows it. `stockBaseline` makes the
+  first exact.
 - 2026-12-27: A product with several variants is no longer added to a cart without naming one
   (`VARIANT_REQUIRED`). Before, the line could be added but never ordered.
 - 2026-12-27: The first Midtrans link of an order keeps the id of the order, so that the
@@ -201,3 +202,10 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   purchase. In mail of stores that are not the operator's, links in titles and names are left out.
 - 2026-12-27: `GET /vouchers` lists every usable code, as documented and as the storefront's
   voucher page expects. Codes for single customers would need a field that hides them.
+- 2026-12-27: A customer can have five unpaid orders (`CHECKOUT_MAX_UNPAID_ORDERS`), because each
+  holds stock. Staff are told about the first transfer proof of an order, which holds it for
+  three days.
+- 2026-12-27: Whoever becomes staff chooses a new password by mail. An address can have been
+  registered by somebody else. Without a mail server nothing changes.
+- 2026-12-27: When one variant price in a product form was changed, the server takes all of them
+  as meant. Only a form in which none was changed lets the variants follow the product.

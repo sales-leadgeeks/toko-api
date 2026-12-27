@@ -95,8 +95,8 @@ paths:
     post:
       summary: Register a new account
       description: >-
-        Creates the account and makes it a customer of the store. It does not sign in and sends no mail:
-        continue with `POST /api/v1/auth/login`.
+        Creates the account and makes it a customer of the store. It does not sign in:
+        continue with `POST /api/v1/auth/login`. A mail with a link to confirm the address goes out.
       requestBody:
         required: true
         content:
@@ -1103,7 +1103,7 @@ paths:
     get:
       summary: List products related to a product
       description: >-
-        Up to 8 products of the same category, newest first. `stock`, `rating` and `reviewCount` are always 0 here.
+        Up to 8 products of the same category, newest first, without category and brand.
       parameters:
         - in: path
           name: slug
@@ -2777,8 +2777,8 @@ paths:
         - $ref: '#/components/parameters/IdempotencyKey'
       summary: Tax quote
       description: >-
-        The tax on the lines after bundle discounts and before the voucher. `pricing.tax` of the cart also takes
-        the voucher into account.
+        The tax on the lines after the discounts of bundles and voucher. It equals
+        `pricing.tax` of the cart.
       responses:
         '200':
           description: The tax
@@ -2867,6 +2867,11 @@ paths:
             schema:
               $ref: '#/components/schemas/CheckoutRequest'
       responses:
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`: too many shipping rates asked for by one customer'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '200':
           description: |
             The same attempt already created this order (`Idempotent-Replayed: true`).
@@ -2893,6 +2898,8 @@ paths:
                     $ref: '#/components/schemas/CheckoutResponse'
         '400':
           description: |
+            `VALIDATION_ERROR`: `notes` has more than 500 characters (`details.field`).
+
             `BAD_REQUEST`: a missing or invalid field, an empty cart, a cart
             or shipping address that does not exist or is not the customer's, an
             address without a city, or a cart line without a variant.
@@ -2942,6 +2949,9 @@ paths:
             price. `details: {expected, actual}` (`expected` is the value the
             client sent, `actual` the server rate). Negative values land here
             too.
+
+            `TOO_MANY_UNPAID_ORDERS`: the customer already has as many unpaid orders as allowed
+            (5, `CHECKOUT_MAX_UNPAID_ORDERS`). `details: {unpaid}`; the message can be shown.
 
             `ORDER_TOTAL_NOT_PAYABLE`: the computed total is 0 or less. No row
             is written. `details: {total}`.
@@ -3006,6 +3016,11 @@ paths:
             schema:
               $ref: '#/components/schemas/CheckoutRequest'
       responses:
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`: too many shipping rates asked for by one customer'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '403': { $ref: '#/components/responses/TenantForbidden' }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
@@ -3376,9 +3391,9 @@ paths:
       summary: Confirm a manual payment (admin)
       description: |
         Settles a PENDING_PAYMENT order after an admin verified a manual bank transfer, exactly like a
-        provider PAID callback under the order row lock: latest payment PAID (a "manual" payment is
-        created when none exists; a payment that is already PAID is used instead, so no second capture is
-        recorded) with a payment_events row {source: admin, reason: manual_confirmation,
+        provider PAID callback under the order row lock: a "manual" payment is recorded as PAID and the open
+        payment links of the order are closed, or with `method: gateway` the provider's payment becomes
+        PAID (a payment that is already PAID is used instead, so no second capture is recorded) with a payment_events row {source: admin, reason: manual_confirmation,
         actorId, note}, order PAID via the status guard, reservations and flash-sale quota committed,
         voucher settled, order.paid emitted. Audit-logged.
       security:
@@ -4945,7 +4960,9 @@ paths:
         payment rows and events change only on real state transitions, so provider
         retries and duplicates (Midtrans capture + settlement) are idempotent. A Xendit
         callback changes the payment of its invoice (`id`); a Midtrans callback changes the
-        latest payment of its order. Midtrans `settlement` and `capture` are PAID only when
+        payment whose id at Midtrans is `order_id`: that of the order for its first payment link, with a
+        suffix for further ones. `cancel`, `deny` or `chargeback` for a captured payment is recorded only,
+        and staff are notified. Midtrans `settlement` and `capture` are PAID only when
         `fraud_status` is absent or `accept`, otherwise the payment stays PENDING. A PAID
         callback must report exactly the payment's amount (`400 AMOUNT_MISMATCH`). A PAID
         callback for an order that is no longer PENDING_PAYMENT (EXPIRED, CANCELLED, or a
@@ -4954,7 +4971,7 @@ paths:
         then listed by `GET /api/v1/admin/payments/refund-needed`. Provider EXPIRED (or
         FAILED) moves a pending order to EXPIRED (or CANCELLED) and releases its stock, but
         only for the order's latest payment and when no other payment of the order is
-        PENDING or paid. Refund notifications, and any
+        PENDING or paid, and without a transfer proof. Refund notifications, and any
         notification for a payment already (partially) refunded, are recorded as payment
         events only and change nothing else (`REFUNDED` is terminal; it is set by the admin
         refund flow or `POST /api/v1/admin/payments/{id}/mark-refunded`). The voucher is
@@ -5590,7 +5607,7 @@ paths:
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
         '404': { description: Product not found }
-        '409': { description: "This tenant already has another product with this slug, or a variant with one of the given SKUs (CONFLICT). Slugs and SKUs are unique per tenant; another tenant's values never conflict. Or a stock changed since `stockBaseline` (STOCK_CHANGED, details `{variantId, stock, stockBaseline}`; nothing is saved)." }
+        '409': { description: "This tenant already has another product with this slug, or a variant with one of the given SKUs (CONFLICT). Slugs and SKUs are unique per tenant; another tenant's values never conflict. Or the stock of a variant changed meanwhile (STOCK_CHANGED, details `{variantId, stock}`; nothing is saved). The message can be shown." }
         '500': { description: Server error }
     delete:
       x-permission: catalog:write
@@ -6427,7 +6444,7 @@ paths:
       x-permission: analytics:read
       summary: Checkout conversion funnel (admin report)
       description: >-
-        Carts created -> checkouts started (orders created) -> paid orders for the tenant in [from, to). checkoutsStarted also counts expired orders, which have no counter of their own. Rates are 4-decimal fractions, 0 when the denominator is 0, and can exceed 1 (a cart can be checked out several times). Approximation: anonymous carts that never reach checkout are included.
+        Carts created -> checkouts started (orders created) -> paid orders for the tenant in [from, to). checkoutsStarted also counts expired orders (expiredOrders). Rates are 4-decimal fractions, 0 when the denominator is 0, and can exceed 1 (a cart can be checked out several times). Approximation: anonymous carts that never reach checkout are included.
       security:
         - bearerAuth: []
       parameters:
@@ -6964,8 +6981,8 @@ paths:
       summary: Move several orders to a status
       description: >-
         Each order is changed on its own with the rules of
-        `PATCH /api/v1/admin/orders/{id}/status`. Orders are cancelled one by one,
-        not here.
+        `PATCH /api/v1/admin/orders/{id}/status`. `CANCELLED` is for unpaid orders only; a
+        paid one is listed in `failed`.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -6980,7 +6997,7 @@ paths:
                   minItems: 1
                   maxItems: 100
                   items: { type: string, format: uuid }
-                status: { type: string, enum: [PACKED, SHIPPED, OUT_FOR_DELIVERY, DELIVERED] }
+                status: { type: string, enum: [PACKED, SHIPPED, OUT_FOR_DELIVERY, DELIVERED, CANCELLED] }
       responses:
         '200':
           description: What happened to each order, also when none could be changed
@@ -8510,8 +8527,8 @@ components:
           type: integer
           description: >-
             The stock the form was opened with. Equal to `stock`, the stock stays as it is; when the
-            stock changed since, the answer is `409 STOCK_CHANGED`. Without it, a `stock` that only
-            repeats the one before the latest sales (12 hours) is ignored.
+            stock changed since, the answer is `409 STOCK_CHANGED`. Without it, a `stock` that could
+            be the one before some of the latest sales (12 hours) is refused with the same code.
         attributes: { type: object, additionalProperties: true }
         weightGram: { type: [integer, "null"], minimum: 1, maximum: 100000, description: null clears it; a missing key leaves it unchanged }
     AdminProductCreateRequest:

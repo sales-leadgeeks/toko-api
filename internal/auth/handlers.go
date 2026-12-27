@@ -86,7 +86,9 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
-	if err := h.Service.SendEmailVerification(r.Context(), user.Email); err != nil {
+	if h.AccountMail != nil && !h.AccountMail.Count(r, accountMailKey(user.Email)) {
+		zerolog.Ctx(r.Context()).Warn().Msg("no confirmation mail: too many to one address")
+	} else if err := h.Service.SendEmailVerification(r.Context(), user.Email); err != nil {
 		zerolog.Ctx(r.Context()).Warn().Err(err).Msg("send the confirmation mail") // the customer can ask for another
 	}
 	if code, ok := req.ReferralCode.(string); ok && h.RecordReferral != nil {
@@ -364,8 +366,10 @@ func (h *Handler) ResendVerification(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) mayMail(w http.ResponseWriter, r *http.Request, email string) bool {
-	return h.AccountMail == nil || h.AccountMail.Allow(w, r, "account-mail:"+ratelimit.EmailKey(email))
+	return h.AccountMail == nil || h.AccountMail.Allow(w, r, accountMailKey(email))
 }
+
+func accountMailKey(email string) string { return "account-mail:" + ratelimit.EmailKey(email) }
 
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var appErr *common.AppError

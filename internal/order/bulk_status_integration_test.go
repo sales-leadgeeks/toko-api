@@ -40,7 +40,7 @@ func TestBulkStatusIntegration(t *testing.T) {
 
 	require.Equal(t, []any{}, send(staff, fmt.Sprintf(`{"orderIds":[%q],"status":"SHIPPED"}`, packed)).Get(t, "data", "failed"))
 	for name, body := range map[string]string{
-		"cancel": fmt.Sprintf(`{"orderIds":[%q],"status":"CANCELLED"}`, paid), "paid": fmt.Sprintf(`{"orderIds":[%q],"status":"PAID"}`, paid),
+		"paid":   fmt.Sprintf(`{"orderIds":[%q],"status":"PAID"}`, paid),
 		"no ids": `{"orderIds":[],"status":"PACKED"}`, "too many": `{"orderIds":["x"` + strings.Repeat(`,"x"`, maxBulkOrders) + `],"status":"PACKED"}`,
 	} {
 		res := send(staff, body)

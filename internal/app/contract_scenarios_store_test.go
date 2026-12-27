@@ -80,12 +80,12 @@ func (c *contract) newsletter() {
 	reader := account{email: "news-" + c.run + "@example.test"}
 	subscribe := request{op: "POST /api/v1/newsletter/subscribe", want: 200, body: obj{"email": reader.email, "locale": "en"}}
 	require.Equal(c.t, "PENDING", c.call(subscribe).str("data.status"))
-	confirm := request{op: "POST /api/v1/newsletter/confirm", want: 200, body: obj{"token": c.mailedToken(reader)}}
+	confirm := request{op: "POST /api/v1/newsletter/confirm", want: 200, body: obj{"token": c.mailedToken(reader, "/newsletter/confirm")}}
 	c.call(confirm)
 	c.call(confirm)
 	c.call(request{op: "POST /api/v1/newsletter/confirm", want: 400, body: obj{"token": "unknown"}})
 
-	token := c.mailedToken(reader) // the welcome mail has only the unsubscribe link
+	token := c.mailedToken(reader, "/newsletter/unsubscribe") // the welcome mail has only the unsubscribe link
 	c.call(request{op: "POST /api/v1/newsletter/unsubscribe", want: 200, body: obj{"token": token}})
 	c.call(request{
 		op: "POST /api/v1/newsletter/unsubscribe", want: 200, query: "token=" + token,

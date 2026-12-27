@@ -31,6 +31,7 @@ const (
 const (
 	VerifyEmail         = "account.verify_email"
 	ResetPassword       = "account.reset_password" //nolint:gosec // the name of a mail
+	StaffInvited        = "account.staff_invited"
 	PasswordChanged     = "account.password_changed"
 	TwoFactorEnabled    = "account.two_factor_enabled"
 	TwoFactorDisabled   = "account.two_factor_disabled"

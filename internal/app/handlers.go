@@ -276,6 +276,7 @@ func (w *wiring) buying(h *handlers) error {
 		ReserveVouchers:         cfg.VoucherReserveAtCheckout,
 		Pricer:                  pricer,
 		RequireIdempotencyKey:   cfg.CheckoutRequireIdempotencyKey,
+		MaxUnpaidOrders:         cfg.CheckoutMaxUnpaidOrders,
 		Logger:                  &w.Logger,
 	}}
 	h.CustomerOrders = &order.Handler{Q: w.queries, Pool: w.Pool, Alerts: w.alerts, Events: w.delivery.Bus}
@@ -358,7 +359,10 @@ func (w *wiring) administration(h *handlers, images *media.Service) {
 	h.AdminAnalytics = &admin.AnalyticsHandler{Q: w.queries, Cache: w.cache}
 	h.AdminReports = &admin.ReportsHandler{Q: w.queries}
 	h.ListExports = &admin.ListExporter{Pool: w.Pool, Q: w.queries}
-	h.Staff = &rbac.StaffHandler{Pool: w.Pool, Q: w.queries, VerifiedOnly: strings.TrimSpace(cfg.SMTPHost) != ""}
+	h.Staff = &rbac.StaffHandler{Pool: w.Pool, Q: w.queries}
+	if strings.TrimSpace(cfg.SMTPHost) != "" { // both need mail
+		h.Staff.VerifiedOnly, h.Staff.Invite = true, h.Auth.Service.InviteStaff
+	}
 	h.Notify = &notify.AdminHandler{Store: w.delivery.NotifyStore, Disp: w.delivery.Webhooks}
 	h.Queue = &queue.AdminHandler{
 		Store:             queue.NewStore(w.Pool),

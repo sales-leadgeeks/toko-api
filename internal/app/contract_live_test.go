@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -107,22 +108,27 @@ type account struct {
 // mailbox records transactional mail instead of sending it.
 type mailbox struct {
 	mu   sync.Mutex
-	sent map[string]string // recipient -> last body
+	sent map[string][]string // recipient -> last body
 }
 
 func (m *mailbox) Send(to, _, body string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.sent[to] = body
+	m.sent[to] = append(m.sent[to], body)
 	return nil
 }
 
-// take returns the last mail to an address, once.
-func (m *mailbox) take(to string) string {
+// take returns the last mail to an address that has text in it, and forgets those.
+func (m *mailbox) take(to, text string) (body string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	body := m.sent[to]
-	delete(m.sent, to)
+	m.sent[to] = slices.DeleteFunc(m.sent[to], func(sent string) bool {
+		found := strings.Contains(sent, text)
+		if found {
+			body = sent
+		}
+		return found
+	})
 	return body
 }
 
@@ -142,49 +148,51 @@ func newContract(t *testing.T, overrides ...string) *contract {
 	vapidPrivate, vapidPublic, err := webpush.GenerateVAPIDKeys()
 	require.NoError(t, err)
 	for k, v := range map[string]string{
-		"APP_ENV":                     "development",
-		"DATABASE_URL":                db.URL,
-		"JWT_SECRET":                  "contract",
-		"PUBLIC_BASE_URL":             "http://localhost:3000",
-		"REDIS_CACHE_PREFIX":          "contract-cache-" + run,
-		"QUEUE_REDIS_PREFIX":          "contract-queue-" + run,
-		"RATE_LIMIT_REDIS_PREFIX":     "contract-rl-" + run + ":",
-		"RATE_LIMIT_GLOBAL_MAX":       "100000",
-		"RATE_LIMIT_IP_MAX":           "100000",
-		"RATE_LIMIT_USER_MAX":         "100000",
-		"RATE_LIMIT_LOGIN_MAX":        "100000",
-		"RATE_LIMIT_REGISTER_MAX":     "100000",
-		"RATE_LIMIT_ACCOUNT_MAIL_MAX": "100000",
-		"RATE_LIMIT_NEWSLETTER_MAX":   "100000",
-		"NEWSLETTER_DOUBLE_OPT_IN":    "true",
-		"API_PUBLIC_BASE_URL":         "https://api.example.test",
-		"STAFF_2FA_ENABLED":           "true",
-		"ORDER_EVENTS_ENABLED":        "true",
-		"SUPPORT_CHAT_ENABLED":        "true",
-		"BUNDLES_ENABLED":             "true",
-		"QUANTITY_PRICING_ENABLED":    "true",
-		"LOYALTY_PROGRAM_ENABLED":     "true",
-		"LOYALTY_PROGRAM_STORES":      tenant,
-		"REFERRALS_ENABLED":           "true",
-		"MEDIA_STORAGE_ENABLED":       "true",
-		"MEDIA_S3_ENDPOINT":           bucket.URL,
-		"MEDIA_S3_BUCKET":             "media",
-		"MEDIA_S3_ACCESS_KEY_ID":      "contract",
-		"MEDIA_S3_SECRET_ACCESS_KEY":  "contract",
-		"MEDIA_PUBLIC_BASE_URL":       "https://cdn.example.test",
-		"TWO_FACTOR_ENCRYPTION_KEY":   base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("k"), 32)),
-		"RATE_LIMIT_PUSH_TEST_MAX":    "100000",
-		"SHIPPING_PROVIDER":           "rajaongkir-mock",
-		"SHIPPING_WEBHOOK_SECRET":     "contract",
-		"PAYMENT_PROVIDER":            "stub",
-		"MIDTRANS_SERVER_KEY":         "contract",
-		"PAYMENT_BANK_NAME":           "BCA",
-		"PAYMENT_BANK_ACCOUNT_NAME":   "Toko",
-		"PAYMENT_BANK_ACCOUNT_NUMBER": "1234567890",
-		"PUSH_VAPID_PUBLIC_KEY":       vapidPublic,
-		"PUSH_VAPID_PRIVATE_KEY":      vapidPrivate,
-		"RECOMMENDATIONS_V2_ENABLED":  "true",
-		"EXPERIMENTS_ENABLED":         "true",
+		"APP_ENV":                       "development",
+		"DATABASE_URL":                  db.URL,
+		"JWT_SECRET":                    "contract",
+		"PUBLIC_BASE_URL":               "http://localhost:3000",
+		"REDIS_CACHE_PREFIX":            "contract-cache-" + run,
+		"QUEUE_REDIS_PREFIX":            "contract-queue-" + run,
+		"RATE_LIMIT_REDIS_PREFIX":       "contract-rl-" + run + ":",
+		"RATE_LIMIT_GLOBAL_MAX":         "100000",
+		"RATE_LIMIT_IP_MAX":             "100000",
+		"RATE_LIMIT_USER_MAX":           "100000",
+		"RATE_LIMIT_LOGIN_MAX":          "100000",
+		"RATE_LIMIT_REGISTER_MAX":       "100000",
+		"RATE_LIMIT_ACCOUNT_MAIL_MAX":   "100000",
+		"RATE_LIMIT_NEWSLETTER_MAX":     "100000",
+		"NEWSLETTER_DOUBLE_OPT_IN":      "true",
+		"API_PUBLIC_BASE_URL":           "https://api.example.test",
+		"STAFF_2FA_ENABLED":             "true",
+		"ORDER_EVENTS_ENABLED":          "true",
+		"SUPPORT_CHAT_ENABLED":          "true",
+		"BUNDLES_ENABLED":               "true",
+		"QUANTITY_PRICING_ENABLED":      "true",
+		"LOYALTY_PROGRAM_ENABLED":       "true",
+		"LOYALTY_PROGRAM_STORES":        tenant,
+		"REFERRALS_ENABLED":             "true",
+		"MEDIA_STORAGE_ENABLED":         "true",
+		"MEDIA_S3_ENDPOINT":             bucket.URL,
+		"MEDIA_S3_BUCKET":               "media",
+		"MEDIA_S3_ACCESS_KEY_ID":        "contract",
+		"MEDIA_S3_SECRET_ACCESS_KEY":    "contract",
+		"MEDIA_PUBLIC_BASE_URL":         "https://cdn.example.test",
+		"TWO_FACTOR_ENCRYPTION_KEY":     base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("k"), 32)),
+		"RATE_LIMIT_PUSH_TEST_MAX":      "100000",
+		"RATE_LIMIT_SHIPPING_QUOTE_MAX": "100000",
+		"CHECKOUT_MAX_UNPAID_ORDERS":    "0",
+		"SHIPPING_PROVIDER":             "rajaongkir-mock",
+		"SHIPPING_WEBHOOK_SECRET":       "contract",
+		"PAYMENT_PROVIDER":              "stub",
+		"MIDTRANS_SERVER_KEY":           "contract",
+		"PAYMENT_BANK_NAME":             "BCA",
+		"PAYMENT_BANK_ACCOUNT_NAME":     "Toko",
+		"PAYMENT_BANK_ACCOUNT_NUMBER":   "1234567890",
+		"PUSH_VAPID_PUBLIC_KEY":         vapidPublic,
+		"PUSH_VAPID_PRIVATE_KEY":        vapidPrivate,
+		"RECOMMENDATIONS_V2_ENABLED":    "true",
+		"EXPERIMENTS_ENABLED":           "true",
 	} {
 		t.Setenv(k, v)
 	}
@@ -206,7 +214,7 @@ func newContract(t *testing.T, overrides ...string) *contract {
 		_ = rdb.Close()
 	})
 
-	mail, failing := &mailbox{sent: map[string]string{}}, &faults{}
+	mail, failing := &mailbox{sent: map[string][]string{}}, &faults{}
 	api, err := New(context.Background(), Deps{
 		Config: cfg, Logger: zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.ErrorLevel),
 		Pool: failing.pool(t, db), Redis: rdb, Mailer: mail,

@@ -162,6 +162,14 @@ func paymentToConfirm(payments []dbgen.Payment) (dbgen.Payment, error) {
 	return payments[0], nil
 }
 
+// gatewayReference is how staff find a payment in the dashboard of the provider.
+func gatewayReference(p dbgen.Payment) string {
+	if p.Provider.String == "midtrans" {
+		return cmp.Or(p.ProviderReference.String, cart.UUIDString(p.OrderID))
+	}
+	return p.IntentToken.String
+}
+
 // gatewayPayment picks the payment at the provider that staff confirm. With several,
 // staff have to say which one was paid: the callback of another one would look like a
 // second payment, to be refunded.
@@ -174,7 +182,7 @@ func gatewayPayment(payments []dbgen.Payment, id pgtype.UUID) (dbgen.Payment, er
 		}
 		found = append(found, p)
 		choices = append(choices, map[string]any{
-			"paymentId": cart.UUIDString(p.ID), "provider": p.Provider.String, "reference": cmp.Or(p.ProviderReference.String, p.IntentToken.String),
+			"paymentId": cart.UUIDString(p.ID), "provider": p.Provider.String, "reference": gatewayReference(p),
 			"status": string(p.Status), "createdAt": p.CreatedAt.Time.UTC(),
 		})
 	}

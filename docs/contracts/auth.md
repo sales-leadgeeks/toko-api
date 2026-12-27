@@ -51,10 +51,10 @@ is the same with and without it.
 ```
 
 The new user becomes a customer of the store in `X-Tenant-ID`. The answer has no access token and sets
-no refresh cookie: call login next. No mail is sent either; `POST /auth/email/resend` sends
-the verification link. Login does not need a verified address.
+no refresh cookie: call login next. A mail with the link that confirms the address is sent; `POST /auth/email/resend` sends another
+one. Login does not need a verified address.
 
-**Errors:** `400 VALIDATION_ERROR` (a missing name or email, the length of the password, or an unknown
+**Errors:** `400 VALIDATION_ERROR` (a missing name, something that is not an address, the length of the password, or an unknown
 `locale` with `details.field: "locale"`), `409 EMAIL_ALREADY_USED`.
 
 ---
@@ -340,6 +340,9 @@ Authorization: Bearer <token>
 **Response:** `204 No Content`. Revokes every refresh session of the caller and
 clears the refresh cookie. Access tokens already issued stay valid until they
 expire. **Errors:** `401 UNAUTHORIZED`, `403 TENANT_FORBIDDEN`.
+
+Push subscriptions of the account are deleted too: after the next sign-in send `POST /push/subscription` again when the
+browser still has a subscription. A password reset does the same.
 
 ---
 

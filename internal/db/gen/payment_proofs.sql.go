@@ -24,6 +24,17 @@ func (q *Queries) CountPaymentProofs(ctx context.Context, orderID pgtype.UUID) (
 	return count, err
 }
 
+const countRecentProofs = `-- name: CountRecentProofs :one
+SELECT count(*) FROM payment_proofs WHERE user_id = $1 AND created_at > now() - interval '1 day'
+`
+
+func (q *Queries) CountRecentProofs(ctx context.Context, userID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countRecentProofs, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createPaymentProof = `-- name: CreatePaymentProof :one
 INSERT INTO payment_proofs (order_id, user_id, filename, content_type, content)
 VALUES ($1, $2, $3, $4, $5)
@@ -49,6 +60,18 @@ func (q *Queries) CreatePaymentProof(ctx context.Context, arg CreatePaymentProof
 	var id pgtype.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const getOrderNumber = `-- name: GetOrderNumber :one
+SELECT order_number FROM orders WHERE id = $1
+`
+
+// The caller holds the lock of LockOrderForProof.
+func (q *Queries) GetOrderNumber(ctx context.Context, id pgtype.UUID) (pgtype.Text, error) {
+	row := q.db.QueryRow(ctx, getOrderNumber, id)
+	var order_number pgtype.Text
+	err := row.Scan(&order_number)
+	return order_number, err
 }
 
 const getPaymentProof = `-- name: GetPaymentProof :one

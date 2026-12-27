@@ -255,7 +255,7 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 	reference := ""
 	existing, err := s.Q.GetLatestPaymentByOrder(ctx, orderUUID)
 	if err == nil {
-		reference = nextReference(orderID, time.Now())
+		reference = nextReference(cart.UUIDString(orderUUID), time.Now())
 		if existing.Status == dbgen.PaymentStatusPAID {
 			return zero, errNotPayable(dbgen.OrderStatusPAID)
 		}
@@ -287,7 +287,7 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 	}
 
 	req := IntentRequest{
-		OrderID:         orderID,
+		OrderID:         cart.UUIDString(orderUUID),
 		Reference:       reference,
 		Amount:          expectedAmount,
 		Channel:         channel,

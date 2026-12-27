@@ -30,7 +30,7 @@ func TestIsAllowedTransition(t *testing.T) {
 			dbgen.OrderStatusPACKED:    true,
 			dbgen.OrderStatusCANCELLED: true,
 		},
-		dbgen.OrderStatusPACKED:         {dbgen.OrderStatusSHIPPED: true},
+		dbgen.OrderStatusPACKED:         {dbgen.OrderStatusSHIPPED: true, dbgen.OrderStatusCANCELLED: true}, // cancelled only when refunded, see changeStatus
 		dbgen.OrderStatusSHIPPED:        {dbgen.OrderStatusOUTFORDELIVERY: true},
 		dbgen.OrderStatusOUTFORDELIVERY: {dbgen.OrderStatusDELIVERED: true},
 		dbgen.OrderStatusDELIVERED:      {},
@@ -50,13 +50,12 @@ func TestIsAllowedTransition(t *testing.T) {
 
 // Cancellation is the case the previous rank-based guard rejected outright.
 func TestCancelIsAllowedBeforeFulfilment(t *testing.T) {
-	for _, current := range []dbgen.OrderStatus{dbgen.OrderStatusPENDINGPAYMENT, dbgen.OrderStatusPAID} {
+	for _, current := range []dbgen.OrderStatus{dbgen.OrderStatusPENDINGPAYMENT, dbgen.OrderStatusPAID, dbgen.OrderStatusPACKED} {
 		if !isAllowedTransition(current, dbgen.OrderStatusCANCELLED) {
 			t.Errorf("cancel from %s should be allowed", current)
 		}
 	}
 	for _, current := range []dbgen.OrderStatus{
-		dbgen.OrderStatusPACKED,
 		dbgen.OrderStatusSHIPPED,
 		dbgen.OrderStatusOUTFORDELIVERY,
 		dbgen.OrderStatusDELIVERED,

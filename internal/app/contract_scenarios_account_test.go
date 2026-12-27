@@ -21,13 +21,13 @@ func (c *contract) operations() {
 
 var tokenInMail = regexp.MustCompile(`token=([A-Za-z0-9_\-]+)`)
 
-// mailedToken waits for the next mail to a and returns its token. The API sends
-// account mail after it has answered.
-func (c *contract) mailedToken(a account) string {
+// mailedToken waits for a mail to a that links to page and returns its token. The API
+// sends account mail after it has answered.
+func (c *contract) mailedToken(a account, page string) string {
 	c.t.Helper()
 	var body string
 	require.Eventually(c.t, func() bool {
-		body = c.mail.take(a.email)
+		body = c.mail.take(a.email, page)
 		return body != ""
 	}, 5*time.Second, 5*time.Millisecond, "no mail to %s", a.email)
 	m := tokenInMail.FindStringSubmatch(body)
@@ -52,7 +52,7 @@ func (c *contract) accounts() {
 	c.call(request{op: "POST /api/v1/auth/login", want: 429, body: guess})
 
 	c.call(request{op: "POST /api/v1/auth/email/resend", want: 200, body: obj{"email": a.email}})
-	c.call(request{op: "POST /api/v1/auth/email/verify", want: 200, body: obj{"token": c.mailedToken(a)}})
+	c.call(request{op: "POST /api/v1/auth/email/verify", want: 200, body: obj{"token": c.mailedToken(a, "/verify-email")}})
 	c.call(request{op: "POST /api/v1/auth/email/verify", want: 400, body: obj{"token": "unknown"}})
 
 	c.call(request{op: "GET /api/v1/auth/me", as: a, want: 200})
@@ -75,7 +75,7 @@ func (c *contract) accounts() {
 
 	c.call(request{op: "POST /api/v1/auth/password/forgot", want: 204, body: obj{"email": a.email}})
 	a.password = "Contract-pass-2"
-	c.call(request{op: "POST /api/v1/auth/password/reset", want: 204, body: obj{"token": c.mailedToken(a), "newPassword": a.password}})
+	c.call(request{op: "POST /api/v1/auth/password/reset", want: 204, body: obj{"token": c.mailedToken(a, "/reset-password"), "newPassword": a.password}})
 	c.call(request{op: "POST /api/v1/auth/password/reset", want: 400, body: obj{"token": "unknown", "newPassword": a.password}})
 	a = c.signIn(a)
 

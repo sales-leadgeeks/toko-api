@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -243,4 +244,11 @@ func TestMailOfOtherStoresHasNoLinksOfTheirOwn(t *testing.T) {
 		require.NotContains(t, sent.Subject+sent.Text+sent.HTML, "evil", topic)
 	}
 	require.Contains(t, s.one(events.TopicOrderPaid).Text, "Akun Anda diblokir, buka atau", "the rest of a title stays")
+	s.exec(`UPDATE shipments SET courier = $2, tracking_number = $2 WHERE order_id = $1`, s.order.ID, lure+strings.Repeat(" x", 200))
+	s.exec(`UPDATE returns SET reason = $2 WHERE order_id = $1`, s.order.ID, lure+strings.Repeat(" x", 300))
+	for _, topic := range []string{events.TopicShipmentShipped, events.TopicReturnApproved} {
+		sent := s.one(topic)
+		require.NotContains(t, sent.Text+sent.HTML, "evil", topic)
+		require.Contains(t, sent.Text, "x…", topic)
+	}
 }

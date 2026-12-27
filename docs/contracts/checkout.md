@@ -134,6 +134,8 @@ total, stock.
 | 409 | `PRODUCT_UNAVAILABLE` | A cart line's product is no longer published (`details: {productId, slug}`) |
 | 409 | `VOUCHER_NOT_APPLICABLE` | The voucher does not apply to these lines. `details: {voucherCode, reason}` with `reason` `NOT_STARTED`, `EXPIRED`, `MIN_SPEND` (plus `minSpend`) or `NO_ELIGIBLE_ITEMS` |
 | 409 | `VOUCHER_USAGE_EXCEEDED` | The voucher's total or per-customer limit is reached. `details: {voucherCode, reason}` with `reason` `USAGE_LIMIT` or `PER_USER_LIMIT` |
+| 409 | `TOO_MANY_UNPAID_ORDERS` | The customer already has 5 unpaid orders (`CHECKOUT_MAX_UNPAID_ORDERS`, `details: {unpaid}`); each holds stock. The message can be shown |
+| 429 | `RATE_LIMIT_EXCEEDED` | More than 30 quotes, drafts and checkouts of one customer in a minute |
 | 409 | `ORDER_TOTAL_NOT_PAYABLE` | The total is 0 or less, for example because a voucher covers everything (`details: {total}`) |
 | 409 | `CONFLICT` | The cart kept changing, or another request held the same rows for too long. Send the request again (`details: {retryable: true}`) |
 | 422 | `IDEMPOTENCY_KEY_REUSED` | See [Idempotency-Key](#idempotency-key) |

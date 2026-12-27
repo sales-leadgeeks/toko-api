@@ -1,7 +1,10 @@
 package payment
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -19,12 +22,14 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/rbac"
 	"github.com/noah-isme/backend-toko/internal/security"
 )
 
 const (
 	proofMaxBytes    = 5 << 20
 	proofMaxPerOrder = 10
+	proofMaxPerDay   = 20 // of one customer; the files are kept in the database
 	proofMaxNameLen  = 200
 	// proofRoutePath is where cmd/api mounts ProofHandler.Upload.
 	proofRoutePath = "/api/v1/payments/{orderId}/proof"
@@ -86,12 +91,46 @@ func (h *ProofHandler) upload(r *http.Request) (id pgtype.UUID, file proofFile, 
 		if proofs >= proofMaxPerOrder {
 			return common.NewAppError("PROOF_LIMIT_REACHED", "no more payment proofs can be added to this order", http.StatusConflict, nil)
 		}
+		today, err := q.CountRecentProofs(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if today >= proofMaxPerDay {
+			return common.NewAppError("PROOF_LIMIT_REACHED", "no more payment proofs can be added today", http.StatusConflict, nil)
+		}
+		if proofs == 0 {
+			// The order keeps its stock until somebody looks at the proof.
+			if err := notifyOfProof(ctx, q, tenantID, orderID); err != nil {
+				return err
+			}
+		}
 		id, err = q.CreatePaymentProof(ctx, dbgen.CreatePaymentProofParams{
 			OrderID: orderID, UserID: userID, Filename: file.name, ContentType: file.contentType, Content: file.content,
 		})
 		return err
 	})
 	return id, file, err
+}
+
+// ProofUploadedType is the notification staff get for the first proof of an order.
+const ProofUploadedType = "payment.proof_uploaded"
+
+func notifyOfProof(ctx context.Context, q *dbgen.Queries, tenantID, orderID pgtype.UUID) error {
+	number, err := q.GetOrderNumber(ctx, orderID)
+	if err != nil {
+		return fmt.Errorf("load order number: %w", err)
+	}
+	data, err := json.Marshal(map[string]any{"orderId": orderID.String(), "orderNumber": number.String})
+	if err != nil {
+		return err
+	}
+	if _, err := q.NotifyStaff(ctx, dbgen.NotifyStaffParams{
+		Type: ProofUploadedType, Title: "Bukti transfer masuk", Body: "Pesanan " + number.String + " menunggu konfirmasi pembayaran.",
+		Data: data, TenantID: tenantID, Roles: rbac.RolesWith(rbac.PermRefundsWrite),
+	}); err != nil {
+		return fmt.Errorf("notify staff: %w", err)
+	}
+	return nil
 }
 
 type proofFile struct {

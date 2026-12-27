@@ -30,6 +30,22 @@ func (q *Queries) CountOrdersForUser(ctx context.Context, arg CountOrdersForUser
 	return count, err
 }
 
+const countUnpaidOrders = `-- name: CountUnpaidOrders :one
+SELECT count(*) FROM orders WHERE tenant_id = $1 AND user_id = $2 AND status = 'PENDING_PAYMENT'
+`
+
+type CountUnpaidOrdersParams struct {
+	TenantID pgtype.UUID `json:"tenant_id"`
+	UserID   pgtype.UUID `json:"user_id"`
+}
+
+func (q *Queries) CountUnpaidOrders(ctx context.Context, arg CountUnpaidOrdersParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countUnpaidOrders, arg.TenantID, arg.UserID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createOrder = `-- name: CreateOrder :one
 INSERT INTO orders (user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)

@@ -9,6 +9,13 @@ FOR UPDATE;
 -- see the proofs of the request the lock waited for.
 SELECT count(*) FROM payment_proofs WHERE order_id = $1;
 
+-- name: CountRecentProofs :one
+SELECT count(*) FROM payment_proofs WHERE user_id = $1 AND created_at > now() - interval '1 day';
+
+-- name: GetOrderNumber :one
+-- The caller holds the lock of LockOrderForProof.
+SELECT order_number FROM orders WHERE id = $1;
+
 -- name: SummarizePaymentProofs :one
 SELECT count(*)::int AS count, min(created_at)::timestamptz AS first_at FROM payment_proofs WHERE order_id = $1;
 

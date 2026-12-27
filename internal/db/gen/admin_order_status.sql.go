@@ -41,7 +41,7 @@ WHERE id = $2
   AND (
         (orders.status = 'PENDING_PAYMENT' AND $1::order_status IN ('PAID', 'CANCELLED')) OR
         (orders.status = 'PAID' AND $1::order_status IN ('PACKED', 'CANCELLED')) OR
-        (orders.status = 'PACKED' AND $1::order_status = 'SHIPPED') OR
+        (orders.status = 'PACKED' AND $1::order_status IN ('SHIPPED', 'CANCELLED')) OR
         (orders.status = 'SHIPPED' AND $1::order_status = 'OUT_FOR_DELIVERY') OR
         (orders.status = 'OUT_FOR_DELIVERY' AND $1::order_status = 'DELIVERED')
       )

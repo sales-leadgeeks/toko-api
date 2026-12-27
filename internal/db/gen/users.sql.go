@@ -141,6 +141,22 @@ func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (GetUserByIDR
 	return i, err
 }
 
+const requireNewPassword = `-- name: RequireNewPassword :exec
+WITH ended AS (
+  DELETE FROM sessions s WHERE s.user_id = $1
+), pushes AS (
+  DELETE FROM push_subscriptions p WHERE p.user_id = $1
+)
+UPDATE users u SET password_hash = '!', updated_at = now() WHERE u.id = $1
+`
+
+// For somebody who becomes staff: anybody can have registered their address and still
+// know the password. No password matches the new value; a mailed link sets one.
+func (q *Queries) RequireNewPassword(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, requireNewPassword, id)
+	return err
+}
+
 const resetPassword = `-- name: ResetPassword :one
 WITH claimed AS (
   UPDATE password_resets r

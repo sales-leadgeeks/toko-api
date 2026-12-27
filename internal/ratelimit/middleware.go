@@ -77,11 +77,16 @@ func (h Handler) Reached(r *http.Request, key string) (until time.Time, reached 
 	return time.Now().Add(h.Config.Window), err == nil && h.Config.Max > 0 && n >= int64(h.Config.Max)
 }
 
-// Count counts one event against key.
-func (h Handler) Count(r *http.Request, key string) {
-	if _, _, _, err := h.Limiter.Allow(r.Context(), key, h.Config.Window, h.Config.Max); err != nil && h.OnError != nil {
-		h.OnError(err)
+// Count counts one event against key and tells whether it is within the limit.
+func (h Handler) Count(r *http.Request, key string) bool {
+	allowed, _, _, err := h.Limiter.Allow(r.Context(), key, h.Config.Window, h.Config.Max)
+	if err != nil {
+		if h.OnError != nil {
+			h.OnError(err)
+		}
+		return true
 	}
+	return allowed
 }
 
 // EmailKey names an email address in a key without showing it.

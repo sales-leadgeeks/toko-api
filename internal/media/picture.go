@@ -65,7 +65,11 @@ func render(ctx context.Context, file []byte) (picture, error) {
 	}
 	perPixel := bytesPerPixel(config.ColorModel)
 	if format == "jpeg" {
-		perPixel = max(perPixel, progressiveBytes(file))
+		passes, ok := jpegBytes(file)
+		if !ok {
+			return picture{}, errUnsupported
+		}
+		perPixel = max(perPixel, passes)
 	}
 	if config.Width*config.Height*perPixel > maxDecoded {
 		return picture{}, errTooLarge
@@ -122,24 +126,34 @@ func bytesPerPixel(model color.Model) int {
 	return 4
 }
 
-// progressiveBytes is what the decoder needs per pixel for a JPEG that is sent in
-// several passes, and 0 for any other: it keeps every coefficient in 4 bytes until the
-// last pass, besides the pixels.
-func progressiveBytes(file []byte) int {
-	const progressive = 0xC2
-	for i := 2; i+4 <= len(file) && file[i] == 0xFF; {
-		marker, size := file[i+1], int(file[i+2])<<8|int(file[i+3])
-		if marker == 0xFF { // padding
+// maxScans is far above what programs write; every scan costs a pass over the picture.
+const maxScans = 100
+
+// jpegBytes is what the decoder needs per pixel for a JPEG that is sent in several
+// passes, and 0 for any other: it keeps every coefficient in 4 bytes until the last pass,
+// besides the pixels. ok is false for a file without a frame or with too many passes. It
+// skips what the decoder skips.
+func jpegBytes(file []byte) (perPixel int, ok bool) {
+	if bytes.Count(file, []byte{0xFF, 0xDA}) > maxScans {
+		return 0, false
+	}
+	for i := 2; i+4 <= len(file); {
+		if file[i] != 0xFF {
 			i++
 			continue
 		}
-		if marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC {
-			if marker != progressive {
-				return 0
-			}
+		marker := file[i+1]
+		switch {
+		case marker == 0xFF: // padding
+			i++
+			continue
+		case marker == 0x00, marker >= 0xD0 && marker <= 0xD7: // no segment follows
+			i += 2
+			continue
+		case marker == 0xC2: // several passes
 			frame := file[i+4:]
 			if len(frame) < 6 || len(frame) < 6+3*int(frame[5]) {
-				return 0
+				return 0, false
 			}
 			// Colour is often stored with fewer samples than brightness.
 			samples, most := 0, 1
@@ -147,11 +161,13 @@ func progressiveBytes(file []byte) int {
 				h, v := int(frame[6+3*c+1]>>4), int(frame[6+3*c+1]&15)
 				samples, most = samples+h*v, max(most, h*v)
 			}
-			return (samples*5 + most - 1) / most
+			return (samples*5 + most - 1) / most, true
+		case marker == 0xC0, marker == 0xC1:
+			return 0, true
 		}
-		i += 2 + size
+		i += 2 + (int(file[i+2])<<8 | int(file[i+3]))
 	}
-	return 0
+	return 0, false
 }
 
 // shrink halves the image until one more step is enough. Each step blends the four

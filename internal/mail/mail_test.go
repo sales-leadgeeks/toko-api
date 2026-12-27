@@ -97,6 +97,7 @@ func samples() map[string]Data {
 		}),
 		VerifyEmail:       with(token("/verify-email", 72*time.Hour)),
 		ResetPassword:     with(token("/reset-password", time.Hour)),
+		StaffInvited:      with(token("/reset-password", time.Hour)),
 		PasswordChanged:   with(reset),
 		TwoFactorEnabled:  with(reset),
 		TwoFactorDisabled: with(reset),

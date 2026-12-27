@@ -242,7 +242,8 @@ go test ./... && git commit && git push
 
 After a rollback to the release that ended with migration 000070, links in password reset and confirmation mails of the newer release stop
 working: customers ask for a new mail. A payment through the second or a later Midtrans link of an order is refused by the
-older release (`400 INVALID_ORDER_ID` in the provider's dashboard): confirm it by hand. Order numbers go on in the older, lower range of the day.
+older release (`400 INVALID_ORDER_ID` in the provider's dashboard): confirm it by hand. When the first link of such an order expires, the older release ends the order; then the payment can only be
+returned. Order numbers go on in the older, lower range of the day.
 
 **Settings** (GitHub environment `production`): `DEPLOY_HEALTH_PORT` when the API's port is not `PORT` of `/opt/toko-api/.env` (default 8080); `DEPLOY_KNOWN_HOSTS` with the host's public keys (`ssh-keyscan -p <port> <host>`, compared with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host). The deploy user needs `sudo systemctl restart` and `is-active` for both services, and `curl` or `wget` on the host.
 
@@ -379,7 +380,8 @@ A transfer proof can also be left behind when the customer cancels: the log line
 ## Refunds that fail later
 A provider can accept a refund (`PENDING`) and give it up days later, for example because the account is closed. The refund
 is recorded at once; the worker job `refunds` asks the provider every hour (`JOB_REFUNDS_INTERVAL_SEC`) for up to 60 days. When it failed:
-- The return is `APPROVED` again with a failed refund, and the payment has the amount back. Staff with `refunds:write` get
+- The return is `APPROVED` again with a failed refund (`CANCELLED` when the customer has opened another return since: refund
+  that one), and the payment has the amount back. Staff with `refunds:write` get
   the notification `refund.failed`, the log has `refund.failed`, and the alert `PaymentRefundNeeded` fires with the reason `refund_failed`.
 - Repeat the refund on the return, or pay the customer by hand and send `{"method": "manual"}`. The customer was told that the
   money is on its way, so write to them.
@@ -390,8 +392,9 @@ is recorded at once; the worker job `refunds` asks the provider every hour (`JOB
   order waits up to 48 hours instead of expiring. Accept or deny the payment in the Midtrans dashboard; the next
   notification settles or ends the order.
 - **Taken back:** the log line `payment.reversed` means that a captured payment was cancelled or charged back at the provider.
-  Nothing changes by itself. Do not ship the order before it is clear; cancel it with
-  `PATCH /api/v1/admin/orders/{id}/status` if the money is gone.
+  Nothing changes by itself; staff get the notification `payment.reversed`. Do not ship the order before it is clear. If the
+  money is gone, cancel the order with `PATCH /api/v1/admin/orders/{id}/status`. That puts the payment on the list of refunds;
+  close it there with `POST /api/v1/admin/payments/{id}/mark-refunded` and **do not** pay the customer: the provider did.
 
 ## Payment amount mismatch
 Alert `PaymentAmountMismatch` (`toko_payment_amount_mismatch_total{provider}`): a `PAID` callback with a valid signature was refused with `400 AMOUNT_MISMATCH`, because its amount is missing or is not the amount the payment was created with. Nothing was changed: the order is still unpaid here and expires as usual. The counter increases on every delivery, and providers retry a refused callback, so one payment can count several times.

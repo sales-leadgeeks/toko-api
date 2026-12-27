@@ -87,8 +87,8 @@ type Querier interface {
 	AdminFindProductsForImport(ctx context.Context, arg AdminFindProductsForImportParams) ([]AdminFindProductsForImportRow, error)
 	// Resolves import row keys (variant ids and SKUs) within the tenant.
 	AdminFindVariantsForImport(ctx context.Context, arg AdminFindVariantsForImportParams) ([]AdminFindVariantsForImportRow, error)
-	// Gives the variants that cost what the product did the new price of the product. The
-	// cart charges the price of the variant.
+	// Gives the variants that cost what the product did the new price of the product, and an
+	// only variant in any case. The cart charges the price of the variant.
 	AdminFollowProductPrice(ctx context.Context, arg AdminFollowProductPriceParams) error
 	AdminGetBundle(ctx context.Context, arg AdminGetBundleParams) (AdminGetBundleRow, error)
 	AdminGetOrder(ctx context.Context, arg AdminGetOrderParams) (AdminGetOrderRow, error)
@@ -242,12 +242,14 @@ type Querier interface {
 	// filters p.status = 'published' (products.status, migration 000053), so draft and archived
 	// products never appear in results, counts, facets or suggestions.
 	CountProductsPublic(ctx context.Context, arg CountProductsPublicParams) (int64, error)
+	CountRecentProofs(ctx context.Context, userID pgtype.UUID) (int64, error)
 	CountRecoveryCodes(ctx context.Context, userID pgtype.UUID) (int64, error)
 	// A pending referral of a deleted account can never be rewarded.
 	CountReferrals(ctx context.Context, arg CountReferralsParams) (CountReferralsRow, error)
 	CountSupportTickets(ctx context.Context, arg CountSupportTicketsParams) (int64, error)
 	CountTenantOwners(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountTenantStaff(ctx context.Context, tenantID pgtype.UUID) (int64, error)
+	CountUnpaidOrders(ctx context.Context, arg CountUnpaidOrdersParams) (int64, error)
 	CountUnreadNotifications(ctx context.Context, arg CountUnreadNotificationsParams) (int64, error)
 	// Uses that count against the per-user limit: paid orders plus the unpaid ones
 	// that hold a reservation.
@@ -447,6 +449,8 @@ type Querier interface {
 	// No row when the order has no customer (any more).
 	GetOrderForMail(ctx context.Context, arg GetOrderForMailParams) (GetOrderForMailRow, error)
 	GetOrderInvoice(ctx context.Context, arg GetOrderInvoiceParams) (GetOrderInvoiceRow, error)
+	// The caller holds the lock of LockOrderForProof.
+	GetOrderNumber(ctx context.Context, id pgtype.UUID) (pgtype.Text, error)
 	GetOrderStatus(ctx context.Context, id pgtype.UUID) (OrderStatus, error)
 	// Re-reads the order status inside the numbering transaction and holds a
 	// share lock, so a concurrent cancel (an UPDATE of the row) either commits
@@ -544,7 +548,8 @@ type Querier interface {
 	IsDefaultStore(ctx context.Context, tenantID pgtype.UUID) (bool, error)
 	// Whether this token confirmed an address that is still subscribed.
 	IsNewsletterConfirmed(ctx context.Context, arg IsNewsletterConfirmedParams) (bool, error)
-	// Everything the customer paid was returned.
+	// Everything the customer paid for the goods was returned. A second payment for the same
+	// order is returned apart from that.
 	IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (bool, error)
 	KeepMediaObjects(ctx context.Context, objectKeys []string) (int64, error)
 	// System-level mailer (cross-tenant on purpose; each row carries tenant_id
@@ -849,7 +854,8 @@ type Querier interface {
 	// while the sale runs and has enough left, any other line the price of its variant
 	// or product, or the price for its quantity when that is lower (with_tiers). A sale
 	// never makes a cheaper variant dearer. A
-	// flash-sale line whose sale is over becomes an ordinary line. item_id limits it to
+	// flash-sale line whose sale is over becomes an ordinary line. A line without a variant
+	// gets the only variant of its product, since an order needs one. item_id limits it to
 	// one line.
 	RefreshCartPrices(ctx context.Context, arg RefreshCartPricesParams) ([]RefreshCartPricesRow, error)
 	// Writes the search text of products saved before migration 000086. The row trigger
@@ -869,6 +875,9 @@ type Querier interface {
 	// which replaces an earlier one. It is one statement, so that known and unknown
 	// addresses take the same work.
 	RequestNewsletterConfirmation(ctx context.Context, arg RequestNewsletterConfirmationParams) (RequestNewsletterConfirmationRow, error)
+	// For somebody who becomes staff: anybody can have registered their address and still
+	// know the password. No password matches the new value; a mailed link sets one.
+	RequireNewPassword(ctx context.Context, id pgtype.UUID) error
 	// Reserve flash-sale quota at checkout. sold_count includes active order
 	// reservations; the update predicate is the concurrency guard.
 	ReserveFlashSaleItem(ctx context.Context, arg ReserveFlashSaleItemParams) (FlashSaleOrderItem, error)

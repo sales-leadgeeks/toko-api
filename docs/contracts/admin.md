@@ -513,7 +513,7 @@ whose `paymentStatus` is `PAID` received a late payment and needs a manual refun
 
 **Response:** `204 No Content`
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `MISSING_TENANT`, `NOT_FOUND` (unknown order or another tenant's order), `INVALID_STATE` (transition not allowed), `ORDER_STATUS_CHANGED` (409, the order's status changed during cancellation; reload and retry), `INTERNAL`.
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `MISSING_TENANT`, `NOT_FOUND` (unknown order or another tenant's order), `INVALID_STATE` (transition not allowed), `ORDER_STATUS_CHANGED` (409, the order's status changed during cancellation; reload and retry), `ORDER_REFUNDED` (409, an order that was refunded in full cannot be packed or shipped; cancel it, which works for `PACKED` too then), `INTERNAL`.
 
 ---
 
@@ -626,7 +626,7 @@ Both fields are optional.
 }
 ```
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_FOUND`, `INVALID_STATE` (order not eligible), `ALREADY_EXISTS`, `INTERNAL`.
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_FOUND`, `INVALID_STATE` (order not eligible), `ALREADY_EXISTS`, `ORDER_REFUNDED` (refunded in full, cancel it instead), `INTERNAL`.
 
 ---
 
@@ -1341,6 +1341,9 @@ enrolled into the tenant by this call. There is no invitation flow. A
 - `409 STAFF_EXISTS`: the user is already staff; use 6.33.
 - `409 EMAIL_NOT_VERIFIED`: the person has not confirmed the mail address yet; ask them to do so first.
 
+When the server sends mail, a new staff member gets one with a link to choose a password, and is signed out everywhere: the
+password they had as a customer no longer works, because somebody else may have registered their address.
+
 ---
 
 ## 6.33 Change Staff Role
@@ -1489,7 +1492,7 @@ PAYLOAD_TOO_LARGE`, `415 UNSUPPORTED_MEDIA_TYPE`, `503 STORAGE_UNAVAILABLE`.
 ## 6.39 Bulk Order Status
 
 `POST /api/v1/admin/orders/bulk/status` with `{"orderIds": [...], "status": "PACKED"}`, 1 to
-100 ids, status `PACKED`, `SHIPPED`, `OUT_FOR_DELIVERY` or `DELIVERED`. Each order follows
+100 ids, status `PACKED`, `SHIPPED`, `OUT_FOR_DELIVERY`, `DELIVERED` or `CANCELLED`. Each order follows
 the rules of 6.8 on its own:
 
 ```json
@@ -1497,8 +1500,8 @@ the rules of 6.8 on its own:
   "failed": [{ "orderId": "77fe...", "code": "INVALID_STATE", "message": "cannot transition to equal or previous state" }] } }
 ```
 
-The answer is `200` even when every order failed. `CANCELLED` is refused with `400
-VALIDATION_ERROR`: cancelling returns stock and may need a refund, so it is done one by one.
+The answer is `200` even when every order failed. `CANCELLED` is for unpaid orders only; a paid one is listed in
+`failed` with `INVALID_STATE`, because it needs a refund and a decision of its own.
 
 ## 6.40 Export Customers and Inventory (CSV)
 
@@ -1568,8 +1571,9 @@ FEATURE_DISABLED` while `LOYALTY_PROGRAM_ENABLED` is off and for stores that
   product changes, the variants that cost the same as the product before get the new price too. A variant with a price of
   its own keeps it.
 - Send `stockBaseline` with the `stock` of a variant: the stock the form was opened with. When both are equal the stock
-  stays; when the stock changed since, the answer is `409 STOCK_CHANGED` (`details: {variantId, stock, stockBaseline}`) and
-  nothing is saved. Without it, a `stock` that only repeats the one before the sales of the last 12 hours is ignored.
+  stays; when the stock changed since, the answer is `409 STOCK_CHANGED` (`details: {variantId, stock}`) and
+  nothing is saved. Without it, a `stock` that could be the one before some of the sales of the last 12 hours is refused with the
+  same code, because the form may only have repeated it. The message says what to do and can be shown.
 - `PATCH .../stock` with `{"stock"}` sets the stock of the first variant, and creates it when the product has none.
   `{"inStock"}` sets the flag of the product. For one certain variant use `PATCH /admin/inventory/{variantId}`.
 
@@ -1595,8 +1599,8 @@ weightGram}` as quoted at the checkout) and `notes`. Statuses are in capitals he
   email.
 - `GET /api/v1/admin/inventory` lists every variant. Filters: `q`, `stockStatus`, `lowStock` (6.26). Both lists are complete
   without `page` and `limit` ([paging](README.md#pagination)).
-- `PATCH /api/v1/admin/inventory/{variantId}` takes `{"stock": 10}` or `{"delta": -2}` and answers with the new stock. `400
-  BAD_REQUEST` when the stock would be negative.
+- `PATCH /api/v1/admin/inventory/{variantId}` takes `{"stock": 10}` or `{"delta": -2}` and answers with the new stock. A
+  negative `stock` is `400 BAD_REQUEST`; a `delta` below zero stops at 0.
 - `GET /api/v1/admin/settings` answers `{"data": {...}}` with every saved key. `PATCH` saves the keys that are sent, each as a whole,
   all or none, and answers like `GET`. The server checks `inventory` (6.26, 6.41), `branding`, `contact` and `social` (6.43); other keys are
   stored as they are.

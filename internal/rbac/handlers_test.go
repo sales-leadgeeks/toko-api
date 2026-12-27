@@ -50,6 +50,8 @@ func newFakeStaffStore(tenantID pgtype.UUID) *fakeStaffStore {
 	}
 }
 
+func (*fakeStaffStore) RequireNewPassword(context.Context, pgtype.UUID) error { return nil }
+
 func (f *fakeStaffStore) add(role, status, email string) pgtype.UUID {
 	id := pgtype.UUID{Bytes: uuid.New(), Valid: true}
 	f.users[id] = fakeUser{name: strings.Split(email, "@")[0], email: email}

@@ -167,6 +167,9 @@ type Service struct {
 	// RequireIdempotencyKey refuses checkouts without an Idempotency-Key
 	// (CHECKOUT_REQUIRE_IDEMPOTENCY_KEY). Without it they are served and counted.
 	RequireIdempotencyKey bool
+	// MaxUnpaidOrders is how many orders of one customer may wait for payment, each of
+	// which holds stock. 0 is no limit.
+	MaxUnpaidOrders int
 	// Logger is optional; nil disables checkout warnings.
 	Logger *zerolog.Logger
 }
@@ -350,7 +353,7 @@ var errCartChanged = &common.AppError{
 }
 
 // The checkout page shows this text as it is.
-const priceChangedMessage = "harga berubah, muat ulang halaman ini untuk melihat total terbaru"
+const priceChangedMessage = "harga berubah, buka keranjang untuk melihat harga terbaru, lalu lanjutkan checkout"
 
 // errPriceChanged asks the shopper to look at the new prices, which reading the cart or
 // the draft shows. A price that fell is simply charged.
@@ -486,6 +489,19 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 		return placed{}, err
 	} else if found {
 		return placed{}, errAlreadyOrdered{order: existing}
+	}
+	if s.MaxUnpaidOrders > 0 {
+		unpaid, err := qtx.CountUnpaidOrders(ctx, dbgen.CountUnpaidOrdersParams{UserID: uID, TenantID: tID})
+		if err != nil {
+			return placed{}, fmt.Errorf("count unpaid orders: %w", err)
+		}
+		if unpaid >= int64(s.MaxUnpaidOrders) {
+			return placed{}, &common.AppError{
+				HTTPStatus: http.StatusConflict, Code: "TOO_MANY_UNPAID_ORDERS",
+				Message: fmt.Sprintf("Anda memiliki %d pesanan yang belum dibayar. Bayar atau batalkan salah satunya terlebih dahulu.", unpaid),
+				Details: map[string]any{"unpaid": unpaid},
+			}
+		}
 	}
 	if _, err := qtx.LockCartItems(ctx, cID); err != nil {
 		return placed{}, err

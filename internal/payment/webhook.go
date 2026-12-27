@@ -30,6 +30,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/db/txretry"
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/obs"
+	"github.com/noah-isme/backend-toko/internal/rbac"
 	"github.com/noah-isme/backend-toko/internal/reservation"
 	"github.com/noah-isme/backend-toko/internal/voucher"
 )
@@ -391,6 +392,11 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 		if err := q.InsertPaymentEvent(ctx, dbgen.InsertPaymentEventParams{PaymentID: payment.ID, Status: newStatus, Payload: result.ProviderPayload}); err != nil {
 			return res, fmt.Errorf("insert payment event: %w", err)
 		}
+		if res.reversed {
+			if err := notifyOfReversal(ctx, q, order, payment); err != nil {
+				return res, err
+			}
+		}
 	}
 	if paymentTransitionAllowed(payment.Status, newStatus) {
 		if err := q.UpdatePaymentStatus(ctx, dbgen.UpdatePaymentStatusParams{
@@ -651,6 +657,24 @@ func (h Webhook) announce(ctx context.Context, providerLabel string, res settlem
 			Msg("payment.reversed: the provider cancelled a payment that was already captured; do not ship before it is clear")
 	}
 	h.Events.DispatchLogged(ctx, res.events...)
+}
+
+// PaymentReversedType is the notification staff get when a provider takes a captured
+// payment back.
+const PaymentReversedType = "payment.reversed"
+
+func notifyOfReversal(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment) error {
+	data, err := json.Marshal(map[string]any{"orderId": cart.UUIDString(order.ID), "paymentId": cart.UUIDString(payment.ID), "orderNumber": order.OrderNumber.String})
+	if err != nil {
+		return err
+	}
+	if _, err := q.NotifyStaff(ctx, dbgen.NotifyStaffParams{
+		Type: PaymentReversedType, Title: "Pembayaran ditarik kembali", Data: data, TenantID: order.TenantID, Roles: rbac.RolesWith(rbac.PermRefundsWrite),
+		Body: "Penyedia pembayaran membatalkan pembayaran pesanan " + order.OrderNumber.String + ". Jangan kirim barang sebelum jelas.",
+	}); err != nil {
+		return fmt.Errorf("notify staff: %w", err)
+	}
+	return nil
 }
 
 // reviewHold is how long an order waits for the provider's decision about a card.

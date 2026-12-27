@@ -517,7 +517,8 @@ const adminFollowProductPrice = `-- name: AdminFollowProductPrice :exec
 UPDATE product_variants v SET price = $1
 FROM (
   SELECT x.id FROM product_variants x
-  WHERE x.product_id = $2 AND x.tenant_id = $3 AND x.price = $4
+  WHERE x.product_id = $2 AND x.tenant_id = $3
+    AND (x.price = $4 OR NOT EXISTS (SELECT 1 FROM product_variants y WHERE y.product_id = x.product_id AND y.id <> x.id))
   ORDER BY x.id FOR NO KEY UPDATE
 ) same
 WHERE v.id = same.id
@@ -530,8 +531,8 @@ type AdminFollowProductPriceParams struct {
 	OldPrice  int64       `json:"old_price"`
 }
 
-// Gives the variants that cost what the product did the new price of the product. The
-// cart charges the price of the variant.
+// Gives the variants that cost what the product did the new price of the product, and an
+// only variant in any case. The cart charges the price of the variant.
 func (q *Queries) AdminFollowProductPrice(ctx context.Context, arg AdminFollowProductPriceParams) error {
 	_, err := q.db.Exec(ctx, adminFollowProductPrice,
 		arg.NewPrice,

@@ -104,9 +104,17 @@ func (h *AdminHandler) changeStatus(ctx context.Context, tenantID, orderID pgtyp
 	if !isAllowedTransition(current, target) {
 		return common.NewAppError("INVALID_STATE", "cannot transition to equal or previous state", http.StatusConflict, nil)
 	}
-	if target == dbgen.OrderStatusPACKED {
+	if target == dbgen.OrderStatusPACKED || target == dbgen.OrderStatusSHIPPED {
 		if err := reservation.NotRefunded(ctx, h.Q, orderID); err != nil {
 			return err
+		}
+	}
+	if target == dbgen.OrderStatusCANCELLED && current == dbgen.OrderStatusPACKED {
+		// A packed order is cancelled only when there is nothing left to send it for.
+		if refunded, err := h.Q.IsOrderRefunded(ctx, orderID); err != nil {
+			return fmt.Errorf("look for a refund: %w", err)
+		} else if !refunded {
+			return common.NewAppError("INVALID_STATE", "a packed order can be cancelled only after it was refunded in full", http.StatusConflict, nil)
 		}
 	}
 	if h.Shipments != nil {
@@ -120,7 +128,7 @@ func (h *AdminHandler) changeStatus(ctx context.Context, tenantID, orderID pgtyp
 		// Cancelling also gives back the stock and flash-sale quota the order
 		// holds and expires its pending payments, in one transaction.
 		cancel := h.cancelPending
-		if current == dbgen.OrderStatusPAID {
+		if current == dbgen.OrderStatusPAID || current == dbgen.OrderStatusPACKED {
 			cancel = h.cancelPaid
 		}
 		switch err := cancel(ctx, tenantID, orderID); {
@@ -192,7 +200,7 @@ func (h *AdminHandler) cancelPending(ctx context.Context, tenantID, orderID pgty
 	return nil
 }
 
-// cancelPaid cancels a PAID order of tenantID and returns its stock and
+// cancelPaid cancels a PAID order, or a PACKED one that was refunded, of tenantID and returns its stock and
 // flash-sale quota, with the same lock order and errors as cancelPending. It
 // never calls the payment provider: a captured payment keeps its status, which
 // puts it in the refund-needed list (GET /admin/payments/refund-needed) until
@@ -218,7 +226,7 @@ func (h *AdminHandler) cancelPaid(ctx context.Context, tenantID, orderID pgtype.
 		if !cart.UUIDEqual(ord.TenantID, tenantID) {
 			return errOrderNotFound
 		}
-		if ord.Status != dbgen.OrderStatusPAID {
+		if ord.Status != dbgen.OrderStatusPAID && ord.Status != dbgen.OrderStatusPACKED {
 			return errOrderStatusChanged
 		}
 		payments, err := qtx.ListPaymentsByOrderForUpdate(ctx, orderID)
@@ -312,7 +320,7 @@ func isAllowedTransition(current, target dbgen.OrderStatus) bool {
 var allowedOrderTransitions = map[dbgen.OrderStatus][]dbgen.OrderStatus{
 	dbgen.OrderStatusPENDINGPAYMENT: {dbgen.OrderStatusPAID, dbgen.OrderStatusCANCELLED},
 	dbgen.OrderStatusPAID:           {dbgen.OrderStatusPACKED, dbgen.OrderStatusCANCELLED},
-	dbgen.OrderStatusPACKED:         {dbgen.OrderStatusSHIPPED},
+	dbgen.OrderStatusPACKED:         {dbgen.OrderStatusSHIPPED, dbgen.OrderStatusCANCELLED},
 	dbgen.OrderStatusSHIPPED:        {dbgen.OrderStatusOUTFORDELIVERY},
 	dbgen.OrderStatusOUTFORDELIVERY: {dbgen.OrderStatusDELIVERED},
 }

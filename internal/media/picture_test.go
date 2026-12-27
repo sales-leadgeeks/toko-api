@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"hash/crc32"
 	"image"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -123,12 +124,23 @@ func TestRenderRefuses(t *testing.T) {
 	file := progressiveCMYK(6000, 4360)
 	_, _, err = image.DecodeConfig(bytes.NewReader(file))
 	require.NoError(t, err)
-	require.Equal(t, 20, progressiveBytes(file))
+	// The decoder skips bytes that are no marker, so they must not hide the frame.
+	hidden := slices.Concat(file[:2], []byte{0xFF, 0xFE, 0, 2, 0}, file[2:])
+	for _, f := range [][]byte{file, hidden} {
+		perPixel, ok := jpegBytes(f)
+		require.True(t, ok)
+		require.Equal(t, 20, perPixel)
+	}
+	scans := append(progressiveCMYK(800, 600), bytes.Repeat([]byte{0xFF, 0xDA}, maxScans)...)
+	_, err = render(context.Background(), scans)
+	require.ErrorIs(t, err, errUnsupported)
 	_, err = render(context.Background(), file)
 	require.ErrorIs(t, err, errTooLarge)
 	_, err = render(context.Background(), progressiveCMYK(800, 600))
 	require.NoError(t, err)
-	require.Zero(t, progressiveBytes(mediafixture.JPEG(300, 300)))
+	perPixel, ok := jpegBytes(mediafixture.JPEG(300, 300))
+	require.True(t, ok)
+	require.Zero(t, perPixel)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	decoding <- struct{}{} // another image is being decoded

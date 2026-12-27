@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/rs/zerolog"
 
 	"github.com/noah-isme/backend-toko/internal/audit"
 	"github.com/noah-isme/backend-toko/internal/common"
@@ -31,6 +32,7 @@ type StaffStore interface {
 	GetTenantMemberByEmail(ctx context.Context, arg dbgen.GetTenantMemberByEmailParams) (dbgen.GetTenantMemberByEmailRow, error)
 	GetTenantMembershipForUpdate(ctx context.Context, arg dbgen.GetTenantMembershipForUpdateParams) (dbgen.TenantMembership, error)
 	CountTenantOwners(ctx context.Context, tenantID pgtype.UUID) (int64, error)
+	RequireNewPassword(ctx context.Context, id pgtype.UUID) error
 	UpdateTenantMembershipRole(ctx context.Context, arg dbgen.UpdateTenantMembershipRoleParams) (dbgen.TenantMembership, error)
 	ActivateTenantMembershipRole(ctx context.Context, arg dbgen.ActivateTenantMembershipRoleParams) (dbgen.TenantMembership, error)
 	LockTenantStaff(ctx context.Context, tenantID pgtype.UUID) error
@@ -46,6 +48,9 @@ type StaffHandler struct {
 	// VerifiedOnly gives a role only to accounts with a confirmed email address. It
 	// needs mail to work.
 	VerifiedOnly bool
+	// Invite, when set, mails a new staff member a link to choose a password. The old one
+	// stops working, because somebody else may have registered the address.
+	Invite func(ctx context.Context, email string) error
 }
 
 const (
@@ -238,12 +243,22 @@ func (h *StaffHandler) Assign(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			return fmt.Errorf("grant role: %w", err)
 		}
+		if h.Invite != nil {
+			if err := q.RequireNewPassword(ctx, userID); err != nil {
+				return fmt.Errorf("end the old password: %w", err)
+			}
+		}
 		member, err = loadMember(ctx, q, scope.tenantID, userID)
 		return err
 	})
 	if err != nil {
 		writeStaffError(w, r, err)
 		return
+	}
+	if h.Invite != nil {
+		if err := h.Invite(ctx, member.Email); err != nil {
+			zerolog.Ctx(ctx).Error().Err(err).Msg("mail the new staff member") // "forgot password" does the same
+		}
 	}
 	common.JSON(w, http.StatusCreated, map[string]any{"data": member})
 }

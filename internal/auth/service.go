@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	netmail "net/mail"
 	"strings"
 	"time"
 
@@ -76,6 +77,8 @@ type Service struct {
 	clockSkew  time.Duration
 	twoFactor  TwoFactorConfig
 	mail       *mail.Mailer
+
+	refuseSample bool
 }
 
 // Config configures the auth service.
@@ -91,6 +94,8 @@ type Config struct {
 	TwoFactor       TwoFactorConfig
 	// Mail sends account mail. Nil sends none.
 	Mail *mail.Mailer
+	// RefuseSamplePassword keeps the accounts for development from signing in.
+	RefuseSamplePassword bool
 }
 
 // User represents a safe subset of the user model returned to clients.
@@ -187,11 +192,12 @@ func NewService(cfg Config) (*Service, error) {
 			ClockSkew: clockSkew,
 			Algorithm: jwa.HS256,
 		},
-		issuer:    issuer,
-		audience:  audience,
-		clockSkew: clockSkew,
-		twoFactor: cfg.TwoFactor,
-		mail:      cfg.Mail,
+		issuer:       issuer,
+		audience:     audience,
+		clockSkew:    clockSkew,
+		twoFactor:    cfg.TwoFactor,
+		mail:         cfg.Mail,
+		refuseSample: cfg.RefuseSamplePassword,
 	}, nil
 }
 
@@ -211,6 +217,11 @@ func (s *Service) Register(ctx context.Context, tenantID pgtype.UUID, name, emai
 	normalizedEmail := strings.TrimSpace(strings.ToLower(email))
 	if normalizedEmail == "" {
 		return User{}, common.NewAppError("VALIDATION_ERROR", "email is required", httpStatusBadRequest, nil)
+	}
+	// Nothing but an address: "a <b@example.com>" would be another account for each a,
+	// with mail to the same person.
+	if parsed, err := netmail.ParseAddress(normalizedEmail); err != nil || parsed.Address != normalizedEmail {
+		return User{}, common.NewAppError("VALIDATION_ERROR", "email is not valid", httpStatusBadRequest, nil)
 	}
 	if len(password) < minPasswordLen || len(password) > maxPasswordLen {
 		return User{}, common.NewAppError("VALIDATION_ERROR", passwordLengthMessage, httpStatusBadRequest, nil)
@@ -266,7 +277,7 @@ func (s *Service) Login(ctx context.Context, email, password, userAgent, ip stri
 	if err != nil {
 		return LoginResult{}, err
 	}
-	if !known || !matches {
+	if !known || !matches || s.refuseSample && hash == sampleHash {
 		return LoginResult{}, errInvalidCredentials()
 	}
 	if err := s.challengeTwoFactor(ctx, dbUser.ID); err != nil {
@@ -456,6 +467,16 @@ func (s *Service) VerifyEmail(ctx context.Context, token string) (User, error) {
 
 // Forgot creates a password reset token and mails it.
 func (s *Service) Forgot(ctx context.Context, email string) error {
+	return s.mailReset(ctx, email, mail.ResetPassword)
+}
+
+// InviteStaff mails a link to choose a password to somebody who was made staff. The
+// password they had no longer works (rbac.StaffHandler).
+func (s *Service) InviteStaff(ctx context.Context, email string) error {
+	return s.mailReset(ctx, email, mail.StaffInvited)
+}
+
+func (s *Service) mailReset(ctx context.Context, email, template string) error {
 	normalizedEmail := strings.TrimSpace(strings.ToLower(email))
 	if normalizedEmail == "" {
 		return nil
@@ -485,7 +506,7 @@ func (s *Service) Forgot(ctx context.Context, email string) error {
 
 	// The storefront route is /reset-password; /reset does not exist and would
 	// land the recipient on a 404.
-	s.mail.Send(ctx, user.Email, user.Locale, mail.ResetPassword, mail.Data{
+	s.mail.Send(ctx, user.Email, user.Locale, template, mail.Data{
 		Name: user.Name, Link: s.mail.TokenLink("/reset-password", token), ValidFor: s.resetTTL,
 	})
 	return nil

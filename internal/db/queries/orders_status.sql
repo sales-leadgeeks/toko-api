@@ -18,6 +18,8 @@ WHERE id = sqlc.arg(id)
 RETURNING id;
 
 -- name: IsOrderRefunded :one
--- Everything the customer paid was returned.
+-- Everything the customer paid for the goods was returned. A second payment for the same
+-- order is returned apart from that.
 SELECT (EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status = 'REFUNDED')
-    AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')))::boolean AS refunded;
+    AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+         AND NOT EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = p.id AND e.payload->>'event' = 'webhook.duplicate_capture')))::boolean AS refunded;

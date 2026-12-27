@@ -16,7 +16,8 @@ func NewProviders(cfg *config.Config, logger zerolog.Logger) map[string]Provider
 			WithTarget(target).WithLogger(logger))
 	}
 	return map[string]Provider{
-		"midtrans": Midtrans{ServerKey: cfg.MidtransServerKey, BaseURL: cfg.MidtransBaseURL, Sandbox: cfg.PaymentSandbox, HTTPClient: client("payment-midtrans")},
+		// Payments of the stub are stored as those of Midtrans, and so are their refunds.
+		"midtrans": Midtrans{Stub: cfg.PaymentProvider == "stub", ServerKey: cfg.MidtransServerKey, BaseURL: cfg.MidtransBaseURL, Sandbox: cfg.PaymentSandbox, HTTPClient: client("payment-midtrans")},
 		"xendit": Xendit{
 			SecretKey: cfg.XenditSecretKey, BaseURL: cfg.XenditBaseURL, CallbackToken: cfg.XenditCallbackToken, HTTPClient: client("payment-xendit"),
 		},

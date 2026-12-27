@@ -97,10 +97,11 @@ export interface AddressRequest {
   label?: string;
   receiverName: string;
   phone: string;
-  country: string;
-  province: string;
-  city: string;
-  postalCode: string;
+  country?: string;
+  province?: string;
+  /** The checkout needs it. */
+  city?: string;
+  postalCode?: string;
   addressLine1: string;
   addressLine2?: string;
   isDefault?: boolean;

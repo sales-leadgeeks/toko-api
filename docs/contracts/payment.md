@@ -119,7 +119,8 @@ to `PAID` or re-settles the order.
   - The file is a JPEG, PNG, WebP, GIF or HEIC image or a PDF. Its content decides, not its name:
     `415 UNSUPPORTED_MEDIA_TYPE` for anything else.
   - A missing or larger file is `400 BAD_REQUEST`; a request over 5 MB and 64 KB is `413 PAYLOAD_TOO_LARGE`.
-  - `409 PROOF_LIMIT_REACHED` when the order already has 10 proofs.
+  - `409 PROOF_LIMIT_REACHED` when the order already has 10 proofs, or the customer sent 20 in 24 hours.
+  - Staff with `refunds:write` get the notification `payment.proof_uploaded` for the first proof of an order.
   - `409 INVALID_STATE` when the order is not `pending_payment`.
   - Only staff can read the proofs, with `GET /api/v1/admin/orders/{id}/payment-proofs` ([admin.md](admin.md)).
 - With a proof the order also stays when the provider reports that its payment expired or failed.

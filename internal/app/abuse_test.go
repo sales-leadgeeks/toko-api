@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/noah-isme/backend-toko/internal/alerts"
+	"github.com/noah-isme/backend-toko/internal/auth"
 	"github.com/noah-isme/backend-toko/internal/common"
 )
 
@@ -91,7 +92,7 @@ func TestLimitsCountAnIPv6NetworkOnce(t *testing.T) {
 }
 
 func TestMailToOneAddressIsLimited(t *testing.T) {
-	c := newContract(t, "RATE_LIMIT_ACCOUNT_MAIL_MAX=2", "RATE_LIMIT_NEWSLETTER_ADDRESS_MAX=2")
+	c := newContract(t, "RATE_LIMIT_ACCOUNT_MAIL_MAX=3", "RATE_LIMIT_NEWSLETTER_ADDRESS_MAX=2") // the registration was the first
 	for i, want := range []int{204, 204, 429} {
 		address := fmt.Sprintf("203.0.113.%d", i+1)
 		require.Equal(t, want, c.from(address, http.MethodPost, "/api/v1/auth/password/forgot", fmt.Sprintf(`{"email":%q}`, c.customer.email)).Code, i)
@@ -174,6 +175,66 @@ func TestGuestsCannotLockCustomersOut(t *testing.T) {
 	}
 	require.Equal(t, 429, last)
 	require.Equal(t, 200, c.from("198.51.100.7", http.MethodGet, "/api/v1/orders", "", "Authorization", "Bearer "+c.customer.token, "X-Tenant-ID", c.tenant).Code)
+}
+
+// Migration 000026 creates accounts for development.
+func TestSampleAccountsAreForDevelopment(t *testing.T) {
+	const sample = "$argon2id$v=19$m=65536,t=1,p=8$+mDMDRHMbSFiWfl2PbBX7g$ZpFCFV584H9pVGp8fX5JAiAXVkOz41BaVXNxv/ACR6I"
+	for env, want := range map[string]int{"development": 200, "staging": 401} {
+		c := newContract(t, "APP_ENV="+env)
+		c.exec(`UPDATE users SET password_hash = $2 WHERE id = $1`, c.owner.id, sample)
+		c.call(request{op: "POST /api/v1/auth/login", want: want, body: obj{"email": c.owner.email, "password": "password123"}})
+		accounts, err := auth.EndSampleSessions(context.Background(), c.db.Pool)
+		require.NoError(t, err)
+		require.Positive(t, accounts)
+		require.Zero(t, c.db.Int(`SELECT count(*) FROM sessions WHERE user_id = $1`, c.owner.id))
+		require.Positive(t, c.db.Int(`SELECT count(*) FROM sessions WHERE user_id = $1`, c.customer.id))
+	}
+}
+
+// Whoever registered an address first knows its password, and can wait for the owner of
+// the address to become staff.
+func TestNewStaffChooseANewPassword(t *testing.T) {
+	c := newContract(t, "SMTP_HOST=mail.invalid")
+	a := c.register("ani")
+	assign := request{op: "POST /api/v1/admin/staff", as: c.owner, want: 409, body: obj{"email": a.email, "role": "support"}}
+	require.Equal(t, "EMAIL_NOT_VERIFIED", c.call(assign).str("error.code"))
+	c.call(request{op: "POST /api/v1/auth/email/verify", want: 200, body: obj{"token": c.mailedToken(a, "/verify-email")}})
+	assign.want = 201
+	c.call(assign)
+	c.call(request{op: "POST /api/v1/auth/login", want: 401, body: obj{"email": a.email, "password": a.password}})
+	require.Zero(t, c.db.Int(`SELECT count(*) FROM sessions WHERE user_id = $1`, a.id))
+	a2 := account{email: a.email, password: "Chosen-by-ani-1"}
+	c.call(request{op: "POST /api/v1/auth/password/reset", want: 204, body: obj{"token": c.mailedToken(a, "/reset-password"), "newPassword": a2.password}})
+	c.call(request{op: "GET /api/v1/admin/orders", as: c.signIn(a2), want: 200})
+}
+
+func TestRegistrationMailCannotFloodAnAddress(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_ACCOUNT_MAIL_MAX=2")
+	victim := "victim-" + c.run + "@example.test"
+	c.call(request{op: "POST /api/v1/auth/register", want: 400, body: obj{"name": "x", "email": "n1 <" + victim + ">", "password": "Contract-pass-1"}})
+	mails := func() int { return c.db.Int(`SELECT count(*) FROM email_verifications`) }
+	before := mails()
+	for range 3 {
+		a := account{email: victim, password: "Contract-pass-1"}
+		c.call(request{op: "POST /api/v1/auth/register", want: 201, body: obj{"name": "x", "email": a.email, "password": a.password}})
+		sent := mails()
+		require.LessOrEqual(t, sent-before, 1)
+		c.exec(`DELETE FROM users WHERE email = $1`, victim)
+	}
+	c.call(request{op: "POST /api/v1/auth/register", want: 201, body: obj{"name": "x", "email": victim, "password": "Contract-pass-1"}})
+	require.Equal(t, before, mails(), "the account is there, the third mail is not sent")
+	c.exec(`DELETE FROM users WHERE email = $1`, victim)
+}
+
+func TestACrowdOfGuestsCannotStopSignIns(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_GLOBAL_MAX=60")
+	last := 0
+	for i := range 61 {
+		last = c.from(fmt.Sprintf("2001:db8:2:%x::1", i), http.MethodGet, "/api/v1/categories", "").Code
+	}
+	require.Equal(t, 429, last)
+	require.Equal(t, 200, c.from("198.51.100.7", http.MethodPost, "/api/v1/auth/login", fmt.Sprintf(`{"email":%q,"password":%q}`, c.customer.email, c.customer.password)).Code)
 }
 
 // Anybody can open a store, choose its texts, and register the address of a stranger there.

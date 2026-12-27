@@ -157,7 +157,9 @@ Updates the authenticated user's push notification preferences.
 - `types.promo_updates`: reminders of a cart
 - `types.stock_updates`: [product alerts](alerts.md), which come as a notification in the app and as mail
 
-A value that is left out keeps the choice the user made before.
+A value that is left out keeps the choice the user made before. `enabled` says nothing about this browser: signing out
+everywhere and a password reset delete the subscriptions, so send `POST /push/subscription` again after a sign-in when
+the browser has one.
 
 **Response:** `200 OK` with the stored preferences, `"success": true` and a `message`.
 

@@ -124,9 +124,18 @@ func newWiring(ctx context.Context, d Deps) (*wiring, error) {
 		ClockSkew:       cfg.JWTClockSkew,
 		TwoFactor:       auth.TwoFactorConfig{Enabled: cfg.StaffTwoFactorEnabled, Key: twoFactorKey, Issuer: cfg.TwoFactorIssuer},
 		Mail:            w.mail,
+
+		RefuseSamplePassword: !development(cfg),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialise auth service: %w", err)
+	}
+	if !development(cfg) {
+		if n, err := auth.EndSampleSessions(ctx, d.Pool); err != nil {
+			return nil, fmt.Errorf("end sample sessions: %w", err)
+		} else if n > 0 {
+			d.Logger.Error().Int("accounts", n).Msg("accounts of the sample data cannot sign in here; replace them with your own (docs/OPERATOR_TODO.md OP-30)")
+		}
 	}
 	w.authn = auth.Middleware{Service: authService}
 	w.limits = newLimits(d.Redis, w.authn, d.Logger)

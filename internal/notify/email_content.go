@@ -161,7 +161,7 @@ func (c EmailContent) loadOrder(ctx context.Context, tenantID pgtype.UUID, event
 		if err := ignoreMissing("shipment", err); err != nil {
 			return false, err
 		}
-		content.Data.Shipment = &mail.Shipment{Courier: oneLine(shipment.Courier), TrackingNumber: oneLine(shipment.TrackingNumber)}
+		content.Data.Shipment = &mail.Shipment{Courier: shorten(c.title(tenantID, shipment.Courier), 50), TrackingNumber: shorten(c.title(tenantID, shipment.TrackingNumber), 100)}
 		order.Address = addressLines(row.ShippingAddress)
 		if event.Topic != events.TopicShipmentDelivered {
 			page = "/order/tracking/" + uuidFrom(row.ID)
@@ -173,7 +173,7 @@ func (c EmailContent) loadOrder(ctx context.Context, tenantID pgtype.UUID, event
 		if err := ignoreMissing("return", err); err != nil {
 			return false, err
 		}
-		content.Data.Return = &mail.Return{Reason: ret.Reason, RefundAmount: ret.RefundAmount}
+		content.Data.Return = &mail.Return{Reason: shorten(mail.WithoutLinks(ret.Reason), 300), RefundAmount: ret.RefundAmount}
 		page = "/returns"
 	}
 	content.Data.Link = mail.Page(c.BaseURL, page)
@@ -221,6 +221,13 @@ func addressLines(raw []byte) []string {
 		}
 	}
 	return lines
+}
+
+func shorten(s string, limit int) string {
+	if runes := []rune(s); len(runes) > limit {
+		return string(runes[:limit]) + "…"
+	}
+	return s
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

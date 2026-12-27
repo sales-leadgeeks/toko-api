@@ -46,6 +46,16 @@ FROM claimed
 WHERE u.id = claimed.reset_user
 RETURNING u.name, u.email, u.locale;
 
+-- name: RequireNewPassword :exec
+-- For somebody who becomes staff: anybody can have registered their address and still
+-- know the password. No password matches the new value; a mailed link sets one.
+WITH ended AS (
+  DELETE FROM sessions s WHERE s.user_id = sqlc.arg(id)
+), pushes AS (
+  DELETE FROM push_subscriptions p WHERE p.user_id = sqlc.arg(id)
+)
+UPDATE users u SET password_hash = '!', updated_at = now() WHERE u.id = sqlc.arg(id);
+
 -- name: UpdateUserProfile :one
 UPDATE users
 SET name       = COALESCE(sqlc.narg('name'), name),

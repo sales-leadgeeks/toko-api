@@ -147,7 +147,7 @@ their consent.
 
 | Limit | Default | Counted per |
 |---|---|---|
-| `RATE_LIMIT_GLOBAL` | 1200 in 60 s | installation, over all guests |
+| `RATE_LIMIT_GLOBAL` | 12000 in 60 s | installation, over all guests, except under `/auth` |
 | `RATE_LIMIT_IP` | 240 in 60 s | address |
 | `RATE_LIMIT_USER` | 120 in 60 s | user, or address of a guest |
 | `RATE_LIMIT_LOGIN` | 10 in 300 s | address, over sign-in, password, verification mail and two-factor |
@@ -158,7 +158,7 @@ their consent.
 | `RATE_LIMIT_NEWSLETTER_ADDRESS` | 5 in 3600 s | mail address |
 | `RATE_LIMIT_PUSH_TEST` | 5 in 60 s | user |
 | `RATE_LIMIT_VOTE` | 30 in 60 s | user |
-| `RATE_LIMIT_SHIPPING_QUOTE` | 30 in 60 s | user, or address of a guest |
+| `RATE_LIMIT_SHIPPING_QUOTE` | 30 in 60 s | user, or address of a guest, over quotes, drafts and checkouts |
 | `RATE_LIMIT_PRODUCT_VIEW`, `RATE_LIMIT_EXPOSURE` | 60 in 60 s | user, or address of a guest |
 | `RATE_LIMIT_CALLBACK` | 3000 in 60 s | address, for payment providers and couriers |
 

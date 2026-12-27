@@ -344,12 +344,13 @@ WHERE EXISTS (SELECT 1 FROM products WHERE products.id = sqlc.arg(product_id) AN
 RETURNING id;
 
 -- name: AdminFollowProductPrice :exec
--- Gives the variants that cost what the product did the new price of the product. The
--- cart charges the price of the variant.
+-- Gives the variants that cost what the product did the new price of the product, and an
+-- only variant in any case. The cart charges the price of the variant.
 UPDATE product_variants v SET price = sqlc.arg(new_price)
 FROM (
   SELECT x.id FROM product_variants x
-  WHERE x.product_id = sqlc.arg(product_id) AND x.tenant_id = sqlc.arg(tenant_id) AND x.price = sqlc.arg(old_price)
+  WHERE x.product_id = sqlc.arg(product_id) AND x.tenant_id = sqlc.arg(tenant_id)
+    AND (x.price = sqlc.arg(old_price) OR NOT EXISTS (SELECT 1 FROM product_variants y WHERE y.product_id = x.product_id AND y.id <> x.id))
   ORDER BY x.id FOR NO KEY UPDATE
 ) same
 WHERE v.id = same.id;

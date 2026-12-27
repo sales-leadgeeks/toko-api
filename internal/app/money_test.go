@@ -77,9 +77,15 @@ func TestNewPriceReachesTheCart(t *testing.T) {
 
 	patch(204, obj{"price": 80000, "variants": list{obj{"id": variant, "price": 70000}}})
 	require.Equal(t, 80000, price(), "the product form repeats the old price of every variant")
+	c.exec(`UPDATE product_variants SET price = 100000 WHERE id = $1`, variant) // as an older release left it
+	patch(204, obj{"price": 75000, "variants": list{obj{"id": variant, "price": 100000}}})
+	require.Equal(t, 75000, price(), "an only variant always follows")
 	patch(204, obj{"variants": list{obj{"id": variant, "price": 60000}, obj{"sku": "XL-" + c.run, "stock": 5}}})
 	patch(204, obj{"price": 90000})
 	require.Equal(t, 60000, price(), "a price of its own stays")
+	patch(204, obj{"price": 85000, "variants": list{obj{"id": variant, "price": 85000}, obj{"id": c.db.Str(`SELECT id::text FROM product_variants WHERE sku = $1`, "XL-"+c.run), "price": 90000}}})
+	require.Equal(t, 90000, c.db.Int(`SELECT price FROM product_variants WHERE sku = $1`, "XL-"+c.run), "staff changed one price, so they mean the other as well")
+	patch(204, obj{"price": 90000, "variants": list{obj{"id": variant, "price": 60000}}})
 	require.Equal(t, 90000, c.db.Int(`SELECT price FROM product_variants WHERE sku = $1`, "XL-"+c.run), "without a price it costs what the product does")
 	c.call(request{op: "POST /api/v1/carts/{id}/items", path: []string{cart}, want: 400, body: obj{"productId": id, "qty": 1}})
 	patch(400, obj{"variants": list{obj{"id": variant, "price": -5}}})
@@ -100,8 +106,9 @@ func TestSavingAProductKeepsSales(t *testing.T) {
 		}
 		return c.call(request{op: "PATCH /api/v1/admin/products/{id}", path: []string{item.id}, as: c.owner, want: want, body: obj{"description": "baru", "variants": list{v}}})
 	}
-	save(204, 50, nil)
-	require.Equal(t, 48, c.stock(item.variant), "two were sold since")
+	require.Contains(t, save(409, 50, nil).str("error.message"), "enter 48", "two were sold since")
+	require.Equal(t, "Bahan katun", c.db.Str(`SELECT description FROM products WHERE id = $1`, item.id), "nothing is saved")
+	save(204, 48, nil)
 	save(204, 50, 50)
 	require.Equal(t, 48, c.stock(item.variant))
 	require.EqualValues(t, 48, save(409, 60, 50).at("error.details.stock"))
@@ -125,8 +132,39 @@ func TestRefundedOrderIsNotPacked(t *testing.T) {
 		r.path, r.as, r.want = []string{order}, c.owner, 409
 		require.Equal(t, "ORDER_REFUNDED", c.call(r).str("error.code"))
 	}
+	c.exec(`UPDATE orders SET status = 'PACKED' WHERE id = $1`, order) // packed while the refund was made
+	c.call(request{op: "PATCH /api/v1/admin/orders/{id}/status", path: []string{order}, as: c.owner, want: 409, body: obj{"status": "SHIPPED"}})
 	c.call(request{op: "PATCH /api/v1/admin/orders/{id}/status", path: []string{order}, as: c.owner, want: 204, body: obj{"status": "CANCELLED"}})
 	require.Equal(t, 50, c.stock(item.variant))
+
+	kept := c.order(item, c.address())
+	c.pay(kept)
+	c.call(request{op: "PATCH /api/v1/admin/orders/{id}/status", path: []string{kept}, as: c.owner, want: 204, body: obj{"status": "PACKED"}})
+	c.call(request{op: "PATCH /api/v1/admin/orders/{id}/status", path: []string{kept}, as: c.owner, want: 409, body: obj{"status": "CANCELLED"}})
+}
+
+func TestUnpaidOrdersHoldLittleStock(t *testing.T) {
+	c := newContract(t, "CHECKOUT_MAX_UNPAID_ORDERS=2")
+	item, address := c.seedCatalog("up"), c.address()
+	first, second := c.order(item, address), c.order(item, address)
+	cart := c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": c.cart(item)}}).str("data.cartId")
+	again := request{op: "POST /api/v1/checkout", as: c.customer, want: 409, body: obj{"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}}
+	require.Equal(t, "TOO_MANY_UNPAID_ORDERS", c.call(again).str("error.code"))
+	c.pay(second)
+	again.want = 201
+	c.call(again)
+
+	proof, kind := multipartBody("proof", "proof.png", "image/png", append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 2000)...))
+	upload := request{op: "POST /api/v1/payments/{orderId}/proof", path: []string{first}, as: c.customer, raw: proof, contentType: kind, want: 201}
+	c.call(upload)
+	c.call(upload)
+	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM notifications WHERE type = 'payment.proof_uploaded' AND user_id = $1 AND data->>'orderId' = $2`, c.owner.id, first))
+	c.exec(`INSERT INTO payment_proofs(order_id, user_id, filename, content_type, content) SELECT $1, $2, 'x', 'image/png', 'x' FROM generate_series(1, 18)`, second, c.customer.id)
+	upload.want = 409
+	require.Equal(t, "PROOF_LIMIT_REACHED", c.call(upload).str("error.code"))
+
+	bulk := c.call(request{op: "POST /api/v1/admin/orders/bulk/status", as: c.owner, want: 200, body: obj{"orderIds": list{first, second}, "status": "CANCELLED"}})
+	require.Equal(t, first+" "+second+" INVALID_STATE", bulk.str("data.updated.0")+" "+bulk.str("data.failed.0.orderId")+" "+bulk.str("data.failed.0.code"))
 }
 
 func TestTransferKeepsThePaymentMethodOfTheOrder(t *testing.T) {
@@ -163,6 +201,7 @@ func TestCardUnderReviewKeepsItsOrder(t *testing.T) {
 	c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(order, "chargeback")})
 	require.Equal(t, "PAID PAID", c.status(order))
 	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM payment_events e JOIN payments p ON p.id = e.payment_id WHERE p.order_id = $1 AND e.status = 'FAILED'`, order))
+	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'orderId' = $2`, c.owner.id, order))
 }
 
 // Midtrans takes an order id for one payment. A second link needs its own.
@@ -214,10 +253,11 @@ func xenditGateway(t *testing.T, refund *atomic.Value) string {
 		case r.Method == http.MethodPost:
 			var in obj
 			_ = json.NewDecoder(r.Body).Decode(&in)
-			refund.Store(obj{"id": "rfd-1", "reference_id": in["reference_id"], "status": "PENDING"})
-			_ = json.NewEncoder(w).Encode(refund.Load())
+			accepted := obj{"id": "rfd-1", "reference_id": in["reference_id"], "status": "PENDING"}
+			refund.Store(list{accepted})
+			_ = json.NewEncoder(w).Encode(accepted)
 		default:
-			_ = json.NewEncoder(w).Encode(obj{"data": list{refund.Load()}})
+			_ = json.NewEncoder(w).Encode(obj{"data": refund.Load()})
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -251,18 +291,30 @@ func TestRefundThatFailsLater(t *testing.T) {
 	run(platform.RefundCounts{Checked: 1})
 	require.Equal(t, "PAID REFUNDED", c.status(order))
 
-	answer := refund.Load().(obj)
-	refund.Store(obj{"id": "rfd-1", "reference_id": answer["reference_id"], "status": "FAILED", "failure_code": "ACCOUNT_NOT_FOUND"})
-	run(platform.RefundCounts{Checked: 1, Failed: 1})
+	// One refund that cannot be handled does not keep the others waiting.
+	other := c.order(c.seedCatalog("xo"), c.address())
+	broken := c.db.Str(`INSERT INTO returns(tenant_id, order_id, user_id, reason, status) VALUES ($1, $2, $3, 'x', 'REFUNDED') RETURNING id::text`, c.tenant, other, c.customer.id)
+	brokenRefund := c.db.Str(`INSERT INTO refunds(tenant_id, return_id, order_id, payment_id, provider, provider_ref, amount, status, settled_at, updated_at)
+		SELECT $1, $2, $3, id, 'xendit', 'rfd-0', 5, 'PENDING', now(), now() - interval '1 day' FROM payments WHERE order_id = $3 RETURNING id::text`, c.tenant, broken, other)
+
+	answer := refund.Load().(list)[0].(obj)
+	refund.Store(list{
+		obj{"id": "rfd-0", "reference_id": "rf-" + brokenRefund + "-0", "status": "FAILED"}, // its payment was never refunded
+		obj{"id": "rfd-1", "reference_id": answer["reference_id"], "status": "FAILED", "failure_code": "ACCOUNT_NOT_FOUND"},
+	})
+	counts, err := follow.Run(context.Background())
+	require.ErrorContains(t, err, brokenRefund)
+	require.Equal(t, platform.RefundCounts{Checked: 2, Failed: 2}, counts)
+	c.exec(`DELETE FROM refunds WHERE id = $1`, brokenRefund)
 	require.Equal(t, "PAID PAID", c.status(order))
 	require.Equal(t, "APPROVED FAILED 0", c.db.Str(`SELECT r.status || ' ' || f.status || ' ' || p.refunded_amount FROM returns r JOIN refunds f ON f.return_id = r.id JOIN payments p ON p.id = f.payment_id WHERE r.id = $1`, ret))
 	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM notifications WHERE type = 'refund.failed' AND user_id = $1 AND data->>'returnId' = $2`, c.owner.id, ret))
 	run(platform.RefundCounts{})
 
 	c.call(give)
-	answer = refund.Load().(obj)
+	answer = refund.Load().(list)[0].(obj)
 	require.Contains(t, answer["reference_id"], "-1", "a new attempt")
-	refund.Store(obj{"id": "rfd-1", "reference_id": answer["reference_id"], "status": "SUCCEEDED"})
+	refund.Store(list{obj{"id": "rfd-1", "reference_id": answer["reference_id"], "status": "SUCCEEDED"}})
 	run(platform.RefundCounts{Checked: 1, Paid: 1})
 	run(platform.RefundCounts{})
 	require.Equal(t, "PAID REFUNDED", c.status(order))
@@ -333,4 +385,18 @@ func TestASaleNeverMakesAVariantDearer(t *testing.T) {
 	cart := c.call(request{op: "POST /api/v1/carts", want: 201, body: obj{"anonId": "a" + c.run}}).str("data.cartId")
 	added := c.call(request{op: "POST /api/v1/carts/{id}/items", path: []string{cart}, want: 200, body: obj{"productId": item.id, "qty": 1, "campaignId": sale}})
 	require.EqualValues(t, 60000, added.at("data.items.0.unitPrice"))
+}
+
+// Product cards add a product without a variant; carts from before have such lines.
+func TestOldCartLinesGetTheOnlyVariant(t *testing.T) {
+	c := newContract(t)
+	item, address := c.seedCatalog("ov"), c.address()
+	cart := c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": c.cart(item)}}).str("data.cartId")
+	c.exec(`UPDATE cart_items SET variant_id = NULL WHERE cart_id = $1`, cart)
+	read := c.call(request{op: "GET /api/v1/carts/{id}", path: []string{cart}, as: c.customer, want: 200})
+	require.Equal(t, item.variant, read.str("data.items.0.variantId"))
+	require.Empty(t, read.at("data.priceChanges"))
+	c.exec(`UPDATE cart_items SET variant_id = NULL WHERE cart_id = $1`, cart)
+	c.call(request{op: "POST /api/v1/checkout", as: c.customer, want: 201, body: obj{"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}})
+	require.Equal(t, 48, c.stock(item.variant))
 }

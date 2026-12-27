@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	redis "github.com/redis/go-redis/v9"
@@ -60,9 +61,9 @@ func newLimits(client *redis.Client, caller auth.Middleware, logger zerolog.Logg
 	}
 	return limits{
 		// Guests only: many addresses together must not lock customers and staff out, who
-		// have their own limits.
-		global: limit("RATE_LIMIT_GLOBAL", 1200, 60, func(r *http.Request) string {
-			if caller.CallerID(r) != "" {
+		// have their own limits, nor keep them from signing in.
+		global: limit("RATE_LIMIT_GLOBAL", 12000, 60, func(r *http.Request) string {
+			if strings.HasPrefix(r.URL.Path, "/api/v1/auth/") || caller.CallerID(r) != "" {
 				return ""
 			}
 			return "global"

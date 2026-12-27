@@ -173,6 +173,14 @@ If you did not ask for this, ignore this email. Your password stays the same.
 {{end}}
 {{define "account.reset_password.button"}}Reset password{{end}}
 
+{{define "account.staff_invited.subject"}}You are now on the staff of {{.Store}}{{end}}
+{{define "account.staff_invited.body"}}
+You now have access to the admin area of {{.Store}}. Choose a new password with the link below before you sign
+in; the old one no longer works. The link works once, for {{duration .ValidFor}}. After that, use "Forgot
+password" on the sign-in page.
+{{end}}
+{{define "account.staff_invited.button"}}Choose a password{{end}}
+
 {{define "account.password_changed.subject"}}Your password was changed{{end}}
 {{define "account.password_changed.body"}}
 The password of your account at {{.Store}} was changed on {{datetime .At}}. Every device that was signed
