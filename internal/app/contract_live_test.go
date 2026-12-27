@@ -357,7 +357,7 @@ func (c *contract) call(r request) response {
 		contentType = "application/json"
 	}
 	req := httptest.NewRequest(method, path, bytes.NewReader(body))
-	if strings.HasSuffix(path, "/events") { // a stream lasts until the client leaves
+	if method == http.MethodGet && strings.HasSuffix(path, "/events") { // a stream lasts until the client leaves
 		ctx, leave := context.WithTimeout(req.Context(), 100*time.Millisecond)
 		defer leave()
 		req = req.WithContext(ctx)

@@ -267,9 +267,6 @@ func (s *Service) VerifyTwoFactor(ctx context.Context, challenge, code, userAgen
 		}
 		return LoginResult{}, err
 	}
-	if err := s.checkCode(ctx, id, code); err != nil {
-		return LoginResult{}, err
-	}
 	user, err := s.queries.GetUserByID(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return LoginResult{}, expired
@@ -279,6 +276,9 @@ func (s *Service) VerifyTwoFactor(ctx context.Context, challenge, code, userAgen
 	}
 	if token.IssuedAt().Before(user.TokensValidFrom.Time) {
 		return LoginResult{}, expired // the password it came from is no longer valid
+	}
+	if err := s.checkCode(ctx, id, code); err != nil {
+		return LoginResult{}, err
 	}
 	return s.startSession(ctx, id, convertUserFromGet(user), userAgent, ip)
 }
