@@ -311,24 +311,26 @@ variables:
 | User or anonymous IP | 60 seconds / 120 requests | `user:<id>` or `anon:<client-ip>` |
 
 `POST /api/v1/auth/login`, `/api/v1/auth/password/forgot`,
-`/api/v1/auth/password/reset`, and `/api/v1/auth/email/resend` also use a
-per-IP limiter of 10 requests per 300 seconds. The global, IP, user, and login
-limits use `RATE_LIMIT_*_WINDOW_SEC` and `RATE_LIMIT_*_MAX` settings.
+`/api/v1/auth/password/reset`, `/api/v1/auth/email/resend` and the `/api/v1/auth/2fa`
+writes also use a per-IP limiter of 10 requests per 300 seconds. Sign-in has a
+second limit of 20 attempts per 900 seconds for one account
+(`RATE_LIMIT_LOGIN_ACCOUNT_*`). The global, IP, user, and login limits use
+`RATE_LIMIT_*_WINDOW_SEC` and `RATE_LIMIT_*_MAX` settings.
 
-The user limiter runs before route-level `RequireAuth` in the current router,
-so protected requests normally reach it using the anonymous-IP key rather than
-the authenticated-user key.
+The user limiter runs before the routes require a sign-in; it reads the user from
+a valid access token itself.
 
-Client-IP identity is the direct network peer (`RemoteAddr`). `X-Forwarded-For`
-and `X-Real-IP` are ignored, and the API does not enable chi's unconditional
-`RealIP` middleware. This prevents callers from spoofing rate-limit, login,
-or audit identities. If a staging or production reverse proxy is introduced,
-it must provide an explicitly trusted client-IP mechanism before forwarded
-headers can be used; do not treat these headers as trusted configuration.
+Client-IP identity is the direct network peer (`RemoteAddr`). When that peer is a
+trusted proxy (`TRUSTED_PROXIES`, by default only the same machine), the client is
+the last address in `X-Forwarded-For` that is not itself a trusted proxy
+(`internal/security/clientip.go`). Entries before it are the caller's own claim and
+are ignored, as is `X-Real-IP`, so a caller cannot choose its rate-limit, login or
+audit identity. Every proxy between the internet and the API must be listed,
+otherwise all its clients share one limit.
 
 Allowed responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and
-`X-RateLimit-Reset`. When a request is rejected, the response is `429` plain
-text with a `Retry-After` header. If Redis is unavailable or a limiter call
+`X-RateLimit-Reset`. When a request is rejected, the response is `429`
+`RATE_LIMIT_EXCEEDED` with a `Retry-After` header. If Redis is unavailable or a limiter call
 errors, the middleware logs the error and fails open by allowing the request.
 
 

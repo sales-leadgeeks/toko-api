@@ -128,3 +128,44 @@ to verify and how to roll back.
 - **Verify:** the ADR names the chosen option and its date. The migration can then be
   written and tested.
 - **Roll back:** nothing changes until the migration is released.
+
+## OP-09 Allow two-factor sign-in for staff
+
+- **What:** set `TWO_FACTOR_ENCRYPTION_KEY` and `STAFF_2FA_ENABLED=true` in the
+  environment of `toko-api`.
+- **Why:** staff can then protect their account with an authenticator app. The key
+  encrypts the secrets in the database. It is off until the storefront has the
+  screens (WEB-20).
+- **How:** create the key once with `openssl rand -base64 32` and keep a copy in the
+  password manager. Set both variables, then `sudo systemctl restart toko-api`. The
+  API does not start with a wrong key.
+- **Verify:** `GET /api/v1/auth/2fa` as a staff member answers `"available": true`.
+- **Roll back:** set `STAFF_2FA_ENABLED=false`. Accounts that already use it keep
+  needing a code, so keep the key. A changed key locks these accounts: see
+  "Two-factor sign-in" in the [runbook](ops/RUNBOOK.md).
+
+## OP-10 Name the proxies in front of the API
+
+- **What:** set `TRUSTED_PROXIES` in the environment of `toko-api` when a proxy that
+  is not on the same machine (a load balancer, or Cloudflare in front of a local
+  web server) passes requests on.
+- **Why:** request limits and the audit log use the client's address. A proxy that is
+  not listed counts as one single client, so all shoppers share its limits.
+- **How:** list IPs or CIDRs separated by commas and keep the local ones, for example
+  `127.0.0.0/8,::1/128,<proxy range>`. Restart `toko-api`. A proxy or tunnel on the
+  same machine needs no change, provided it sends `X-Forwarded-For`. The API port
+  must not be reachable around the proxy.
+- **Verify:** sign in, then `GET /api/v1/auth/sessions`: `ipAddress` is your own
+  public address.
+- **Roll back:** remove the variable and restart.
+
+## OP-11 Protect the metrics endpoint
+
+- **What:** set `METRICS_TOKEN` in the environment of `toko-api`, and the same token
+  as `authorization.credentials` in the Prometheus scrape job.
+- **Why:** `GET /metrics` shows operational numbers to anybody who can reach the API.
+- **How:** `openssl rand -hex 32`, set it in both places, restart `toko-api`, reload
+  Prometheus. Not needed when the proxy already blocks `/metrics`.
+- **Verify:** `curl -i https://<api-host>/metrics` answers `401`, and the Prometheus
+  target is up.
+- **Roll back:** remove the variable and restart.

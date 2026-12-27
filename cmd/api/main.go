@@ -283,6 +283,9 @@ func main() {
 			logger.Warn().Err(err).Msg("alerts runner did not finish before shutdown grace elapsed")
 		}
 	}
+	if err := app.Background.Wait(shutdownTimeout); err != nil {
+		logger.Warn().Err(err).Msg("account mail was still being sent when the shutdown grace elapsed")
+	}
 }
 
 // apiDeps are the connections and process-wide settings newAPI builds on. The
@@ -304,6 +307,8 @@ type api struct {
 	Router     chi.Router
 	Alerts     *alerts.Runner
 	AlertsMail *alerts.Runner
+	// Background is work requests have started and not waited for.
+	Background *common.Background
 }
 
 // newAPI wires every service and handler and mounts all routes. It starts
@@ -335,6 +340,8 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	}
 	recommendationsHandler := recommendations.NewHandler(recommendations.HandlerConfig{Service: recommendationsService})
 
+	background := &common.Background{Logger: logger}
+	twoFactorKey, _ := cfg.TwoFactorKey() // ValidateAPI refuses a wrong key
 	authService, err := auth.NewService(auth.Config{
 		Queries:         queries,
 		Secret:          cfg.JWTSecret,
@@ -344,6 +351,8 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		Issuer:          cfg.JWTIssuer,
 		Audience:        cfg.JWTAudience,
 		ClockSkew:       cfg.JWTClockSkew,
+		TwoFactor:       auth.TwoFactorConfig{Enabled: cfg.StaffTwoFactorEnabled, Key: twoFactorKey, Issuer: cfg.TwoFactorIssuer},
+		Background:      background.Go,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialise auth service: %w", err)
@@ -780,7 +789,8 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		Limiter: limiter,
 		Config: ratelimit.Config{
 			Key: func(r *http.Request) string {
-				if userID, ok := common.UserID(r.Context()); ok && strings.TrimSpace(userID) != "" {
+				// This limiter runs before the routes check the token.
+				if userID := authMiddleware.CallerID(r); userID != "" {
 					return "user:" + userID
 				}
 				ip := common.ClientIP(r)
@@ -843,6 +853,19 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		OnError: rateLimitErr,
 	}.Middleware
 
+	// Guessing one account's password from many addresses.
+	accountLimiter := ratelimit.Handler{
+		Limiter: limiter,
+		Config: ratelimit.Config{
+			Window: time.Duration(envInt("RATE_LIMIT_LOGIN_ACCOUNT_WINDOW_SEC", 900)) * time.Second,
+			Max:    envInt("RATE_LIMIT_LOGIN_ACCOUNT_MAX", 20),
+		},
+		OnError: rateLimitErr,
+	}
+	authHandler.LoginAttempts = func(w http.ResponseWriter, r *http.Request, email string) bool {
+		return accountLimiter.Allow(w, r, "login-account:"+common.Fingerprint(strings.ToLower(strings.TrimSpace(email))))
+	}
+
 	var httpMetrics *obs.HTTPMetrics
 	if metricsEnabled {
 		buckets := obs.ParseBucketsCSV(envOrDefault("OBS_METRICS_BUCKETS_MS", ""))
@@ -858,6 +881,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)
+	r.Use(security.TrustedProxies(cfg.TrustedProxies))
 	r.Use(obs.RoutePatternMiddleware)
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -896,7 +920,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	}
 
 	if metricsEnabled {
-		r.Handle("/metrics", promhttp.Handler())
+		r.Handle("/metrics", security.BearerToken(cfg.MetricsToken, promhttp.Handler()))
 	}
 	pprofEnabled := envBool("OBS_ENABLE_PPROF", false)
 	if pprofEnabled {
@@ -1000,6 +1024,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 			a.With(loginLimiter).Post("/password/reset", authHandler.Reset)
 			a.Post("/email/verify", authHandler.VerifyEmail)
 			a.With(loginLimiter).Post("/email/resend", authHandler.ResendVerification)
+			a.With(loginLimiter).Post("/2fa/verify", authHandler.VerifyTwoFactor)
 
 			a.Group(func(protected chi.Router) {
 				protected.Use(authMiddleware.RequireAuth)
@@ -1007,6 +1032,11 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 				protected.Get("/me", authHandler.Me)
 				protected.Get("/sessions", authHandler.ListSessions)
 				protected.Post("/logout/all", authHandler.LogoutAll)
+				protected.Get("/2fa", authHandler.TwoFactorStatus)
+				protected.With(loginLimiter).Post("/2fa/setup", authHandler.SetupTwoFactor)
+				protected.With(loginLimiter).Post("/2fa/enable", authHandler.EnableTwoFactor)
+				protected.With(loginLimiter).Post("/2fa/recovery-codes", authHandler.RenewRecoveryCodes)
+				protected.With(loginLimiter).Post("/2fa/disable", authHandler.DisableTwoFactor)
 			})
 		})
 
@@ -1132,7 +1162,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		return nil, fmt.Errorf("body limit overrides: %w", err)
 	}
 
-	return &api{Router: r, Alerts: alertsRunner, AlertsMail: alertsMailRunner}, nil
+	return &api{Router: r, Alerts: alertsRunner, AlertsMail: alertsMailRunner, Background: background}, nil
 }
 
 type readinessChecker struct {

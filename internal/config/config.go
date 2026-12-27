@@ -1,9 +1,11 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -19,24 +21,34 @@ import (
 
 // Config holds application configuration loaded from the environment.
 type Config struct {
-	AppEnv                    string
-	Port                      string
-	DatabaseURL               string
-	RedisURL                  string
-	RedisCachePrefix          string
-	QueueRedisPrefix          string
-	DBMaxOpenConns            int
-	DBMaxIdleConns            int
-	WorkerDBMaxOpenConns      int
-	WorkerDBMaxIdleConns      int
-	DBConnMaxLifetime         time.Duration
-	DBStatementCacheCapacity  int
-	HTTPMaxInFlight           int
-	JWTSecret                 string
-	JWTIssuer                 string
-	JWTAudience               string
-	JWTClockSkew              time.Duration
-	CORSAllowedOrigins        []string
+	AppEnv                   string
+	Port                     string
+	DatabaseURL              string
+	RedisURL                 string
+	RedisCachePrefix         string
+	QueueRedisPrefix         string
+	DBMaxOpenConns           int
+	DBMaxIdleConns           int
+	WorkerDBMaxOpenConns     int
+	WorkerDBMaxIdleConns     int
+	DBConnMaxLifetime        time.Duration
+	DBStatementCacheCapacity int
+	HTTPMaxInFlight          int
+	JWTSecret                string
+	JWTIssuer                string
+	JWTAudience              string
+	JWTClockSkew             time.Duration
+	CORSAllowedOrigins       []string
+	// TrustedProxies are the addresses that may name the client in
+	// X-Forwarded-For (TRUSTED_PROXIES, comma-separated IPs or CIDRs).
+	TrustedProxies []netip.Prefix
+	// MetricsToken protects GET /metrics (METRICS_TOKEN); empty leaves it open.
+	MetricsToken string
+	// StaffTwoFactorEnabled lets staff protect their account with an
+	// authenticator app (STAFF_2FA_ENABLED); it needs TwoFactorEncryptionKey.
+	StaffTwoFactorEnabled     bool
+	TwoFactorEncryptionKey    string // TWO_FACTOR_ENCRYPTION_KEY: 32 random bytes in base64
+	TwoFactorIssuer           string // TWO_FACTOR_ISSUER: the name an authenticator app shows
 	MidtransServerKey         string
 	MidtransClientKey         string
 	MidtransBaseURL           string
@@ -217,6 +229,10 @@ func Load() (*Config, error) {
 		JWTAudience:              strings.TrimSpace(valueOrDefault(k.String("JWT_AUDIENCE"), "toko-frontend")),
 		JWTClockSkew:             time.Duration(parsePositiveIntAllowZero(k.String("JWT_CLOCK_SKEW_SEC"), 60)) * time.Second,
 		CORSAllowedOrigins:       splitAndTrim(k.String("CORS_ALLOWED_ORIGINS")),
+		MetricsToken:             strings.TrimSpace(k.String("METRICS_TOKEN")),
+		StaffTwoFactorEnabled:    parseBool(k.String("STAFF_2FA_ENABLED")),
+		TwoFactorEncryptionKey:   strings.TrimSpace(k.String("TWO_FACTOR_ENCRYPTION_KEY")),
+		TwoFactorIssuer:          strings.TrimSpace(valueOrDefault(k.String("TWO_FACTOR_ISSUER"), "Toko")),
 		MidtransServerKey:        k.String("MIDTRANS_SERVER_KEY"),
 		MidtransClientKey:        k.String("MIDTRANS_CLIENT_KEY"),
 		MidtransBaseURL:          strings.TrimSpace(k.String("MIDTRANS_BASE_URL")),
@@ -339,6 +355,11 @@ func Load() (*Config, error) {
 	}
 	cfg.ShippingProvider = resolveShippingProvider(cfg.AppEnv, cfg.ShippingProvider, cfg.RajaOngkirAPIKey)
 	cfg.JobsConfig = loadJobsConfig(k)
+	trusted, err := parseTrustedProxies(valueOrDefault(k.String("TRUSTED_PROXIES"), DefaultTrustedProxies))
+	if err != nil {
+		return nil, err
+	}
+	cfg.TrustedProxies = trusted
 
 	// LOCK_TTL_SEC=0 parses as 0, which Locker treats as "pick a default";
 	// keep the documented 45 s instead of a silent 30 s.
@@ -544,7 +565,41 @@ func (c *Config) ValidateAPI() error {
 	if c.PaymentProvider == "xendit" && strings.TrimSpace(c.XenditCallbackToken) == "" {
 		return errors.New("XENDIT_CALLBACK_TOKEN is required when PAYMENT_PROVIDER=xendit: set it to the callback verification token of the Xendit dashboard (docs/OPERATOR_TODO.md OP-03)")
 	}
+	if _, err := c.TwoFactorKey(); err != nil && (c.StaffTwoFactorEnabled || c.TwoFactorEncryptionKey != "") {
+		return err
+	}
 	return nil
+}
+
+// TwoFactorKey decodes TWO_FACTOR_ENCRYPTION_KEY.
+func (c *Config) TwoFactorKey() ([]byte, error) {
+	key, err := base64.StdEncoding.DecodeString(c.TwoFactorEncryptionKey)
+	if err != nil || len(key) != 32 {
+		return nil, errors.New("TWO_FACTOR_ENCRYPTION_KEY must be 32 random bytes in base64: openssl rand -base64 32 (docs/OPERATOR_TODO.md OP-09)")
+	}
+	return key, nil
+}
+
+// DefaultTrustedProxies covers a reverse proxy or tunnel on the same machine.
+const DefaultTrustedProxies = "127.0.0.0/8,::1/128"
+
+func parseTrustedProxies(value string) ([]netip.Prefix, error) {
+	var prefixes []netip.Prefix
+	for _, item := range splitAndTrim(value) {
+		if strings.EqualFold(item, "none") {
+			return nil, nil
+		}
+		if addr, err := netip.ParseAddr(item); err == nil {
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+			continue
+		}
+		prefix, err := netip.ParsePrefix(item)
+		if err != nil {
+			return nil, fmt.Errorf("TRUSTED_PROXIES: %q is not an IP address or CIDR", item)
+		}
+		prefixes = append(prefixes, prefix.Masked())
+	}
+	return prefixes, nil
 }
 
 // PushEnabled reports whether web push is configured (both VAPID keys set).

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -43,6 +44,7 @@ func TestOpenAPIContract(t *testing.T) {
 	}{
 		{"operations", (*contract).operations},
 		{"accounts", (*contract).accounts},
+		{"two-factor", (*contract).twoFactor},
 		{"storefront", (*contract).storefront},
 		{"engagement", (*contract).engagement},
 		{"shopping", (*contract).shopping},
@@ -112,6 +114,15 @@ func (m *mailbox) Send(to, _, body string) error {
 	return nil
 }
 
+// take returns the last mail to an address, once.
+func (m *mailbox) take(to string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	body := m.sent[to]
+	delete(m.sent, to)
+	return body
+}
+
 func newContract(t *testing.T) *contract {
 	t.Helper()
 	db := pgfixture.Open(t) // skips without TEST_DATABASE_URL
@@ -134,6 +145,8 @@ func newContract(t *testing.T) *contract {
 		"RATE_LIMIT_IP_MAX":           "100000",
 		"RATE_LIMIT_USER_MAX":         "100000",
 		"RATE_LIMIT_LOGIN_MAX":        "100000",
+		"STAFF_2FA_ENABLED":           "true",
+		"TWO_FACTOR_ENCRYPTION_KEY":   base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("k"), 32)),
 		"RATE_LIMIT_PUSH_TEST_MAX":    "100000",
 		"SHIPPING_PROVIDER":           "rajaongkir-mock",
 		"SHIPPING_WEBHOOK_SECRET":     "contract",

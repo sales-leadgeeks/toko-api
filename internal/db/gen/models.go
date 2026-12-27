@@ -897,6 +897,13 @@ type Session struct {
 	Ip           pgtype.Text        `json:"ip"`
 	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	LastUsedAt   pgtype.Timestamptz `json:"last_used_at"`
+}
+
+type SessionUsedToken struct {
+	TokenHash string             `json:"token_hash"`
+	SessionID pgtype.UUID        `json:"session_id"`
+	UsedAt    pgtype.Timestamptz `json:"used_at"`
 }
 
 type Shipment struct {
@@ -1033,6 +1040,23 @@ type UserRecommendationCache struct {
 	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+}
+
+type UserRecoveryCode struct {
+	UserID   pgtype.UUID        `json:"user_id"`
+	CodeHash string             `json:"code_hash"`
+	UsedAt   pgtype.Timestamptz `json:"used_at"`
+}
+
+type UserTwoFactor struct {
+	UserID         pgtype.UUID        `json:"user_id"`
+	Secret         []byte             `json:"secret"`
+	SetupExpiresAt pgtype.Timestamptz `json:"setup_expires_at"`
+	EnabledAt      pgtype.Timestamptz `json:"enabled_at"`
+	LastStep       int64              `json:"last_step"`
+	Failures       int32              `json:"failures"`
+	FailuresSince  pgtype.Timestamptz `json:"failures_since"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 }
 
 type Voucher struct {

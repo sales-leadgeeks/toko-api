@@ -54,6 +54,7 @@ release, so its state stays `planned`.
 | [WEB-14](#web-14-answers-the-client-already-expects) | Answers the client already expects | planned | 2 |
 | [WEB-20](#web-20-two-factor-sign-in-for-staff) | Two-factor sign-in for staff | planned | 3 |
 | [WEB-21](#web-21-error-messages) | Error messages | planned | 3 |
+| [WEB-22](#web-22-signed-in-devices) | Signed-in devices | planned | 3 |
 | [WEB-30](#web-30-product-images) | Product images (admin) | planned | 4 |
 | [WEB-31](#web-31-search-facets-and-corrections) | Search facets and corrections | planned | 4 |
 | [WEB-32](#web-32-low-stock-alerts) | Low-stock alerts (admin) | planned | 4 |
@@ -474,7 +475,7 @@ After the release, run `pnpm api:sync` and `pnpm api:generate`.
 
 ### WEB-20 Two-factor sign-in for staff
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** any staff member, for their own account
 - **Flag:** `STAFF_2FA_ENABLED`
 
@@ -502,15 +503,36 @@ When the account uses two-factor sign-in, `POST /auth/login` answers:
 }
 ```
 
-with status `401`. `code` accepts a six-digit code or a recovery code.
+with status `401`. In `verify` and `disable`, `code` accepts a six-digit code or a
+recovery code. Every code works once.
 
-Errors: `400 TWO_FACTOR_CODE_INVALID`, `401 TWO_FACTOR_CHALLENGE_EXPIRED` (sign in
-again), `409 TWO_FACTOR_ALREADY_ENABLED`, `409 TWO_FACTOR_NOT_ENABLED`, `429
-RATE_LIMIT_EXCEEDED`.
+Errors: `400 TWO_FACTOR_CODE_INVALID`, `400 PASSWORD_INVALID`, `401
+TWO_FACTOR_CHALLENGE_EXPIRED` (sign in again), `403 FORBIDDEN` (setup by a customer),
+`404 FEATURE_DISABLED` (hide the settings), `409 TWO_FACTOR_ALREADY_ENABLED`, `409
+TWO_FACTOR_NOT_ENABLED`, `409 TWO_FACTOR_SETUP_REQUIRED` (start the setup again),
+`429 RATE_LIMIT_EXCEEDED`.
 
 **UI:** on `TWO_FACTOR_REQUIRED`, show a code form and call `verify`. Keep the
 challenge token in memory only. In the admin profile, show the QR code of
 `otpauthUrl`, then the recovery codes once with a download button.
+
+### WEB-22 Signed-in devices
+
+- **State:** planned. **Built**, waits for its release.
+- **Endpoints:** `GET /auth/sessions`, `POST /auth/refresh`
+- **Role:** signed in
+- **Flag:** none
+
+`GET /auth/sessions` lists only live sessions. `lastActive` is the last refresh and
+`current` marks the caller's own session. `current` needs the refresh cookie, so
+call it with `credentials: 'include'`.
+
+A refresh cookie is exchanged once. The previous value answers for 30 more seconds
+with the same next cookie, so parallel tabs and repeated requests work. A later use
+of an old value ends the session with `401`.
+
+**UI:** mark the current device and show "last active". No change is needed for
+`POST /auth/refresh`.
 
 ### WEB-21 Error messages
 

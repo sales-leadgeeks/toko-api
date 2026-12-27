@@ -10,15 +10,18 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alexedwards/argon2id"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/lestrrat-go/jwx/v2/jwa"
 	"github.com/lestrrat-go/jwx/v2/jws"
 	"github.com/lestrrat-go/jwx/v2/jwt"
+	"github.com/rs/zerolog"
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	db "github.com/noah-isme/backend-toko/internal/db/gen"
@@ -31,6 +34,11 @@ const (
 	// Verification links are longer-lived than reset links: users often confirm
 	// their address days after signing up.
 	emailVerificationTTL = 72 * time.Hour
+
+	minPasswordLen = 8
+	// maxPasswordLen bounds the work of hashing a password.
+	maxPasswordLen        = 200
+	passwordLengthMessage = "password must have 8 to 200 characters"
 )
 
 // QueryStore is the database surface used by authentication. Keeping this
@@ -42,20 +50,20 @@ type QueryStore interface {
 	CreateSession(context.Context, db.CreateSessionParams) (db.Session, error)
 	CreateUser(context.Context, db.CreateUserParams) (db.CreateUserRow, error)
 	DeletePasswordResetsByUser(context.Context, pgtype.UUID) error
+	DeleteSession(context.Context, pgtype.UUID) error
 	DeleteSessionByToken(context.Context, string) error
 	DeleteSessionsByUser(context.Context, pgtype.UUID) error
-	GetEmailVerificationByToken(context.Context, string) (db.EmailVerification, error)
-	GetPasswordResetByToken(context.Context, string) (db.PasswordReset, error)
-	GetSessionByToken(context.Context, string) (db.Session, error)
+	ClaimEmailVerification(context.Context, db.ClaimEmailVerificationParams) (pgtype.UUID, error)
+	ClaimPasswordReset(context.Context, db.ClaimPasswordResetParams) (pgtype.UUID, error)
+	GetUsedSessionToken(context.Context, db.GetUsedSessionTokenParams) (db.GetUsedSessionTokenRow, error)
 	GetUserByEmail(context.Context, string) (db.GetUserByEmailRow, error)
 	GetUserByID(context.Context, pgtype.UUID) (db.GetUserByIDRow, error)
-	ListSessions(context.Context, pgtype.UUID) ([]db.Session, error)
+	ListSessions(context.Context, db.ListSessionsParams) ([]db.Session, error)
 	MarkUserEmailVerified(context.Context, pgtype.UUID) (db.MarkUserEmailVerifiedRow, error)
-	RotateSessionToken(context.Context, db.RotateSessionTokenParams) (db.Session, error)
+	RotateSessionToken(context.Context, db.RotateSessionTokenParams) (db.RotateSessionTokenRow, error)
 	UpdateUserPassword(context.Context, db.UpdateUserPasswordParams) (db.UpdateUserPasswordRow, error)
 	UpdateUserProfile(context.Context, db.UpdateUserProfileParams) (db.UpdateUserProfileRow, error)
-	UseEmailVerification(context.Context, string) error
-	UsePasswordReset(context.Context, string) error
+	twoFactorStore
 }
 
 // Service coordinates authentication, password management, and session persistence.
@@ -71,6 +79,8 @@ type Service struct {
 	issuer     string
 	audience   string
 	clockSkew  time.Duration
+	twoFactor  TwoFactorConfig
+	background func(func())
 }
 
 // Config configures the auth service.
@@ -83,6 +93,11 @@ type Config struct {
 	Issuer          string
 	Audience        string
 	ClockSkew       time.Duration
+	TwoFactor       TwoFactorConfig
+	// Background runs work the answer must not wait for, such as sending mail: the
+	// time an answer takes must not tell whether an account exists. Nil runs it
+	// inline.
+	Background func(func())
 }
 
 // User represents a safe subset of the user model returned to clients.
@@ -163,6 +178,11 @@ func NewService(cfg Config) (*Service, error) {
 		clockSkew = 0
 	}
 
+	background := cfg.Background
+	if background == nil {
+		background = func(work func()) { work() }
+	}
+
 	return &Service{
 		queries:    cfg.Queries,
 		secret:     []byte(secret),
@@ -177,9 +197,11 @@ func NewService(cfg Config) (*Service, error) {
 			ClockSkew: clockSkew,
 			Algorithm: jwa.HS256,
 		},
-		issuer:    issuer,
-		audience:  audience,
-		clockSkew: clockSkew,
+		issuer:     issuer,
+		audience:   audience,
+		clockSkew:  clockSkew,
+		twoFactor:  cfg.TwoFactor,
+		background: background,
 	}, nil
 }
 
@@ -199,8 +221,8 @@ func (s *Service) Register(ctx context.Context, name, email, password string) (U
 	if normalizedEmail == "" {
 		return User{}, common.NewAppError("VALIDATION_ERROR", "email is required", httpStatusBadRequest, nil)
 	}
-	if len(password) < 8 {
-		return User{}, common.NewAppError("VALIDATION_ERROR", "password must be at least 8 characters", httpStatusBadRequest, nil)
+	if len(password) < minPasswordLen || len(password) > maxPasswordLen {
+		return User{}, common.NewAppError("VALIDATION_ERROR", passwordLengthMessage, httpStatusBadRequest, nil)
 	}
 
 	hash, err := argon2id.CreateHash(password, argon2id.DefaultParams)
@@ -227,21 +249,43 @@ func (s *Service) Register(ctx context.Context, name, email, password string) (U
 // Login verifies credentials and issues new JWT/refresh token pair.
 func (s *Service) Login(ctx context.Context, email, password, userAgent, ip string) (LoginResult, error) {
 	normalizedEmail := strings.TrimSpace(strings.ToLower(email))
-	if normalizedEmail == "" || password == "" {
-		return LoginResult{}, common.NewAppError("INVALID_CREDENTIALS", "invalid email or password", httpStatusUnauthorized, nil)
+	if normalizedEmail == "" || password == "" || len(password) > maxPasswordLen {
+		return LoginResult{}, errInvalidCredentials()
 	}
 
 	dbUser, err := s.queries.GetUserByEmail(ctx, normalizedEmail)
 	if err != nil {
-		return LoginResult{}, common.NewAppError("INVALID_CREDENTIALS", "invalid email or password", httpStatusUnauthorized, nil)
+		// Do the same work as for a known account.
+		_, _ = argon2id.ComparePasswordAndHash(password, placeholderHash())
+		return LoginResult{}, errInvalidCredentials()
 	}
-
-	ok, err := argon2id.ComparePasswordAndHash(password, dbUser.PasswordHash)
-	if err != nil || !ok {
-		return LoginResult{}, common.NewAppError("INVALID_CREDENTIALS", "invalid email or password", httpStatusUnauthorized, nil)
+	if ok, err := argon2id.ComparePasswordAndHash(password, dbUser.PasswordHash); err != nil || !ok {
+		return LoginResult{}, errInvalidCredentials()
 	}
+	if err := s.challengeTwoFactor(ctx, dbUser.ID); err != nil {
+		return LoginResult{}, err
+	}
+	return s.startSession(ctx, dbUser.ID, convertUserModel(dbUser), userAgent, ip)
+}
 
-	userID := uuidString(dbUser.ID)
+func errInvalidCredentials() error {
+	return common.NewAppError("INVALID_CREDENTIALS", "invalid email or password", httpStatusUnauthorized, nil)
+}
+
+// placeholderHash is a hash no password is known for.
+var placeholderHash = sync.OnceValue(func() string {
+	secret, err := generateToken(32)
+	if err != nil {
+		return ""
+	}
+	hash, _ := argon2id.CreateHash(secret, argon2id.DefaultParams)
+	return hash
+})
+
+// startSession issues the tokens of a user who has passed every sign-in step.
+func (s *Service) startSession(ctx context.Context, id pgtype.UUID, user User, userAgent, ip string) (LoginResult, error) {
+
+	userID := uuidString(id)
 	if userID == "" {
 		return LoginResult{}, errors.New("auth: invalid user identifier")
 	}
@@ -251,13 +295,13 @@ func (s *Service) Login(ctx context.Context, email, password, userAgent, ip stri
 		return LoginResult{}, fmt.Errorf("sign access token: %w", err)
 	}
 
-	refreshToken, refreshExpiry, err := s.generateRefreshToken(ctx, dbUser.ID, userAgent, ip)
+	refreshToken, refreshExpiry, err := s.generateRefreshToken(ctx, id, userAgent, ip)
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("generate refresh token: %w", err)
 	}
 
 	return LoginResult{
-		User:          convertUserModel(dbUser),
+		User:          user,
 		AccessToken:   accessToken,
 		RefreshToken:  refreshToken,
 		AccessExpiry:  accessExpiry,
@@ -281,71 +325,6 @@ func (s *Service) LogoutAll(ctx context.Context, userID string) error {
 		return common.NewAppError("UNAUTHORIZED", "unauthorized", httpStatusUnauthorized, nil)
 	}
 	return s.queries.DeleteSessionsByUser(ctx, id)
-}
-
-// ListSessions returns all active sessions for a user.
-func (s *Service) ListSessions(ctx context.Context, userID string) ([]SessionInfo, error) {
-	id, err := pgUUIDFromString(userID)
-	if err != nil {
-		return nil, common.NewAppError("UNAUTHORIZED", "unauthorized", httpStatusUnauthorized, nil)
-	}
-	sessions, err := s.queries.ListSessions(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("list sessions: %w", err)
-	}
-	result := make([]SessionInfo, 0, len(sessions))
-	for _, sess := range sessions {
-		result = append(result, SessionInfo{
-			ID:         uuidString(sess.ID),
-			Device:     sess.UserAgent.String,
-			IPAddress:  sess.Ip.String,
-			LastActive: sess.CreatedAt.Time,
-			Current:    false, // We don't track current session in DB
-		})
-	}
-	return result, nil
-}
-
-// Refresh validates and rotates a refresh token, issuing a fresh access token pair.
-func (s *Service) Refresh(ctx context.Context, refreshToken string) (RefreshResult, error) {
-	token := strings.TrimSpace(refreshToken)
-	if token == "" {
-		return RefreshResult{}, common.NewAppError("UNAUTHORIZED", "invalid refresh token", httpStatusUnauthorized, nil)
-	}
-
-	hashed := hashRefreshToken(token)
-	session, err := s.queries.GetSessionByToken(ctx, hashed)
-	if err != nil {
-		return RefreshResult{}, common.NewAppError("UNAUTHORIZED", "invalid refresh token", httpStatusUnauthorized, nil)
-	}
-	if !session.ExpiresAt.Valid || s.now().After(session.ExpiresAt.Time) {
-		_ = s.queries.DeleteSessionByToken(ctx, hashed)
-		return RefreshResult{}, common.NewAppError("UNAUTHORIZED", "invalid refresh token", httpStatusUnauthorized, nil)
-	}
-
-	userID := uuidString(session.UserID)
-	if userID == "" {
-		_ = s.queries.DeleteSessionByToken(ctx, hashed)
-		return RefreshResult{}, common.NewAppError("UNAUTHORIZED", "invalid refresh token", httpStatusUnauthorized, nil)
-	}
-
-	accessToken, accessExpiry, err := s.signAccessToken(userID)
-	if err != nil {
-		return RefreshResult{}, fmt.Errorf("sign access token: %w", err)
-	}
-
-	newRefresh, refreshExpiry, err := s.rotateSessionToken(ctx, session.ID)
-	if err != nil {
-		_ = s.queries.DeleteSessionByToken(ctx, hashed)
-		return RefreshResult{}, fmt.Errorf("rotate session token: %w", err)
-	}
-
-	return RefreshResult{
-		AccessToken:   accessToken,
-		AccessExpiry:  accessExpiry,
-		RefreshToken:  newRefresh,
-		RefreshExpiry: refreshExpiry,
-	}, nil
 }
 
 // Me fetches the current authenticated user.
@@ -419,7 +398,7 @@ func (s *Service) SendEmailVerification(ctx context.Context, email, baseURL stri
 
 	if _, err := s.queries.CreateEmailVerification(ctx, db.CreateEmailVerificationParams{
 		UserID:    user.ID,
-		Token:     token,
+		Token:     hashToken(token),
 		ExpiresAt: pgTimestamp(s.now().Add(emailVerificationTTL)),
 	}); err != nil {
 		return fmt.Errorf("create email verification: %w", err)
@@ -430,9 +409,7 @@ func (s *Service) SendEmailVerification(ctx context.Context, email, baseURL stri
 	}
 
 	link := buildEmailLink(baseURL, "/verify-email", token)
-	if err := sender.Send(user.Email, "Verifikasi Email", "Klik tautan untuk verifikasi: "+link); err != nil {
-		return fmt.Errorf("send verification email: %w", err)
-	}
+	s.mail(ctx, sender, user.Email, "Verifikasi Email", "Klik tautan untuk verifikasi: "+link)
 	return nil
 }
 
@@ -443,20 +420,18 @@ func (s *Service) VerifyEmail(ctx context.Context, token string) (User, error) {
 		return User{}, common.NewAppError("INVALID_TOKEN", "invalid or expired token", httpStatusBadRequest, nil)
 	}
 
-	record, err := s.queries.GetEmailVerificationByToken(ctx, trimmed)
-	if err != nil {
+	hash, raw := storedToken(trimmed)
+	userID, err := s.queries.ClaimEmailVerification(ctx, db.ClaimEmailVerificationParams{Now: pgTimestamp(s.now()), TokenHash: hash, RawToken: raw})
+	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, common.NewAppError("INVALID_TOKEN", "invalid or expired token", httpStatusBadRequest, nil)
 	}
-	if record.UsedAt.Valid || !record.ExpiresAt.Valid || s.now().After(record.ExpiresAt.Time) {
-		return User{}, common.NewAppError("INVALID_TOKEN", "invalid or expired token", httpStatusBadRequest, nil)
+	if err != nil {
+		return User{}, fmt.Errorf("claim email verification: %w", err)
 	}
 
-	updated, err := s.queries.MarkUserEmailVerified(ctx, record.UserID)
+	updated, err := s.queries.MarkUserEmailVerified(ctx, userID)
 	if err != nil {
 		return User{}, fmt.Errorf("mark email verified: %w", err)
-	}
-	if err := s.queries.UseEmailVerification(ctx, trimmed); err != nil {
-		return User{}, fmt.Errorf("mark verification used: %w", err)
 	}
 	return convertMarkVerifiedRow(updated), nil
 }
@@ -482,7 +457,7 @@ func (s *Service) Forgot(ctx context.Context, email, baseURL string, sender comm
 
 	if _, err := s.queries.CreatePasswordReset(ctx, db.CreatePasswordResetParams{
 		UserID:    user.ID,
-		Token:     token,
+		Token:     hashToken(token),
 		ExpiresAt: pgTimestamp(expiresAt),
 	}); err != nil {
 		return fmt.Errorf("create password reset: %w", err)
@@ -496,11 +471,19 @@ func (s *Service) Forgot(ctx context.Context, email, baseURL string, sender comm
 	// land the recipient on a 404.
 	link := buildEmailLink(baseURL, "/reset-password", token)
 
-	if err := sender.Send(user.Email, "Reset Password", "Klik tautan untuk reset: "+link); err != nil {
-		return fmt.Errorf("send reset email: %w", err)
-	}
-
+	s.mail(ctx, sender, user.Email, "Reset Password", "Klik tautan untuk reset: "+link)
 	return nil
+}
+
+// mail sends in the background. A failure is logged and never reaches the
+// caller: it would tell that the account exists.
+func (s *Service) mail(ctx context.Context, sender common.EmailSender, to, subject, body string) {
+	logger := zerolog.Ctx(ctx).With().Str("subject", subject).Logger()
+	s.background(func() {
+		if err := sender.Send(to, subject, body); err != nil {
+			logger.Error().Err(err).Msg("auth: email not sent")
+		}
+	})
 }
 
 // Reset validates the provided token and updates the user's password.
@@ -509,39 +492,32 @@ func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 	if trimmedToken == "" {
 		return common.NewAppError("INVALID_TOKEN", "invalid or expired token", httpStatusBadRequest, nil)
 	}
-	if len(newPassword) < 8 {
-		return common.NewAppError("WEAK_PASSWORD", "password must be at least 8 characters", httpStatusBadRequest, nil)
+	if len(newPassword) < minPasswordLen || len(newPassword) > maxPasswordLen {
+		return common.NewAppError("WEAK_PASSWORD", passwordLengthMessage, httpStatusBadRequest, nil)
 	}
-
-	reset, err := s.queries.GetPasswordResetByToken(ctx, trimmedToken)
-	if err != nil {
-		return common.NewAppError("INVALID_TOKEN", "invalid or expired token", httpStatusBadRequest, nil)
-	}
-	if reset.UsedAt.Valid || !reset.ExpiresAt.Valid || s.now().After(reset.ExpiresAt.Time) {
-		return common.NewAppError("INVALID_TOKEN", "invalid or expired token", httpStatusBadRequest, nil)
-	}
-
 	hash, err := argon2id.CreateHash(newPassword, argon2id.DefaultParams)
 	if err != nil {
 		return fmt.Errorf("hash password: %w", err)
 	}
 
-	if _, err := s.queries.UpdateUserPassword(ctx, db.UpdateUserPasswordParams{ID: reset.UserID, PasswordHash: hash}); err != nil {
+	tokenHash, raw := storedToken(trimmedToken)
+	userID, err := s.queries.ClaimPasswordReset(ctx, db.ClaimPasswordResetParams{Now: pgTimestamp(s.now()), TokenHash: tokenHash, RawToken: raw})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return common.NewAppError("INVALID_TOKEN", "invalid or expired token", httpStatusBadRequest, nil)
+	}
+	if err != nil {
+		return fmt.Errorf("claim password reset: %w", err)
+	}
+
+	if _, err := s.queries.UpdateUserPassword(ctx, db.UpdateUserPasswordParams{ID: userID, PasswordHash: hash}); err != nil {
 		return fmt.Errorf("update password: %w", err)
 	}
-
-	if err := s.queries.UsePasswordReset(ctx, trimmedToken); err != nil {
-		return fmt.Errorf("mark reset used: %w", err)
-	}
-
-	if err := s.queries.DeleteSessionsByUser(ctx, reset.UserID); err != nil {
+	if err := s.queries.DeleteSessionsByUser(ctx, userID); err != nil {
 		return fmt.Errorf("delete sessions: %w", err)
 	}
-
-	if err := s.queries.DeletePasswordResetsByUser(ctx, reset.UserID); err != nil {
+	if err := s.queries.DeletePasswordResetsByUser(ctx, userID); err != nil {
 		return fmt.Errorf("delete password resets: %w", err)
 	}
-
 	return nil
 }
 
@@ -649,22 +625,6 @@ func (s *Service) newRefreshToken() (string, string, time.Time, error) {
 	return token, hashRefreshToken(token), expiresAt, nil
 }
 
-func (s *Service) rotateSessionToken(ctx context.Context, sessionID pgtype.UUID) (string, time.Time, error) {
-	token, hashed, expiresAt, err := s.newRefreshToken()
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	_, err = s.queries.RotateSessionToken(ctx, db.RotateSessionTokenParams{
-		ID:           sessionID,
-		RefreshToken: hashed,
-		ExpiresAt:    pgTimestamp(expiresAt),
-	})
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	return token, expiresAt, nil
-}
-
 func generateToken(length int) (string, error) {
 	buf := make([]byte, length)
 	if _, err := rand.Read(buf); err != nil {
@@ -673,9 +633,23 @@ func generateToken(length int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-func hashRefreshToken(token string) string {
+func hashRefreshToken(token string) string { return hashToken(token) }
+
+// hashToken is how every token that was handed out is stored. The tokens are
+// random, so a plain hash is enough.
+func hashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
+}
+
+// storedToken returns the two forms a mailed token can have in the database: its
+// hash, and the token itself for links sent before tokens were hashed. Text that
+// looks like a hash has no second form, so a stored hash is never a valid token.
+func storedToken(token string) (hash, raw string) {
+	if _, err := hex.DecodeString(token); err != nil {
+		raw = token
+	}
+	return hashToken(token), raw
 }
 
 // buildEmailLink renders an absolute link into the storefront. The token is

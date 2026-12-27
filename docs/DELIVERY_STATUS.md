@@ -43,8 +43,8 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | C3 | Search: saved, suggestions, trending | done | migration 000081; `internal/search/search_test.go`; worker job `search_alerts` |
 | C4 | Storefront schemas compared with real responses | done | contract check without known mismatch; storefront real-API E2E 13 of 13 at `f336d39` |
 | S1 | Authorization and tenancy tests on every route | todo | |
-| S2 | Session, reset, CSRF, CORS, limits, uploads, webhooks | todo | |
-| S3 | Two-factor sign-in for staff | todo | |
+| S2 | Session, reset, CSRF, CORS, limits, uploads, webhooks | doing | sessions, mailed tokens and limits: `internal/auth/auth_integration_test.go`, `internal/security/clientip_test.go`; OP-10, OP-11 |
+| S3 | Two-factor sign-in for staff | done | `STAFF_2FA_ENABLED` (off); migration 000082; `TestTwoFactorIntegration`, RFC 6238 vectors, contract scenario; OP-09 |
 | S4 | Error responses | todo | |
 | S5 | Data protection checklist | todo | |
 | S6 | `govulncheck` and secret scanning in CI | todo | |
@@ -104,3 +104,10 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 - 2026-12-27: Searches are recorded by an explicit `POST /search/events` from the
   browser. The storefront renders product lists on its server, so recording
   `GET /products` would see one visitor for all of them.
+- 2026-12-27: A used refresh token answers for 30 seconds with the same next token,
+  because two tabs, or a page that is left while it refreshes, send it twice. The next
+  token is derived from the old one, so nothing extra is stored.
+- 2026-12-27: Two-factor sign-in answers `401 TWO_FACTOR_REQUIRED` on login. Accounts
+  that do not use it see no change, so the storefront can follow later.
+- 2026-12-27: `X-Forwarded-For` is read only from listed proxies, by default the same
+  machine.

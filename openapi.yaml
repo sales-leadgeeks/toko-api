@@ -64,7 +64,9 @@ paths:
   /metrics:
     get:
       summary: Prometheus metrics
-      description: Plaintext metrics in Prometheus exposition format for scraping.
+      description: >-
+        Plaintext metrics in Prometheus exposition format for scraping. When the
+        server has a METRICS_TOKEN, the request must carry it as a bearer token.
       responses:
         '200':
           description: Metrics payload
@@ -72,6 +74,11 @@ paths:
             text/plain:
               schema:
                 type: string
+        '401':
+          description: METRICS_TOKEN is set and the request does not carry it
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/auth/register:
     post:
       summary: Register a new account
@@ -106,7 +113,10 @@ paths:
   /api/v1/auth/login:
     post:
       summary: Exchange credentials for an access token
-      description: Also sets the refresh token as an HttpOnly cookie.
+      description: >-
+        Also sets the refresh token as an HttpOnly cookie. An account with
+        two-factor sign-in gets `401 TWO_FACTOR_REQUIRED` instead; finish with
+        `POST /api/v1/auth/2fa/verify`.
       requestBody:
         required: true
         content:
@@ -124,14 +134,312 @@ paths:
                   data:
                     $ref: '#/components/schemas/LoginResponse'
         '401':
-          description: Invalid credentials
+          description: >-
+            `INVALID_CREDENTIALS`, or `TWO_FACTOR_REQUIRED` with
+            `details.challengeToken`, `details.expiresAt` and `details.methods`
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                anyOf:
+                  - $ref: '#/components/schemas/ApiError'
+                  - $ref: '#/components/schemas/TwoFactorRequiredError'
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`: too many attempts from this address or for this account'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/auth/2fa:
+    get:
+      summary: Two-factor sign-in of the caller
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: State of the caller's account
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/TwoFactorStatus' }
+        '401':
+          description: Missing or invalid token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '403':
+          description: Not an active member of the current tenant (TENANT_FORBIDDEN)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '404':
+          description: '`FEATURE_DISABLED`: two-factor sign-in is off on this server'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/auth/2fa/setup:
+    post:
+      summary: Start setting up two-factor sign-in
+      description: >-
+        For staff. Returns a new secret for an authenticator app; it takes effect
+        once `enable` receives a code made with it. Starting again replaces a
+        setup that was not finished.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: { type: string }
+      responses:
+        '200':
+          description: The secret, shown once
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/TwoFactorSetup' }
+        '400':
+          description: '`PASSWORD_INVALID`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401':
+          description: Missing or invalid token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '403':
+          description: '`FORBIDDEN`: not a staff account; or `TENANT_FORBIDDEN`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '404':
+          description: '`FEATURE_DISABLED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '409':
+          description: '`TWO_FACTOR_ALREADY_ENABLED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/auth/2fa/enable:
+    post:
+      summary: Switch two-factor sign-in on
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TwoFactorCode' }
+      responses:
+        '200':
+          description: Switched on. The recovery codes are shown once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [enabled, recoveryCodes]
+                    properties:
+                      enabled: { type: boolean }
+                      recoveryCodes: { $ref: '#/components/schemas/RecoveryCodes' }
+        '400':
+          description: '`TWO_FACTOR_CODE_INVALID`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401':
+          description: Missing or invalid token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '403':
+          description: Not an active member of the current tenant (TENANT_FORBIDDEN)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '404':
+          description: '`FEATURE_DISABLED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '409':
+          description: '`TWO_FACTOR_ALREADY_ENABLED`, or `TWO_FACTOR_SETUP_REQUIRED` when no setup was started in the last 15 minutes'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/auth/2fa/recovery-codes:
+    post:
+      summary: Replace the recovery codes
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TwoFactorCode' }
+      responses:
+        '200':
+          description: The new codes, shown once. The old ones no longer work.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [recoveryCodes]
+                    properties:
+                      recoveryCodes: { $ref: '#/components/schemas/RecoveryCodes' }
+        '400':
+          description: '`TWO_FACTOR_CODE_INVALID`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401':
+          description: Missing or invalid token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '403':
+          description: Not an active member of the current tenant (TENANT_FORBIDDEN)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '404':
+          description: '`FEATURE_DISABLED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '409':
+          description: '`TWO_FACTOR_NOT_ENABLED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/auth/2fa/disable:
+    post:
+      summary: Switch two-factor sign-in off
+      description: Also works while the feature is off on the server.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password, code]
+              properties:
+                password: { type: string }
+                code: { type: string, description: A six-digit code or a recovery code }
+      responses:
+        '204':
+          description: Switched off
+        '400':
+          description: '`PASSWORD_INVALID` or `TWO_FACTOR_CODE_INVALID`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401':
+          description: Missing or invalid token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '403':
+          description: Not an active member of the current tenant (TENANT_FORBIDDEN)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '409':
+          description: '`TWO_FACTOR_NOT_ENABLED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/auth/2fa/verify:
+    post:
+      summary: Finish a sign-in with a two-factor code
+      description: >-
+        The second step after `401 TWO_FACTOR_REQUIRED`. Answers like a login and
+        sets the refresh cookie. Each code works once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [challengeToken, code]
+              properties:
+                challengeToken: { type: string }
+                code: { type: string, description: A six-digit code or a recovery code }
+      responses:
+        '200':
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/LoginResponse' }
+        '400':
+          description: '`TWO_FACTOR_CODE_INVALID`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401':
+          description: '`TWO_FACTOR_CHALLENGE_EXPIRED`: sign in again'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/auth/refresh:
     post:
       summary: Exchange the refresh cookie for a new access token
+      description: >-
+        Replaces the refresh cookie; each cookie value is exchanged once. The
+        previous value still answers for 30 seconds, for a second tab or an answer
+        that got lost. Using it later ends the session.
       responses:
         '200':
           description: New access token
@@ -179,11 +487,10 @@ paths:
     get:
       summary: List the active sessions of the current user
       description: >-
-        One entry per stored refresh-token session of the user, newest first.
-        Expired sessions are only purged when they are next used, so they can
-        still appear. `lastActive` is the session's creation time and
-        `current` is always false today (the current session is not tracked).
-        `location` is never set yet.
+        The signed-in devices of the user, the last active one first.
+        `lastActive` is when the session last refreshed its access token.
+        `current` marks the caller's own session and needs the refresh cookie:
+        send the request with credentials. `location` is never set yet.
       security:
         - bearerAuth: []
       responses:
@@ -7602,6 +7909,49 @@ components:
         newPassword:
           type: string
           minLength: 8
+    TwoFactorStatus:
+      type: object
+      required: [enabled, available, recoveryCodesRemaining]
+      properties:
+        enabled: { type: boolean }
+        available: { type: boolean, description: The caller may switch it on (staff only) }
+        recoveryCodesRemaining: { type: integer }
+    TwoFactorSetup:
+      type: object
+      required: [secret, otpauthUrl, expiresAt]
+      properties:
+        secret: { type: string, description: For typing into the app by hand (base32) }
+        otpauthUrl: { type: string, description: Show it as a QR code }
+        expiresAt: { type: string, format: date-time }
+    TwoFactorCode:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code: { type: string, description: The six-digit code of the authenticator app }
+    RecoveryCodes:
+      type: array
+      description: Each code signs in once in place of the authenticator app.
+      items: { type: string, example: abcd-efgh-jkmn-pqrs }
+    TwoFactorRequiredError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code: { type: string, enum: [TWO_FACTOR_REQUIRED] }
+            message: { type: string }
+            details:
+              type: object
+              required: [challengeToken, expiresAt, methods]
+              properties:
+                challengeToken: { type: string }
+                expiresAt: { type: string, format: date-time }
+                methods:
+                  type: array
+                  items: { type: string, enum: [totp, recovery_code] }
     SessionInfo:
       type: object
       required: [id, device, ipAddress, lastActive, current]

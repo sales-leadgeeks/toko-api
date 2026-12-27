@@ -22,6 +22,8 @@ type JobsConfig struct {
 	// JobSearchAlertsInterval is how often saved searches are matched with new
 	// products.
 	JobSearchAlertsInterval time.Duration
+	// JobHousekeepingInterval is how often expired sessions and tokens are deleted.
+	JobHousekeepingInterval time.Duration
 	// JobCheckoutExpiryGrace keeps an order payable after its payment
 	// deadline to absorb late provider notifications.
 	JobCheckoutExpiryGrace time.Duration
@@ -57,6 +59,7 @@ func loadJobsConfig(k *koanf.Koanf) JobsConfig {
 		JobBatchSize:                 parsePositiveIntAllowZero(k.String("JOB_BATCH_SIZE"), 100),
 		JobCheckoutExpiryInterval:    sec("JOB_CHECKOUT_EXPIRY_INTERVAL_SEC", 60),
 		JobSearchAlertsInterval:      sec("JOB_SEARCH_ALERTS_INTERVAL_SEC", 900),
+		JobHousekeepingInterval:      sec("JOB_HOUSEKEEPING_INTERVAL_SEC", 3600),
 		JobCheckoutExpiryGrace:       sec("JOB_CHECKOUT_EXPIRY_GRACE_SEC", 600),
 		JobCheckoutExpirySilentAfter: hours("JOB_CHECKOUT_EXPIRY_SILENT_AFTER_HOURS", 24),
 		JobCheckoutProofHold:         hours("JOB_CHECKOUT_PROOF_HOLD_HOURS", 72),
@@ -79,6 +82,9 @@ func loadJobsConfig(k *koanf.Koanf) JobsConfig {
 	}
 	if c.JobSearchAlertsInterval < minJobInterval {
 		c.JobSearchAlertsInterval = minJobInterval
+	}
+	if c.JobHousekeepingInterval < minJobInterval {
+		c.JobHousekeepingInterval = minJobInterval
 	}
 	if c.JobShipmentTrackingInterval < minJobInterval {
 		c.JobShipmentTrackingInterval = minJobInterval

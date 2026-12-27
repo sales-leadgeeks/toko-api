@@ -11,6 +11,8 @@ import (
 )
 
 type Querier interface {
+	// Accepts a code of this time step. Each step works once.
+	AcceptTwoFactorStep(ctx context.Context, arg AcceptTwoFactorStepParams) (int64, error)
 	// Used by staff assignment: grants the role and reactivates a SUSPENDED membership.
 	ActivateTenantMembershipRole(ctx context.Context, arg ActivateTenantMembershipRoleParams) (TenantMembership, error)
 	AddFavorite(ctx context.Context, arg AddFavoriteParams) error
@@ -154,7 +156,13 @@ type Querier interface {
 	AdminVoucherExistsForTenant(ctx context.Context, arg AdminVoucherExistsForTenantParams) (bool, error)
 	AdminVoucherStats(ctx context.Context, tenantID pgtype.UUID) (AdminVoucherStatsRow, error)
 	AnswerQuestion(ctx context.Context, arg AnswerQuestionParams) (AnswerQuestionRow, error)
+	// Counts an attempt before the code is looked at, so that attempts at the same
+	// moment cannot pass the limit. No row means too many failures in the window.
+	BeginTwoFactorAttempt(ctx context.Context, arg BeginTwoFactorAttemptParams) (UserTwoFactor, error)
 	CheckFavorite(ctx context.Context, arg CheckFavoriteParams) (int32, error)
+	ClaimEmailVerification(ctx context.Context, arg ClaimEmailVerificationParams) (pgtype.UUID, error)
+	// Uses a token up. Only the first of several requests gets a row.
+	ClaimPasswordReset(ctx context.Context, arg ClaimPasswordResetParams) (pgtype.UUID, error)
 	// After checkout: the voucher now belongs to the order.
 	ClearCartVoucher(ctx context.Context, id pgtype.UUID) error
 	ClearSearchHistory(ctx context.Context, arg ClearSearchHistoryParams) error
@@ -182,6 +190,7 @@ type Querier interface {
 	// filters p.status = 'published' (products.status, migration 000053), so draft and archived
 	// products never appear in results, counts, facets or suggestions.
 	CountProductsPublic(ctx context.Context, arg CountProductsPublicParams) (int64, error)
+	CountRecoveryCodes(ctx context.Context, userID pgtype.UUID) (int64, error)
 	CountTenantOwners(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountTenantStaff(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountUnreadNotifications(ctx context.Context, arg CountUnreadNotificationsParams) (int64, error)
@@ -192,6 +201,7 @@ type Querier interface {
 	CreateAddress(ctx context.Context, arg CreateAddressParams) (Address, error)
 	CreateCart(ctx context.Context, arg CreateCartParams) (Cart, error)
 	CreateCartItem(ctx context.Context, arg CreateCartItemParams) (CartItem, error)
+	// token holds a hash; see password_resets.sql for raw_token.
 	CreateEmailVerification(ctx context.Context, arg CreateEmailVerificationParams) (EmailVerification, error)
 	CreateInventoryReservation(ctx context.Context, arg CreateInventoryReservationParams) (InventoryReservation, error)
 	CreateLoyaltyTransaction(ctx context.Context, arg CreateLoyaltyTransactionParams) (CreateLoyaltyTransactionRow, error)
@@ -202,6 +212,8 @@ type Querier interface {
 	CreateOrUpdateLoyaltyProfile(ctx context.Context, arg CreateOrUpdateLoyaltyProfileParams) (CreateOrUpdateLoyaltyProfileRow, error)
 	CreateOrder(ctx context.Context, arg CreateOrderParams) (Order, error)
 	CreateOrderItem(ctx context.Context, arg CreateOrderItemParams) error
+	// token holds a hash. raw_token matches a token that was stored before hashing
+	// was introduced; it is empty for anything that looks like a hash.
 	CreatePasswordReset(ctx context.Context, arg CreatePasswordResetParams) (PasswordReset, error)
 	CreatePayment(ctx context.Context, arg CreatePaymentParams) (Payment, error)
 	CreatePushSubscription(ctx context.Context, arg CreatePushSubscriptionParams) (PushSubscription, error)
@@ -228,17 +240,18 @@ type Querier interface {
 	DeleteAllPushSubscriptions(ctx context.Context, userID pgtype.UUID) error
 	DeleteCartItem(ctx context.Context, arg DeleteCartItemParams) error
 	DeleteDlqByDelivery(ctx context.Context, deliveryID pgtype.UUID) error
-	DeleteEmailVerificationsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeleteExpiredRecommendationCache(ctx context.Context) error
 	DeleteOrderedCartItems(ctx context.Context, arg DeleteOrderedCartItemsParams) error
-	DeletePasswordReset(ctx context.Context, id pgtype.UUID) error
 	DeletePasswordResetsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeletePushSubscription(ctx context.Context, arg DeletePushSubscriptionParams) error
+	DeleteRecoveryCodes(ctx context.Context, userID pgtype.UUID) error
 	DeleteReviewByUser(ctx context.Context, arg DeleteReviewByUserParams) (int64, error)
 	DeleteSavedSearch(ctx context.Context, arg DeleteSavedSearchParams) (int64, error)
+	DeleteSession(ctx context.Context, id pgtype.UUID) error
 	DeleteSessionByToken(ctx context.Context, refreshToken string) error
 	DeleteSessionsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeleteStaleProductSalesForTenant(ctx context.Context, tenantID pgtype.UUID) (int64, error)
+	DeleteTwoFactor(ctx context.Context, userID pgtype.UUID) error
 	DeleteWebhookEndpoint(ctx context.Context, arg DeleteWebhookEndpointParams) (int64, error)
 	DequeueDueDeliveries(ctx context.Context, limit int32) ([]WebhookDelivery, error)
 	// Used by Subscribe when the target became sellable (or cheaper) between the
@@ -280,7 +293,6 @@ type Querier interface {
 	GetDeliveryByEndpointEvent(ctx context.Context, arg GetDeliveryByEndpointEventParams) (WebhookDelivery, error)
 	GetDeliveryByID(ctx context.Context, id pgtype.UUID) (WebhookDelivery, error)
 	GetDomainEvent(ctx context.Context, id pgtype.UUID) (DomainEvent, error)
-	GetEmailVerificationByToken(ctx context.Context, token string) (EmailVerification, error)
 	GetFrequentlyBoughtTogether(ctx context.Context, arg GetFrequentlyBoughtTogetherParams) ([]GetFrequentlyBoughtTogetherRow, error)
 	GetLatestPaymentByOrder(ctx context.Context, orderID pgtype.UUID) (Payment, error)
 	GetLoyaltyProfile(ctx context.Context, userID pgtype.UUID) (GetLoyaltyProfileRow, error)
@@ -313,7 +325,6 @@ type Querier interface {
 	// first and is seen here, or waits until the invoice row is committed.
 	GetOrderStatusForInvoice(ctx context.Context, arg GetOrderStatusForInvoiceParams) (OrderStatus, error)
 	GetOrderThumbnail(ctx context.Context, orderID pgtype.UUID) (string, error)
-	GetPasswordResetByToken(ctx context.Context, token string) (PasswordReset, error)
 	GetPersonalizedRecommendations(ctx context.Context, arg GetPersonalizedRecommendationsParams) ([]GetPersonalizedRecommendationsRow, error)
 	GetProductBySlug(ctx context.Context, arg GetProductBySlugParams) (GetProductBySlugRow, error)
 	GetProductDetailByTenant(ctx context.Context, arg GetProductDetailByTenantParams) (GetProductDetailByTenantRow, error)
@@ -332,7 +343,6 @@ type Querier interface {
 	//   DELIVERED) AND it is not fully refunded (no refund, or refunded < total);
 	//   order-level revenue = pricing_total - refunded (net).
 	GetSalesDailyRange(ctx context.Context, arg GetSalesDailyRangeParams) ([]GetSalesDailyRangeRow, error)
-	GetSessionByToken(ctx context.Context, refreshToken string) (Session, error)
 	GetShipmentByOrder(ctx context.Context, orderID pgtype.UUID) (GetShipmentByOrderRow, error)
 	// Resolves an email to a user only when that user already has a membership in
 	// the tenant, so staff assignment cannot probe or enrol accounts platform-wide.
@@ -349,6 +359,8 @@ type Querier interface {
 	GetTopProducts(ctx context.Context, arg GetTopProductsParams) ([]GetTopProductsRow, error)
 	GetTopViewedProductsByUser(ctx context.Context, arg GetTopViewedProductsByUserParams) ([]GetTopViewedProductsByUserRow, error)
 	GetTrendingProducts(ctx context.Context, arg GetTrendingProductsParams) ([]GetTrendingProductsRow, error)
+	GetTwoFactor(ctx context.Context, userID pgtype.UUID) (UserTwoFactor, error)
+	GetUsedSessionToken(ctx context.Context, arg GetUsedSessionTokenParams) (GetUsedSessionTokenRow, error)
 	GetUserByEmail(ctx context.Context, email string) (GetUserByEmailRow, error)
 	GetUserByID(ctx context.Context, id pgtype.UUID) (GetUserByIDRow, error)
 	GetUserProductViews(ctx context.Context, arg GetUserProductViewsParams) ([]GetUserProductViewsRow, error)
@@ -379,6 +391,7 @@ type Querier interface {
 	InsertDomainEvent(ctx context.Context, arg InsertDomainEventParams) (DomainEvent, error)
 	InsertOrderInvoice(ctx context.Context, arg InsertOrderInvoiceParams) (InsertOrderInvoiceRow, error)
 	InsertPaymentEvent(ctx context.Context, arg InsertPaymentEventParams) error
+	InsertRecoveryCodes(ctx context.Context, arg InsertRecoveryCodesParams) error
 	InsertShipmentEvent(ctx context.Context, arg InsertShipmentEventParams) (ShipmentEvent, error)
 	InsertVoucherUsage(ctx context.Context, arg InsertVoucherUsageParams) error
 	InsertWebhookDlq(ctx context.Context, arg InsertWebhookDlqParams) (WebhookDlq, error)
@@ -477,7 +490,7 @@ type Querier interface {
 	ListSavedSearches(ctx context.Context, arg ListSavedSearchesParams) ([]SavedSearch, error)
 	ListSavedSearchesDueForAlert(ctx context.Context, arg ListSavedSearchesDueForAlertParams) ([]pgtype.UUID, error)
 	ListSearchHistory(ctx context.Context, arg ListSearchHistoryParams) ([]string, error)
-	ListSessions(ctx context.Context, userID pgtype.UUID) ([]Session, error)
+	ListSessions(ctx context.Context, arg ListSessionsParams) ([]Session, error)
 	ListShipmentEvents(ctx context.Context, shipmentID pgtype.UUID) ([]ShipmentEvent, error)
 	// Shipments the tracking job should poll now, oldest schedule first.
 	ListShipmentsDueForTracking(ctx context.Context, arg ListShipmentsDueForTrackingParams) ([]ListShipmentsDueForTrackingRow, error)
@@ -537,7 +550,6 @@ type Querier interface {
 	MarkDomainEventDispatched(ctx context.Context, id pgtype.UUID) error
 	MarkFailedWithBackoff(ctx context.Context, arg MarkFailedWithBackoffParams) error
 	MarkNotificationRead(ctx context.Context, arg MarkNotificationReadParams) (pgtype.UUID, error)
-	MarkPasswordResetUsed(ctx context.Context, id pgtype.UUID) error
 	MarkSavedSearchChecked(ctx context.Context, arg MarkSavedSearchCheckedParams) error
 	MarkUserEmailVerified(ctx context.Context, id pgtype.UUID) (MarkUserEmailVerifiedRow, error)
 	// Turns the order's reservation into a use when the order is paid.
@@ -549,6 +561,9 @@ type Querier interface {
 	// Next number of the day. No row means the day has no counter yet: call
 	// StartOrderNumbers.
 	NextOrderNumber(ctx context.Context, day pgtype.Date) (int64, error)
+	// Deletes what can no longer be used: expired sessions, and reset and
+	// verification tokens a week after they expired.
+	PruneExpiredAuth(ctx context.Context, arg PruneExpiredAuthParams) (int64, error)
 	// System-level retention job: deletes a bounded batch of delivered or
 	// abandoned rows older than the cutoff.
 	PruneFinishedAlertDeliveries(ctx context.Context, arg PruneFinishedAlertDeliveriesParams) (int64, error)
@@ -586,7 +601,10 @@ type Querier interface {
 	// row lock and has checked the limits; IncreaseVoucherUsedCount counts the use.
 	ReserveVoucherUsage(ctx context.Context, arg ReserveVoucherUsageParams) error
 	ResetDeliveryForReplay(ctx context.Context, id pgtype.UUID) (WebhookDelivery, error)
-	RotateSessionToken(ctx context.Context, arg RotateSessionTokenParams) (Session, error)
+	ResetTwoFactorFailures(ctx context.Context, userID pgtype.UUID) error
+	// Exchanges a refresh token for the next one. It is one statement, so of two
+	// requests with the same token only one gets a row. The old token is remembered.
+	RotateSessionToken(ctx context.Context, arg RotateSessionTokenParams) (RotateSessionTokenRow, error)
 	// Transaction-local (is_local => true, i.e. SET LOCAL) pg_trgm threshold; only call it inside
 	// a transaction so pooled connections never keep the setting.
 	SetLocalWordSimilarityThreshold(ctx context.Context, threshold string) error
@@ -595,6 +613,8 @@ type Querier interface {
 	// Creates the day's counter after the highest number already used that day. When
 	// another checkout created it first, it takes the next number instead.
 	StartOrderNumbers(ctx context.Context, arg StartOrderNumbersParams) (int64, error)
+	// Starts, or starts over, a setup. No row means two-factor is already on.
+	StartTwoFactorSetup(ctx context.Context, arg StartTwoFactorSetupParams) (pgtype.UUID, error)
 	// Stops polling shipments whose last carrier event is older than the max age.
 	StopTrackingStaleShipments(ctx context.Context, arg StopTrackingStaleShipmentsParams) (int64, error)
 	SubscribeNewsletter(ctx context.Context, arg SubscribeNewsletterParams) (NewsletterSubscriber, error)
@@ -650,8 +670,7 @@ type Querier interface {
 	UpsertPushPreferences(ctx context.Context, arg UpsertPushPreferencesParams) (PushPreference, error)
 	UpsertUserProductView(ctx context.Context, arg UpsertUserProductViewParams) (UserProductView, error)
 	UpsertUserRecommendationCache(ctx context.Context, arg UpsertUserRecommendationCacheParams) (UserRecommendationCache, error)
-	UseEmailVerification(ctx context.Context, token string) error
-	UsePasswordReset(ctx context.Context, token string) error
+	UseRecoveryCode(ctx context.Context, arg UseRecoveryCodeParams) (int64, error)
 	VoteQuestion(ctx context.Context, arg VoteQuestionParams) error
 	VoteReview(ctx context.Context, arg VoteReviewParams) error
 }

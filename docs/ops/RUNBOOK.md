@@ -181,7 +181,7 @@ Both files start with `SET LOCAL lock_timeout = '5s';` and run while the old api
 - `000045` down converts `EXPIRED` orders to `CANCELLED`; the enum label itself stays (Postgres cannot drop enum values).
 
 ## Periodic jobs (worker)
-`cmd/worker` runs two jobs when `WORKER_JOBS_ENABLED=true`: `checkout_expiry` (expire unpaid orders, sweep orphaned reservations) and `shipment_tracking` (poll the carrier). Each tick takes the Redis lock `lock:job:<name>`, so only one worker replica runs a job at a time.
+`cmd/worker` runs these jobs when `WORKER_JOBS_ENABLED=true`: `checkout_expiry` (expire unpaid orders, sweep orphaned reservations), `shipment_tracking` (poll the carrier), `search_alerts` (saved searches) and `housekeeping` (delete expired sign-in data). Each tick takes the Redis lock `lock:job:<name>`, so only one worker replica runs a job at a time.
 
 **Confirm runs.** Every run logs `"message":"job run"` with `job`, `status` (`success`/`error`), `duration_ms` and `counters` (e.g. `orders_expired`, `orders_expired_silent`, `orders_expired_proof_unreviewed`, `skipped_proof_hold`, `skipped_renewed`, `no_tracking_data`, `reservations_expired`, `reservations_anomalous`, `polled`, `events_applied`, `errors`, `skipped_breaker`, `deferred_cap`, `stopped_*`). Replicas that lost the lock log `job run skipped` with `reason=lock_held` at debug level. The runner logs `jobs heartbeat` every `WORKER_HEARTBEAT_SEC` with each job's `last_run_age_sec` and `last_status`. Metrics (`worker_job_runs_total`, `worker_job_last_success_timestamp_seconds`, ...) exist but the standalone worker has no `/metrics` listener yet; use the logs.
 
@@ -222,7 +222,7 @@ Their stock stays reserved until the window closes (at most 24 h after the deplo
 
 **Pause.** Set `WORKER_JOBS_ENABLED=false` and restart the worker. The webhook delivery worker keeps running.
 
-**Tuning.** `JOB_CHECKOUT_EXPIRY_INTERVAL_SEC` (60), `JOB_CHECKOUT_EXPIRY_GRACE_SEC` (600; how long an order stays payable after its deadline), `JOB_CHECKOUT_EXPIRY_SILENT_AFTER_HOURS` (24; older orders expire without notifications, 0 = never silent; orders with a payment proof always notify), `JOB_CHECKOUT_PROOF_HOLD_HOURS` (72), `JOB_BATCH_SIZE` (100), `JOB_LOCK_TTL_SEC` (300; each run is cancelled after 90 % of it so the lock never expires under a running job), `JOB_SHIPMENT_TRACKING_INTERVAL_SEC` (300), `JOB_SEARCH_ALERTS_INTERVAL_SEC` (900; saved-search alerts and deletion of old search activity), `SHIPMENT_TRACK_MAX_CALLS_PER_TICK` (50), `SHIPMENT_TRACK_BACKOFF_BASE_SEC` (900), `SHIPMENT_TRACK_BACKOFF_MAX_SEC` (21600), `SHIPMENT_TRACK_MAX_ATTEMPTS` (200), `SHIPMENT_TRACK_MAX_AGE_DAYS` (30), `SHIPMENT_TRACK_SILENT_AFTER_HOURS` (48). Carrier calls go through the `shipping-track` circuit breaker (`CB_SHIPPING_*`). A carrier answer with no data for a waybill (not scanned yet, unknown waybill) counts as `no_tracking_data`, backs off that shipment, and does not count as a breaker failure.
+**Tuning.** `JOB_CHECKOUT_EXPIRY_INTERVAL_SEC` (60), `JOB_CHECKOUT_EXPIRY_GRACE_SEC` (600; how long an order stays payable after its deadline), `JOB_CHECKOUT_EXPIRY_SILENT_AFTER_HOURS` (24; older orders expire without notifications, 0 = never silent; orders with a payment proof always notify), `JOB_CHECKOUT_PROOF_HOLD_HOURS` (72), `JOB_BATCH_SIZE` (100), `JOB_LOCK_TTL_SEC` (300; each run is cancelled after 90 % of it so the lock never expires under a running job), `JOB_SHIPMENT_TRACKING_INTERVAL_SEC` (300), `JOB_SEARCH_ALERTS_INTERVAL_SEC` (900; saved-search alerts and deletion of old search activity), `JOB_HOUSEKEEPING_INTERVAL_SEC` (3600; deletion of expired sessions and mailed tokens), `SHIPMENT_TRACK_MAX_CALLS_PER_TICK` (50), `SHIPMENT_TRACK_BACKOFF_BASE_SEC` (900), `SHIPMENT_TRACK_BACKOFF_MAX_SEC` (21600), `SHIPMENT_TRACK_MAX_ATTEMPTS` (200), `SHIPMENT_TRACK_MAX_AGE_DAYS` (30), `SHIPMENT_TRACK_SILENT_AFTER_HOURS` (48). Carrier calls go through the `shipping-track` circuit breaker (`CB_SHIPPING_*`). A carrier answer with no data for a waybill (not scanned yet, unknown waybill) counts as `no_tracking_data`, backs off that shipment, and does not count as a breaker failure.
 
 **Tracking state.** `shipments.track_next_poll_at IS NULL` means polling stopped; `track_last_error` says why (`stopped: delivered`, `stopped: returned`, `stopped: lost`, `stopped: max_attempts`, `stopped: max_age`) or holds the last carrier error. To re-poll a shipment: `UPDATE shipments SET track_next_poll_at = now(), track_attempts = 0, track_last_error = NULL WHERE id = '<id>' AND tenant_id = '<tenant>';`.
 
@@ -236,7 +236,7 @@ Their stock stays reserved until the window closes (at most 24 h after the deplo
 - `toko_checkout_replayed_total` counts repeated attempts. A sudden rise means that clients time out before checkout answers: check checkout latency and the payment provider.
 - Order numbers come from `order_number_counters`, one row per UTC day. Numbers may have gaps.
 
-## Migrations 000071-000081 (vouchers, checkout attempts, loyalty, weight, review votes, payment indexes, search)
+## Migrations 000071-000082 (vouchers, checkout attempts, loyalty, weight, review votes, payment indexes, search, sign-in)
 
 All of them only add to the schema and are compatible with the previous binaries.
 
@@ -248,9 +248,19 @@ All of them only add to the schema and are compatible with the previous binaries
 | 000077 | nullable `weight_gram` with a `NOT VALID` check on `products` and `product_variants` | ACCESS EXCLUSIVE on both, milliseconds |
 | 000078 | `reviews.helpful_count` with a constant default, new table `review_votes` | ACCESS EXCLUSIVE on `reviews`, milliseconds |
 | 000081 | tables for saved searches and search activity, `products.first_published_at` with a trigger | ACCESS EXCLUSIVE on `products`, milliseconds |
+| 000082 | nullable `sessions.last_used_at`, new tables `session_used_tokens`, `user_two_factor`, `user_recovery_codes` | ACCESS EXCLUSIVE on `sessions`, milliseconds |
 | 000072, 000074, 000076, 000079, 000080 | indexes on `voucher_usages`, `orders`, `loyalty_transactions`, `payments` and `refunds` | built `CONCURRENTLY`; writes continue |
 
 `lock_timeout` is 5 seconds. On a timeout nothing changes and the version is dirty: run `migrate force <previous version>`, then deploy again. An interrupted index build leaves an INVALID index: the comment in the file has the exact commands.
+
+## Two-factor sign-in
+Staff who lost their phone sign in with a recovery code and set it up again. Without a recovery code, an operator switches it off after checking who is asking, on a channel other than email:
+```sql
+DELETE FROM user_two_factor WHERE user_id = (SELECT id FROM users WHERE email = '<address>') RETURNING user_id;
+```
+The next sign-in needs only the password. Ask the person to set it up again.
+- `TWO_FACTOR_ENCRYPTION_KEY` lost or changed: the log says `open two-factor secret` and every code fails. Put the old key back. If it is gone, delete the rows as above for each account; recovery codes depend on the same key.
+- Alert or many log lines `an exchanged refresh token was used again; session ended` (`toko_auth_refresh_token_reuse_total`): a copied refresh cookie, or a client that keeps an old one. One user: ask them to change the password, which ends every session. Many users right after a storefront release: look at that release first.
 
 ## Late payments
 A `PAID` provider callback for an order that is already `EXPIRED` or `CANCELLED` records the payment as `PAID` but leaves the order and its (released) stock alone. Midtrans Snap intents now carry an explicit expiry equal to `PAYMENT_INTENT_EXPIRES_MIN`, and older intents without it are kept payable for Midtrans' 24 h default (see "Old Midtrans intents"), so this should be rare: callbacks delayed past the grace period, payments on `CANCELLED` orders, or a Midtrans default window other than 24 h for some method.

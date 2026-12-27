@@ -32,6 +32,10 @@ type Handler struct {
 	RefreshCookiePath     string
 
 	PublicBaseURL string
+
+	// LoginAttempts limits sign-in attempts per account, on top of the limit per
+	// address. It writes the answer and returns false when the limit is reached.
+	LoginAttempts func(w http.ResponseWriter, r *http.Request, email string) bool
 }
 
 type registerRequest struct {
@@ -104,11 +108,18 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request payload", nil)
 		return
 	}
+	if h.LoginAttempts != nil && !h.LoginAttempts(w, r, req.Email) {
+		return
+	}
 	result, err := h.Service.Login(r.Context(), req.Email, req.Password, r.UserAgent(), common.ClientIP(r))
 	if err != nil {
 		h.writeError(w, err)
 		return
 	}
+	h.writeSession(w, result)
+}
+
+func (h *Handler) writeSession(w http.ResponseWriter, result LoginResult) {
 	h.setRefreshCookie(w, result.RefreshToken, result.RefreshExpiry)
 	common.JSON(w, http.StatusOK, map[string]any{
 		"data": map[string]any{
@@ -136,7 +147,9 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
-	h.setRefreshCookie(w, result.RefreshToken, result.RefreshExpiry)
+	if result.RefreshToken != "" {
+		h.setRefreshCookie(w, result.RefreshToken, result.RefreshExpiry)
+	}
 	access := refreshResponse{AccessToken: result.AccessToken}
 	// "accessToken" at the top level is the older form; new clients read "data".
 	common.JSON(w, http.StatusOK, map[string]any{"data": access, "accessToken": access.AccessToken})
@@ -190,7 +203,7 @@ func (h *Handler) ListSessions(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "missing or invalid token", nil)
 		return
 	}
-	sessions, err := h.Service.ListSessions(r.Context(), userID)
+	sessions, err := h.Service.ListSessions(r.Context(), userID, h.refreshTokenFromRequest(r))
 	if err != nil {
 		h.writeError(w, err)
 		return

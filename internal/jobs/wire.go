@@ -100,6 +100,7 @@ func New(d Deps) (*Runner, error) {
 			{Job: expiry, Interval: cfg.JobCheckoutExpiryInterval},
 			{Job: tracking, Interval: cfg.JobShipmentTrackingInterval},
 			{Job: searchAlerts, Interval: cfg.JobSearchAlertsInterval},
+			{Job: &HousekeepingJob{Q: d.Queries}, Interval: cfg.JobHousekeepingInterval},
 		},
 	}, nil
 }
