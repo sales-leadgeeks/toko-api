@@ -236,7 +236,7 @@ Their stock stays reserved until the window closes (at most 24 h after the deplo
 - `toko_checkout_replayed_total` counts repeated attempts. A sudden rise means that clients time out before checkout answers: check checkout latency and the payment provider.
 - Order numbers come from `order_number_counters`, one row per UTC day. Numbers may have gaps.
 
-## Migrations 000071-000088 (vouchers, checkout attempts, loyalty, weight, review votes, payment indexes, search, sign-in, account data, images)
+## Migrations 000071-000095 (vouchers to bundles)
 
 All of them only add to the schema and are compatible with the previous binaries.
 
@@ -254,7 +254,9 @@ All of them only add to the schema and are compatible with the previous binaries
 | 000086 | nullable `products.search_version`, new search text trigger on `products`, triggers on `brands` and `categories` | ACCESS EXCLUSIVE on the three tables, milliseconds |
 | 000087 | `users.locale` and columns of `newsletter_subscribers` with constant defaults, `NOT VALID` checks | ACCESS EXCLUSIVE on both tables, milliseconds |
 | 000088 | new table `low_stock_alerts` | none on existing data |
-| 000072, 000074, 000076, 000079, 000080, 000084 | indexes on `voucher_usages`, `orders`, `loyalty_transactions`, `payments`, `refunds` and `domain_events` | built `CONCURRENTLY`; writes continue |
+| 000089, 000092 | nullable or constant-default columns on `support_tickets`, `user_privacy_preferences` and `carts`, new table `marketing_messages` | ACCESS EXCLUSIVE on the three tables, milliseconds |
+| 000090, 000091, 000094, 000095 | new tables for recommendations, experiments, loyalty programs and bundles | none on existing data |
+| 000072, 000074, 000076, 000079, 000080, 000084, 000093 | indexes on `voucher_usages`, `orders`, `loyalty_transactions`, `payments`, `refunds`, `domain_events` and `carts` | built `CONCURRENTLY`; writes continue |
 
 After 000086 the worker writes the search text of all products once, 500 at a time, together with the popularity refresh (`PRODUCT_SALES_REFRESH_SEC`; not when that is `0`). Until then the search finds older products by title and description only. Progress: `SELECT count(*) FROM products WHERE search_version IS NULL`.
 

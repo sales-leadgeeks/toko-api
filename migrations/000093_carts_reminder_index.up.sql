@@ -1,0 +1,11 @@
+-- Carts of customers by their last change, for the cart reminder job.
+--
+-- This file must contain exactly one statement: CREATE INDEX CONCURRENTLY refuses
+-- to run inside a transaction block.
+--
+-- Recovery: if the build is interrupted, golang-migrate marks version 93 dirty and
+-- Postgres may leave an INVALID index behind. Fix with:
+--   migrate force 92
+--   psql -c 'DROP INDEX CONCURRENTLY IF EXISTS idx_carts_customer_updated;'
+--   migrate up
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_carts_customer_updated ON carts (updated_at) WHERE user_id IS NOT NULL AND reminded_at IS NULL;

@@ -1,17 +1,17 @@
 -- name: CreateCart :one
 INSERT INTO carts (user_id, anon_id, expires_at, tenant_id)
 VALUES ($1, $2, $3, $4)
-RETURNING id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id;
+RETURNING id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at;
 
 -- name: GetCartByID :one
-SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id
+SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 FROM carts
 WHERE id = sqlc.arg(id)
   AND tenant_id = sqlc.arg(tenant_id)
 LIMIT 1;
 
 -- name: GetActiveCartByUser :one
-SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id
+SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 FROM carts
 WHERE user_id = sqlc.arg(user_id)
   AND tenant_id = sqlc.arg(tenant_id)
@@ -20,7 +20,7 @@ ORDER BY updated_at DESC
 LIMIT 1;
 
 -- name: GetActiveCartByAnon :one
-SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id
+SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 FROM carts
 WHERE anon_id = sqlc.arg(anon_id)
   AND tenant_id = sqlc.arg(tenant_id)
@@ -55,7 +55,7 @@ WHERE id = sqlc.arg(id)
 -- name: GetCartByIDForUpdate :one
 -- Checkout locks the cart first, so two checkouts of one cart run one after the
 -- other. Carts come before orders in the lock order of internal/reservation.
-SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id
+SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 FROM carts
 WHERE id = sqlc.arg(id)
   AND tenant_id = sqlc.arg(tenant_id)

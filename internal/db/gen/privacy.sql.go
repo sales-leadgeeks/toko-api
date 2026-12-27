@@ -179,7 +179,7 @@ func (q *Queries) ForgetUserInVoucherUsages(ctx context.Context, userID pgtype.U
 
 const getPrivacyPreferences = `-- name: GetPrivacyPreferences :one
 
-SELECT user_id, marketing_emails, order_updates, security_alerts, profile_visibility, data_processing, analytics_tracking, updated_at FROM user_privacy_preferences WHERE user_id = $1
+SELECT user_id, marketing_emails, order_updates, security_alerts, profile_visibility, data_processing, analytics_tracking, updated_at, cart_reminders FROM user_privacy_preferences WHERE user_id = $1
 `
 
 // Data of one account. An account can shop in several stores, so these queries
@@ -196,6 +196,7 @@ func (q *Queries) GetPrivacyPreferences(ctx context.Context, userID pgtype.UUID)
 		&i.DataProcessing,
 		&i.AnalyticsTracking,
 		&i.UpdatedAt,
+		&i.CartReminders,
 	)
 	return i, err
 }
@@ -237,7 +238,7 @@ WITH saved AS (
   SET marketing_emails = EXCLUDED.marketing_emails, order_updates = EXCLUDED.order_updates,
       security_alerts = EXCLUDED.security_alerts, profile_visibility = EXCLUDED.profile_visibility,
       data_processing = EXCLUDED.data_processing, analytics_tracking = EXCLUDED.analytics_tracking, updated_at = now()
-  RETURNING p.user_id, p.marketing_emails, p.order_updates, p.security_alerts, p.profile_visibility, p.data_processing, p.analytics_tracking, p.updated_at
+  RETURNING p.user_id, p.marketing_emails, p.order_updates, p.security_alerts, p.profile_visibility, p.data_processing, p.analytics_tracking, p.updated_at, p.cart_reminders
 )
 INSERT INTO privacy_preference_changes (user_id, preferences)
 SELECT saved.user_id, jsonb_build_object(

@@ -27,7 +27,7 @@ func (q *Queries) ClearCartVoucher(ctx context.Context, id pgtype.UUID) error {
 const createCart = `-- name: CreateCart :one
 INSERT INTO carts (user_id, anon_id, expires_at, tenant_id)
 VALUES ($1, $2, $3, $4)
-RETURNING id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id
+RETURNING id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 `
 
 type CreateCartParams struct {
@@ -54,12 +54,13 @@ func (q *Queries) CreateCart(ctx context.Context, arg CreateCartParams) (Cart, e
 		&i.UpdatedAt,
 		&i.ExpiresAt,
 		&i.TenantID,
+		&i.RemindedAt,
 	)
 	return i, err
 }
 
 const getActiveCartByAnon = `-- name: GetActiveCartByAnon :one
-SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id
+SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 FROM carts
 WHERE anon_id = $1
   AND tenant_id = $2
@@ -85,12 +86,13 @@ func (q *Queries) GetActiveCartByAnon(ctx context.Context, arg GetActiveCartByAn
 		&i.UpdatedAt,
 		&i.ExpiresAt,
 		&i.TenantID,
+		&i.RemindedAt,
 	)
 	return i, err
 }
 
 const getActiveCartByUser = `-- name: GetActiveCartByUser :one
-SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id
+SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 FROM carts
 WHERE user_id = $1
   AND tenant_id = $2
@@ -116,12 +118,13 @@ func (q *Queries) GetActiveCartByUser(ctx context.Context, arg GetActiveCartByUs
 		&i.UpdatedAt,
 		&i.ExpiresAt,
 		&i.TenantID,
+		&i.RemindedAt,
 	)
 	return i, err
 }
 
 const getCartByID = `-- name: GetCartByID :one
-SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id
+SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 FROM carts
 WHERE id = $1
   AND tenant_id = $2
@@ -145,12 +148,13 @@ func (q *Queries) GetCartByID(ctx context.Context, arg GetCartByIDParams) (Cart,
 		&i.UpdatedAt,
 		&i.ExpiresAt,
 		&i.TenantID,
+		&i.RemindedAt,
 	)
 	return i, err
 }
 
 const getCartByIDForUpdate = `-- name: GetCartByIDForUpdate :one
-SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id
+SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 FROM carts
 WHERE id = $1
   AND tenant_id = $2
@@ -176,6 +180,7 @@ func (q *Queries) GetCartByIDForUpdate(ctx context.Context, arg GetCartByIDForUp
 		&i.UpdatedAt,
 		&i.ExpiresAt,
 		&i.TenantID,
+		&i.RemindedAt,
 	)
 	return i, err
 }
