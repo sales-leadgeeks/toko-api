@@ -19,6 +19,9 @@ type Handler struct {
 	Checker      Checker
 	DBTimeout    time.Duration
 	RedisTimeout time.Duration
+	// OnError receives why a dependency check failed; the public answer only
+	// says that it did.
+	OnError func(dependency string, err error)
 }
 
 var ready atomic.Bool
@@ -39,7 +42,15 @@ func (h Handler) Live(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("ok"))
 }
 
-// Ready reports readiness based on dependency probes.
+// unavailable is what a failed check reports. The cause can name hosts and
+// users, and the endpoint is public.
+const unavailable = "unavailable"
+
+// Ready reports whether this instance should receive traffic. Without the
+// database it cannot serve anything, so the answer is 503. Without Redis it
+// still serves the catalog and checkout: taking every instance out of rotation
+// would turn a degraded shop into a closed one, so the answer stays 200 and the
+// body says which dependency is missing.
 func (h Handler) Ready(w http.ResponseWriter, r *http.Request) {
 	if !ready.Load() {
 		http.Error(w, "not ready", http.StatusServiceUnavailable)
@@ -50,26 +61,25 @@ func (h Handler) Ready(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	dbStatus := "ok"
-	if err := h.Checker.PingDB(ctx, h.dbTimeout()); err != nil {
-		dbStatus = err.Error()
-	}
-	redisStatus := "ok"
-	if err := h.Checker.PingRedis(ctx, h.redisTimeout()); err != nil {
-		redisStatus = err.Error()
-	}
 	status := map[string]string{
-		"db":    dbStatus,
-		"redis": redisStatus,
+		"db":    h.report("db", h.Checker.PingDB(ctx, h.dbTimeout())),
+		"redis": h.report("redis", h.Checker.PingRedis(ctx, h.redisTimeout())),
 	}
-	if dbStatus != "ok" || redisStatus != "ok" {
-		w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Type", "application/json")
+	if status["db"] != "ok" {
 		w.WriteHeader(http.StatusServiceUnavailable)
-	} else {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
 	}
 	_ = json.NewEncoder(w).Encode(status)
+}
+
+func (h Handler) report(dependency string, err error) string {
+	if err == nil {
+		return "ok"
+	}
+	if h.OnError != nil {
+		h.OnError(dependency, err)
+	}
+	return unavailable
 }
 
 func (h Handler) dbTimeout() time.Duration {

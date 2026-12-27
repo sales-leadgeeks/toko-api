@@ -37,7 +37,9 @@ paths:
   /health/ready:
     get:
       summary: Readiness probe
-      description: Checks connectivity to critical dependencies such as the database and Redis.
+      description: >-
+        Whether this instance should receive traffic. Without the database the answer is 503. Without
+        Redis the API still serves the catalog and checkout, so the answer stays 200 with `redis: unavailable`.
       responses:
         '200':
           description: Ready for traffic
@@ -47,18 +49,18 @@ paths:
                 type: object
                 required: [db, redis]
                 properties:
-                  db: { type: string, description: '`ok`, or why the check failed' }
-                  redis: { type: string, description: '`ok`, or why the check failed' }
+                  db: { type: string, description: '`ok` or `unavailable`' }
+                  redis: { type: string, description: '`ok` or `unavailable`' }
         '503':
-          description: Dependencies unavailable (JSON), or the process is starting or shutting down (plain text)
+          description: The database is unavailable (JSON), or the process is starting or shutting down (plain text)
           content:
             application/json:
               schema:
                 type: object
                 required: [db, redis]
                 properties:
-                  db: { type: string, description: '`ok`, or why the check failed' }
-                  redis: { type: string, description: '`ok`, or why the check failed' }
+                  db: { type: string, description: '`ok` or `unavailable`' }
+                  redis: { type: string, description: '`ok` or `unavailable`' }
             text/plain:
               schema: { type: string }
   /metrics:

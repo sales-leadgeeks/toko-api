@@ -16,11 +16,11 @@ import (
 
 	"github.com/SherClockHolmes/webpush-go"
 	"github.com/go-chi/chi/v5"
-	redis "github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
 	"github.com/noah-isme/backend-toko/internal/config"
+	"github.com/noah-isme/backend-toko/internal/redisclient"
 	"github.com/noah-isme/backend-toko/internal/testutil/openapitest"
 	"github.com/noah-isme/backend-toko/internal/testutil/pgfixture"
 )
@@ -149,9 +149,8 @@ func newContract(t *testing.T) *contract {
 	}
 	cfg, err := config.Load()
 	require.NoError(t, err)
-	opts, err := redis.ParseURL(redisURL)
+	rdb, err := redisclient.New(redisURL, redisclient.NewBreaker())
 	require.NoError(t, err)
-	rdb := redis.NewClient(opts)
 	require.NoError(t, rdb.Ping(context.Background()).Err())
 	t.Cleanup(func() {
 		ctx := context.Background()

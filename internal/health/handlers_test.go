@@ -61,3 +61,26 @@ func TestReadyFailure(t *testing.T) {
 		t.Fatalf("expected 503 got %d", rr.Code)
 	}
 }
+
+func TestReadyWithoutRedisStaysInRotation(t *testing.T) {
+	var reported []string
+	handler := health.Handler{
+		Checker: stubChecker{redisErr: errors.New("dial tcp 10.0.0.7:6379: connection refused")},
+		OnError: func(dependency string, _ error) { reported = append(reported, dependency) },
+	}
+	rr := httptest.NewRecorder()
+	handler.Ready(rr, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 got %d", rr.Code)
+	}
+	var status map[string]string
+	if err := json.Unmarshal(rr.Body.Bytes(), &status); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if status["db"] != "ok" || status["redis"] != "unavailable" {
+		t.Fatalf("unexpected status %#v", status)
+	}
+	if len(reported) != 1 || reported[0] != "redis" {
+		t.Fatalf("reported %v", reported)
+	}
+}

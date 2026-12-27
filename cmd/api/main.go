@@ -58,6 +58,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/ratelimit"
 	"github.com/noah-isme/backend-toko/internal/rbac"
 	"github.com/noah-isme/backend-toko/internal/recommendations"
+	"github.com/noah-isme/backend-toko/internal/redisclient"
 	"github.com/noah-isme/backend-toko/internal/resilience"
 	"github.com/noah-isme/backend-toko/internal/reviews"
 	"github.com/noah-isme/backend-toko/internal/security"
@@ -211,11 +212,11 @@ func main() {
 		}))
 	}
 
-	redisOpts, err := redis.ParseURL(cfg.RedisURL)
+	redisclient.LogTo(logger)
+	redisClient, err := redisclient.New(cfg.RedisURL, redisclient.NewBreaker().WithLogger(logger))
 	if err != nil {
 		logger.Fatal().Err(err).Msg("parse redis url")
 	}
-	redisClient := redis.NewClient(redisOpts)
 	if err := redisotel.InstrumentTracing(redisClient); err != nil {
 		logger.Error().Err(err).Msg("instrument redis tracing")
 	}
@@ -229,6 +230,8 @@ func main() {
 			logger.Error().Err(err).Msg("close redis")
 		}
 	}()
+	// Redis must answer at start, so a wrong REDIS_URL fails the deploy. Losing
+	// it later does not stop the API (docs/ops/RUNBOOK.md "Redis outage").
 	if err := redisClient.Ping(ctx).Err(); err != nil {
 		logger.Fatal().Err(err).Msg("ping redis")
 	}
@@ -748,7 +751,8 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	rateLimitPrefix := envOrDefault("RATE_LIMIT_REDIS_PREFIX", "rl:")
 	limiter := ratelimit.Limiter{Client: redisClient, Prefix: rateLimitPrefix}
 	rateLimitErr := func(err error) {
-		if err != nil {
+		// The breaker logs that it opened; one more line per request adds nothing.
+		if err != nil && !errors.Is(err, resilience.ErrOpenCircuit) {
 			logger.Error().Err(err).Msg("rate limiter failure")
 		}
 	}
@@ -909,6 +913,9 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		Checker:      readinessChecker{db: pool, redis: redisClient},
 		DBTimeout:    envDurationMillis("HEALTH_READY_DB_TIMEOUT_MS", 500),
 		RedisTimeout: envDurationMillis("HEALTH_READY_REDIS_TIMEOUT_MS", 300),
+		OnError: func(dependency string, err error) {
+			logger.Warn().Err(err).Str("dependency", dependency).Msg("readiness check failed")
+		},
 	}
 	r.Get("/health/live", healthHandler.Live)
 	r.Get("/health/ready", healthHandler.Ready)

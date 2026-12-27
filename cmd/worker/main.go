@@ -28,6 +28,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/obs"
 	"github.com/noah-isme/backend-toko/internal/push"
 	"github.com/noah-isme/backend-toko/internal/queue"
+	"github.com/noah-isme/backend-toko/internal/redisclient"
 	"github.com/noah-isme/backend-toko/internal/resilience"
 )
 
@@ -295,11 +296,11 @@ func mustInitDatabase(ctx context.Context, cfg *config.Config, logger zerolog.Lo
 }
 
 func mustInitRedis(ctx context.Context, cfg *config.Config, logger zerolog.Logger) *redis.Client {
-	redisOpts, err := redis.ParseURL(cfg.RedisURL)
+	redisclient.LogTo(logger)
+	redisClient, err := redisclient.New(cfg.RedisURL, nil)
 	if err != nil {
 		logger.Fatal().Err(err).Msg("parse redis url")
 	}
-	redisClient := redis.NewClient(redisOpts)
 	if err := redisotel.InstrumentTracing(redisClient); err != nil {
 		logger.Error().Err(err).Msg("instrument redis tracing")
 	}
