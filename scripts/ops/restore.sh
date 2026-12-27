@@ -53,7 +53,10 @@ printf 'restoring %s into database "%s"\n' "$(basename "$dump")" "$database"
   if [ "$tables" -gt 0 ]; then
     echo 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
   fi
-  pg_restore --no-owner --no-privileges -f - "$dump" && echo 'COMMIT;'
+  # The header of a newer pg_restore sets transaction_timeout, which servers before
+  # version 17 do not know. 0 is the default anyway.
+  pg_restore --no-owner --no-privileges -f - "$dump" |
+    sed '1,/^SET client_encoding/{/^SET transaction_timeout = 0;$/d;}' && echo 'COMMIT;'
 } | sql -q -o /dev/null || fail "the restore failed; the database was not changed"
 [ "$(sql -c "SELECT count(*) FROM $user_tables")" -gt 0 ] || fail "the restore failed; the database was not changed"
 sql -q -c ANALYZE

@@ -186,6 +186,19 @@ func TestBackupAndRestore(t *testing.T) {
 		requireSame(t, want, fingerprint(t, target))
 	})
 
+	// pg_restore 17 and later write a setting that an older server refuses.
+	t.Run("with a newer client", func(t *testing.T) {
+		real, err := exec.LookPath("pg_restore")
+		require.NoError(t, err)
+		bin := t.TempDir()
+		stub := "#!/bin/bash\nset -o pipefail\n" + real + ` "$@" | sed '0,/^SET lock_timeout = 0;$/s//&\nSET transaction_timeout = 0;/'` + "\n"
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "pg_restore"), []byte(stub), 0o755))
+		_, target := s.database()
+		code, _ := run(t, []string{"TARGET_DATABASE_URL=" + target, "PATH=" + bin + ":" + os.Getenv("PATH")}, "restore.sh", dump)
+		require.Zero(t, code)
+		requireSame(t, want, fingerprint(t, target))
+	})
+
 	t.Run("a database with data needs its name", func(t *testing.T) {
 		name, target := s.database()
 		s.exec(target, `CREATE TABLE keep (id int); INSERT INTO keep VALUES (1)`)
