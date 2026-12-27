@@ -30,14 +30,14 @@ func (h *CatalogHandler) ExportProductsCSV(w http.ResponseWriter, r *http.Reques
 	}
 	filters, _, err := parseProductListFilters(r)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read filters")
 		return
 	}
 	ctx := r.Context()
 	tenantID := tenantIDFromContext(ctx)
 	threshold, err := catalog.ResolveTenantLowStockThreshold(ctx, h.Q, tenantID)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load inventory settings", nil)
+		common.WriteError(w, r, err, "load inventory settings")
 		return
 	}
 	batch := h.ExportBatchSize
@@ -59,7 +59,7 @@ func (h *CatalogHandler) ExportProductsCSV(w http.ResponseWriter, r *http.Reques
 	// database failures still produce a JSON error response.
 	rows, err := h.Q.AdminExportProductPage(ctx, params)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to export products", nil)
+		common.WriteError(w, r, err, "export products")
 		return
 	}
 	stream, err := newCSVStream(w, "products-"+time.Now().UTC().Format(exportFileTimeLayout)+".csv", productExportColumns)
@@ -147,12 +147,12 @@ func (h *OrdersHandler) ExportOrdersCSV(w http.ResponseWriter, r *http.Request) 
 	}
 	startAt, err := queryTime(r, "startDate")
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read date filter")
 		return
 	}
 	endAt, err := queryTime(r, "endDate")
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read date filter")
 		return
 	}
 	batch := h.ExportBatchSize
@@ -170,7 +170,7 @@ func (h *OrdersHandler) ExportOrdersCSV(w http.ResponseWriter, r *http.Request) 
 	}
 	rows, err := h.Q.AdminExportOrderRows(ctx, params)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to export orders", nil)
+		common.WriteError(w, r, err, "export orders")
 		return
 	}
 	stream, err := newCSVStream(w, "orders-"+time.Now().UTC().Format(exportFileTimeLayout)+".csv", orderExportColumns)

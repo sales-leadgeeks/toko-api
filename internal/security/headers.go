@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/noah-isme/backend-toko/internal/common"
 )
 
 // Headers configures common security headers for HTTP responses.
@@ -26,7 +28,14 @@ func (h Headers) Middleware(next http.Handler) http.Handler {
 		headers.Set("X-Frame-Options", "DENY")
 		headers.Set("Referrer-Policy", "no-referrer")
 		headers.Set("Permissions-Policy", "geolocation=(), microphone=()")
-		if h.EnableHSTS && r.TLS != nil {
+		// Answers are data. Nothing in them may run when a browser opens one.
+		headers.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		if r.Header.Get("Authorization") != "" || strings.HasPrefix(r.URL.Path, "/api/v1/auth/") {
+			headers.Set("Cache-Control", "no-store")
+		}
+		// A proxy usually ends TLS. A caller who invents the header changes only the
+		// answer to itself.
+		if h.EnableHSTS && (r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
 			maxAge := h.HSTSMaxAge
 			if maxAge <= 0 {
 				maxAge = 31536000
@@ -75,7 +84,8 @@ func AllowCORS(originsCSV string) func(http.Handler) http.Handler {
 					w.Header().Add("Vary", "Origin")
 					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-CSRF-Token, X-Request-ID, Idempotency-Key, X-Idempotency-Key, X-Tenant-ID")
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-					w.Header().Set("Access-Control-Expose-Headers", "Link, X-Request-ID, Idempotent-Replayed")
+					w.Header().Set("Access-Control-Expose-Headers", "Link, X-Request-Id, X-Total-Count, Retry-After, Content-Disposition, Idempotent-Replayed")
+					w.Header().Set("Access-Control-Max-Age", "600")
 				}
 			}
 
@@ -83,7 +93,7 @@ func AllowCORS(originsCSV string) func(http.Handler) http.Handler {
 				if allowOrigin || origin == "" && wildcard {
 					w.WriteHeader(http.StatusNoContent)
 				} else {
-					http.Error(w, "cors origin not allowed", http.StatusForbidden)
+					common.JSONError(w, http.StatusForbidden, "CORS_FORBIDDEN", "cors origin not allowed", nil)
 				}
 				return
 			}

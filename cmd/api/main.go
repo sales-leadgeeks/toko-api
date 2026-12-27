@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/redis/go-redis/extra/redisotel/v9"
 	redis "github.com/redis/go-redis/v9"
@@ -44,6 +43,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/invoice"
 	"github.com/noah-isme/backend-toko/internal/lock"
 	"github.com/noah-isme/backend-toko/internal/loyalty"
+	"github.com/noah-isme/backend-toko/internal/media"
 	"github.com/noah-isme/backend-toko/internal/newsletter"
 	"github.com/noah-isme/backend-toko/internal/notifications"
 	"github.com/noah-isme/backend-toko/internal/notify"
@@ -51,6 +51,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/order"
 	"github.com/noah-isme/backend-toko/internal/payment"
 	"github.com/noah-isme/backend-toko/internal/platform"
+	"github.com/noah-isme/backend-toko/internal/privacy"
 	"github.com/noah-isme/backend-toko/internal/push"
 	"github.com/noah-isme/backend-toko/internal/qa"
 	"github.com/noah-isme/backend-toko/internal/queue"
@@ -60,6 +61,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/redisclient"
 	"github.com/noah-isme/backend-toko/internal/resilience"
 	"github.com/noah-isme/backend-toko/internal/reviews"
+	"github.com/noah-isme/backend-toko/internal/search"
 	"github.com/noah-isme/backend-toko/internal/security"
 	"github.com/noah-isme/backend-toko/internal/shipping"
 	"github.com/noah-isme/backend-toko/internal/tenant"
@@ -241,6 +243,7 @@ func main() {
 		Drain:    cfg.APIShutdownDrain,
 		Grace:    cfg.APIMaxShutdownGrace,
 		Stop:     []func(context.Context) error{app.Alerts.Stop, app.AlertsMail.Stop},
+		Finish:   app.Background.Wait, // account mail
 		Logger:   logger,
 	}); err != nil {
 		logger.Fatal().Err(err).Msg("server exited unexpectedly")
@@ -266,6 +269,8 @@ type api struct {
 	Router     chi.Router
 	Alerts     *alerts.Runner
 	AlertsMail *alerts.Runner
+	// Background is work requests have started and not waited for.
+	Background *common.Background
 }
 
 // newAPI wires every service and handler and mounts all routes. It starts
@@ -297,6 +302,8 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	}
 	recommendationsHandler := recommendations.NewHandler(recommendations.HandlerConfig{Service: recommendationsService})
 
+	background := &common.Background{Logger: logger}
+	twoFactorKey, _ := cfg.TwoFactorKey() // ValidateAPI refuses a wrong key
 	authService, err := auth.NewService(auth.Config{
 		Queries:         queries,
 		Secret:          cfg.JWTSecret,
@@ -306,6 +313,8 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		Issuer:          cfg.JWTIssuer,
 		Audience:        cfg.JWTAudience,
 		ClockSkew:       cfg.JWTClockSkew,
+		TwoFactor:       auth.TwoFactorConfig{Enabled: cfg.StaffTwoFactorEnabled, Key: twoFactorKey, Issuer: cfg.TwoFactorIssuer},
+		Background:      background.Go,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialise auth service: %w", err)
@@ -369,7 +378,6 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		CacheTTL:          cfg.ShippingQuoteCacheTTL,
 	}
 	cartHandler := &cart.Handler{
-		Q:        queries,
 		Svc:      cartSvc,
 		Quoter:   shippingQuoter,
 		TaxBps:   cfg.PricingTaxRateBPS,
@@ -384,7 +392,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	// backlogged worker would let a re-dispatch queue a second copy.
 	notifyQueue := taskQueue
 	notifyQueue.DedupTTL = cfg.OutboxRelayMaxAge
-	webhookHTTPClient := notify.HttpClient(int(cfg.WebhookRequestTimeout/time.Millisecond), cfg.WebhookAllowInsecureTLS)
+	webhookHTTPClient := notify.HttpClient(cfg.WebhookRequestTimeout, cfg.WebhookAllowInsecureTLS, cfg.WebhookAllowPrivateTargets)
 	dispatcher := &notify.Dispatcher{
 		Store: notifyStore,
 		HTTP: &resilience.HTTPClient{
@@ -601,6 +609,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		Locker:          &lock.Locker{R: redisClient, RetryBackoff: cfg.LockRetryBackoff},
 		LockTTL:         cfg.LockTTL,
 	}
+	proofHandler := &payment.ProofHandler{Pool: pool, Q: queries}
 	paymentHandler := &payment.Handler{Svc: paymentSvc, Q: queries, Pool: pool, BankName: cfg.PaymentBankName, BankAccountName: cfg.PaymentBankAccountName, BankAccountNumber: cfg.PaymentBankAccountNumber, QRURL: cfg.PaymentQRURL}
 
 	checkoutSvc := &checkout.Service{
@@ -643,11 +652,17 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	adminReports := &admin.ReportsHandler{Q: queries}
 	staffHandler := &rbac.StaffHandler{Pool: pool, Q: queries}
 
-	reviewsSvc := &reviews.Service{Q: queries, Pool: pool}
+	mediaSvc := media.New(cfg, pool, queries)
+	imageHandler := &admin.ImageHandler{Pool: pool, Q: queries, Media: mediaSvc, Cache: catalogCache}
+	reviewsSvc := &reviews.Service{Q: queries, Pool: pool, Media: mediaSvc}
 	reviewsHandler := &reviews.Handler{Svc: reviewsSvc}
 
 	qaSvc := &qa.Service{Q: queries, Pool: pool}
 	qaHandler := &qa.Handler{Svc: qaSvc}
+
+	privacySvc := &privacy.Service{Pool: pool, Q: queries}
+	privacyHandler := &privacy.Handler{Svc: privacySvc}
+	searchHandler := &search.Handler{Svc: &search.Service{Q: queries, VisitorKey: []byte("search-visitor:" + cfg.JWTSecret), Consent: privacySvc.AllowsAnalytics}}
 
 	loyaltySvc := &loyalty.Service{Q: queries}
 	loyaltyHandler := &loyalty.Handler{Svc: loyaltySvc}
@@ -751,7 +766,8 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		Limiter: limiter,
 		Config: ratelimit.Config{
 			Key: func(r *http.Request) string {
-				if userID, ok := common.UserID(r.Context()); ok && strings.TrimSpace(userID) != "" {
+				// This limiter runs before the routes check the token.
+				if userID := authMiddleware.CallerID(r); userID != "" {
 					return "user:" + userID
 				}
 				ip := common.ClientIP(r)
@@ -814,6 +830,19 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		OnError: rateLimitErr,
 	}.Middleware
 
+	// Guessing one account's password from many addresses.
+	accountLimiter := ratelimit.Handler{
+		Limiter: limiter,
+		Config: ratelimit.Config{
+			Window: time.Duration(envInt("RATE_LIMIT_LOGIN_ACCOUNT_WINDOW_SEC", 900)) * time.Second,
+			Max:    envInt("RATE_LIMIT_LOGIN_ACCOUNT_MAX", 20),
+		},
+		OnError: rateLimitErr,
+	}
+	authHandler.LoginAttempts = func(w http.ResponseWriter, r *http.Request, email string) bool {
+		return accountLimiter.Allow(w, r, "login-account:"+common.Fingerprint(strings.ToLower(strings.TrimSpace(email))))
+	}
+
 	var httpMetrics *obs.HTTPMetrics
 	if metricsEnabled {
 		buckets := obs.ParseBucketsCSV(envOrDefault("OBS_METRICS_BUCKETS_MS", ""))
@@ -827,8 +856,12 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	inflightSem := make(chan struct{}, maxInFlight)
 
 	r := chi.NewRouter()
-	r.Use(middleware.RequestID)
-	r.Use(middleware.Recoverer)
+	// Set before any route is mounted, so subrouters answer the same way.
+	r.NotFound(routeNotFound)
+	r.MethodNotAllowed(methodNotAllowed)
+	r.Use(obs.RequestID)
+	r.Use(obs.Recoverer(logger))
+	r.Use(security.TrustedProxies(cfg.TrustedProxies))
 	r.Use(obs.RoutePatternMiddleware)
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -837,7 +870,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 				defer func() { <-inflightSem }()
 				next.ServeHTTP(w, req)
 			case <-req.Context().Done():
-				http.Error(w, "request cancelled", http.StatusRequestTimeout)
+				common.JSONError(w, http.StatusRequestTimeout, "REQUEST_TIMEOUT", "the request was cancelled before it was served", nil)
 			}
 		})
 	})
@@ -848,13 +881,15 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		r.Use(obs.HTTPObs{Metrics: httpMetrics}.Middleware)
 	}
 	r.Use(obs.RequestLogger{Logger: logger}.Middleware)
+	// A second time, inside the metrics and the access log, so they see the 500.
+	r.Use(obs.Recoverer(logger))
 	r.Use(securityHeaders.Middleware)
 	if strings.TrimSpace(corsOrigins) != "" {
 		r.Use(security.AllowCORS(corsOrigins))
 	}
-	// The CSV import has its own 5 MiB cap (enforced in the handler), so it is
-	// exempt from the global limit; every other route keeps bodyLimitBytes.
-	r.Use(security.BodyLimit{Max: int64(bodyLimitBytes), Overrides: admin.BodyLimitOverrides()}.Middleware)
+	// File uploads have a limit of their own; every other route keeps bodyLimitBytes.
+	bodyLimits := append(admin.BodyLimitOverrides(), payment.ProofBodyLimit(), admin.ImageBodyLimit(), reviews.BodyLimit())
+	r.Use(security.BodyLimit{Max: int64(bodyLimitBytes), Overrides: bodyLimits}.Middleware)
 	if csrfEnabled {
 		r.Use(security.CSRF{
 			Header:         csrfHeader,
@@ -867,7 +902,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	}
 
 	if metricsEnabled {
-		r.Handle("/metrics", promhttp.Handler())
+		r.Handle("/metrics", security.BearerToken(cfg.MetricsToken, promhttp.Handler()))
 	}
 	pprofEnabled := envBool("OBS_ENABLE_PPROF", false)
 	if pprofEnabled {
@@ -880,9 +915,6 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		Checker:      readinessChecker{db: pool, redis: redisClient},
 		DBTimeout:    envDurationMillis("HEALTH_READY_DB_TIMEOUT_MS", 500),
 		RedisTimeout: envDurationMillis("HEALTH_READY_REDIS_TIMEOUT_MS", 300),
-		OnError: func(dependency string, err error) {
-			logger.Warn().Err(err).Str("dependency", dependency).Msg("readiness check failed")
-		},
 	}
 	r.Get("/health/live", healthHandler.Live)
 	r.Get("/health/ready", healthHandler.Ready)
@@ -923,6 +955,14 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		v.With(authMiddleware.RequireAuth, tenantMembership, voteLimiter).Post("/products/{id}/questions/{questionId}/vote", qaHandler.Vote)
 
 		// Loyalty
+		v.Route("/search", func(s chi.Router) {
+			searchHandler.MountPublic(s, authMiddleware.Authenticate)
+			s.Group(func(c chi.Router) {
+				c.Use(authMiddleware.RequireAuth, tenantMembership)
+				searchHandler.MountCustomer(c)
+			})
+		})
+
 		v.Route("/loyalty", func(l chi.Router) {
 			l.Use(authMiddleware.RequireAuth)
 			l.Use(tenantMembership)
@@ -966,6 +1006,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 			a.With(loginLimiter).Post("/password/reset", authHandler.Reset)
 			a.Post("/email/verify", authHandler.VerifyEmail)
 			a.With(loginLimiter).Post("/email/resend", authHandler.ResendVerification)
+			a.With(loginLimiter).Post("/2fa/verify", authHandler.VerifyTwoFactor)
 
 			a.Group(func(protected chi.Router) {
 				protected.Use(authMiddleware.RequireAuth)
@@ -973,6 +1014,11 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 				protected.Get("/me", authHandler.Me)
 				protected.Get("/sessions", authHandler.ListSessions)
 				protected.Post("/logout/all", authHandler.LogoutAll)
+				protected.Get("/2fa", authHandler.TwoFactorStatus)
+				protected.With(loginLimiter).Post("/2fa/setup", authHandler.SetupTwoFactor)
+				protected.With(loginLimiter).Post("/2fa/enable", authHandler.EnableTwoFactor)
+				protected.With(loginLimiter).Post("/2fa/recovery-codes", authHandler.RenewRecoveryCodes)
+				protected.With(loginLimiter).Post("/2fa/disable", authHandler.DisableTwoFactor)
 			})
 		})
 
@@ -992,7 +1038,10 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		})
 
 		v.Route("/carts", func(c chi.Router) {
-			c.With(authMiddleware.Authenticate).Get("/", cartHandler.GetActive)
+			// Guests use carts too, so a token is read when there is one: it
+			// decides which customer's cart the request may use.
+			c.Use(authMiddleware.Authenticate)
+			c.Get("/", cartHandler.GetActive)
 			c.Get("/{id}", cartHandler.Get)
 			c.Group(func(g chi.Router) {
 				g.Use(idem.Middleware)
@@ -1016,10 +1065,13 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 			authR.Use(authMiddleware.RequireAuth)
 			authR.Use(tenantMembership)
 			authR.Get("/tenant", platformHandler.Tenant)
-			authR.Get("/users/me/privacy", platformHandler.PrivacyGet)
-			authR.Put("/users/me/privacy", platformHandler.PrivacyUpdate)
-			authR.Get("/users/me/data-export", platformHandler.DataExport)
-			authR.Delete("/users/me", platformHandler.DeleteAccount)
+			authR.Get("/users/me/privacy", privacyHandler.Get)
+			authR.Put("/users/me/privacy", privacyHandler.Update)
+			// Both are recorded: who took a copy of an account, and which accounts to
+			// delete again after a backup is restored.
+			account := authR.With(auditRecorder.Middleware(audit.HTTPConfig{ResourceType: "account"}))
+			account.Get("/users/me/data-export", privacyHandler.Export)
+			account.Delete("/users/me", privacyHandler.Delete)
 			authR.Post("/onboarding", platformHandler.CreateTenant)
 			authR.Get("/orders", orderHandler.List)
 			authR.Get("/orders/{orderId}", orderHandler.Get)
@@ -1069,6 +1121,8 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 			AdminReports:   adminReports,
 			Invoices:       invoiceHandler,
 			Payments:       webhookHandler,
+			Proofs:         proofHandler,
+			Images:         imageHandler,
 			Newsletter:     newsletterHandler,
 			Analytics:      analyticsHandler,
 			Staff:          staffHandler,
@@ -1085,7 +1139,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 			})
 			p.Get("/{orderId}/status", paymentHandler.Status)
 			p.Get("/{orderId}/instructions", paymentHandler.Instructions)
-			p.Post("/{orderId}/proof", paymentHandler.UploadProof)
+			p.Post("/{orderId}/proof", proofHandler.Upload)
 		})
 
 		v.Post("/webhooks/shipping/{courier}", shipWebhook.Handle)
@@ -1094,11 +1148,26 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 
 	// Fail fast if a body-limit override no longer names a mounted route
 	// (e.g. the admin prefix moved): CSV imports would silently get 413.
-	if err := checkBodyLimitOverrides(r, admin.BodyLimitOverrides()); err != nil {
+	if err := checkBodyLimitOverrides(r, bodyLimits); err != nil {
 		return nil, fmt.Errorf("body limit overrides: %w", err)
 	}
 
-	return &api{Router: r, Alerts: alertsRunner, AlertsMail: alertsMailRunner}, nil
+	return &api{Router: r, Alerts: alertsRunner, AlertsMail: alertsMailRunner, Background: background}, nil
+}
+
+func routeNotFound(w http.ResponseWriter, _ *http.Request) {
+	common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "no such endpoint", nil)
+}
+
+func methodNotAllowed(w http.ResponseWriter, r *http.Request) {
+	if rctx := chi.RouteContext(r.Context()); rctx != nil && rctx.Routes != nil {
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+			if rctx.Routes.Match(chi.NewRouteContext(), method, r.URL.Path) {
+				w.Header().Add("Allow", method)
+			}
+		}
+	}
+	common.JSONError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "the endpoint does not support this method", nil)
 }
 
 type readinessChecker struct {
@@ -1222,7 +1291,7 @@ func protectPprof(handler http.Handler, user, pass string) http.Handler {
 		u, p, ok := r.BasicAuth()
 		if !ok || subtle.ConstantTimeCompare([]byte(u), []byte(user)) != 1 || subtle.ConstantTimeCompare([]byte(p), []byte(pass)) != 1 {
 			w.Header().Set("WWW-Authenticate", "Basic realm=restricted")
-			http.Error(w, "unauthorised", http.StatusUnauthorized)
+			common.JSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required", nil)
 			return
 		}
 		handler.ServeHTTP(w, r)

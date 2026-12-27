@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 
+	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 )
 
@@ -144,7 +145,8 @@ func productCSVRecord(row dbgen.AdminReportSalesByProductRow) []string {
 // writeProductCSV ignores page/limit and walks the whole result set in pages
 // of csvProductPage rows, stopping at csvProductMaxRows. The first page is
 // loaded before any byte is written, so a failing query still gets a JSON 500.
-func (h *ReportsHandler) writeProductCSV(ctx context.Context, w http.ResponseWriter, s reportScope, categoryID pgtype.UUID) {
+func (h *ReportsHandler) writeProductCSV(w http.ResponseWriter, r *http.Request, s reportScope, categoryID pgtype.UUID) {
+	ctx := r.Context()
 	fetch := func(offset int) ([]dbgen.AdminReportSalesByProductRow, error) {
 		limit := csvProductPage
 		if remaining := csvProductMaxRows - offset; remaining < limit {
@@ -157,7 +159,7 @@ func (h *ReportsHandler) writeProductCSV(ctx context.Context, w http.ResponseWri
 	}
 	page, err := fetch(0)
 	if err != nil {
-		reportQueryFailed(ctx, w, "sales-by-product", err)
+		common.WriteError(w, r, err, "load sales-by-product report")
 		return
 	}
 	out := startCSV(ctx, w, reportFilename("sales-by-product", s), productCSVHeader)

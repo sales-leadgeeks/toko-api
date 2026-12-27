@@ -26,6 +26,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/obs"
 	"github.com/noah-isme/backend-toko/internal/queue"
@@ -381,19 +382,19 @@ func (d *Dispatcher) deliver(ctx context.Context, ep dbgen.WebhookEndpoint, ev d
 	return resp.StatusCode, storableText(responseBody), nil
 }
 
-// maxStoredResponse caps how much of an endpoint's answer is read and stored.
-const maxStoredResponse = 64 << 10
-
 // storableText drops what a Postgres text column refuses: invalid UTF-8 and NUL.
 func storableText(b []byte) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(string(b), ""), "\x00", "")
 }
 
+// maxStoredResponse bounds what is kept of a receiver's answer.
+const maxStoredResponse = 16 << 10
+
 func (d *Dispatcher) httpClient() *resilience.HTTPClient {
 	if d.HTTP != nil {
 		return d.HTTP
 	}
-	base := HttpClient(5000, false)
+	base := HttpClient(5*time.Second, false, false)
 	d.HTTP = &resilience.HTTPClient{
 		Client:      base,
 		Breaker:     resilience.NewBreaker(5, 0.5, 30*time.Second),
@@ -409,19 +410,19 @@ func (d *Dispatcher) httpClient() *resilience.HTTPClient {
 func validateURL(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("invalid endpoint url: %w", err)
+		return common.ErrBadRequest("webhook url is not a valid URL")
 	}
 	if parsed.Scheme != "https" && parsed.Scheme != "http" {
-		return errors.New("webhook url must be http or https")
+		return common.ErrBadRequest("webhook url must be http or https")
 	}
 	if parsed.Scheme == "http" {
 		host := parsed.Hostname()
 		if host != "localhost" && host != "127.0.0.1" {
-			return errors.New("http webhook only allowed for localhost")
+			return common.ErrBadRequest("http webhook only allowed for localhost")
 		}
 	}
 	if parsed.Host == "" {
-		return errors.New("webhook url must include host")
+		return common.ErrBadRequest("webhook url must include host")
 	}
 	return nil
 }
@@ -443,22 +444,16 @@ func ComputeSignature(secret string, ts int64, eventID string, body []byte) stri
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// HttpClient returns an HTTP client configured for webhook delivery.
-func HttpClient(timeoutMs int, insecure bool) *http.Client {
-	if timeoutMs <= 0 {
-		timeoutMs = 5000
+// HttpClient returns the client for webhook deliveries. It does not follow
+// redirects and connects to public addresses only, unless allowPrivate is set.
+func HttpClient(timeout time.Duration, insecureTLS, allowPrivate bool) *http.Client {
+	client := common.NewOutboundHTTPClient(timeout, allowPrivate)
+	if transport, ok := client.Transport.(*http.Transport); ok && insecureTLS {
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // opt-in, WEBHOOK_ALLOW_INSECURE_TLS
 	}
-	transport := &http.Transport{}
-	if insecure {
-		transport.TLSClientConfig = insecureTLSConfig
-	}
-	return &http.Client{
-		Timeout:   time.Duration(timeoutMs) * time.Millisecond,
-		Transport: otelhttp.NewTransport(transport),
-	}
+	client.Transport = otelhttp.NewTransport(client.Transport)
+	return client
 }
-
-var insecureTLSConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec
 
 // ReplayProtector guards against sending duplicate deliveries within a TTL.
 type ReplayProtector interface {

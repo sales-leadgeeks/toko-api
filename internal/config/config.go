@@ -1,9 +1,11 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -19,28 +21,47 @@ import (
 
 // Config holds application configuration loaded from the environment.
 type Config struct {
-	AppEnv                    string
-	Port                      string
-	DatabaseURL               string
-	RedisURL                  string
-	RedisCachePrefix          string
-	QueueRedisPrefix          string
-	DBMaxOpenConns            int
-	DBMaxIdleConns            int
-	WorkerDBMaxOpenConns      int
-	WorkerDBMaxIdleConns      int
-	DBConnMaxLifetime         time.Duration
-	DBStatementCacheCapacity  int
-	HTTPMaxInFlight           int
-	HTTPReadHeaderTimeout     time.Duration // HTTP_READ_HEADER_TIMEOUT_SEC, default 10
-	HTTPReadTimeout           time.Duration // HTTP_READ_TIMEOUT_SEC, default 60
-	HTTPWriteTimeout          time.Duration // HTTP_WRITE_TIMEOUT_SEC, default 90; longer than the slowest handler (a refund: 45 s)
-	HTTPIdleTimeout           time.Duration // HTTP_IDLE_TIMEOUT_SEC, default 120
-	JWTSecret                 string
-	JWTIssuer                 string
-	JWTAudience               string
-	JWTClockSkew              time.Duration
-	CORSAllowedOrigins        []string
+	AppEnv                   string
+	Port                     string
+	DatabaseURL              string
+	RedisURL                 string
+	RedisCachePrefix         string
+	QueueRedisPrefix         string
+	DBMaxOpenConns           int
+	DBMaxIdleConns           int
+	WorkerDBMaxOpenConns     int
+	WorkerDBMaxIdleConns     int
+	DBConnMaxLifetime        time.Duration
+	DBStatementCacheCapacity int
+	HTTPMaxInFlight          int
+	HTTPReadHeaderTimeout    time.Duration // HTTP_READ_HEADER_TIMEOUT_SEC, default 10
+	HTTPReadTimeout          time.Duration // HTTP_READ_TIMEOUT_SEC, default 60
+	HTTPWriteTimeout         time.Duration // HTTP_WRITE_TIMEOUT_SEC, default 90; longer than the slowest handler (a refund: 45 s)
+	HTTPIdleTimeout          time.Duration // HTTP_IDLE_TIMEOUT_SEC, default 120
+	JWTSecret                string
+	JWTIssuer                string
+	JWTAudience              string
+	JWTClockSkew             time.Duration
+	CORSAllowedOrigins       []string
+	// TrustedProxies are the addresses that may name the client in
+	// X-Forwarded-For (TRUSTED_PROXIES, comma-separated IPs or CIDRs).
+	TrustedProxies []netip.Prefix
+	// MediaStorageEnabled lets staff and customers upload images
+	// (MEDIA_STORAGE_ENABLED); it needs the bucket below.
+	MediaStorageEnabled bool
+	MediaS3Endpoint     string // MEDIA_S3_ENDPOINT
+	MediaS3Region       string // MEDIA_S3_REGION, default "auto"
+	MediaS3Bucket       string // MEDIA_S3_BUCKET
+	MediaS3AccessKeyID  string // MEDIA_S3_ACCESS_KEY_ID
+	MediaS3SecretKey    string // MEDIA_S3_SECRET_ACCESS_KEY
+	MediaPublicBaseURL  string // MEDIA_PUBLIC_BASE_URL, where browsers load the images
+	// MetricsToken protects GET /metrics (METRICS_TOKEN); empty leaves it open.
+	MetricsToken string
+	// StaffTwoFactorEnabled lets staff protect their account with an
+	// authenticator app (STAFF_2FA_ENABLED); it needs TwoFactorEncryptionKey.
+	StaffTwoFactorEnabled     bool
+	TwoFactorEncryptionKey    string // TWO_FACTOR_ENCRYPTION_KEY: 32 random bytes in base64
+	TwoFactorIssuer           string // TWO_FACTOR_ISSUER: the name an authenticator app shows
 	MidtransServerKey         string
 	MidtransClientKey         string
 	MidtransBaseURL           string
@@ -112,40 +133,43 @@ type Config struct {
 	WebhookBackoffBaseSec         int
 	WebhookRequestTimeout         time.Duration
 	WebhookAllowInsecureTLS       bool
-	WebhookReplayTTL              time.Duration
-	EventWorkerConcurrency        int
-	CircuitPaymentMinReq          int
-	CircuitPaymentFailureRate     float64
-	CircuitPaymentOpenFor         time.Duration
-	CircuitShippingMinReq         int
-	CircuitShippingFailureRate    float64
-	CircuitShippingOpenFor        time.Duration
-	CircuitWebhookMinReq          int
-	CircuitWebhookFailureRate     float64
-	CircuitWebhookOpenFor         time.Duration
-	RetryBase                     time.Duration
-	RetryMaxAttempts              int
-	RetryJitterPercent            float64
-	OutboundTimeout               time.Duration
-	QueueVisibilityTimeout        time.Duration
-	QueueMaxAttempts              int
-	QueueBackoffBase              time.Duration
-	QueueBackoffJitter            float64
-	QueueDLQRetentionDays         int
-	QueueConcurrencyWebhook       int
-	QueueConcurrencyEmail         int
-	QueueConcurrencyAnalytics     int
-	LockTTL                       time.Duration
-	LockRetryBackoff              time.Duration
-	WorkerShutdownGrace           time.Duration
-	WorkerHeartbeatInterval       time.Duration
-	WorkerJobSoftDeadline         time.Duration
-	WorkerMetricsAddr             string        // WORKER_METRICS_ADDR, default 127.0.0.1:8081; "off" disables the listener
-	APIMaxShutdownGrace           time.Duration // API_MAX_SHUTDOWN_GRACE_SEC, default 30: longer than one payment provider call (15 s)
-	APIShutdownDrain              time.Duration // API_SHUTDOWN_DRAIN_SEC, default 5 (0 in development)
-	EnableAPIEmbeddedWorkers      bool
-	AdminDLQPageSize              int
-	ProductSalesRefresh           time.Duration // worker recompute interval for product_sales (popularity sort); 0 disables
+	// WebhookAllowPrivateTargets lets webhooks reach loopback and private
+	// addresses (WEBHOOK_ALLOW_PRIVATE_TARGETS); on in development only.
+	WebhookAllowPrivateTargets bool
+	WebhookReplayTTL           time.Duration
+	EventWorkerConcurrency     int
+	CircuitPaymentMinReq       int
+	CircuitPaymentFailureRate  float64
+	CircuitPaymentOpenFor      time.Duration
+	CircuitShippingMinReq      int
+	CircuitShippingFailureRate float64
+	CircuitShippingOpenFor     time.Duration
+	CircuitWebhookMinReq       int
+	CircuitWebhookFailureRate  float64
+	CircuitWebhookOpenFor      time.Duration
+	RetryBase                  time.Duration
+	RetryMaxAttempts           int
+	RetryJitterPercent         float64
+	OutboundTimeout            time.Duration
+	QueueVisibilityTimeout     time.Duration
+	QueueMaxAttempts           int
+	QueueBackoffBase           time.Duration
+	QueueBackoffJitter         float64
+	QueueDLQRetentionDays      int
+	QueueConcurrencyWebhook    int
+	QueueConcurrencyEmail      int
+	QueueConcurrencyAnalytics  int
+	LockTTL                    time.Duration
+	LockRetryBackoff           time.Duration
+	WorkerShutdownGrace        time.Duration
+	WorkerHeartbeatInterval    time.Duration
+	WorkerJobSoftDeadline      time.Duration
+	WorkerMetricsAddr          string        // WORKER_METRICS_ADDR, default 127.0.0.1:8081; "off" disables the listener
+	APIMaxShutdownGrace        time.Duration // API_MAX_SHUTDOWN_GRACE_SEC, default 30: longer than one payment provider call (15 s)
+	APIShutdownDrain           time.Duration // API_SHUTDOWN_DRAIN_SEC, default 5 (0 in development)
+	EnableAPIEmbeddedWorkers   bool
+	AdminDLQPageSize           int
+	ProductSalesRefresh        time.Duration // worker recompute interval for product_sales (popularity sort); 0 disables
 
 	// JobsConfig holds the worker's periodic job settings (internal/jobs).
 	JobsConfig
@@ -227,6 +251,17 @@ func Load() (*Config, error) {
 		JWTAudience:              strings.TrimSpace(valueOrDefault(k.String("JWT_AUDIENCE"), "toko-frontend")),
 		JWTClockSkew:             time.Duration(parsePositiveIntAllowZero(k.String("JWT_CLOCK_SKEW_SEC"), 60)) * time.Second,
 		CORSAllowedOrigins:       splitAndTrim(k.String("CORS_ALLOWED_ORIGINS")),
+		MediaStorageEnabled:      parseBool(k.String("MEDIA_STORAGE_ENABLED")),
+		MediaS3Endpoint:          strings.TrimSpace(k.String("MEDIA_S3_ENDPOINT")),
+		MediaS3Region:            strings.TrimSpace(valueOrDefault(k.String("MEDIA_S3_REGION"), "auto")),
+		MediaS3Bucket:            strings.TrimSpace(k.String("MEDIA_S3_BUCKET")),
+		MediaS3AccessKeyID:       strings.TrimSpace(k.String("MEDIA_S3_ACCESS_KEY_ID")),
+		MediaS3SecretKey:         strings.TrimSpace(k.String("MEDIA_S3_SECRET_ACCESS_KEY")),
+		MediaPublicBaseURL:       strings.TrimSpace(k.String("MEDIA_PUBLIC_BASE_URL")),
+		MetricsToken:             strings.TrimSpace(k.String("METRICS_TOKEN")),
+		StaffTwoFactorEnabled:    parseBool(k.String("STAFF_2FA_ENABLED")),
+		TwoFactorEncryptionKey:   strings.TrimSpace(k.String("TWO_FACTOR_ENCRYPTION_KEY")),
+		TwoFactorIssuer:          strings.TrimSpace(valueOrDefault(k.String("TWO_FACTOR_ISSUER"), "Toko")),
 		MidtransServerKey:        k.String("MIDTRANS_SERVER_KEY"),
 		MidtransClientKey:        k.String("MIDTRANS_CLIENT_KEY"),
 		MidtransBaseURL:          strings.TrimSpace(k.String("MIDTRANS_BASE_URL")),
@@ -294,6 +329,7 @@ func Load() (*Config, error) {
 		WebhookBackoffBaseSec:      parsePositiveIntAllowZero(k.String("WEBHOOK_BACKOFF_BASE_SEC"), 5),
 		WebhookRequestTimeout:      time.Duration(parsePositiveIntAllowZero(k.String("WEBHOOK_REQUEST_TIMEOUT_MS"), 5000)) * time.Millisecond,
 		WebhookAllowInsecureTLS:    parseBool(k.String("WEBHOOK_ALLOW_INSECURE_TLS")),
+		WebhookAllowPrivateTargets: parseBoolWithDefault(k.String("WEBHOOK_ALLOW_PRIVATE_TARGETS"), strings.EqualFold(strings.TrimSpace(valueOrDefault(k.String("APP_ENV"), "development")), "development")),
 		WebhookReplayTTL:           time.Duration(parsePositiveIntAllowZero(k.String("WEBHOOK_REPLAY_TTL_SEC"), 600)) * time.Second,
 		EventWorkerConcurrency:     parsePositiveIntAllowZero(k.String("EVENT_WORKER_CONCURRENCY"), 1),
 		CircuitPaymentMinReq:       parsePositiveIntAllowZero(k.String("CB_PAYMENT_MIN_REQUESTS"), 20),
@@ -358,6 +394,11 @@ func Load() (*Config, error) {
 	cfg.APIShutdownDrain = time.Duration(parsePositiveIntAllowZero(k.String("API_SHUTDOWN_DRAIN_SEC"), drain)) * time.Second
 	cfg.ShippingProvider = resolveShippingProvider(cfg.AppEnv, cfg.ShippingProvider, cfg.RajaOngkirAPIKey)
 	cfg.JobsConfig = loadJobsConfig(k)
+	trusted, err := parseTrustedProxies(valueOrDefault(k.String("TRUSTED_PROXIES"), DefaultTrustedProxies))
+	if err != nil {
+		return nil, err
+	}
+	cfg.TrustedProxies = trusted
 
 	// LOCK_TTL_SEC=0 parses as 0, which Locker treats as "pick a default";
 	// keep the documented 45 s instead of a silent 30 s.
@@ -548,6 +589,9 @@ func Load() (*Config, error) {
 	if cfg.JWTSecret == "" {
 		return nil, errors.New("JWT_SECRET is required")
 	}
+	if err := validateMedia(cfg); err != nil {
+		return nil, err
+	}
 	if err := validateProduction(cfg); err != nil {
 		return nil, err
 	}
@@ -563,7 +607,41 @@ func (c *Config) ValidateAPI() error {
 	if c.PaymentProvider == "xendit" && strings.TrimSpace(c.XenditCallbackToken) == "" {
 		return errors.New("XENDIT_CALLBACK_TOKEN is required when PAYMENT_PROVIDER=xendit: set it to the callback verification token of the Xendit dashboard (docs/OPERATOR_TODO.md OP-03)")
 	}
+	if _, err := c.TwoFactorKey(); err != nil && (c.StaffTwoFactorEnabled || c.TwoFactorEncryptionKey != "") {
+		return err
+	}
 	return nil
+}
+
+// TwoFactorKey decodes TWO_FACTOR_ENCRYPTION_KEY.
+func (c *Config) TwoFactorKey() ([]byte, error) {
+	key, err := base64.StdEncoding.DecodeString(c.TwoFactorEncryptionKey)
+	if err != nil || len(key) != 32 {
+		return nil, errors.New("TWO_FACTOR_ENCRYPTION_KEY must be 32 random bytes in base64: openssl rand -base64 32 (docs/OPERATOR_TODO.md OP-09)")
+	}
+	return key, nil
+}
+
+// DefaultTrustedProxies covers a reverse proxy or tunnel on the same machine.
+const DefaultTrustedProxies = "127.0.0.0/8,::1/128"
+
+func parseTrustedProxies(value string) ([]netip.Prefix, error) {
+	var prefixes []netip.Prefix
+	for _, item := range splitAndTrim(value) {
+		if strings.EqualFold(item, "none") {
+			return nil, nil
+		}
+		if addr, err := netip.ParseAddr(item); err == nil {
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+			continue
+		}
+		prefix, err := netip.ParsePrefix(item)
+		if err != nil {
+			return nil, fmt.Errorf("TRUSTED_PROXIES: %q is not an IP address or CIDR", item)
+		}
+		prefixes = append(prefixes, prefix.Masked())
+	}
+	return prefixes, nil
 }
 
 // PushEnabled reports whether web push is configured (both VAPID keys set).
@@ -660,6 +738,32 @@ func resolveShippingProvider(appEnv, provider, apiKey string) string {
 		return "rajaongkir-mock"
 	}
 	return provider
+}
+
+func validateMedia(cfg *Config) error {
+	if !cfg.MediaStorageEnabled {
+		return nil
+	}
+	for _, setting := range []struct {
+		name string
+		ok   bool
+	}{
+		{"MEDIA_S3_ENDPOINT", isHTTPURL(cfg.MediaS3Endpoint)},
+		{"MEDIA_S3_BUCKET", cfg.MediaS3Bucket != ""},
+		{"MEDIA_S3_ACCESS_KEY_ID", cfg.MediaS3AccessKeyID != ""},
+		{"MEDIA_S3_SECRET_ACCESS_KEY", cfg.MediaS3SecretKey != ""},
+		{"MEDIA_PUBLIC_BASE_URL", isHTTPURL(cfg.MediaPublicBaseURL)},
+	} {
+		if !setting.ok {
+			return fmt.Errorf("MEDIA_STORAGE_ENABLED=true needs a valid %s (docs/OPERATOR_TODO.md OP-14)", setting.name)
+		}
+	}
+	return nil
+}
+
+func isHTTPURL(value string) bool {
+	parsed, err := url.Parse(value)
+	return err == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") && parsed.Hostname() != ""
 }
 
 func validateProduction(cfg *Config) error {

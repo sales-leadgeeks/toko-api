@@ -177,12 +177,16 @@ func parseCSVUpload(data []byte, maxRows int) ([]string, []csvRecord, rune, erro
 	return header, records, delimiter, nil
 }
 
+// csvErrMessage says what is wrong with a line of the file.
 func csvErrMessage(err error) string {
-	var parseErr *csv.ParseError
-	if errors.As(err, &parseErr) {
-		return parseErr.Err.Error()
+	switch {
+	case errors.Is(err, csv.ErrBareQuote):
+		return "a quote appears in a field that is not quoted"
+	case errors.Is(err, csv.ErrQuote):
+		return "a quoted field is not closed or has extra text"
+	default:
+		return "the line is not valid CSV"
 	}
-	return err.Error()
 }
 
 // sniffDelimiter picks ';' when the header line has semicolons and no commas

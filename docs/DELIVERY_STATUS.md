@@ -40,18 +40,18 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | M8 | Shipping weight, idempotency key scope | done | migration 000077; `internal/checkout/weight_test.go`, `TestParcelWeight`, `TestIdemKeyScope` |
 | C1 | Product Q&A contract | done | `internal/qa/qa_test.go` |
 | C2 | Review helpful vote | done | migration 000078; `internal/reviews/reviews_test.go` |
-| C3 | Search: saved, suggestions, trending | todo | |
-| C4 | Storefront schemas compared with real responses | doing | refresh, shipment, favorites, promo and loyalty answers aligned; real-API E2E next |
-| S1 | Authorization and tenancy tests on every route | todo | |
-| S2 | Session, reset, CSRF, CORS, limits, uploads, webhooks | todo | |
-| S3 | Two-factor sign-in for staff | todo | |
-| S4 | Error responses | todo | |
-| S5 | Data protection checklist | todo | |
+| C3 | Search: saved, suggestions, trending | done | migration 000081; `internal/search/search_test.go`; worker job `search_alerts` |
+| C4 | Storefront schemas compared with real responses | done | contract check without known mismatch; storefront real-API E2E 13 of 13 at `f336d39` |
+| S1 | Authorization and tenancy tests on every route | done | `cmd/api/access_matrix_test.go` with one entry per route in `access_routes_test.go`, `TestCartOwnership`; `tenant_guard` checks customer queries too |
+| S2 | Session, reset, CSRF, CORS, limits, uploads, webhooks | done | `internal/auth/auth_integration_test.go`, `internal/security/*_test.go`, `internal/payment/proof_test.go`, `TestUploadProofIntegration`, `TestHttpClientTargets`; OP-10, OP-11, OP-12 |
+| S3 | Two-factor sign-in for staff | done | `STAFF_2FA_ENABLED` (off); migration 000082; `TestTwoFactorIntegration`, RFC 6238 vectors, contract scenario; OP-09 |
+| S4 | Error responses | done | `TestErrorAnswers`, `TestErrorAnswersHoldNoErrorText` |
+| S5 | Data protection checklist | done | `docs/ops/DATA_PROTECTION.md`; migrations 000083-000084; `internal/privacy/privacy_test.go`, `TestExportCoversEveryTable`; OP-13 |
 | S6 | `govulncheck` and secret scanning in CI | todo | |
 | S7 | Shutdown, timeouts, retries, Redis loss, job metrics | todo | |
 | S8 | Deploy health check and rollback, backup and restore | todo | |
-| P1 | Product images | todo | |
-| P2 | Search quality | todo | |
+| P1 | Product images, review photos | done | `MEDIA_STORAGE_ENABLED` (off); migration 000085; `internal/media`, `internal/admin/images_integration_test.go`, `TestReviewPhotos`; adapter also run against a real S3 gateway; OP-14 |
+| P2 | Search quality | done | migration 000086; `internal/catalog/search_terms_integration_test.go`, `internal/catalog/correction.go` |
 | P3 | Admin operations | todo | |
 | P4 | Transactional email templates | todo | |
 | P5 | Scheduled promotions | todo | |
@@ -101,3 +101,29 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   receives no callbacks and keeps ending unpaid orders without it.
 - 2026-12-27: An order shows its captured payment first, else the latest one, because
   an older invoice can settle it.
+- 2026-12-27: Searches are recorded by an explicit `POST /search/events` from the
+  browser. The storefront renders product lists on its server, so recording
+  `GET /products` would see one visitor for all of them.
+- 2026-12-27: A used refresh token answers for 30 seconds with the same next token,
+  because two tabs, or a page that is left while it refreshes, send it twice. The next
+  token is derived from the old one, so nothing extra is stored.
+- 2026-12-27: Two-factor sign-in answers `401 TWO_FACTOR_REQUIRED` on login. Accounts
+  that do not use it see no change, so the storefront can follow later.
+- 2026-12-27: `X-Forwarded-For` is read only from listed proxies, by default the same
+  machine.
+- 2026-12-27: Deleting an account keeps orders, payments, transfer proofs, returns and
+  refunds without the person, and waits until open orders and returns are finished.
+- 2026-12-27: Marketing mail and analytics are off until a customer agrees. Customers
+  who saved a choice before keep it.
+- 2026-12-27: Images are uploaded through the API, not with signed upload links. The
+  API can then check them, turn them upright, remove the place a photo was taken and
+  make the sizes, and the storefront needs one request.
+- 2026-12-27: Files of deleted images are listed by a database trigger and deleted by
+  the worker, so deleting a product or an account leaves nothing behind.
+- 2026-12-27: The search stays in Postgres behind the `catalog.QueryProvider`
+  interface. Brand and category names are part of the stored search text; the worker
+  writes it for older products, so the migration does not rewrite the table.
+- 2026-12-27: A new route needs an entry in the access matrix, which sends it as every
+  role, as another store and as another customer. The test fails without one.
+- 2026-12-27: The data export covers the account in all stores, since the account is one
+  person. Every other customer query names the store.

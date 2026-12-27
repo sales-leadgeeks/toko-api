@@ -11,7 +11,31 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimPasswordReset = `-- name: ClaimPasswordReset :one
+UPDATE password_resets
+SET used_at = $1
+WHERE token IN ($2::text, $3::text)
+  AND used_at IS NULL
+  AND expires_at > $1
+RETURNING user_id
+`
+
+type ClaimPasswordResetParams struct {
+	Now       pgtype.Timestamptz `json:"now"`
+	TokenHash string             `json:"token_hash"`
+	RawToken  string             `json:"raw_token"`
+}
+
+// Uses a token up. Only the first of several requests gets a row.
+func (q *Queries) ClaimPasswordReset(ctx context.Context, arg ClaimPasswordResetParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, claimPasswordReset, arg.Now, arg.TokenHash, arg.RawToken)
+	var user_id pgtype.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
+}
+
 const createPasswordReset = `-- name: CreatePasswordReset :one
+
 INSERT INTO password_resets (user_id, token, expires_at)
 VALUES ($1, $2, $3)
 RETURNING id, user_id, token, expires_at, used_at, created_at
@@ -23,6 +47,8 @@ type CreatePasswordResetParams struct {
 	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
 }
 
+// token holds a hash. raw_token matches a token that was stored before hashing
+// was introduced; it is empty for anything that looks like a hash.
 func (q *Queries) CreatePasswordReset(ctx context.Context, arg CreatePasswordResetParams) (PasswordReset, error) {
 	row := q.db.QueryRow(ctx, createPasswordReset, arg.UserID, arg.Token, arg.ExpiresAt)
 	var i PasswordReset
@@ -37,16 +63,6 @@ func (q *Queries) CreatePasswordReset(ctx context.Context, arg CreatePasswordRes
 	return i, err
 }
 
-const deletePasswordReset = `-- name: DeletePasswordReset :exec
-DELETE FROM password_resets
-WHERE id = $1
-`
-
-func (q *Queries) DeletePasswordReset(ctx context.Context, id pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, deletePasswordReset, id)
-	return err
-}
-
 const deletePasswordResetsByUser = `-- name: DeletePasswordResetsByUser :exec
 DELETE FROM password_resets
 WHERE user_id = $1
@@ -54,48 +70,5 @@ WHERE user_id = $1
 
 func (q *Queries) DeletePasswordResetsByUser(ctx context.Context, userID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, deletePasswordResetsByUser, userID)
-	return err
-}
-
-const getPasswordResetByToken = `-- name: GetPasswordResetByToken :one
-SELECT id, user_id, token, expires_at, used_at, created_at
-FROM password_resets
-WHERE token = $1
-LIMIT 1
-`
-
-func (q *Queries) GetPasswordResetByToken(ctx context.Context, token string) (PasswordReset, error) {
-	row := q.db.QueryRow(ctx, getPasswordResetByToken, token)
-	var i PasswordReset
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.Token,
-		&i.ExpiresAt,
-		&i.UsedAt,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
-const markPasswordResetUsed = `-- name: MarkPasswordResetUsed :exec
-UPDATE password_resets
-SET used_at = now()
-WHERE id = $1 AND used_at IS NULL
-`
-
-func (q *Queries) MarkPasswordResetUsed(ctx context.Context, id pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, markPasswordResetUsed, id)
-	return err
-}
-
-const usePasswordReset = `-- name: UsePasswordReset :exec
-UPDATE password_resets
-SET used_at = now()
-WHERE token = $1 AND used_at IS NULL
-`
-
-func (q *Queries) UsePasswordReset(ctx context.Context, token string) error {
-	_, err := q.db.Exec(ctx, usePasswordReset, token)
 	return err
 }

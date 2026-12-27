@@ -74,14 +74,16 @@ Returns all brands sorted by name.
 ## 2.3 List Products
 
 ```http
-GET /api/v1/products?q=&category=&brand=&minPrice=&maxPrice=&inStock=&sort=&include=&page=1&limit=20
+GET /api/v1/products?q=&category=&brand=&minRating=&onSale=&minPrice=&maxPrice=&inStock=&sort=&include=&page=1&limit=20
 ```
 
 **Query Parameters:**
 
-- `q` (string): Search query (websearch syntax: words are ANDed, `"phrase"`, `-exclude`). Matches title and description with the `simple` text-search config (case-insensitive, no English stemming, so Indonesian words match as typed). Leading/trailing whitespace is trimmed; at most **200 characters** (Unicode code points) after trimming, longer values return `400 BAD_REQUEST` with `error.details.field = "q"`. If nothing matches and `q` has **3 to 64 characters**, the API retries with typo-tolerant trigram matching on the title (for example `spatu` finds `Sepatu Lari`); see `meta.searchMode`. Queries of 65-200 characters get full-text matching only (no fuzzy fallback, no suggestions). The fuzzy pass and suggestions run under a short server-side time limit (500 ms per statement); if it is exceeded the API returns the empty full-text result (`searchMode: "fts"`, no `suggestions`) instead of an error.
-- `category` (string): Category slug filter
-- `brand` (string): Brand slug filter
+- `q` (string): Search query (websearch syntax: words are ANDed, `"phrase"`, `-exclude`). Matches title, brand name, category names and description (in this order of weight) with the `simple` text-search config (case-insensitive, no English stemming, so Indonesian words match as typed). Leading/trailing whitespace is trimmed; at most **200 characters** (Unicode code points) after trimming, longer values return `400 BAD_REQUEST` with `error.details.field = "q"`. If nothing matches and `q` has **3 to 64 characters**, the API retries with typo-tolerant trigram matching on the title (for example `spatu` finds `Sepatu Lari`); see `meta.searchMode`. Queries of 65-200 characters get full-text matching only (no fuzzy fallback, no suggestions). The fuzzy pass and suggestions run under a short server-side time limit (500 ms per statement); if it is exceeded the API returns the empty full-text result (`searchMode: "fts"`, no `suggestions`) instead of an error.
+- `category` (string): Category slugs separated by commas, at most 20; a product matches any of them
+- `brand` (string): Brand slugs separated by commas, at most 20; a product matches any of them
+- `minRating` (number, 1 to 5): Lowest average rating; products without a review do not match
+- `onSale` (boolean): With `true`, only products below their former price or in a running flash sale
 - `minPrice` (integer): Minimum price filter
 - `maxPrice` (integer): Maximum price filter
 - `inStock` (boolean): Filter by stock availability
@@ -157,6 +159,7 @@ GET /api/v1/products?q=&category=&brand=&minPrice=&maxPrice=&inStock=&sort=&incl
 ```
 
 - `meta.searchMode`: `"fts"` when full-text search matched, or when nothing matched at all. `"fuzzy"` when full-text search found nothing and `data` holds typo-tolerant title matches; show a hint such as "showing results for similar products".
+- `meta.correctedQuery`: with `searchMode: "fuzzy"`, the query in the wording of the products found (`spatu lari` becomes `sepatu lari`). Absent when no word changed. Sizes, numbers and words of up to three letters are never corrected.
 - `meta.suggestions`: up to 5 `{title, slug}` closest titles. Present only when `pagination.totalItems` is 0, `q` has 3 to 64 characters, and at least one title is similar enough. Omitted otherwise (never an empty array).
 - `facets.categories` / `facets.brands`: top 50 terms by count desc, then name; empty arrays when nothing matches (never `null`).
 - `facets.price.buckets`: always all 9 buckets in ascending order with zero counts included. A bucket covers `min <= price < max`, and the last bucket has `max: null`. Edges (IDR): 50 000, 100 000, 250 000, 500 000, 1 000 000, 2 500 000, 5 000 000, 10 000 000.
@@ -211,6 +214,13 @@ GET /api/v1/products/{slug}
     "images": [
       "https://cdn.toko.com/products/s24-1.jpg",
       "https://cdn.toko.com/products/s24-2.jpg"
+    ],
+    "imageDetails": [
+      {
+        "id": "uuid", "url": "https://cdn.toko.com/products/s24-1.jpg", "altText": "Tampak depan", "position": 0,
+        "width": 1600, "height": 1200,
+        "variants": { "thumb": { "url": "https://cdn.toko.com/products/s24-1-thumb.jpg", "width": 320, "height": 240 } }
+      }
     ],
     "specs": [
       { "key": "Display", "value": "6.2 inch Dynamic AMOLED 2X" },

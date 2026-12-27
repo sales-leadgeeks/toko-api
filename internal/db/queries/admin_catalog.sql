@@ -329,13 +329,24 @@ DELETE FROM products WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id)
 SELECT id FROM products WHERE slug = sqlc.arg(slug) AND tenant_id = sqlc.arg(tenant_id) LIMIT 1;
 
 -- name: AdminReplaceProductImages :exec
+-- Deletes the images whose address is not in the new list. An uploaded image that
+-- is still in the list keeps its row, and with it its files.
 DELETE FROM product_images WHERE product_id = sqlc.arg(product_id)
+  AND url <> ALL(sqlc.arg(urls)::text[])
   AND EXISTS (SELECT 1 FROM products WHERE products.id = sqlc.arg(product_id) AND products.tenant_id = sqlc.arg(tenant_id));
 
 -- name: AdminInsertProductImage :exec
+-- Puts an address at a position, using the row it already has.
+WITH product AS (
+  SELECT p.id FROM products p WHERE p.id = sqlc.arg(product_id) AND p.tenant_id = sqlc.arg(tenant_id)
+), moved AS (
+  UPDATE product_images i SET sort_order = sqlc.arg(sort_order)
+  FROM product WHERE i.product_id = product.id AND i.url = sqlc.arg(url)
+  RETURNING i.id
+)
 INSERT INTO product_images (product_id, url, sort_order)
-SELECT sqlc.arg(product_id), sqlc.arg(url), sqlc.arg(sort_order)
-WHERE EXISTS (SELECT 1 FROM products WHERE products.id = sqlc.arg(product_id) AND products.tenant_id = sqlc.arg(tenant_id));
+SELECT product.id, sqlc.arg(url), sqlc.arg(sort_order) FROM product
+WHERE NOT EXISTS (SELECT 1 FROM moved);
 
 -- name: AdminDeleteProductSpecs :exec
 DELETE FROM product_specs WHERE product_id = sqlc.arg(product_id)

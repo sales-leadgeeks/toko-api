@@ -522,6 +522,11 @@ type LoyaltyTransaction struct {
 	IdempotencyFingerprint pgtype.Text        `json:"idempotency_fingerprint"`
 }
 
+type MediaDeletion struct {
+	ObjectKey   string             `json:"object_key"`
+	DeleteAfter pgtype.Timestamptz `json:"delete_after"`
+}
+
 type NewsletterSubscriber struct {
 	ID        pgtype.UUID        `json:"id"`
 	TenantID  pgtype.UUID        `json:"tenant_id"`
@@ -661,6 +666,13 @@ type Plan struct {
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 }
 
+type PrivacyPreferenceChange struct {
+	ID          pgtype.UUID        `json:"id"`
+	UserID      pgtype.UUID        `json:"user_id"`
+	Preferences []byte             `json:"preferences"`
+	ChangedAt   pgtype.Timestamptz `json:"changed_at"`
+}
+
 type Product struct {
 	ID                 pgtype.UUID        `json:"id"`
 	Title              string             `json:"title"`
@@ -680,6 +692,8 @@ type Product struct {
 	Status             string             `json:"status"`
 	LowStockThreshold  pgtype.Int4        `json:"low_stock_threshold"`
 	WeightGram         pgtype.Int4        `json:"weight_gram"`
+	FirstPublishedAt   pgtype.Timestamptz `json:"first_published_at"`
+	SearchVersion      pgtype.Int2        `json:"search_version"`
 	SearchVectorSimple interface{}        `json:"search_vector_simple"`
 }
 
@@ -719,10 +733,15 @@ type ProductAlertSubscription struct {
 }
 
 type ProductImage struct {
-	ID        pgtype.UUID `json:"id"`
-	ProductID pgtype.UUID `json:"product_id"`
-	Url       string      `json:"url"`
-	SortOrder int32       `json:"sort_order"`
+	ID           pgtype.UUID `json:"id"`
+	ProductID    pgtype.UUID `json:"product_id"`
+	Url          string      `json:"url"`
+	SortOrder    int32       `json:"sort_order"`
+	AltText      string      `json:"alt_text"`
+	Width        pgtype.Int4 `json:"width"`
+	Height       pgtype.Int4 `json:"height"`
+	Variants     []byte      `json:"variants"`
+	StorageFiles []string    `json:"storage_files"`
 }
 
 type ProductQuestion struct {
@@ -854,10 +873,50 @@ type Review struct {
 	HelpfulCount int32              `json:"helpful_count"`
 }
 
+type ReviewPhoto struct {
+	ID           pgtype.UUID        `json:"id"`
+	ReviewID     pgtype.UUID        `json:"review_id"`
+	Position     int32              `json:"position"`
+	Url          string             `json:"url"`
+	Width        int32              `json:"width"`
+	Height       int32              `json:"height"`
+	Variants     []byte             `json:"variants"`
+	StorageFiles []string           `json:"storage_files"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+}
+
 type ReviewVote struct {
 	ReviewID  pgtype.UUID        `json:"review_id"`
 	UserID    pgtype.UUID        `json:"user_id"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type SavedSearch struct {
+	ID              pgtype.UUID        `json:"id"`
+	TenantID        pgtype.UUID        `json:"tenant_id"`
+	UserID          pgtype.UUID        `json:"user_id"`
+	Name            string             `json:"name"`
+	Filters         []byte             `json:"filters"`
+	AlertEnabled    bool               `json:"alert_enabled"`
+	AlertCheckedAt  pgtype.Timestamptz `json:"alert_checked_at"`
+	AlertNotifiedAt pgtype.Timestamptz `json:"alert_notified_at"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	LastUsedAt      pgtype.Timestamptz `json:"last_used_at"`
+}
+
+type SearchHistory struct {
+	TenantID   pgtype.UUID        `json:"tenant_id"`
+	UserID     pgtype.UUID        `json:"user_id"`
+	Query      string             `json:"query"`
+	SearchedAt pgtype.Timestamptz `json:"searched_at"`
+}
+
+type SearchQueryVisitor struct {
+	TenantID   pgtype.UUID        `json:"tenant_id"`
+	Query      string             `json:"query"`
+	Visitor    string             `json:"visitor"`
+	Searches   int32              `json:"searches"`
+	SearchedAt pgtype.Timestamptz `json:"searched_at"`
 }
 
 type Session struct {
@@ -868,6 +927,13 @@ type Session struct {
 	Ip           pgtype.Text        `json:"ip"`
 	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	LastUsedAt   pgtype.Timestamptz `json:"last_used_at"`
+}
+
+type SessionUsedToken struct {
+	TokenHash string             `json:"token_hash"`
+	SessionID pgtype.UUID        `json:"session_id"`
+	UsedAt    pgtype.Timestamptz `json:"used_at"`
 }
 
 type Shipment struct {
@@ -1004,6 +1070,23 @@ type UserRecommendationCache struct {
 	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+}
+
+type UserRecoveryCode struct {
+	UserID   pgtype.UUID        `json:"user_id"`
+	CodeHash string             `json:"code_hash"`
+	UsedAt   pgtype.Timestamptz `json:"used_at"`
+}
+
+type UserTwoFactor struct {
+	UserID         pgtype.UUID        `json:"user_id"`
+	Secret         []byte             `json:"secret"`
+	SetupExpiresAt pgtype.Timestamptz `json:"setup_expires_at"`
+	EnabledAt      pgtype.Timestamptz `json:"enabled_at"`
+	LastStep       int64              `json:"last_step"`
+	Failures       int32              `json:"failures"`
+	FailuresSince  pgtype.Timestamptz `json:"failures_since"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 }
 
 type Voucher struct {

@@ -1,0 +1,69 @@
+package jobs
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/media"
+)
+
+// HousekeepingJobName is the job's name and lock suffix.
+const HousekeepingJobName = "housekeeping"
+
+const (
+	// usedTokenRetention is how long an exchanged refresh token is remembered. It
+	// is longer than any session lives without being refreshed.
+	usedTokenRetention = 90 * 24 * time.Hour
+	auditBatchSize     = 5000
+)
+
+// HousekeepingJob deletes data whose purpose has ended: expired sessions,
+// password reset and verification tokens a week after they expired, and audit
+// logs past their retention. docs/ops/DATA_PROTECTION.md lists the periods.
+type HousekeepingJob struct {
+	Q *dbgen.Queries
+	// AuditRetention keeps audit logs this long; zero keeps them.
+	AuditRetention time.Duration
+	// Media, when set, loses the files of deleted images.
+	Media *media.Service
+}
+
+// Name implements Job.
+func (j *HousekeepingJob) Name() string { return HousekeepingJobName }
+
+// Run implements Job.
+func (j *HousekeepingJob) Run(ctx context.Context) (Result, error) {
+	now := time.Now()
+	at := func(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
+	res := Result{}
+	deleted, err := j.Q.PruneExpiredAuth(ctx, dbgen.PruneExpiredAuthParams{
+		Now: at(now), UsedBefore: at(now.Add(-usedTokenRetention)), TokensBefore: at(now.AddDate(0, 0, -7)),
+	})
+	if err != nil {
+		return res, fmt.Errorf("housekeeping: sign-in data: %w", err)
+	}
+	res.Add("auth_rows_deleted", int(deleted))
+
+	for j.AuditRetention > 0 {
+		deleted, err := j.Q.DeleteOldAuditLogs(ctx, dbgen.DeleteOldAuditLogsParams{Before: at(now.Add(-j.AuditRetention)), Batch: auditBatchSize})
+		if err != nil {
+			return res, fmt.Errorf("housekeeping: audit logs: %w", err)
+		}
+		res.Add("audit_logs_deleted", int(deleted))
+		if deleted < auditBatchSize {
+			break
+		}
+	}
+	if j.Media != nil {
+		deleted, err := j.Media.DeleteLeftovers(ctx)
+		res.Add("media_files_deleted", deleted)
+		if err != nil {
+			return res, fmt.Errorf("housekeeping: %w", err)
+		}
+	}
+	return res, nil
+}

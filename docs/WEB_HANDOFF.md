@@ -54,6 +54,10 @@ release, so its state stays `planned`.
 | [WEB-14](#web-14-answers-the-client-already-expects) | Answers the client already expects | planned | 2 |
 | [WEB-20](#web-20-two-factor-sign-in-for-staff) | Two-factor sign-in for staff | planned | 3 |
 | [WEB-21](#web-21-error-messages) | Error messages | planned | 3 |
+| [WEB-22](#web-22-signed-in-devices) | Signed-in devices | planned | 3 |
+| [WEB-23](#web-23-payment-proofs-for-staff) | Payment proofs (admin) | planned | 3 |
+| [WEB-24](#web-24-account-data-and-deletion) | Account data and deletion | planned | 3 |
+| [WEB-25](#web-25-cart-and-checkout-answers) | Cart and checkout answers | planned | 3 |
 | [WEB-30](#web-30-product-images) | Product images (admin) | planned | 4 |
 | [WEB-31](#web-31-search-facets-and-corrections) | Search facets and corrections | planned | 4 |
 | [WEB-32](#web-32-low-stock-alerts) | Low-stock alerts (admin) | planned | 4 |
@@ -63,6 +67,7 @@ release, so its state stays `planned`.
 | [WEB-36](#web-36-newsletter-confirmation-and-unsubscribe) | Newsletter confirmation and unsubscribe | planned | 4 |
 | [WEB-37](#web-37-language-preference) | Language preference | planned | 4 |
 | [WEB-38](#web-38-scheduled-promotions) | Scheduled promotions | planned | 4 |
+| [WEB-39](#web-39-review-photos) | Review photos | planned | 4 |
 | [WEB-40](#web-40-live-order-status) | Live order status | planned | 5 |
 | [WEB-41](#web-41-live-support-chat) | Live support chat | planned | 5 |
 | [WEB-42](#web-42-better-recommendations) | Better recommendations | planned | 5 |
@@ -370,7 +375,7 @@ in when they press "Helpful".
 
 ### WEB-12 Saved searches
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** signed in
 - **Flag:** none
 
@@ -404,12 +409,15 @@ envelope.
 Errors: `400 VALIDATION_ERROR`, `404 NOT_FOUND`, `409 LIMIT_REACHED`
 (`details: {"limit": 50}`).
 
+The notification's `data` is `{"savedSearchId", "count", "products": [{"id", "slug",
+"title"}]}` with at most 5 products.
+
 **UI:** no path change. Handle `409 LIMIT_REACHED`. Link a `saved_search.match`
 notification to `/products` with the filters of `data.savedSearchId`.
 
 ### WEB-13 Search suggestions and trending
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** public; `recent` needs a sign-in
 - **Flag:** none
 
@@ -418,6 +426,8 @@ notification to `/products` with the filters of `data.savedSearchId`.
 | `GET /search/suggestions?q=sep&limit=10` | array of suggestions |
 | `GET /search/trending?limit=10` | array of suggestions of type `query` |
 | `GET /search/recent?limit=10` | the customer's own recent queries |
+| `DELETE /search/recent` | `204`, forgets them |
+| `POST /search/events` with `{"query"}` | `204`, records a search |
 
 ```json
 [
@@ -434,8 +444,11 @@ notification to `/products` with the filters of `data.savedSearchId`.
 - Only queries made by several different visitors appear in suggestions or
   trending.
 
-**UI:** no path change. For type `query`, search for `value`; for the others, go
-to the product, category or brand.
+**UI:** no path change for reading. For type `query`, search for `value`; for the
+others, go to the product, category or brand. Send `POST /search/events` once from the
+browser for each search a visitor makes (not for page or filter changes), with
+`requiresAuth: true` when signed in, and ignore failures. Suggestions of type `query`,
+trending and recent stay empty until the client sends it.
 
 ### WEB-14 Answers the client already expects
 
@@ -466,7 +479,7 @@ After the release, run `pnpm api:sync` and `pnpm api:generate`.
 
 ### WEB-20 Two-factor sign-in for staff
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** any staff member, for their own account
 - **Flag:** `STAFF_2FA_ENABLED`
 
@@ -494,24 +507,108 @@ When the account uses two-factor sign-in, `POST /auth/login` answers:
 }
 ```
 
-with status `401`. `code` accepts a six-digit code or a recovery code.
+with status `401`. In `verify` and `disable`, `code` accepts a six-digit code or a
+recovery code. Every code works once.
 
-Errors: `400 TWO_FACTOR_CODE_INVALID`, `401 TWO_FACTOR_CHALLENGE_EXPIRED` (sign in
-again), `409 TWO_FACTOR_ALREADY_ENABLED`, `409 TWO_FACTOR_NOT_ENABLED`, `429
-RATE_LIMIT_EXCEEDED`.
+Errors: `400 TWO_FACTOR_CODE_INVALID`, `400 PASSWORD_INVALID`, `401
+TWO_FACTOR_CHALLENGE_EXPIRED` (sign in again), `403 FORBIDDEN` (setup by a customer),
+`404 FEATURE_DISABLED` (hide the settings), `409 TWO_FACTOR_ALREADY_ENABLED`, `409
+TWO_FACTOR_NOT_ENABLED`, `409 TWO_FACTOR_SETUP_REQUIRED` (start the setup again),
+`429 RATE_LIMIT_EXCEEDED`.
 
 **UI:** on `TWO_FACTOR_REQUIRED`, show a code form and call `verify`. Keep the
 challenge token in memory only. In the admin profile, show the QR code of
 `otpauthUrl`, then the recovery codes once with a download button.
 
+### WEB-22 Signed-in devices
+
+- **State:** planned. **Built**, waits for its release.
+- **Endpoints:** `GET /auth/sessions`, `POST /auth/refresh`
+- **Role:** signed in
+- **Flag:** none
+
+`GET /auth/sessions` lists only live sessions. `lastActive` is the last refresh and
+`current` marks the caller's own session. `current` needs the refresh cookie, so
+call it with `credentials: 'include'`.
+
+A refresh cookie is exchanged once. The previous value answers for 30 more seconds
+with the same next cookie, so parallel tabs and repeated requests work. A later use
+of an old value ends the session with `401`.
+
+**UI:** mark the current device and show "last active". No change is needed for
+`POST /auth/refresh`.
+
+### WEB-23 Payment proofs for staff
+
+- **State:** planned. **Built**, waits for its release.
+- **Role:** `orders:read`
+- **Flag:** none
+
+| Endpoint | Answer |
+|---|---|
+| `GET /admin/orders/{id}/payment-proofs` | `{"data": [{"id", "filename", "contentType", "size", "createdAt"}]}`, oldest first |
+| `GET /admin/orders/{id}/payment-proofs/{proofId}` | the file |
+
+The upload `POST /payments/{orderId}/proof` now accepts files up to the documented
+5 MB (it stopped at 1 MB). It recognises the file by its content and answers `415
+UNSUPPORTED_MEDIA_TYPE` for anything but an image or a PDF, and `409
+PROOF_LIMIT_REACHED` when the order has 10 proofs. The current storefront already
+translates the `415`.
+
+**UI:** on the admin order page, next to "confirm payment", list the proofs. Load a
+file with `fetch` and the token, then show it from a blob URL. `image/heic` files
+have no preview in most browsers: offer the download.
+
+### WEB-24 Account data and deletion
+
+- **State:** planned. **Built**, waits for its release.
+- **Endpoints:** `GET /users/me/privacy`, `GET /users/me/data-export`, `DELETE /users/me`
+- **Role:** signed in
+- **Flag:** none
+
+- `DELETE /users/me` can answer `409 ACCOUNT_HAS_OPEN_ORDERS` with `details`
+  `{"orders": 1, "returns": 0}`, and `409 LAST_OWNER` for the only owner of a store.
+- Until a customer saves a choice, `marketingEmails` and `analyticsTracking` are now
+  `false`.
+- The export has many more sections. `profile`, `orders` and `exportedAt` keep their
+  fields. The file is still one JSON document to download.
+
+**UI:** on `ACCOUNT_HAS_OPEN_ORDERS`, say that the account can be deleted once its
+orders and returns are finished, with a link to the orders. Show the consent switches as
+off for customers who have not chosen.
+
+### WEB-25 Cart and checkout answers
+
+- **State:** planned. **Built**, waits for its release.
+- **Endpoints:** `/carts/{id}` and everything below it, `POST /checkout`, `POST /favorites`
+- **Role:** as today
+- **Flag:** none
+
+A guest cart is used by its id, as before. A signed-in shopper's cart belongs to the
+shopper:
+
+| Status | Code | When |
+|---|---|---|
+| 401 | `UNAUTHORIZED` | items or quotes of a shopper's cart without a valid token: refresh and repeat |
+| 404 | `NOT_FOUND` | the cart belongs to somebody else: forget the stored cart id |
+| 404 | `NOT_FOUND` | unknown product or variant (was `400`) |
+
+`POST /checkout` answers `400 OUT_OF_STOCK` with `details` `{"productId", "slug"}` when
+stock is missing, and `500` for a failure of the server (was `400`). `POST /favorites`
+answers `404` for a product that is not in the store.
+
+**UI:** send the token with `GET /carts/{id}`, `apply-voucher` and `DELETE voucher` as
+well when the shopper is signed in (`requiresAuth: true`).
+
 ### WEB-21 Error messages
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoints:** all
 - **Flag:** none
 
 `5xx` answers carry a general `message` and `details.requestId`. The same id is in
-the `X-Request-Id` response header. Codes and statuses do not change.
+the `X-Request-Id` header of every response, which scripts of the storefront may read.
+Every refusal is JSON now, also `403 CSRF_FAILED` (its text still contains "csrf").
 
 **UI:** show a general translated message for `5xx` with the request id in small
 print, so that support can look it up.
@@ -522,7 +619,7 @@ print, so that support can look it up.
 
 ### WEB-30 Product images
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** `catalog:read` to list, `catalog:write` to change
 - **Flag:** `MEDIA_STORAGE_ENABLED`
 
@@ -549,8 +646,8 @@ print, so that support can look it up.
 }
 ```
 
-JPEG, PNG or WebP, at most 5 MB and 6000 pixels per side, at most 10 images per
-product. The image at position 0 becomes the product thumbnail.
+JPEG, PNG, WebP or GIF (first frame), at most 5 MB and 6000 pixels per side, at most
+10 images per product. A picture with transparency is stored as PNG, any other as JPEG. The image at position 0 becomes the product thumbnail.
 
 `GET /products/{slug}` keeps `images` as an array of URLs and gains
 `imageDetails` with the `ProductImage` shape. External image URLs have
@@ -563,21 +660,40 @@ Errors: `400 VALIDATION_ERROR`, `409 LIMIT_REACHED`, `413 PAYLOAD_TOO_LARGE`,
 `imageDetails` for `srcset` and `alt`, and fall back to `images`. Allow the CDN
 host in `next.config.mjs`.
 
+### WEB-39 Review photos
+
+- **State:** planned. **Built**, waits for its release.
+- **Endpoints:** `POST /products/{id}/reviews`, `GET /products/{id}/reviews`
+- **Role:** signed in to write, public to read
+- **Flag:** `MEDIA_STORAGE_ENABLED`
+
+The review form already sends `multipart/form-data` with `rating`, `comment` and
+`photos`. This now works: up to 5 photos of at most 5 MB each. Every review has
+`photos`, an array of URLs that is empty when there are none.
+
+Errors: `400 VALIDATION_ERROR` (`details.field`), `413 PAYLOAD_TOO_LARGE`, `415
+UNSUPPORTED_MEDIA_TYPE`, `503 STORAGE_UNAVAILABLE` (photos cannot be stored; the same
+review without photos is accepted).
+
+**UI:** on `STORAGE_UNAVAILABLE`, keep the text and offer to send the review without
+photos. Allow the CDN host in `next.config.mjs`.
+
 ### WEB-31 Search facets and corrections
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoint:** `GET /products?include=facets`
 - **Role:** public
 - **Flag:** none
 
 `include=facets` already returns `facets` with product counts for categories,
-brands, price buckets and stock. Two additions are planned:
+brands, price buckets and stock. New:
 
 - `category` and `brand` accept a comma-separated list of slugs; a product matches
   any of them.
 - `meta.correctedQuery` appears with `meta.searchMode = "fuzzy"` and holds the
   closest known wording of the query.
-- `minRating` (1 to 5) and `onSale=true` filter the list.
+- `minRating` (1 to 5) and `onSale=true` filter the list and the facets.
+- The search also finds products by the names of their brand and category.
 
 **UI:** replace the two taxonomy calls in `searchApi.getFacets` with
 `include=facets`, show the counts, allow several categories and brands, and show

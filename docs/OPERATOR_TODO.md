@@ -128,3 +128,88 @@ to verify and how to roll back.
 - **Verify:** the ADR names the chosen option and its date. The migration can then be
   written and tested.
 - **Roll back:** nothing changes until the migration is released.
+
+## OP-09 Allow two-factor sign-in for staff
+
+- **What:** set `TWO_FACTOR_ENCRYPTION_KEY` and `STAFF_2FA_ENABLED=true` in the
+  environment of `toko-api`.
+- **Why:** staff can then protect their account with an authenticator app. The key
+  encrypts the secrets in the database. It is off until the storefront has the
+  screens (WEB-20).
+- **How:** create the key once with `openssl rand -base64 32` and keep a copy in the
+  password manager. Set both variables, then `sudo systemctl restart toko-api`. The
+  API does not start with a wrong key.
+- **Verify:** `GET /api/v1/auth/2fa` as a staff member answers `"available": true`.
+- **Roll back:** set `STAFF_2FA_ENABLED=false`. Accounts that already use it keep
+  needing a code, so keep the key. A changed key locks these accounts: see
+  "Two-factor sign-in" in the [runbook](ops/RUNBOOK.md).
+
+## OP-10 Name the proxies in front of the API
+
+- **What:** set `TRUSTED_PROXIES` in the environment of `toko-api` when a proxy that
+  is not on the same machine (a load balancer, or Cloudflare in front of a local
+  web server) passes requests on.
+- **Why:** request limits and the audit log use the client's address. A proxy that is
+  not listed counts as one single client, so all shoppers share its limits.
+- **How:** list IPs or CIDRs separated by commas and keep the local ones, for example
+  `127.0.0.0/8,::1/128,<proxy range>`. Restart `toko-api`. A proxy or tunnel on the
+  same machine needs no change, provided it sends `X-Forwarded-For`. The API port
+  must not be reachable around the proxy.
+- **Verify:** sign in, then `GET /api/v1/auth/sessions`: `ipAddress` is your own
+  public address.
+- **Roll back:** remove the variable and restart.
+
+## OP-11 Protect the metrics endpoint
+
+- **What:** set `METRICS_TOKEN` in the environment of `toko-api`, and the same token
+  as `authorization.credentials` in the Prometheus scrape job.
+- **Why:** `GET /metrics` shows operational numbers to anybody who can reach the API.
+- **How:** `openssl rand -hex 32`, set it in both places, restart `toko-api`, reload
+  Prometheus. Not needed when the proxy already blocks `/metrics`.
+- **Verify:** `curl -i https://<api-host>/metrics` answers `401`, and the Prometheus
+  target is up.
+- **Roll back:** remove the variable and restart.
+
+## OP-12 Check webhook endpoints on private addresses
+
+- **What:** before the release, look for outbound webhook endpoints on the server
+  itself or on a private network.
+- **Why:** deliveries now go to public addresses only.
+- **How:** run
+  `psql "$DATABASE_URL" -c "SELECT id, url, active FROM webhook_endpoints"`. If one of
+  them is on `localhost` or in a private network and is still needed, set
+  `WEBHOOK_ALLOW_PRIVATE_TARGETS=true` for `toko-api` and `toko-worker`.
+- **Verify:** after the release, `GET /api/v1/admin/webhook-deliveries` shows no new
+  failed delivery with `destination address not allowed`.
+- **Roll back:** set the variable to `true` and restart both services.
+
+## OP-13 Decide how long audit logs are kept
+
+- **What:** set `AUDIT_LOG_RETENTION_DAYS` in the environment of `toko-worker`.
+- **Why:** audit logs hold addresses and browser names of people. The data protection
+  law asks for a period; without the variable they are kept without limit.
+- **How:** agree on a period (365 is common for security logs), set the variable,
+  restart `toko-worker`, and name the period in the privacy notice. The other points
+  that need people are in [DATA_PROTECTION.md](ops/DATA_PROTECTION.md).
+- **Verify:** the worker logs `job run` for `housekeeping` with `audit_logs_deleted`.
+- **Roll back:** set it to `0`. Deleted entries come back only from a backup.
+
+## OP-14 Switch on image uploads
+
+- **What:** create a bucket and set the `MEDIA_*` variables for `toko-api` and
+  `toko-worker`.
+- **Why:** staff can then upload product images and customers can add photos to
+  reviews. Without it these uploads answer `503 STORAGE_UNAVAILABLE`.
+- **How:**
+  1. Create a bucket (Cloudflare R2, AWS S3 or MinIO) that is readable by everybody
+     through a domain of your own, and an access key that may only read, write and
+     delete objects of this bucket.
+  2. Set `MEDIA_S3_ENDPOINT` (for R2 `https://<account>.r2.cloudflarestorage.com`),
+     `MEDIA_S3_REGION` (`auto` for R2), `MEDIA_S3_BUCKET`, `MEDIA_S3_ACCESS_KEY_ID`,
+     `MEDIA_S3_SECRET_ACCESS_KEY`, `MEDIA_PUBLIC_BASE_URL` (the domain) and
+     `MEDIA_STORAGE_ENABLED=true`. The API does not start when one is missing.
+  3. Restart both services. The worker deletes the files of deleted images, so it
+     needs the same variables and OP-02.
+  4. Allow the domain in the storefront's `next.config.mjs` (WEB-30).
+- **Verify:** upload an image to a product; its `url` opens in a browser.
+- **Roll back:** set `MEDIA_STORAGE_ENABLED=false`. Stored images stay visible.

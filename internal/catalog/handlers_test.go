@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -134,7 +135,7 @@ type fakeCatalogQueries struct {
 	productsBySlug map[string]dbgen.GetProductBySlugRow
 	productList    []dbgen.ListProductsPublicRow
 	variants       map[string][]dbgen.ProductVariant
-	images         map[string][]dbgen.ProductImage
+	images         map[string][]dbgen.ListImagesByProductRow
 	specs          map[string][]dbgen.ProductSpec
 	related        map[string][]dbgen.ListRelatedByCategoryRow
 
@@ -239,7 +240,7 @@ func newFakeCatalogQueries(t *testing.T) *fakeCatalogQueries {
 				Attributes: []byte(`{"size":"S"}`),
 			}},
 		},
-		images: map[string][]dbgen.ProductImage{
+		images: map[string][]dbgen.ListImagesByProductRow{
 			uuidString(productID): {{
 				ID:        mustUUID(t, "66666666-6666-6666-6666-666666666666"),
 				ProductID: productID,
@@ -307,13 +308,13 @@ func (f *fakeCatalogQueries) CountProductsPublic(ctx context.Context, arg dbgen.
 func (f *fakeCatalogQueries) ListProductsPublic(ctx context.Context, arg dbgen.ListProductsPublicParams) ([]dbgen.ListProductsPublicRow, error) {
 	f.lastList = arg
 	filtered := f.filterProducts(dbgen.CountProductsPublicParams{
-		Q:            arg.Q,
-		MatchMode:    arg.MatchMode,
-		CategorySlug: arg.CategorySlug,
-		BrandSlug:    arg.BrandSlug,
-		MinPrice:     arg.MinPrice,
-		MaxPrice:     arg.MaxPrice,
-		InStock:      arg.InStock,
+		Q:             arg.Q,
+		MatchMode:     arg.MatchMode,
+		CategorySlugs: arg.CategorySlugs,
+		BrandSlugs:    arg.BrandSlugs,
+		MinPrice:      arg.MinPrice,
+		MaxPrice:      arg.MaxPrice,
+		InStock:       arg.InStock,
 	})
 	start := int(arg.OffsetValue)
 	if start > len(filtered) {
@@ -340,10 +341,10 @@ func (f *fakeCatalogQueries) ListVariantsByProduct(ctx context.Context, productI
 	return append([]dbgen.ProductVariant(nil), rows...), nil
 }
 
-func (f *fakeCatalogQueries) ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]dbgen.ProductImage, error) {
+func (f *fakeCatalogQueries) ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]dbgen.ListImagesByProductRow, error) {
 	key := uuidString(productID)
 	rows := f.images[key]
-	return append([]dbgen.ProductImage(nil), rows...), nil
+	return append([]dbgen.ListImagesByProductRow(nil), rows...), nil
 }
 
 func (f *fakeCatalogQueries) ListSpecsByProduct(ctx context.Context, productID pgtype.UUID) ([]dbgen.ProductSpec, error) {
@@ -409,10 +410,10 @@ func (f *fakeCatalogQueries) filterProducts(arg dbgen.CountProductsPublicParams)
 		if !matchesString(arg.Q, row.Title) {
 			continue
 		}
-		if !matchesEqual(arg.CategorySlug, f.categorySlugForProduct(row.Slug)) {
+		if !matchesAny(arg.CategorySlugs, f.categorySlugForProduct(row.Slug)) {
 			continue
 		}
-		if !matchesEqual(arg.BrandSlug, f.brandSlugForProduct(row.Slug)) {
+		if !matchesAny(arg.BrandSlugs, f.brandSlugForProduct(row.Slug)) {
 			continue
 		}
 		if !matchesMin(arg.MinPrice, row.Price) || !matchesMax(arg.MaxPrice, row.Price) {
@@ -459,11 +460,8 @@ func matchesString(pattern pgtype.Text, value string) bool {
 	return strings.Contains(strings.ToLower(value), strings.ToLower(pattern.String))
 }
 
-func matchesEqual(pattern pgtype.Text, value string) bool {
-	if !pattern.Valid || pattern.String == "" {
-		return true
-	}
-	return strings.EqualFold(pattern.String, value)
+func matchesAny(slugs []string, value string) bool {
+	return len(slugs) == 0 || slices.Contains(slugs, value)
 }
 
 func matchesMin(pattern pgtype.Int8, price int64) bool {

@@ -52,17 +52,20 @@ func (r *running) get(path string) (string, error) {
 
 func TestShutdownOrder(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
+	var answered, finished atomic.Bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("/slow", func(w http.ResponseWriter, _ *http.Request) {
 		close(entered)
 		<-release
+		answered.Store(true)
 		_, _ = io.WriteString(w, "finished")
 	})
 	mux.HandleFunc("/fast", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
 	background := make(chan struct{})
 	r := serve(t, mux, httpserver.Timeouts{}, httpserver.Options{
 		Drain: 200 * time.Millisecond, Grace: 5 * time.Second,
-		Stop: []func(context.Context) error{func(context.Context) error { close(background); return nil }},
+		Stop:   []func(context.Context) error{func(context.Context) error { close(background); return nil }},
+		Finish: func(ctx context.Context) error { finished.Store(answered.Load() && ctx.Err() == nil); return nil },
 	})
 	slow := make(chan string, 1)
 	go func() {
@@ -88,6 +91,7 @@ func TestShutdownOrder(t *testing.T) {
 	close(release)
 	require.Equal(t, "finished<nil>", <-slow)
 	require.NoError(t, <-r.done)
+	require.True(t, finished.Load(), "work of the last request is waited for after it")
 }
 
 func TestShutdownIsBounded(t *testing.T) {

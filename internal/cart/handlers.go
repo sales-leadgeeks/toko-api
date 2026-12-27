@@ -1,7 +1,6 @@
 package cart
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -10,8 +9,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/rs/zerolog"
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
@@ -22,7 +21,6 @@ import (
 
 // Handler wires cart services to HTTP.
 type Handler struct {
-	Q        *dbgen.Queries
 	Svc      *Service
 	Quoter   *shipping.Quoter // server-side shipping quotes, shared with checkout
 	TaxBps   int
@@ -45,7 +43,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	cart, err := h.Svc.EnsureCart(r.Context(), nil, &anonID)
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "create cart")
 		return
 	}
 	common.JSON(w, http.StatusCreated, map[string]any{
@@ -59,41 +57,22 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 // Get returns cart contents and pricing preview.
 func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
-	if h.Q == nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "cart queries not configured", nil)
+	if h.Svc == nil {
+		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "cart service not configured", nil)
 		return
 	}
-	idParam := chi.URLParam(r, "id")
-	cID, err := toUUID(idParam)
+	cart, err := h.Svc.cartFor(r.Context(), chi.URLParam(r, "id"), ownerOrNoToken)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid cart id", nil)
+		common.WriteError(w, r, err, "load cart")
 		return
 	}
-	tenantID, err := requestTenantID(r.Context())
-	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "MISSING_TENANT", "tenant is required", nil)
-		return
-	}
-	cart, err := h.Q.GetCartByID(r.Context(), dbgen.GetCartByIDParams{ID: cID, TenantID: tenantID})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "cart not found", nil)
-			return
-		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "unable to load cart", nil)
-		return
-	}
-	now := time.Now()
-	if h.Svc != nil {
-		now = h.Svc.now()
-	}
-	if cart.ExpiresAt.Valid && cart.ExpiresAt.Time.Before(now) {
+	if cart.ExpiresAt.Valid && cart.ExpiresAt.Time.Before(h.Svc.now()) {
 		common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "cart expired", nil)
 		return
 	}
-	items, err := h.Q.ListCartItems(r.Context(), cID)
+	items, err := h.Svc.Q.ListCartItems(r.Context(), cart.ID)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "unable to load cart items", nil)
+		common.WriteError(w, r, err, "load cart items")
 		return
 	}
 	responseItems := make([]map[string]any, 0, len(items))
@@ -113,19 +92,10 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		pricingItems = append(pricingItems, pricing.Item{Qty: int(it.Qty), UnitPrice: pricing.Money(it.UnitPrice)})
 	}
 	var discount int64
-	if cart.AppliedVoucherCode.Valid && cart.AppliedVoucherCode.String != "" && h.Svc != nil {
-		cartModel := dbgen.Cart{
-			ID:                 cart.ID,
-			UserID:             cart.UserID,
-			AnonID:             cart.AnonID,
-			AppliedVoucherCode: cart.AppliedVoucherCode,
-			CreatedAt:          cart.CreatedAt,
-			UpdatedAt:          cart.UpdatedAt,
-			ExpiresAt:          cart.ExpiresAt,
-		}
+	if cart.AppliedVoucherCode.Valid && cart.AppliedVoucherCode.String != "" {
 		// A voucher that stopped applying gives no discount here; the checkout
 		// draft tells the shopper why.
-		if applied, err := h.Svc.evaluateVoucher(r.Context(), cartModel, cart.AppliedVoucherCode.String); err == nil {
+		if applied, err := h.Svc.evaluateVoucher(r.Context(), cart, cart.AppliedVoucherCode.String); err == nil {
 			discount = applied.Discount
 		}
 	}
@@ -175,7 +145,7 @@ func (h *Handler) GetActive(w http.ResponseWriter, r *http.Request) {
 
 	cart, err := h.Svc.EnsureCart(ctx, userID, anonID)
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "load active cart")
 		return
 	}
 
@@ -220,7 +190,7 @@ func (h *Handler) AddItem(w http.ResponseWriter, r *http.Request) {
 		addErr = h.Svc.AddItem(r.Context(), cartID, payload.ProductID, payload.VariantID, payload.Qty)
 	}
 	if addErr != nil {
-		h.writeError(w, addErr)
+		common.WriteError(w, r, addErr, "add cart item")
 		return
 	}
 	h.Get(w, r)
@@ -232,7 +202,7 @@ func (h *Handler) UpdateItem(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "cart service not configured", nil)
 		return
 	}
-	itemID := chi.URLParam(r, "itemId")
+	cartID, itemID := chi.URLParam(r, "id"), chi.URLParam(r, "itemId")
 	var payload struct {
 		Qty int `json:"qty"`
 	}
@@ -244,8 +214,8 @@ func (h *Handler) UpdateItem(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "qty must be positive", nil)
 		return
 	}
-	if err := h.Svc.UpdateQty(r.Context(), itemID, payload.Qty); err != nil {
-		h.writeError(w, err)
+	if err := h.Svc.UpdateQty(r.Context(), cartID, itemID, payload.Qty); err != nil {
+		common.WriteError(w, r, err, "update cart item")
 		return
 	}
 	h.Get(w, r)
@@ -260,7 +230,7 @@ func (h *Handler) RemoveItem(w http.ResponseWriter, r *http.Request) {
 	cartID := chi.URLParam(r, "id")
 	itemID := chi.URLParam(r, "itemId")
 	if err := h.Svc.RemoveItem(r.Context(), cartID, itemID); err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "remove cart item")
 		return
 	}
 	h.Get(w, r)
@@ -283,7 +253,7 @@ func (h *Handler) ApplyVoucher(w http.ResponseWriter, r *http.Request) {
 	payload.Code = strings.TrimSpace(payload.Code)
 	applied, err := h.Svc.ApplyVoucher(r.Context(), cartID, payload.Code)
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "apply voucher")
 		return
 	}
 	common.JSON(w, http.StatusOK, h.promoResult(applied))
@@ -297,7 +267,7 @@ func (h *Handler) RemoveVoucher(w http.ResponseWriter, r *http.Request) {
 	}
 	cartID := chi.URLParam(r, "id")
 	if err := h.Svc.RemoveVoucher(r.Context(), cartID); err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "remove voucher")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{"voucher": nil}, "valid": false})
@@ -361,29 +331,16 @@ func (h *Handler) QuoteShipping(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "courier is not supported", nil)
 		return
 	}
-	cID, err := toUUID(cartID)
-	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid cart id", nil)
-		return
-	}
 	weight := 0
-	if h.Q != nil {
-		tenantID, tenantErr := requestTenantID(r.Context())
-		if tenantErr != nil {
-			common.JSONError(w, http.StatusBadRequest, "MISSING_TENANT", "tenant is required", nil)
-			return
-		}
-		if _, err := h.Q.GetCartByID(r.Context(), dbgen.GetCartByIDParams{ID: cID, TenantID: tenantID}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "cart not found", nil)
-				return
-			}
-			common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "unable to load cart", nil)
-			return
-		}
-		items, err := h.Q.ListCartItems(r.Context(), cID)
+	if h.Svc != nil {
+		cart, err := h.Svc.cartFor(r.Context(), cartID, ownerOnly)
 		if err != nil {
-			common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "unable to load cart", nil)
+			common.WriteError(w, r, err, "load cart")
+			return
+		}
+		items, err := h.Svc.Q.ListCartItems(r.Context(), cart.ID)
+		if err != nil {
+			common.WriteError(w, r, err, "load cart items")
 			return
 		}
 		weight = h.Quoter.ParcelWeight(WeightLines(items))
@@ -396,6 +353,7 @@ func (h *Handler) QuoteShipping(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "courier is not supported", nil)
 			return
 		}
+		zerolog.Ctx(r.Context()).Error().Err(err).Str("courier", payload.Courier).Msg("shipping quote failed")
 		common.JSONError(w, http.StatusBadGateway, "SHIPPING_ERROR", "failed to fetch rates", nil)
 		return
 	}
@@ -404,19 +362,18 @@ func (h *Handler) QuoteShipping(w http.ResponseWriter, r *http.Request) {
 
 // QuoteTax returns the expected tax amount for the current cart.
 func (h *Handler) QuoteTax(w http.ResponseWriter, r *http.Request) {
-	if h.Q == nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "cart queries not configured", nil)
+	if h.Svc == nil {
+		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "cart service not configured", nil)
 		return
 	}
-	idParam := chi.URLParam(r, "id")
-	cID, err := toUUID(idParam)
+	cart, err := h.Svc.cartFor(r.Context(), chi.URLParam(r, "id"), ownerOnly)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid cart id", nil)
+		common.WriteError(w, r, err, "load cart")
 		return
 	}
-	items, err := h.Q.ListCartItems(r.Context(), cID)
+	items, err := h.Svc.Q.ListCartItems(r.Context(), cart.ID)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "unable to load cart items", nil)
+		common.WriteError(w, r, err, "load cart items")
 		return
 	}
 	pricingItems := make([]pricing.Item, 0, len(items))
@@ -452,38 +409,10 @@ func (h *Handler) Merge(w http.ResponseWriter, r *http.Request) {
 	}
 	mergedID, err := h.Svc.Merge(r.Context(), payload.CartID, userID)
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "merge carts")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{"cartId": mergedID}})
-}
-
-func (h *Handler) writeError(w http.ResponseWriter, err error) {
-	if err == nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "unknown error", nil)
-		return
-	}
-	var appErr *common.AppError
-	if errors.As(err, &appErr) {
-		status := appErr.HTTPStatus
-		if status == 0 {
-			status = http.StatusBadRequest
-		}
-		code := appErr.Code
-		if code == "" {
-			code = "BAD_REQUEST"
-		}
-		common.JSONError(w, status, code, appErr.Message, appErr.Details)
-		return
-	}
-	switch {
-	case errors.Is(err, ErrInvalidInput):
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
-	case errors.Is(err, ErrNotFound):
-		common.JSONError(w, http.StatusNotFound, "NOT_FOUND", err.Error(), nil)
-	default:
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
-	}
 }
 
 func nullableText(v pgtype.Text) *string {
@@ -500,12 +429,4 @@ func nullableUUID(v pgtype.UUID) *string {
 	}
 	s := uuid.UUID(v.Bytes).String()
 	return &s
-}
-
-func requestTenantID(ctx context.Context) (pgtype.UUID, error) {
-	id, ok := tenant.FromContext(ctx)
-	if !ok {
-		return pgtype.UUID{}, errors.New("tenant is required")
-	}
-	return toUUID(id)
 }

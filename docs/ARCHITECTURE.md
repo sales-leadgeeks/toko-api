@@ -30,7 +30,7 @@ Toko API is a Go modular monolith backed by PostgreSQL and Redis. The repository
 | Binary | Source | Purpose |
 |--------|--------|---------|
 | `api` | `cmd/api` | HTTP API server — all REST endpoints |
-| `worker` | `cmd/worker` | Background consumers for the `webhook-delivery`, `email-delivery` and `push-delivery` queues, the outbox relay that re-dispatches undispatched domain events, and periodic jobs (checkout expiry, shipment tracking) |
+| `worker` | `cmd/worker` | Background consumers for the `webhook-delivery`, `email-delivery` and `push-delivery` queues, the outbox relay that re-dispatches undispatched domain events, and periodic jobs (checkout expiry, shipment tracking, saved-search alerts) |
 | `migrate` | `cmd/migrate` | Schema migration runner (embeds SQL files) |
 | tools | `cmd/tools/*` | Maintenance CLIs (`tenant_guard`, `backfill_tenant`, `vapid_keygen`) |
 
@@ -78,6 +78,7 @@ internal/
 ├── redisclient/    # Redis client: short waits, breaker, error metrics
 ├── resilience/     # Circuit breakers, jittered retry, HTTP client and transport
 ├── reviews/        # Product reviews with aggregated stats
+├── search/         # Saved searches with alerts, suggestions, trending
 ├── security/       # CORS, CSRF, HSTS, body-size limits
 ├── services/       # Cross-domain service adapters (tenant-scoped repos)
 ├── shipping/       # Shipping cost estimation (RajaOngkir), tracking webhooks and waybill tracker
@@ -169,7 +170,7 @@ sequenceDiagram
     Handler-->>Client: JSON response
 ```
 
-The API middleware stack is ordered as request ID, client IP, recovery, route pattern, in-flight limit, optional tracing and metrics, request logging, security headers, CORS, body limit, and CSRF. The `/api/v1` router then applies rate limits and tenant resolution; authentication and active-membership checks are route-specific, so public catalog and webhook routes remain unauthenticated.
+The API middleware stack is ordered as request ID, recovery, route pattern, in-flight limit, optional tracing and metrics, request logging, recovery again (so that logs and metrics see the 500 of a panic), security headers, CORS, body limit, and CSRF. The `/api/v1` router then applies rate limits and tenant resolution; authentication and active-membership checks are route-specific, so public catalog and webhook routes remain unauthenticated.
 
 ## Deployment Architecture
 

@@ -63,11 +63,7 @@ func TestReadyFailure(t *testing.T) {
 }
 
 func TestReadyWithoutRedisStaysInRotation(t *testing.T) {
-	var reported []string
-	handler := health.Handler{
-		Checker: stubChecker{redisErr: errors.New("dial tcp 10.0.0.7:6379: connection refused")},
-		OnError: func(dependency string, _ error) { reported = append(reported, dependency) },
-	}
+	handler := health.Handler{Checker: stubChecker{redisErr: errors.New("dial tcp 10.0.0.7:6379: connection refused")}}
 	rr := httptest.NewRecorder()
 	handler.Ready(rr, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
 	if rr.Code != http.StatusOK {
@@ -79,8 +75,5 @@ func TestReadyWithoutRedisStaysInRotation(t *testing.T) {
 	}
 	if status["db"] != "ok" || status["redis"] != "unavailable" {
 		t.Fatalf("unexpected status %#v", status)
-	}
-	if len(reported) != 1 || reported[0] != "redis" {
-		t.Fatalf("reported %v", reported)
 	}
 }

@@ -100,7 +100,7 @@ func (h *AdminHandler) PatchStatus(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "order not found", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load order", nil)
+		common.WriteError(w, r, err, "load order")
 		return
 	}
 	if !isAllowedTransition(current, target) {
@@ -121,7 +121,7 @@ func (h *AdminHandler) PatchStatus(w http.ResponseWriter, r *http.Request) {
 			case errors.Is(err, errOrderNotFound):
 				common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "order not found", nil)
 			default:
-				common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to cancel order", nil)
+				common.WriteError(w, r, err, "cancel order")
 			}
 			return
 		}
@@ -130,7 +130,7 @@ func (h *AdminHandler) PatchStatus(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusConflict, "INVALID_STATE", "state transition not allowed", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to update order status", nil)
+		common.WriteError(w, r, err, "update order status")
 		return
 	}
 	if target == dbgen.OrderStatusCANCELLED {

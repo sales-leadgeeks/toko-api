@@ -14,11 +14,14 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/media"
 )
 
 type Service struct {
 	Q    *dbgen.Queries
 	Pool *pgxpool.Pool
+	// Media stores photos; nil means that a review cannot have any.
+	Media *media.Service
 }
 
 // Scope addresses one product of one store.
@@ -36,6 +39,7 @@ type Review struct {
 	TenantID     pgtype.UUID        `json:"tenant_id"`
 	Rating       int32              `json:"rating"`
 	Comment      string             `json:"comment"`
+	Photos       []string           `json:"photos"`
 	HelpfulCount int32              `json:"helpful_count"`
 	MyVote       *string            `json:"my_vote"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
@@ -45,16 +49,41 @@ type Review struct {
 func reviewFrom(row dbgen.ListProductReviewsRow) Review {
 	return Review{
 		ID: row.ID, ProductID: row.ProductID, UserID: row.UserID, TenantID: row.TenantID, Rating: row.Rating,
-		Comment: row.Comment.String, HelpfulCount: row.HelpfulCount, MyVote: common.VoteValue(row.Voted),
+		Comment: row.Comment.String, Photos: row.Photos, HelpfulCount: row.HelpfulCount, MyVote: common.VoteValue(row.Voted),
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 }
 
-// Create stores the customer's one review of the product.
-func (s *Service) Create(ctx context.Context, in Scope, userID pgtype.UUID, rating int32, comment string) (Review, error) {
-	row, err := s.Q.CreateReview(ctx, dbgen.CreateReviewParams{
-		ProductID: in.ProductID, UserID: userID, Rating: rating, TenantID: in.TenantID,
-		Comment: pgtype.Text{String: comment, Valid: comment != ""},
+// Create stores the customer's one review of the product. files are photos as
+// they were uploaded.
+func (s *Service) Create(ctx context.Context, in Scope, userID pgtype.UUID, rating int32, comment string, files [][]byte) (Review, error) {
+	photos, urls := make([]media.Stored, 0, len(files)), make([]string, 0, len(files))
+	for _, file := range files {
+		photo, err := s.Media.Upload(ctx, "reviews", file)
+		if err != nil {
+			return Review{}, err
+		}
+		photos, urls = append(photos, photo), append(urls, photo.URL)
+	}
+	var row dbgen.Review
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) (err error) {
+		q := s.Q.WithTx(tx)
+		row, err = q.CreateReview(ctx, dbgen.CreateReviewParams{
+			ProductID: in.ProductID, UserID: userID, Rating: rating, TenantID: in.TenantID,
+			Comment: pgtype.Text{String: comment, Valid: comment != ""},
+		})
+		if err != nil || len(photos) == 0 {
+			return err
+		}
+		for i, photo := range photos {
+			if err := q.AddReviewPhoto(ctx, dbgen.AddReviewPhotoParams{
+				ReviewID: row.ID, Position: int32(i), Url: photo.URL, Width: photo.Width, Height: photo.Height,
+				Variants: photo.Variants, StorageFiles: photo.Files,
+			}); err != nil {
+				return err
+			}
+		}
+		return media.Keep(ctx, q, photos...)
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -65,7 +94,7 @@ func (s *Service) Create(ctx context.Context, in Scope, userID pgtype.UUID, rati
 	}
 	return reviewFrom(dbgen.ListProductReviewsRow{
 		ID: row.ID, ProductID: row.ProductID, UserID: row.UserID, TenantID: row.TenantID, Rating: row.Rating,
-		Comment: row.Comment, HelpfulCount: row.HelpfulCount, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		Comment: row.Comment, Photos: urls, HelpfulCount: row.HelpfulCount, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}), nil
 }
 

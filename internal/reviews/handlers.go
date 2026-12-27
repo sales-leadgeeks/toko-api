@@ -1,8 +1,13 @@
 package reviews
 
 import (
+	"errors"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -11,6 +16,8 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/catalog"
 	"github.com/noah-isme/backend-toko/internal/common"
+	"github.com/noah-isme/backend-toko/internal/media"
+	"github.com/noah-isme/backend-toko/internal/security"
 )
 
 const (
@@ -18,6 +25,7 @@ const (
 	maxLimit      = 100
 	maxPage       = 100_000
 	maxCommentLen = 2000
+	maxPhotos     = 5
 )
 
 var sorts = []string{"recent", "rating", "helpful"}
@@ -61,14 +69,13 @@ func (h *Handler) Stats(w http.ResponseWriter, r *http.Request) {
 	common.JSON(w, http.StatusOK, stats)
 }
 
+// Create handles POST /products/{id}/reviews: JSON, or multipart/form-data when
+// there are photos.
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	user, scope, err := h.userScope(r)
-	var req struct {
-		Rating  int32  `json:"rating"`
-		Comment string `json:"comment"`
-	}
+	var req createRequest
 	if err == nil {
-		err = common.DecodeJSON(r, &req)
+		err = req.read(r)
 	}
 	req.Comment = strings.TrimSpace(req.Comment)
 	switch {
@@ -82,7 +89,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "create review")
 		return
 	}
-	review, err := h.Svc.Create(r.Context(), scope, user, req.Rating, req.Comment)
+	review, err := h.Svc.Create(r.Context(), scope, user, req.Rating, req.Comment, req.photos)
 	if err != nil {
 		common.WriteError(w, r, err, "create review")
 		return
@@ -153,4 +160,55 @@ func (h *Handler) scope(r *http.Request) (Scope, error) {
 	}
 	productID, err := catalog.PublishedProductID(r.Context(), h.Svc.Q, tenantID, chi.URLParam(r, "id"))
 	return Scope{TenantID: tenantID, ProductID: productID}, err
+}
+
+type createRequest struct {
+	Rating  int32  `json:"rating"`
+	Comment string `json:"comment"`
+	photos  [][]byte
+}
+
+// BodyLimit lets a review with photos pass the smaller general body limit.
+func BodyLimit() security.BodyLimitOverride {
+	return security.BodyLimitOverride{Method: http.MethodPost, Path: "/api/v1/products/{id}/reviews", Max: maxPhotos*media.MaxFileBytes + 1<<20}
+}
+
+func (c *createRequest) read(r *http.Request) error {
+	if kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); kind != "multipart/form-data" {
+		return common.DecodeJSON(r, c)
+	}
+	tooLarge := common.NewAppError("PAYLOAD_TOO_LARGE", "a photo must be at most 5 MB", http.StatusRequestEntityTooLarge, nil)
+	parts, err := r.MultipartReader()
+	for err == nil {
+		var part *multipart.Part
+		if part, err = parts.NextPart(); err != nil {
+			break
+		}
+		var content []byte
+		if content, err = io.ReadAll(io.LimitReader(part, media.MaxFileBytes+1)); err != nil {
+			break
+		}
+		switch {
+		case len(content) > media.MaxFileBytes:
+			return tooLarge
+		case part.FormName() == "rating":
+			rating, _ := strconv.ParseInt(string(content), 10, 32) // not a number: refused like 0
+			c.Rating = int32(rating)
+		case part.FormName() == "comment":
+			c.Comment = string(content)
+		case part.FormName() == "photos" && len(c.photos) == maxPhotos:
+			return common.ErrValidation("photos", "a review can have at most 5 photos")
+		case part.FormName() == "photos":
+			c.photos = append(c.photos, content)
+		}
+	}
+	var overLimit *http.MaxBytesError
+	switch {
+	case errors.Is(err, io.EOF):
+		return nil
+	case errors.As(err, &overLimit):
+		return tooLarge
+	default:
+		return common.NewAppError("INVALID_BODY", "invalid request body", http.StatusBadRequest, nil)
+	}
 }

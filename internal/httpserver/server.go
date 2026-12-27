@@ -50,7 +50,10 @@ type Options struct {
 	// Grace bounds the wait for requests in flight and for Stop.
 	Grace time.Duration
 	// Stop ends background work, at the same time as the requests in flight.
-	Stop   []func(context.Context) error
+	Stop []func(context.Context) error
+	// Finish waits for work that requests have started, after the last request
+	// and within the same grace period.
+	Finish func(context.Context) error
 	Logger zerolog.Logger
 }
 
@@ -59,7 +62,7 @@ type Options struct {
 //  1. readiness turns off while requests are still answered, for Drain;
 //  2. Stopping is closed, which ends long-lived streams;
 //  3. the listener closes, so new connections are refused;
-//  4. requests in flight and the Stop functions get Grace to finish;
+//  4. requests in flight and the Stop functions, then Finish, share Grace;
 //  5. whatever is left is cut off: its context is cancelled and its connection
 //     closed.
 //
@@ -106,6 +109,11 @@ func Serve(ctx context.Context, srv *http.Server, ln net.Listener, o Options) er
 	for range o.Stop {
 		if err := <-stopped; err != nil {
 			o.Logger.Warn().Err(err).Msg("background work did not finish within the grace period")
+		}
+	}
+	if o.Finish != nil {
+		if err := o.Finish(graceCtx); err != nil {
+			o.Logger.Warn().Err(err).Msg("work started by requests did not finish within the grace period")
 		}
 	}
 	if err := <-served; !errors.Is(err, http.ErrServerClosed) {

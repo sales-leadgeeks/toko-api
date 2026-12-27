@@ -93,13 +93,13 @@ var (
 	errActorNoManage = &staffError{status: http.StatusForbidden, code: "FORBIDDEN", message: "insufficient permissions", details: map[string]string{"required": string(PermStaffManage)}}
 )
 
-func writeStaffError(w http.ResponseWriter, err error) {
+func writeStaffError(w http.ResponseWriter, r *http.Request, err error) {
 	var se *staffError
 	if errors.As(err, &se) {
 		common.JSONError(w, se.status, se.code, se.message, se.details)
 		return
 	}
-	common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to update staff", nil)
+	common.WriteError(w, r, err, "update staff")
 }
 
 func validationError(w http.ResponseWriter, message string) {
@@ -135,12 +135,12 @@ func (h *StaffHandler) List(w http.ResponseWriter, r *http.Request) {
 		PageOffset: int32((page - 1) * limit),
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to list staff", nil)
+		common.WriteError(w, r, err, "list staff")
 		return
 	}
 	total, err := h.Q.CountTenantStaff(ctx, tenantID)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to count staff", nil)
+		common.WriteError(w, r, err, "count staff")
 		return
 	}
 	out := make([]StaffMember, 0, len(rows))
@@ -232,7 +232,7 @@ func (h *StaffHandler) Assign(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		writeStaffError(w, err)
+		writeStaffError(w, r, err)
 		return
 	}
 	common.JSON(w, http.StatusCreated, map[string]any{"data": member})
@@ -261,7 +261,7 @@ func (h *StaffHandler) ChangeRole(w http.ResponseWriter, r *http.Request) {
 	}
 	member, err := h.setRole(r.Context(), scope, targetID, newRole)
 	if err != nil {
-		writeStaffError(w, err)
+		writeStaffError(w, r, err)
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": member})
@@ -279,7 +279,7 @@ func (h *StaffHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.setRole(r.Context(), scope, targetID, RoleCustomer); err != nil {
-		writeStaffError(w, err)
+		writeStaffError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

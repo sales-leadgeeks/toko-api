@@ -183,51 +183,59 @@ func (q *Queries) GetCartByIDForUpdate(ctx context.Context, arg GetCartByIDForUp
 const touchCart = `-- name: TouchCart :exec
 UPDATE carts
 SET updated_at = now(),
-    expires_at = $2
-WHERE id = $1
+    expires_at = $1
+WHERE id = $2
+  AND tenant_id = $3
 `
 
 type TouchCartParams struct {
-	ID        pgtype.UUID        `json:"id"`
 	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+	ID        pgtype.UUID        `json:"id"`
+	TenantID  pgtype.UUID        `json:"tenant_id"`
 }
 
 func (q *Queries) TouchCart(ctx context.Context, arg TouchCartParams) error {
-	_, err := q.db.Exec(ctx, touchCart, arg.ID, arg.ExpiresAt)
+	_, err := q.db.Exec(ctx, touchCart, arg.ExpiresAt, arg.ID, arg.TenantID)
 	return err
 }
 
 const transferCartToUser = `-- name: TransferCartToUser :exec
 UPDATE carts
-SET user_id = $2,
+SET user_id = $1,
     anon_id = NULL,
     updated_at = now()
-WHERE id = $1
+WHERE id = $2
+  AND tenant_id = $3
+  AND (user_id IS NULL OR user_id = $1)
 `
 
 type TransferCartToUserParams struct {
-	ID     pgtype.UUID `json:"id"`
-	UserID pgtype.UUID `json:"user_id"`
+	UserID   pgtype.UUID `json:"user_id"`
+	ID       pgtype.UUID `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
 }
 
+// Gives a guest cart to the customer it was merged for.
 func (q *Queries) TransferCartToUser(ctx context.Context, arg TransferCartToUserParams) error {
-	_, err := q.db.Exec(ctx, transferCartToUser, arg.ID, arg.UserID)
+	_, err := q.db.Exec(ctx, transferCartToUser, arg.UserID, arg.ID, arg.TenantID)
 	return err
 }
 
 const updateCartVoucher = `-- name: UpdateCartVoucher :exec
 UPDATE carts
-SET applied_voucher_code = $2,
+SET applied_voucher_code = $1,
     updated_at = now()
-WHERE id = $1
+WHERE id = $2
+  AND tenant_id = $3
 `
 
 type UpdateCartVoucherParams struct {
-	ID                 pgtype.UUID `json:"id"`
 	AppliedVoucherCode pgtype.Text `json:"applied_voucher_code"`
+	ID                 pgtype.UUID `json:"id"`
+	TenantID           pgtype.UUID `json:"tenant_id"`
 }
 
 func (q *Queries) UpdateCartVoucher(ctx context.Context, arg UpdateCartVoucherParams) error {
-	_, err := q.db.Exec(ctx, updateCartVoucher, arg.ID, arg.AppliedVoucherCode)
+	_, err := q.db.Exec(ctx, updateCartVoucher, arg.AppliedVoucherCode, arg.ID, arg.TenantID)
 	return err
 }

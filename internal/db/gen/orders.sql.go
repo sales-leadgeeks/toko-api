@@ -28,10 +28,16 @@ const countOrdersForUser = `-- name: CountOrdersForUser :one
 SELECT COUNT(*)
 FROM orders
 WHERE user_id = $1
+  AND tenant_id = $2
 `
 
-func (q *Queries) CountOrdersForUser(ctx context.Context, userID pgtype.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countOrdersForUser, userID)
+type CountOrdersForUserParams struct {
+	UserID   pgtype.UUID `json:"user_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) CountOrdersForUser(ctx context.Context, arg CountOrdersForUserParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOrdersForUser, arg.UserID, arg.TenantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -222,17 +228,19 @@ func (q *Queries) GetOrderByIDForUpdate(ctx context.Context, id pgtype.UUID) (Or
 const getOrderByIDForUser = `-- name: GetOrderByIDForUser :one
 SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint
 FROM orders
-WHERE id = $1 AND user_id = $2
-LIMIT 1
+WHERE id = $1
+  AND user_id = $2
+  AND tenant_id = $3
 `
 
 type GetOrderByIDForUserParams struct {
-	ID     pgtype.UUID `json:"id"`
-	UserID pgtype.UUID `json:"user_id"`
+	ID       pgtype.UUID `json:"id"`
+	UserID   pgtype.UUID `json:"user_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
 }
 
 func (q *Queries) GetOrderByIDForUser(ctx context.Context, arg GetOrderByIDForUserParams) (Order, error) {
-	row := q.db.QueryRow(ctx, getOrderByIDForUser, arg.ID, arg.UserID)
+	row := q.db.QueryRow(ctx, getOrderByIDForUser, arg.ID, arg.UserID, arg.TenantID)
 	var i Order
 	err := row.Scan(
 		&i.ID,
@@ -359,18 +367,25 @@ const listOrdersForUser = `-- name: ListOrdersForUser :many
 SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint
 FROM orders
 WHERE user_id = $1
+  AND tenant_id = $2
 ORDER BY created_at DESC
-LIMIT $2 OFFSET $3
+LIMIT $4 OFFSET $3
 `
 
 type ListOrdersForUserParams struct {
-	UserID pgtype.UUID `json:"user_id"`
-	Limit  int32       `json:"limit"`
-	Offset int32       `json:"offset"`
+	UserID      pgtype.UUID `json:"user_id"`
+	TenantID    pgtype.UUID `json:"tenant_id"`
+	OffsetValue int32       `json:"offset_value"`
+	LimitValue  int32       `json:"limit_value"`
 }
 
 func (q *Queries) ListOrdersForUser(ctx context.Context, arg ListOrdersForUserParams) ([]Order, error) {
-	rows, err := q.db.Query(ctx, listOrdersForUser, arg.UserID, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, listOrdersForUser,
+		arg.UserID,
+		arg.TenantID,
+		arg.OffsetValue,
+		arg.LimitValue,
+	)
 	if err != nil {
 		return nil, err
 	}

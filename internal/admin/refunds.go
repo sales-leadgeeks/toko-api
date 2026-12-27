@@ -80,7 +80,7 @@ func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request)
 	tenantID := tenantIDFromContext(ctx)
 	total, err := h.Q.AdminCountRefundNeededPayments(ctx, tenantID)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to count refund-needed payments", nil)
+		common.WriteError(w, r, err, "count refund-needed payments")
 		return
 	}
 	rows, err := h.Q.AdminListRefundNeededPayments(ctx, dbgen.AdminListRefundNeededPaymentsParams{
@@ -89,7 +89,7 @@ func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request)
 		OffsetValue: int32(offset),
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to list refund-needed payments", nil)
+		common.WriteError(w, r, err, "list refund-needed payments")
 		return
 	}
 	items := make([]refundNeededPaymentDTO, 0, len(rows))
@@ -160,7 +160,7 @@ func (h *OrdersHandler) MarkRefunded(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusConflict, "NOT_REFUNDABLE", "payment is not in the refund-needed set", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to mark payment refunded", nil)
+		common.WriteError(w, r, err, "mark payment refunded")
 		return
 	}
 	if info, ok := ctx.Value(refundAuditKey{}).(*refundAuditInfo); ok && info != nil {

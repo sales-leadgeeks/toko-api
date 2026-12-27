@@ -1,6 +1,6 @@
 # Order Management Endpoints
 
-> **Last Updated:** 2026-10-25
+> **Last Updated:** 2026-12-27
 
 ## 4.2 List User Orders
 
@@ -294,6 +294,7 @@ numbering transaction.
 |--------|-------------------------|------|
 | 400    | `BAD_REQUEST`           | `orderId` is not a UUID. |
 | 401    | `UNAUTHORIZED`          | Missing/invalid token. |
+| 403    | `TENANT_FORBIDDEN`      | The user is not a member of the store. |
 | 404    | `NOT_FOUND`             | Order does not exist, belongs to another user, or belongs to another tenant. |
 | 409    | `INVOICE_NOT_AVAILABLE` | Order not paid yet (or cancelled) and no invoice was issued before. |
 | 500    | `INTERNAL`              | Rendering or database failure. |

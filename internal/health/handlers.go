@@ -6,6 +6,10 @@ import (
 	"net/http"
 	"sync/atomic"
 	"time"
+
+	"github.com/rs/zerolog"
+
+	"github.com/noah-isme/backend-toko/internal/common"
 )
 
 // Checker represents dependencies that can be probed for readiness.
@@ -19,9 +23,6 @@ type Handler struct {
 	Checker      Checker
 	DBTimeout    time.Duration
 	RedisTimeout time.Duration
-	// OnError receives why a dependency check failed; the public answer only
-	// says that it did.
-	OnError func(dependency string, err error)
 }
 
 var ready atomic.Bool
@@ -42,10 +43,6 @@ func (h Handler) Live(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("ok"))
 }
 
-// unavailable is what a failed check reports. The cause can name hosts and
-// users, and the endpoint is public.
-const unavailable = "unavailable"
-
 // Ready reports whether this instance should receive traffic. Without the
 // database it cannot serve anything, so the answer is 503. Without Redis it
 // still serves the catalog and checkout: taking every instance out of rotation
@@ -53,17 +50,17 @@ const unavailable = "unavailable"
 // body says which dependency is missing.
 func (h Handler) Ready(w http.ResponseWriter, r *http.Request) {
 	if !ready.Load() {
-		http.Error(w, "not ready", http.StatusServiceUnavailable)
+		common.JSONError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "not ready", nil)
 		return
 	}
 	if h.Checker == nil {
-		http.Error(w, "dependencies unavailable", http.StatusServiceUnavailable)
+		common.JSONError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "dependencies unavailable", nil)
 		return
 	}
 	ctx := r.Context()
 	status := map[string]string{
-		"db":    h.report("db", h.Checker.PingDB(ctx, h.dbTimeout())),
-		"redis": h.report("redis", h.Checker.PingRedis(ctx, h.redisTimeout())),
+		"db":    probe(ctx, "db", h.Checker.PingDB(ctx, h.dbTimeout())),
+		"redis": probe(ctx, "redis", h.Checker.PingRedis(ctx, h.redisTimeout())),
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if status["db"] != "ok" {
@@ -72,14 +69,14 @@ func (h Handler) Ready(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(status)
 }
 
-func (h Handler) report(dependency string, err error) string {
+// probe reports a dependency as "ok" or "unavailable". The reason is only logged:
+// it can name hosts and users, and the endpoint is public.
+func probe(ctx context.Context, dependency string, err error) string {
 	if err == nil {
 		return "ok"
 	}
-	if h.OnError != nil {
-		h.OnError(dependency, err)
-	}
-	return unavailable
+	zerolog.Ctx(ctx).Error().Err(err).Str("dependency", dependency).Msg("readiness check failed")
+	return "unavailable"
 }
 
 func (h Handler) dbTimeout() time.Duration {

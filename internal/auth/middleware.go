@@ -54,6 +54,16 @@ func (m Middleware) RequireAuth(next http.Handler) http.Handler {
 	})
 }
 
+// CallerID returns the user of a valid access token, or "".
+func (m Middleware) CallerID(r *http.Request) string {
+	ctx, err := m.authenticateRequest(r)
+	if err != nil {
+		return ""
+	}
+	userID, _ := common.UserID(ctx)
+	return userID
+}
+
 func (m Middleware) authenticateRequest(r *http.Request) (context.Context, error) {
 	if m.Service == nil {
 		return r.Context(), errors.New("auth: service not configured")

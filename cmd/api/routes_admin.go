@@ -52,6 +52,8 @@ type adminDeps struct {
 	AdminReports   *admin.ReportsHandler
 	Invoices       *invoice.Handler
 	Payments       payment.Webhook
+	Proofs         *payment.ProofHandler
+	Images         *admin.ImageHandler
 	Newsletter     *newsletter.Handler
 	Analytics      *analytics.Handler
 	Staff          *rbac.StaffHandler
@@ -110,6 +112,8 @@ func registerAdminRoutes(a chi.Router, d adminDeps) {
 	a.Method(get, "/orders/export", rbac.RequireAll(d.AdminOrders.ExportOrdersCSV, rbac.PermOrdersRead, rbac.PermCustomersRead))
 	a.Method(get, "/orders/{id}", rbac.Require(rbac.PermOrdersRead, d.AdminOrders.GetOrder))
 	a.Method(get, "/orders/{id}/invoice", rbac.Require(rbac.PermOrdersRead, d.Invoices.AdminInvoice))
+	a.Method(get, "/orders/{id}/payment-proofs", rbac.Require(rbac.PermOrdersRead, d.Proofs.AdminList))
+	a.Method(get, "/orders/{id}/payment-proofs/{proofId}", rbac.Require(rbac.PermOrdersRead, d.Proofs.AdminDownload))
 	a.Method(post, "/orders/{id}/shipment", rbac.Require(rbac.PermOrdersWrite, d.Shipping.AdminCreate))
 	a.Method(patch, "/orders/{id}/status", rbac.Require(rbac.PermOrdersWrite, d.Orders.PatchStatus))
 	// Confirming a manual transfer settles the payment (the order becomes
@@ -161,6 +165,10 @@ func registerAdminRoutes(a chi.Router, d adminDeps) {
 	a.Method(get, "/products/{id}", rbac.Require(rbac.PermCatalogRead, d.Catalog.GetProduct))
 	a.Method(patch, "/products/{id}", rbac.Require(rbac.PermCatalogWrite, d.Catalog.UpdateProduct))
 	a.Method(del, "/products/{id}", rbac.Require(rbac.PermCatalogWrite, d.Catalog.DeleteProduct))
+	a.Method(get, "/products/{id}/images", rbac.Require(rbac.PermCatalogRead, d.Images.List))
+	a.Method(post, "/products/{id}/images", rbac.Require(rbac.PermCatalogWrite, d.Images.Create))
+	a.Method(patch, "/products/{id}/images/{imageId}", rbac.Require(rbac.PermCatalogWrite, d.Images.Update))
+	a.Method(del, "/products/{id}/images/{imageId}", rbac.Require(rbac.PermCatalogWrite, d.Images.Delete))
 	a.Method(patch, "/products/{id}/stock", rbac.Require(rbac.PermInventoryWrite, d.Catalog.UpdateProductStock))
 
 	a.Method(get, "/categories", rbac.Require(rbac.PermCatalogRead, d.Catalog.ListCategories))

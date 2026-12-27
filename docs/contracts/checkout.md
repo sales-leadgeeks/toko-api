@@ -1,6 +1,6 @@
 # Checkout Endpoints
 
-> **Last Updated:** 2026-11-13
+> **Last Updated:** 2026-12-27
 
 ## 4.1 Create Order (Checkout)
 
@@ -116,7 +116,12 @@ Status values are returned in **lowercase** (e.g. `pending_payment`, not `PENDIN
 | 400 | `SHIPPING_SERVICE_INVALID` | `shippingService` has no courier prefix, or the courier or service is unknown (`details: {shippingService}`) |
 | 400 | `BAD_REQUEST` | The shipping address has an empty city |
 | 400 | `BAD_REQUEST` | `cartId` or `shippingAddressId` is not a valid UUID |
+| 400 | `BAD_REQUEST` | `"cart is empty"`, or `"cart not found"` (unknown, or a cart of another customer or store) |
+| 400 | `BAD_REQUEST` | `"shipping address not found"`: it does not exist or belongs to another user |
+| 400 | `OUT_OF_STOCK` | A line has more units than there are in stock, or than the flash sale has left (`details: {productId, slug}`); nothing was ordered |
+| 400 | `MISSING_TENANT` | The request names no store |
 | 401 | `UNAUTHORIZED` | Missing or invalid auth token |
+| 403 | `TENANT_FORBIDDEN` | The user is not a member of the store |
 | 409 | `PRODUCT_UNAVAILABLE` | A cart line's product is no longer published (`details: {productId, slug}`) |
 | 409 | `CONFLICT` | The cart kept changing during the checkout, or it lost a row-lock race (deadlock, lock timeout, serialization failure) with another checkout or an admin catalog write; nothing was committed, retry (`details: {retryable: true}`) |
 | 409 | `SHIPPING_COST_CHANGED` | `shippingCost` was sent and differs from the server's quote; nothing was ordered. `details: {expected, actual}`: `expected` is the value the client sent, `actual` the server rate. Re-quote and show the new price. Negative values are refused the same way. |
@@ -126,9 +131,7 @@ Status values are returned in **lowercase** (e.g. `pending_payment`, not `PENDIN
 | 409 | `VOUCHER_USAGE_EXCEEDED` | The voucher's total or per-customer limit is reached. `details: {voucherCode, reason}` with `reason` `USAGE_LIMIT` or `PER_USER_LIMIT` |
 | 502 | `SHIPPING_UNAVAILABLE` | The shipping provider failed; retry (`details: {retryable: true}`) |
 | 503 | `UNAVAILABLE` | No shipping provider is configured |
-| 500 | `INTERNAL` | `shippingAddressId` does not exist or belongs to another user |
-| 500 | `INTERNAL` | Cart is empty or does not belong to the user |
-| 500 | `INTERNAL` | Tenant context missing |
+| 500 | `INTERNAL` | An unexpected failure; nothing was ordered (`details: {requestId}`). Repeat the request with the same `Idempotency-Key` |
 
 ### Voucher
 

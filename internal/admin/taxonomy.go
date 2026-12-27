@@ -1,7 +1,6 @@
 package admin
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -69,7 +68,7 @@ func (h *CatalogHandler) ListCategories(w http.ResponseWriter, r *http.Request) 
 	ctx := r.Context()
 	rows, err := h.Q.AdminListCategories(ctx, tenantIDFromContext(ctx))
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to list categories", nil)
+		common.WriteError(w, r, err, "list categories")
 		return
 	}
 	items := make([]taxonomyDTO, 0, len(rows))
@@ -118,7 +117,7 @@ func (h *CatalogHandler) CreateCategory(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx := r.Context()
 	tenantID := tenantIDFromContext(ctx)
-	if !h.parentCategoryOwned(w, ctx, tenantID, parentID) {
+	if !h.parentCategoryOwned(w, r, tenantID, parentID) {
 		return
 	}
 	row, err := h.Q.AdminCreateCategory(ctx, dbgen.AdminCreateCategoryParams{
@@ -136,7 +135,7 @@ func (h *CatalogHandler) CreateCategory(w http.ResponseWriter, r *http.Request) 
 			common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "unknown parent category", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to create category", nil)
+		common.WriteError(w, r, err, "create category")
 		return
 	}
 	h.invalidate(ctx, "")
@@ -182,7 +181,7 @@ func (h *CatalogHandler) UpdateCategory(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx := r.Context()
 	tenantID := tenantIDFromContext(ctx)
-	if !h.parentCategoryOwned(w, ctx, tenantID, parentID) {
+	if !h.parentCategoryOwned(w, r, tenantID, parentID) {
 		return
 	}
 	row, err := h.Q.AdminUpdateCategory(ctx, dbgen.AdminUpdateCategoryParams{
@@ -202,7 +201,7 @@ func (h *CatalogHandler) UpdateCategory(w http.ResponseWriter, r *http.Request) 
 			common.JSONError(w, http.StatusConflict, "CONFLICT", "slug already exists", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to update category", nil)
+		common.WriteError(w, r, err, "update category")
 		return
 	}
 	h.invalidate(ctx, "")
@@ -230,7 +229,7 @@ func (h *CatalogHandler) DeleteCategory(w http.ResponseWriter, r *http.Request) 
 	ctx := r.Context()
 	affected, err := h.Q.AdminDeleteCategory(ctx, dbgen.AdminDeleteCategoryParams{ID: id, TenantID: tenantIDFromContext(ctx)})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to delete category", nil)
+		common.WriteError(w, r, err, "delete category")
 		return
 	}
 	if affected == 0 {
@@ -250,7 +249,7 @@ func (h *CatalogHandler) ListBrands(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	rows, err := h.Q.AdminListBrands(ctx, tenantIDFromContext(ctx))
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to list brands", nil)
+		common.WriteError(w, r, err, "list brands")
 		return
 	}
 	items := make([]taxonomyDTO, 0, len(rows))
@@ -298,7 +297,7 @@ func (h *CatalogHandler) CreateBrand(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusConflict, "CONFLICT", "brand name or slug already exists", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to create brand", nil)
+		common.WriteError(w, r, err, "create brand")
 		return
 	}
 	h.invalidate(ctx, "")
@@ -353,7 +352,7 @@ func (h *CatalogHandler) UpdateBrand(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusConflict, "CONFLICT", "brand name or slug already exists", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to update brand", nil)
+		common.WriteError(w, r, err, "update brand")
 		return
 	}
 	h.invalidate(ctx, "")
@@ -380,7 +379,7 @@ func (h *CatalogHandler) DeleteBrand(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	affected, err := h.Q.AdminDeleteBrand(ctx, dbgen.AdminDeleteBrandParams{ID: id, TenantID: tenantIDFromContext(ctx)})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to delete brand", nil)
+		common.WriteError(w, r, err, "delete brand")
 		return
 	}
 	if affected == 0 {
@@ -395,13 +394,13 @@ func (h *CatalogHandler) DeleteBrand(w http.ResponseWriter, r *http.Request) {
 // with the same 400 as an unknown parent (categories.parent_id is a plain FK
 // that accepts any tenant's row). An unset parentId is not checked. It writes
 // the error response and returns false when the request must stop.
-func (h *CatalogHandler) parentCategoryOwned(w http.ResponseWriter, ctx context.Context, tenantID, parentID pgtype.UUID) bool {
+func (h *CatalogHandler) parentCategoryOwned(w http.ResponseWriter, r *http.Request, tenantID, parentID pgtype.UUID) bool {
 	if !parentID.Valid {
 		return true
 	}
-	ok, err := h.Q.AdminCategoryBelongsToTenant(ctx, dbgen.AdminCategoryBelongsToTenantParams{ID: parentID, TenantID: tenantID})
+	ok, err := h.Q.AdminCategoryBelongsToTenant(r.Context(), dbgen.AdminCategoryBelongsToTenantParams{ID: parentID, TenantID: tenantID})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to check parent category", nil)
+		common.WriteError(w, r, err, "check parent category")
 		return false
 	}
 	if !ok {

@@ -11,6 +11,7 @@ info:
 
     **Observability**
     - Prometheus metrics at `/metrics` (namespace `toko`).
+    - Every response carries `X-Request-Id`; a `5xx` body repeats it as `details.requestId`.
     - Alert rules defined in `deploy/prometheus/alerts.yml`.
     - Grafana dashboards located in `deploy/grafana/dashboards/`.
 
@@ -49,24 +50,26 @@ paths:
                 type: object
                 required: [db, redis]
                 properties:
-                  db: { type: string, description: '`ok` or `unavailable`' }
-                  redis: { type: string, description: '`ok` or `unavailable`' }
+                  db: { type: string, const: ok }
+                  redis: { type: string, enum: [ok, unavailable] }
         '503':
-          description: The database is unavailable (JSON), or the process is starting or shutting down (plain text)
+          description: The database is unavailable, or the process is starting or shutting down (error body `UNAVAILABLE`)
           content:
             application/json:
               schema:
-                type: object
-                required: [db, redis]
-                properties:
-                  db: { type: string, description: '`ok` or `unavailable`' }
-                  redis: { type: string, description: '`ok` or `unavailable`' }
-            text/plain:
-              schema: { type: string }
+                oneOf:
+                  - type: object
+                    required: [db, redis]
+                    properties:
+                      db: { type: string, enum: [ok, unavailable] }
+                      redis: { type: string, enum: [ok, unavailable] }
+                  - $ref: '#/components/schemas/ApiError'
   /metrics:
     get:
       summary: Prometheus metrics
-      description: Plaintext metrics in Prometheus exposition format for scraping.
+      description: >-
+        Plaintext metrics in Prometheus exposition format for scraping. When the
+        server has a METRICS_TOKEN, the request must carry it as a bearer token.
       responses:
         '200':
           description: Metrics payload
@@ -74,6 +77,11 @@ paths:
             text/plain:
               schema:
                 type: string
+        '401':
+          description: METRICS_TOKEN is set and the request does not carry it
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/auth/register:
     post:
       summary: Register a new account
@@ -108,7 +116,10 @@ paths:
   /api/v1/auth/login:
     post:
       summary: Exchange credentials for an access token
-      description: Also sets the refresh token as an HttpOnly cookie.
+      description: >-
+        Also sets the refresh token as an HttpOnly cookie. An account with
+        two-factor sign-in gets `401 TWO_FACTOR_REQUIRED` instead; finish with
+        `POST /api/v1/auth/2fa/verify`.
       requestBody:
         required: true
         content:
@@ -126,14 +137,312 @@ paths:
                   data:
                     $ref: '#/components/schemas/LoginResponse'
         '401':
-          description: Invalid credentials
+          description: >-
+            `INVALID_CREDENTIALS`, or `TWO_FACTOR_REQUIRED` with
+            `details.challengeToken`, `details.expiresAt` and `details.methods`
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                anyOf:
+                  - $ref: '#/components/schemas/ApiError'
+                  - $ref: '#/components/schemas/TwoFactorRequiredError'
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`: too many attempts from this address or for this account'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/auth/2fa:
+    get:
+      summary: Two-factor sign-in of the caller
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: State of the caller's account
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/TwoFactorStatus' }
+        '401':
+          description: Missing or invalid token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '403':
+          description: Not an active member of the current tenant (TENANT_FORBIDDEN)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '404':
+          description: '`FEATURE_DISABLED`: two-factor sign-in is off on this server'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/auth/2fa/setup:
+    post:
+      summary: Start setting up two-factor sign-in
+      description: >-
+        For staff. Returns a new secret for an authenticator app; it takes effect
+        once `enable` receives a code made with it. Starting again replaces a
+        setup that was not finished.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: { type: string }
+      responses:
+        '200':
+          description: The secret, shown once
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/TwoFactorSetup' }
+        '400':
+          description: '`PASSWORD_INVALID`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401':
+          description: Missing or invalid token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '403':
+          description: '`FORBIDDEN`: not a staff account; or `TENANT_FORBIDDEN`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '404':
+          description: '`FEATURE_DISABLED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '409':
+          description: '`TWO_FACTOR_ALREADY_ENABLED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/auth/2fa/enable:
+    post:
+      summary: Switch two-factor sign-in on
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TwoFactorCode' }
+      responses:
+        '200':
+          description: Switched on. The recovery codes are shown once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [enabled, recoveryCodes]
+                    properties:
+                      enabled: { type: boolean }
+                      recoveryCodes: { $ref: '#/components/schemas/RecoveryCodes' }
+        '400':
+          description: '`TWO_FACTOR_CODE_INVALID`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401':
+          description: Missing or invalid token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '403':
+          description: Not an active member of the current tenant (TENANT_FORBIDDEN)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '404':
+          description: '`FEATURE_DISABLED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '409':
+          description: '`TWO_FACTOR_ALREADY_ENABLED`, or `TWO_FACTOR_SETUP_REQUIRED` when no setup was started in the last 15 minutes'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/auth/2fa/recovery-codes:
+    post:
+      summary: Replace the recovery codes
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TwoFactorCode' }
+      responses:
+        '200':
+          description: The new codes, shown once. The old ones no longer work.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [recoveryCodes]
+                    properties:
+                      recoveryCodes: { $ref: '#/components/schemas/RecoveryCodes' }
+        '400':
+          description: '`TWO_FACTOR_CODE_INVALID`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401':
+          description: Missing or invalid token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '403':
+          description: Not an active member of the current tenant (TENANT_FORBIDDEN)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '404':
+          description: '`FEATURE_DISABLED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '409':
+          description: '`TWO_FACTOR_NOT_ENABLED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/auth/2fa/disable:
+    post:
+      summary: Switch two-factor sign-in off
+      description: Also works while the feature is off on the server.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password, code]
+              properties:
+                password: { type: string }
+                code: { type: string, description: A six-digit code or a recovery code }
+      responses:
+        '204':
+          description: Switched off
+        '400':
+          description: '`PASSWORD_INVALID` or `TWO_FACTOR_CODE_INVALID`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401':
+          description: Missing or invalid token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '403':
+          description: Not an active member of the current tenant (TENANT_FORBIDDEN)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '409':
+          description: '`TWO_FACTOR_NOT_ENABLED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/auth/2fa/verify:
+    post:
+      summary: Finish a sign-in with a two-factor code
+      description: >-
+        The second step after `401 TWO_FACTOR_REQUIRED`. Answers like a login and
+        sets the refresh cookie. Each code works once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [challengeToken, code]
+              properties:
+                challengeToken: { type: string }
+                code: { type: string, description: A six-digit code or a recovery code }
+      responses:
+        '200':
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/LoginResponse' }
+        '400':
+          description: '`TWO_FACTOR_CODE_INVALID`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401':
+          description: '`TWO_FACTOR_CHALLENGE_EXPIRED`: sign in again'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/auth/refresh:
     post:
       summary: Exchange the refresh cookie for a new access token
+      description: >-
+        Replaces the refresh cookie; each cookie value is exchanged once. The
+        previous value still answers for 30 seconds, for a second tab or an answer
+        that got lost. Using it later ends the session.
       responses:
         '200':
           description: New access token
@@ -181,11 +490,10 @@ paths:
     get:
       summary: List the active sessions of the current user
       description: >-
-        One entry per stored refresh-token session of the user, newest first.
-        Expired sessions are only purged when they are next used, so they can
-        still appear. `lastActive` is the session's creation time and
-        `current` is always false today (the current session is not tracked).
-        `location` is never set yet.
+        The signed-in devices of the user, the last active one first.
+        `lastActive` is when the session last refreshed its access token.
+        `current` marks the caller's own session and needs the refresh cookie:
+        send the request with credentials. `location` is never set yet.
       security:
         - bearerAuth: []
       responses:
@@ -234,6 +542,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/auth/password/forgot:
     post:
       summary: Send a password reset email
@@ -352,19 +661,34 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+        '403': { $ref: '#/components/responses/TenantForbidden' }
     delete:
       summary: Delete the authenticated account and anonymize retained orders
+      description: >-
+        Deletes the account and the data about the person. Orders, payments,
+        returns and refunds stay for the books, without the person.
       security: [{ bearerAuth: [] }]
       responses:
         '204': { description: Account deleted }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+        '409':
+          description: >-
+            `ACCOUNT_HAS_OPEN_ORDERS`: orders or returns are not finished
+            (`details.orders`, `details.returns`); `LAST_OWNER`: a store would be
+            left without an owner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/users/me/privacy:
     get:
       summary: Get privacy preferences
       security: [{ bearerAuth: [] }]
       responses:
         '200':
-          description: Privacy preferences (the defaults until saved)
+          description: >-
+            Privacy preferences. Until saved, marketing emails and analytics are off
+            and the rest is on.
           content:
             application/json:
               schema:
@@ -373,6 +697,7 @@ paths:
                 properties:
                   data: { $ref: '#/components/schemas/PrivacyPreferences' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
     put:
       summary: Save privacy preferences
       security: [{ bearerAuth: [] }]
@@ -403,6 +728,7 @@ paths:
                   data: { $ref: '#/components/schemas/PrivacyPreferences' }
         '400': { description: Malformed body or unknown profileVisibility }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/users/me/data-export:
     get:
       summary: Export the authenticated user's data
@@ -418,6 +744,7 @@ paths:
                 properties:
                   data: { $ref: '#/components/schemas/DataExport' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: User not found }
   /api/v1/users/me/addresses:
     get:
@@ -439,6 +766,7 @@ paths:
                   pagination:
                     $ref: '#/components/schemas/Pagination'
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
     post:
       summary: Create an address
       security:
@@ -466,6 +794,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/users/me/addresses/{addressID}:
     parameters:
       - in: path
@@ -512,6 +841,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Address not found
           content:
@@ -526,6 +856,7 @@ paths:
         '204':
           description: Deleted
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Address not found
           content:
@@ -567,8 +898,8 @@ paths:
       summary: List products
       description: >-
         Lists products with filters, sorting and pagination. When `q` is set the
-        search uses full-text matching (`simple` config, no stemming) over title
-        and description; if that finds nothing and `q` has 3 to 64 characters,
+        search uses full-text matching (`simple` config, no stemming) over title,
+        brand name, category names and description, in this order of weight; if that finds nothing and `q` has 3 to 64 characters,
         it falls back to typo-tolerant trigram matching on the title
         (`meta.searchMode = fuzzy`). When both find nothing, `meta.suggestions`
         offers up to 5 closest titles. Longer queries (65-200 characters) get
@@ -591,12 +922,22 @@ paths:
             maxLength: 200
         - in: query
           name: category
+          description: Category slugs, separated by commas; a product matches any of them. At most 20.
           schema:
             type: string
         - in: query
           name: brand
+          description: Brand slugs, separated by commas; a product matches any of them. At most 20.
           schema:
             type: string
+        - in: query
+          name: minRating
+          description: Lowest average rating. Products without a review do not match.
+          schema: { type: number, minimum: 1, maximum: 5 }
+        - in: query
+          name: onSale
+          description: With true, only products below their former price (`compareAt`) or in a running flash sale
+          schema: { type: boolean }
         - in: query
           name: minPrice
           schema:
@@ -720,6 +1061,7 @@ paths:
                     items:
                       $ref: '#/components/schemas/ProductListItem'
 
+        '404': { description: Product not found }
   /api/v1/recommendations/personalized:
     get:
       summary: Get personalized product recommendations
@@ -887,6 +1229,17 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ReviewCreateRequest'
+          multipart/form-data:
+            schema:
+              type: object
+              required: [rating]
+              properties:
+                rating: { type: string, description: 1 to 5 }
+                comment: { type: string }
+                photos:
+                  type: array
+                  description: Up to 5 images of at most 5 MB each
+                  items: { type: string, format: binary }
       responses:
         '201':
           description: Created review
@@ -901,6 +1254,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: '`NOT_FOUND`: no published product with this id or slug'
           content:
@@ -908,6 +1262,21 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '409':
           description: '`REVIEW_EXISTS`: the customer has already reviewed this product'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '413':
+          description: '`PAYLOAD_TOO_LARGE`: a photo has more than 5 MB'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '415':
+          description: '`UNSUPPORTED_MEDIA_TYPE`: a photo is not a JPEG, PNG, WebP or GIF'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '503':
+          description: '`STORAGE_UNAVAILABLE`: photos cannot be stored; the review works without them'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -932,6 +1301,7 @@ paths:
           description: Invalid product ID
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Review not found
         '500':
@@ -1057,6 +1427,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: '`NOT_FOUND`: no published product with this id or slug'
           content:
@@ -1135,6 +1506,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: '`NOT_FOUND`: no such question for this product in this store'
           content:
@@ -1142,6 +1514,193 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '429':
           description: '`RATE_LIMIT_EXCEEDED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/search/suggestions:
+    get:
+      summary: Complete a search text
+      description: Popular queries first, then categories, brands and products. Text shorter than 2 characters gives an empty list.
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 10, minimum: 1, maximum: 20 } }
+      responses:
+        '200':
+          description: Suggestions, best first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/SearchSuggestion' }
+  /api/v1/search/trending:
+    get:
+      summary: Most searched queries of the last 30 days
+      description: Only queries that several different visitors made and that match a product.
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 10, minimum: 1, maximum: 20 } }
+      responses:
+        '200':
+          description: Suggestions, best first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/SearchSuggestion' }
+  /api/v1/search/recent:
+    get:
+      summary: The customer's own latest queries
+      description: Newest first; kept for 180 days.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 10, minimum: 1, maximum: 20 } }
+      responses:
+        '200':
+          description: Suggestions, best first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/SearchSuggestion' }
+        '401':
+          description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+    delete:
+      summary: Forget the customer's recent queries
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Forgotten
+        '401':
+          description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+  /api/v1/search/events:
+    post:
+      summary: Record a search
+      description: >
+        Sent once per search a visitor makes. With a token the query joins the customer's recent
+        queries. A query that matches a product counts towards suggestions and trending.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: { type: string }
+      responses:
+        '204':
+          description: Recorded, or ignored when the text is shorter than 2 or longer than 100 characters
+        '400':
+          description: '`INVALID_BODY`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/search/saved:
+    get:
+      summary: List the customer's saved searches
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Saved searches, newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/SavedSearch' }
+        '401':
+          description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+    post:
+      summary: Save a search
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, filters]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                filters: { $ref: '#/components/schemas/SearchFilters' }
+                alertEnabled: { type: boolean, default: false }
+      responses:
+        '201':
+          description: Saved search
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SavedSearch' }
+        '400':
+          description: '`INVALID_BODY` or `VALIDATION_ERROR` (`details.field`)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401':
+          description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+        '409':
+          description: '`LIMIT_REACHED`: the customer has 50 saved searches (`details.limit`)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/search/saved/{id}:
+    delete:
+      summary: Delete a saved search
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204':
+          description: Deleted
+        '401':
+          description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+        '404':
+          description: '`NOT_FOUND`: no such saved search of this customer'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/search/saved/{id}/alert:
+    patch:
+      summary: Switch the alert of a saved search
+      description: >
+        With the alert on, products that become visible from now on and match the search give one
+        `saved_search.match` notification a day.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [alertEnabled]
+              properties:
+                alertEnabled: { type: boolean }
+      responses:
+        '200':
+          description: Saved search
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SavedSearch' }
+        '400':
+          description: '`INVALID_BODY` or `VALIDATION_ERROR`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401':
+          description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+        '404':
+          description: '`NOT_FOUND`: no such saved search of this customer'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -1159,6 +1718,7 @@ paths:
                 $ref: '#/components/schemas/LoyaltyProfile'
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Profile not found
   /api/v1/loyalty/transactions:
@@ -1197,6 +1757,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/loyalty/redeem:
     post:
       summary: Redeem a loyalty reward
@@ -1251,6 +1812,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: '`NOT_FOUND`: the customer has no loyalty profile'
           content:
@@ -1285,6 +1847,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '503':
           description: Web push is not configured on this server (`PUSH_DISABLED`).
           content:
@@ -1322,6 +1885,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: The user has no stored subscription (`NO_SUBSCRIPTION`); subscribe first.
           content:
@@ -1428,6 +1992,7 @@ paths:
                 $ref: '#/components/schemas/ApiError'
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '500':
           description: Storing the subscription failed (`SUBSCRIBE_FAILED`).
           content:
@@ -1458,6 +2023,7 @@ paths:
                     type: string
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/push/preferences:
     get:
       summary: Get push notification preferences
@@ -1472,6 +2038,7 @@ paths:
                 $ref: '#/components/schemas/PushPreferences'
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
     patch:
       summary: Update push notification preferences
       security:
@@ -1503,6 +2070,7 @@ paths:
                 $ref: '#/components/schemas/PushPreferencesUpdated'
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/favorites:
     get:
       summary: List user favorites
@@ -1519,6 +2087,7 @@ paths:
                   $ref: '#/components/schemas/Favorite'
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '500':
           description: Server error
     post:
@@ -1542,6 +2111,8 @@ paths:
           description: Invalid request
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+        '404': { description: No published product of this store has this id }
         '500':
           description: Server error
   /api/v1/favorites/{id}:
@@ -1568,6 +2139,7 @@ paths:
           description: Invalid product ID
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '500':
           description: Server error
   /api/v1/alerts:
@@ -1593,6 +2165,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '500': { description: Server error }
     post:
       summary: Subscribe to (or re-arm) a product alert
@@ -1627,6 +2200,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Product not in tenant or variant not of product (NOT_FOUND)
           content:
@@ -1652,6 +2226,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Not found for this user in this tenant (NOT_FOUND)
           content:
@@ -1724,6 +2299,7 @@ paths:
                 properties:
                   data:
                     $ref: '#/components/schemas/Cart'
+        '400': { description: Invalid id }
         '404':
           description: Cart not found
           content:
@@ -1749,6 +2325,8 @@ paths:
             schema:
               $ref: '#/components/schemas/AddCartItemRequest'
       responses:
+        '401': { $ref: '#/components/responses/CartOwnerRequired' }
+        '404': { description: 'Cart, product or variant not found' }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
         '200':
@@ -1791,6 +2369,9 @@ paths:
             schema:
               $ref: '#/components/schemas/UpdateCartItemRequest'
       responses:
+        '400': { description: Invalid id, quantity or stock }
+        '401': { $ref: '#/components/responses/CartOwnerRequired' }
+        '404': { description: 'Cart or cart item not found, or its product is gone' }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
         '200':
@@ -1807,6 +2388,8 @@ paths:
         - $ref: '#/components/parameters/IdempotencyKey'
       summary: Remove an item from the cart
       responses:
+        '400': { description: Invalid id }
+        '401': { $ref: '#/components/responses/CartOwnerRequired' }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
         '200':
@@ -1819,7 +2402,7 @@ paths:
                   data:
                     $ref: '#/components/schemas/Cart'
         '404':
-          description: Item not found
+          description: Cart not found
           content:
             application/json:
               schema:
@@ -1913,6 +2496,7 @@ paths:
                     properties:
                       voucher: { type: 'null' }
                   valid: { type: boolean, const: false }
+        '400': { description: Invalid id }
         '404': { description: Cart not found }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
@@ -1963,6 +2547,7 @@ paths:
                     items: { $ref: '#/components/schemas/ShippingRate' }
         '400':
           description: Missing destination, unsupported or empty courier, invalid cart id
+        '401': { $ref: '#/components/responses/CartOwnerRequired' }
         '404':
           description: Cart not found
         '409':
@@ -1992,6 +2577,8 @@ paths:
                     properties:
                       tax: { type: integer, format: int64 }
         '400': { description: Invalid cart id }
+        '401': { $ref: '#/components/responses/CartOwnerRequired' }
+        '404': { description: Cart not found }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
   /api/v1/carts/merge:
@@ -2025,6 +2612,7 @@ paths:
                       cartId: { type: string, format: uuid }
         '400': { description: Missing or invalid cartId }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Cart not found }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
@@ -2088,7 +2676,11 @@ paths:
                     $ref: '#/components/schemas/CheckoutResponse'
         '400':
           description: |
-            Invalid request (missing fields, invalid paymentMethod).
+            `BAD_REQUEST`: a missing or invalid field, an empty cart, or a cart
+            or shipping address that does not exist or is not the customer's.
+
+            `OUT_OF_STOCK`: a line has more units than there are left. Nothing
+            is ordered. `details: {productId, slug}`.
 
             `SHIPPING_SERVICE_INVALID`: `shippingService` has no courier prefix
             or names an unknown courier or service. `details: {shippingService}`.
@@ -2108,6 +2700,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Authentication required
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '409':
           description: |
             `PRODUCT_UNAVAILABLE`: a cart line's product was set to draft or
@@ -2146,7 +2739,10 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '500':
-          description: Address not found, cart empty, or tenant missing
+          description: "`INTERNAL`: an unexpected failure, nothing was ordered. `details: {requestId}`."
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '502':
           description: |
             `SHIPPING_UNAVAILABLE`: the shipping provider failed. There is no
@@ -2182,6 +2778,7 @@ paths:
             schema:
               $ref: '#/components/schemas/CheckoutRequest'
       responses:
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
         '201':
@@ -2194,7 +2791,7 @@ paths:
                 properties:
                   data:
                     $ref: '#/components/schemas/CheckoutDraft'
-        '400': { description: "Invalid checkout draft: missing fields, `SHIPPING_SERVICE_INVALID`, or an address with an empty city (`BAD_REQUEST`)" }
+        '400': { description: "`SHIPPING_SERVICE_INVALID`, or `BAD_REQUEST`: missing fields, an empty cart, an address with an empty city, or a cart or address that does not exist or is not the customer's" }
         '401': { description: Authentication required }
         '502': { description: "`SHIPPING_UNAVAILABLE`: the shipping provider failed (retryable)" }
         '503': { description: "`UNAVAILABLE`: no shipping provider is configured" }
@@ -2232,6 +2829,7 @@ paths:
                     $ref: '#/components/schemas/Pagination'
         '401':
           description: Authentication required
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/orders/{orderId}:
     get:
       summary: Get order detail
@@ -2257,6 +2855,7 @@ paths:
                     $ref: '#/components/schemas/OrderDetail'
         '401':
           description: Authentication required
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Order not found
   /api/v1/orders/{orderId}/cancel:
@@ -2289,6 +2888,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: '`NOT_FOUND`: no order with this id for the current user.'
           content:
@@ -2320,6 +2920,7 @@ paths:
                   data: { $ref: '#/components/schemas/OrderShipment' }
         '400': { description: Invalid order id }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Order not found, or not shipped yet }
         '500': { description: Server error }
   /api/v1/orders/{orderId}/invoice:
@@ -2352,6 +2953,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Order not found, not owned by caller, or other tenant (NOT_FOUND)
           content:
@@ -2363,6 +2965,66 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '500': { description: Server error }
+  /api/v1/admin/orders/{id}/payment-proofs:
+    get:
+      summary: List the transfer proofs of an order
+      description: "Requires orders:read. Oldest first."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The proofs the customer uploaded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, filename, contentType, size, createdAt]
+                      properties:
+                        id: { type: string, format: uuid }
+                        filename: { type: string }
+                        contentType: { type: string }
+                        size: { type: integer, description: Bytes }
+                        createdAt: { type: string, format: date-time }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404':
+          description: Order not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/admin/orders/{id}/payment-proofs/{proofId}:
+    get:
+      summary: Download a transfer proof
+      description: "Requires orders:read."
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: proofId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The file
+          content:
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+            image/gif: { schema: { type: string, format: binary } }
+            image/heic: { schema: { type: string, format: binary } }
+            application/pdf: { schema: { type: string, format: binary } }
+            application/octet-stream: { schema: { type: string, format: binary } }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404':
+          description: Order or proof not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/admin/orders/{id}/shipment:
     post:
       x-permission: orders:write
@@ -3450,6 +4112,7 @@ paths:
           description: Invalid request or order not eligible
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Order not found
         '409':
@@ -3480,6 +4143,7 @@ paths:
                   data: { $ref: '#/components/schemas/PaymentInstructions' }
         '400': { description: Invalid order id }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Order not found }
   /api/v1/payments/{orderId}/proof:
     post:
@@ -3499,6 +4163,8 @@ paths:
       description: |
         Stores a transfer proof for a pending_payment order. A proof keeps the order from expiring for
         JOB_CHECKOUT_PROOF_HOLD_HOURS (default 72h) counted from the first proof, so an admin can confirm it.
+        The file is a JPEG, PNG, WebP, GIF or HEIC image or a PDF, recognised by its content, up to 5 MB.
+        An order takes up to 10 proofs.
       responses:
         '201':
           description: Payment proof stored
@@ -3515,11 +4181,30 @@ paths:
                       id: { type: string, format: uuid }
                       orderId: { type: string, format: uuid }
                       filename: { type: string }
-        '400': { description: Missing file or file larger than 5 MB }
+        '400':
+          description: Missing file or file larger than 5 MB
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '401': { description: Unauthorized }
-        '404': { description: Order not found }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+        '404':
+          description: Order not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '409':
-          description: INVALID_STATE - payment proof can only be uploaded for pending orders
+          description: '`INVALID_STATE`: the order is not waiting for a payment; `PROOF_LIMIT_REACHED`: it has 10 proofs'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '413':
+          description: '`PAYLOAD_TOO_LARGE`: the request is larger than any accepted file'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '415':
+          description: '`UNSUPPORTED_MEDIA_TYPE`: not an image or a PDF'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -3589,6 +4274,7 @@ paths:
                     $ref: '#/components/schemas/PaymentStatus'
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Order not found
         '500':
@@ -3690,6 +4376,7 @@ paths:
                 $ref: '#/components/schemas/NotificationListResponse'
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '500':
           description: Server error
   /api/v1/notifications/unread-count:
@@ -3707,6 +4394,7 @@ paths:
                 $ref: '#/components/schemas/NotificationUnreadCountResponse'
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '500':
           description: Server error
   /api/v1/notifications/read-all:
@@ -3720,6 +4408,7 @@ paths:
           description: All notifications marked as read
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '500':
           description: Server error
   /api/v1/notifications/{id}/read:
@@ -3747,6 +4436,7 @@ paths:
           description: Invalid notification ID
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '500':
           description: Server error
   /api/v1/admin/products:
@@ -4263,6 +4953,145 @@ paths:
         '404': { description: Product not found }
         '409': { description: Product is referenced by existing orders }
         '500': { description: Server error }
+  /api/v1/admin/products/{id}/images:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      summary: List the images of a product
+      description: Requires catalog:read. In display order.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: The images
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/ProductImage' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404':
+          description: '`NOT_FOUND`: no such product in this store'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+    post:
+      summary: Upload a product image
+      description: >-
+        Requires catalog:write. A JPEG, PNG, WebP or GIF (first frame) of at most
+        5 MB and 6000 pixels per side. The image is stored in three sizes without
+        its metadata. A product has at most 10 images. The image at position 0 is
+        the thumbnail of the product.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                altText: { type: string, maxLength: 300 }
+                position: { type: integer, minimum: 0, description: The end when it is left out }
+      responses:
+        '201':
+          description: The stored image
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/ProductImage' }
+        '400':
+          description: '`VALIDATION_ERROR` (`details.field`)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404':
+          description: '`NOT_FOUND`: no such product in this store'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '409':
+          description: '`LIMIT_REACHED` (`details.limit`)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '413':
+          description: '`PAYLOAD_TOO_LARGE`: more than 5 MB'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '415':
+          description: '`UNSUPPORTED_MEDIA_TYPE`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '503':
+          description: '`STORAGE_UNAVAILABLE`: uploads are switched off or the storage does not answer'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/admin/products/{id}/images/{imageId}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: imageId, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      summary: Change the text or the position of a product image
+      description: Requires catalog:write. The other images move to make room.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                altText: { type: string, maxLength: 300 }
+                position: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: The changed image
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/ProductImage' }
+        '400':
+          description: '`INVALID_BODY` or `VALIDATION_ERROR`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404':
+          description: '`NOT_FOUND`: no such image of this product'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+    delete:
+      summary: Delete a product image
+      description: Requires catalog:write.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '204': { description: Deleted }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404':
+          description: '`NOT_FOUND`: no such image of this product'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/admin/products/{id}/stock:
     patch:
       x-permission: inventory:write
@@ -5008,6 +5837,7 @@ paths:
                 properties:
                   data: { $ref: '#/components/schemas/Tenant' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Tenant not found }
   /api/v1/onboarding:
     post:
@@ -5042,6 +5872,7 @@ paths:
                       role: { type: string, enum: [OWNER] }
         '400': { description: Missing name or invalid slug }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '409': { description: Tenant slug already exists }
   /api/v1/orders/{orderId}/returns:
     post:
@@ -5075,6 +5906,7 @@ paths:
                       createdAt: { type: string, format: date-time }
         '400': { description: Missing reason or invalid order id }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Order not found }
         '409':
           description: >
@@ -5100,6 +5932,7 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/CustomerReturn' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/returns/{returnId}:
     get:
       summary: Get a return request
@@ -5116,6 +5949,7 @@ paths:
                 properties:
                   data: { $ref: '#/components/schemas/ReturnDetail' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Return not found }
   /api/v1/support/tickets:
     get:
@@ -5134,6 +5968,7 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/SupportTicket' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
     post:
       summary: Open a support ticket
       security: [{ bearerAuth: [] }]
@@ -5160,6 +5995,7 @@ paths:
                       status: { $ref: '#/components/schemas/SupportTicketStatus' }
         '400': { description: Missing subject or message, or invalid orderId }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Order not found }
   /api/v1/support/tickets/{ticketId}/messages:
     get:
@@ -5179,6 +6015,8 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/SupportMessage' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+        '404': { description: Ticket not found }
     post:
       summary: Add a message to a support ticket
       security: [{ bearerAuth: [] }]
@@ -5201,6 +6039,7 @@ paths:
                   data: { $ref: '#/components/schemas/SupportMessageCreated' }
         '400': { description: Missing message or invalid ticket id }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Ticket not found }
   /api/v1/admin/customers:
     get:
@@ -5432,8 +6271,8 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '502':
           description: >
-            `REFUND_FAILED`: the gateway rejected the refund or did not answer; `message` carries the
-            gateway error. Details `{refundId, retryable}`. `retryable: false` means the gateway
+            `REFUND_FAILED`: the gateway rejected the refund or did not answer; `message` says which,
+            with the gateway's error code. Details `{refundId, retryable}`. `retryable: false` means the gateway
             definitively rejected it (e.g. Midtrans `412`, Xendit `INSUFFICIENT_BALANCE`): fix the cause,
             then retry (a new gateway key is used). `retryable: true` means the outcome is unknown
             (timeout, 5xx, duplicate/in-progress answer): retry as is; the same gateway key is checked and
@@ -5490,6 +6329,7 @@ paths:
         '400': { description: Invalid ticket id or unknown status }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
+        '404': { description: Ticket not found }
   /api/v1/admin/support/tickets/{ticketId}/messages:
     get:
       x-permission: support:read
@@ -5510,6 +6350,7 @@ paths:
                     items: { $ref: '#/components/schemas/SupportMessage' }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
+        '404': { description: Ticket not found }
     post:
       x-permission: support:write
       summary: Add an agent message to a ticket
@@ -5851,6 +6692,18 @@ components:
       scheme: bearer
       bearerFormat: JWT
   responses:
+    TenantForbidden:
+      description: "`TENANT_FORBIDDEN`: the signed-in user is not a member of the store the request names"
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    CartOwnerRequired:
+      description: >-
+        `UNAUTHORIZED`: the cart belongs to a customer, and the request has no
+        valid token. Sign in (or refresh the token) and send it again.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
     IdempotentReplay:
       description: '`IDEMPOTENT_REPLAY`: a request with the same `Idempotency-Key` is still in flight or already succeeded.'
       content:
@@ -6989,15 +7842,76 @@ components:
         totalOrders: { type: integer, description: Orders of any status }
         paidOrders: { type: integer, description: Orders matching the revenue rule }
         averageOrderValue: { type: integer, format: int64, description: '`totalRevenue / paidOrders`; 0 when there are none' }
+    SearchSuggestion:
+      type: object
+      required: [type, value, label]
+      properties:
+        type: { type: string, enum: [query, product, category, brand] }
+        value: { type: string, description: 'The query text, or the slug of the product, category or brand' }
+        label: { type: string }
+        count: { type: integer, description: 'Searches of a query, or products of a category or brand' }
+        image: { type: string }
+    SearchFilters:
+      type: object
+      description: >
+        The storefront's filter state, stored as sent (at most 4 KB). Alerts match on the listed
+        fields.
+      additionalProperties: true
+      properties:
+        query: { type: string, maxLength: 200 }
+        categories: { type: array, items: { type: string }, description: Category slugs; any of them matches }
+        brands: { type: array, items: { type: string }, description: Brand slugs; any of them matches }
+        priceRange:
+          type: array
+          items: { type: [integer, 'null'] }
+          minItems: 2
+          maxItems: 2
+          description: Lowest and highest price. A highest price of 10000000 or more means no limit.
+        inStockOnly: { type: boolean }
+    SavedSearch:
+      type: object
+      required: [id, name, filters, createdAt, lastUsedAt, alertEnabled]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        filters: { $ref: '#/components/schemas/SearchFilters' }
+        createdAt: { type: string, format: date-time }
+        lastUsedAt: { type: string, format: date-time }
+        alertEnabled: { type: boolean }
     HelpfulVote:
       type: object
       required: [helpfulCount, myVote]
       properties:
         helpfulCount: { type: integer }
         myVote: { type: [string, 'null'], enum: [up, null] }
+    ProductImage:
+      type: object
+      required: [id, url, altText, position, variants]
+      properties:
+        id: { type: string, format: uuid }
+        url: { type: string }
+        altText: { type: string }
+        position: { type: integer }
+        width: { type: integer, description: Missing for an image that was not uploaded here }
+        height: { type: integer, description: Missing for an image that was not uploaded here }
+        variants:
+          type: object
+          description: Empty for an image that was not uploaded here
+          additionalProperties: false
+          properties:
+            thumb: { $ref: '#/components/schemas/ImageVariant' }
+            medium: { $ref: '#/components/schemas/ImageVariant' }
+            large: { $ref: '#/components/schemas/ImageVariant' }
+    ImageVariant:
+      type: object
+      required: [url, width, height]
+      properties:
+        url: { type: string }
+        width: { type: integer }
+        height: { type: integer }
     Review:
       type: object
-      required: [id, product_id, user_id, tenant_id, rating, comment, helpful_count, my_vote, created_at, updated_at]
+      required: [id, product_id, user_id, tenant_id, rating, comment, photos, helpful_count, my_vote, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         product_id: { type: string, format: uuid }
@@ -7005,6 +7919,7 @@ components:
         tenant_id: { type: string, format: uuid }
         rating: { type: integer, minimum: 1, maximum: 5 }
         comment: { type: string, description: Empty when the customer wrote none }
+        photos: { type: array, items: { type: string }, description: Addresses of the photos }
         helpful_count: { type: integer }
         my_vote: { type: [string, 'null'], enum: [up, null], description: The caller's vote; null for guests }
         created_at: { type: string, format: date-time }
@@ -7393,6 +8308,49 @@ components:
         newPassword:
           type: string
           minLength: 8
+    TwoFactorStatus:
+      type: object
+      required: [enabled, available, recoveryCodesRemaining]
+      properties:
+        enabled: { type: boolean }
+        available: { type: boolean, description: The caller may switch it on (staff only) }
+        recoveryCodesRemaining: { type: integer }
+    TwoFactorSetup:
+      type: object
+      required: [secret, otpauthUrl, expiresAt]
+      properties:
+        secret: { type: string, description: For typing into the app by hand (base32) }
+        otpauthUrl: { type: string, description: Show it as a QR code }
+        expiresAt: { type: string, format: date-time }
+    TwoFactorCode:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code: { type: string, description: The six-digit code of the authenticator app }
+    RecoveryCodes:
+      type: array
+      description: Each code signs in once in place of the authenticator app.
+      items: { type: string, example: abcd-efgh-jkmn-pqrs }
+    TwoFactorRequiredError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code: { type: string, enum: [TWO_FACTOR_REQUIRED] }
+            message: { type: string }
+            details:
+              type: object
+              required: [challengeToken, expiresAt, methods]
+              properties:
+                challengeToken: { type: string }
+                expiresAt: { type: string, format: date-time }
+                methods:
+                  type: array
+                  items: { type: string, enum: [totp, recovery_code] }
     SessionInfo:
       type: object
       required: [id, device, ipAddress, lastActive, current]
@@ -7460,6 +8418,12 @@ components:
             `fts` = full-text matches (or nothing matched); `fuzzy` = full-text
             found nothing and `data` holds typo-tolerant title matches (show
             "results for similar products").
+        correctedQuery:
+          type: string
+          description: >-
+            The query in the wording of the products that were found, for "showing
+            results for ...". Only with `searchMode` `fuzzy`, and only when a word
+            changed.
         suggestions:
           type: array
           maxItems: 5
@@ -7629,7 +8593,7 @@ components:
           type: string
     ProductDetail:
       type: object
-      required: [id, title, slug, description, price, inStock, stock, badges, variants, images, specs]
+      required: [id, title, slug, description, price, inStock, stock, badges, variants, images, imageDetails, specs]
       properties:
         id:
           type: string
@@ -7664,6 +8628,10 @@ components:
           type: array
           items:
             type: string
+        imageDetails:
+          type: array
+          description: The same images with sizes and alternative text
+          items: { $ref: '#/components/schemas/ProductImage' }
         specs:
           type: array
           items:
@@ -7902,29 +8870,137 @@ components:
         analyticsTracking: { type: boolean }
     DataExport:
       type: object
-      required: [profile, orders, exportedAt]
+      description: >-
+        Everything stored about the person. The sections other than profile and
+        orders are meant to be read by people and may gain fields.
+      required: [profile, orders, exportedAt, activityLog, addresses, answers, carts, favorites, helpfulVotes, loyalty, newsletter, notifications, privacyChoices, privacyPreferences, productAlerts, pushDevices, pushPreferences, questions, returns, reviews, savedSearches, searchHistory, sessions, stores, supportAnswers, supportTickets, viewedProducts, voucherUses]
       properties:
         profile:
           type: object
-          required: [id, name, email, phone, createdAt]
+          required: [id, name, email, phone, createdAt, emailVerifiedAt, twoFactorEnabled]
           properties:
             id: { type: string, format: uuid }
             name: { type: string }
             email: { type: string }
             phone: { type: [string, 'null'] }
             createdAt: { type: string, format: date-time }
+            emailVerifiedAt: { type: [string, 'null'], format: date-time }
+            twoFactorEnabled: { type: boolean }
         orders:
           type: array
           items:
             type: object
             required: [id, status, currency, total, createdAt]
+            additionalProperties: true
             properties:
               id: { type: string, format: uuid }
+              orderNumber: { type: [string, 'null'] }
+              store: { type: string }
               status: { $ref: '#/components/schemas/OrderStatus' }
               currency: { type: string }
               total: { type: integer, format: int64 }
               createdAt: { type: string, format: date-time }
         exportedAt: { type: string, format: date-time }
+        stores:
+          type: array
+          description: Stores the account belongs to
+          items: { type: object, additionalProperties: true }
+        addresses:
+          type: array
+          description: Saved addresses
+          items: { type: object, additionalProperties: true }
+        returns:
+          type: array
+          description: Returns with their refunds
+          items: { type: object, additionalProperties: true }
+        voucherUses:
+          type: array
+          description: Vouchers used
+          items: { type: object, additionalProperties: true }
+        carts:
+          type: array
+          description: Carts
+          items: { type: object, additionalProperties: true }
+        favorites:
+          type: array
+          description: Favourites
+          items: { type: object, additionalProperties: true }
+        reviews:
+          type: array
+          description: Reviews
+          items: { type: object, additionalProperties: true }
+        questions:
+          type: array
+          description: Questions about products
+          items: { type: object, additionalProperties: true }
+        answers:
+          type: array
+          description: Answers given as staff
+          items: { type: object, additionalProperties: true }
+        helpfulVotes:
+          type: array
+          description: Helpful votes
+          items: { type: object, additionalProperties: true }
+        supportTickets:
+          type: array
+          description: Support tickets with their messages
+          items: { type: object, additionalProperties: true }
+        supportAnswers:
+          type: array
+          description: Support messages written as staff
+          items: { type: object, additionalProperties: true }
+        notifications:
+          type: array
+          description: In-app notifications
+          items: { type: object, additionalProperties: true }
+        productAlerts:
+          type: array
+          description: Stock and price alerts
+          items: { type: object, additionalProperties: true }
+        savedSearches:
+          type: array
+          description: Saved searches
+          items: { type: object, additionalProperties: true }
+        searchHistory:
+          type: array
+          description: Recent searches
+          items: { type: object, additionalProperties: true }
+        viewedProducts:
+          type: array
+          description: Products looked at
+          items: { type: object, additionalProperties: true }
+        newsletter:
+          type: array
+          description: Newsletter subscriptions
+          items: { type: object, additionalProperties: true }
+        privacyChoices:
+          type: array
+          description: Every saved privacy choice with its time
+          items: { type: object, additionalProperties: true }
+        pushDevices:
+          type: array
+          description: Devices with push notifications
+          items: { type: object, additionalProperties: true }
+        sessions:
+          type: array
+          description: Signed-in devices
+          items: { type: object, additionalProperties: true }
+        activityLog:
+          type: array
+          description: The last 1000 recorded actions
+          items: { type: object, additionalProperties: true }
+        loyalty:
+          type: [object, 'null']
+          description: Points and their history
+          additionalProperties: true
+        privacyPreferences:
+          type: [object, 'null']
+          description: Current privacy preferences
+          additionalProperties: true
+        pushPreferences:
+          type: [object, 'null']
+          description: Push preferences
+          additionalProperties: true
     OrderStatus:
       type: string
       description: Order status as stored. The customer order endpoints return it in lower case.
@@ -7942,7 +9018,9 @@ components:
             message:
               type: string
             details:
-              description: Free-form additional context.
+              description: >-
+                Free-form additional context. A `5xx` answer has `requestId`, the
+                same id as the `X-Request-Id` header every response carries.
     Role:
       type: string
       description: Tenant staff role slug.

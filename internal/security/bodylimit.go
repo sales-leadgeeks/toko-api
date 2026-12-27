@@ -6,14 +6,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/noah-isme/backend-toko/internal/common"
 )
 
 // BodyLimit enforces a maximum request payload size.
 //
-// Overrides replace Max for specific routes (exact method and path match on
-// r.URL.Path, before routing). An overridden route is not buffered: its body
+// Overrides replace Max for specific routes, matched by method and path before
+// routing; a segment such as {id} matches any one segment. An overridden route is not buffered: its body
 // is wrapped in http.MaxBytesReader so the handler streams it and can apply
 // its own, possibly smaller, cap and error message.
 type BodyLimit struct {
@@ -80,11 +81,24 @@ func (b BodyLimit) Middleware(next http.Handler) http.Handler {
 
 func (b BodyLimit) override(r *http.Request) (BodyLimitOverride, bool) {
 	for _, o := range b.Overrides {
-		if o.Method == r.Method && o.Path == r.URL.Path {
+		if o.Method == r.Method && matchPath(o.Path, r.URL.Path) {
 			return o, true
 		}
 	}
 	return BodyLimitOverride{}, false
+}
+
+func matchPath(pattern, path string) bool {
+	want, got := strings.Split(pattern, "/"), strings.Split(path, "/")
+	if len(want) != len(got) {
+		return false
+	}
+	for i, segment := range want {
+		if segment != got[i] && !strings.HasPrefix(segment, "{") {
+			return false
+		}
+	}
+	return true
 }
 
 func writeTooLarge(w http.ResponseWriter, max int64) {

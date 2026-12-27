@@ -174,7 +174,7 @@ func (h *CatalogHandler) ListProducts(w http.ResponseWriter, r *http.Request) {
 	page, limit, offset := parseListQuery(r)
 	filters, sort, err := parseProductListFilters(r)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read filters")
 		return
 	}
 
@@ -182,7 +182,7 @@ func (h *CatalogHandler) ListProducts(w http.ResponseWriter, r *http.Request) {
 	tenantID := tenantIDFromContext(ctx)
 	threshold, err := catalog.ResolveTenantLowStockThreshold(ctx, h.Q, tenantID)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load inventory settings", nil)
+		common.WriteError(w, r, err, "load inventory settings")
 		return
 	}
 	total, err := h.Q.AdminCountProducts(ctx, dbgen.AdminCountProductsParams{
@@ -196,7 +196,7 @@ func (h *CatalogHandler) ListProducts(w http.ResponseWriter, r *http.Request) {
 		DefaultThreshold: threshold,
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to count products", nil)
+		common.WriteError(w, r, err, "count products")
 		return
 	}
 	rows, err := h.Q.AdminListProducts(ctx, dbgen.AdminListProductsParams{
@@ -213,7 +213,7 @@ func (h *CatalogHandler) ListProducts(w http.ResponseWriter, r *http.Request) {
 		OffsetValue:      int32(offset),
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to list products", nil)
+		common.WriteError(w, r, err, "list products")
 		return
 	}
 	items := make([]productDTO, 0, len(rows))
@@ -264,27 +264,27 @@ func (h *CatalogHandler) GetProduct(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "product not found", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load product", nil)
+		common.WriteError(w, r, err, "load product")
 		return
 	}
 	images, err := h.Q.ListImagesByProduct(ctx, id)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load images", nil)
+		common.WriteError(w, r, err, "load images")
 		return
 	}
 	specs, err := h.Q.ListSpecsByProduct(ctx, id)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load specs", nil)
+		common.WriteError(w, r, err, "load specs")
 		return
 	}
 	variants, err := h.Q.ListVariantsByProduct(ctx, id)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load variants", nil)
+		common.WriteError(w, r, err, "load variants")
 		return
 	}
 	threshold, err := catalog.ResolveTenantLowStockThreshold(ctx, h.Q, tenantIDFromContext(ctx))
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load inventory settings", nil)
+		common.WriteError(w, r, err, "load inventory settings")
 		return
 	}
 
@@ -394,17 +394,17 @@ func (h *CatalogHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 	}
 	threshold, err := payloadLowStockThreshold(payload)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read product")
 		return
 	}
 	if err := payload.validateWeights(); err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), map[string]any{"field": "weightGram"})
+		common.WriteError(w, r, err, "read product")
 		return
 	}
 
 	ctx := r.Context()
 	tenantID := tenantIDFromContext(ctx)
-	if !h.catalogRefsOwned(w, ctx, tenantID, brandID, categoryID) {
+	if !h.catalogRefsOwned(w, r, tenantID, brandID, categoryID) {
 		return
 	}
 	id, err := h.Q.AdminCreateProduct(ctx, dbgen.AdminCreateProductParams{
@@ -433,7 +433,7 @@ func (h *CatalogHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "unknown brand or category", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to create product", nil)
+		common.WriteError(w, r, err, "create product")
 		return
 	}
 	if err := h.writeChildRows(ctx, id, payload, true); err != nil {
@@ -443,7 +443,7 @@ func (h *CatalogHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusConflict, "CONFLICT", "product created but a variant sku already exists in this store", map[string]any{"id": uuidString(id), "slug": slug})
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "product created but child rows failed: "+err.Error(), nil)
+		common.WriteError(w, r, err, "save the images, specs or variants of the created product")
 		return
 	}
 	h.invalidate(ctx, slug)
@@ -469,7 +469,7 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "product not found", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load product", nil)
+		common.WriteError(w, r, err, "load product")
 		return
 	}
 	payload, err := decodeProductPayload(r)
@@ -501,11 +501,11 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 	}
 	threshold, err := payloadLowStockThreshold(payload)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read product")
 		return
 	}
 	if err := payload.validateWeights(); err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), map[string]any{"field": "weightGram"})
+		common.WriteError(w, r, err, "read product")
 		return
 	}
 	if payload.Price != nil && *payload.Price < 0 {
@@ -519,7 +519,7 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 	if payload.has("categoryId") {
 		checkCategory = categoryID
 	}
-	if !h.catalogRefsOwned(w, ctx, tenantID, checkBrand, checkCategory) {
+	if !h.catalogRefsOwned(w, r, tenantID, checkBrand, checkCategory) {
 		return
 	}
 	var slug pgtype.Text
@@ -560,7 +560,7 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 	var oldVariants []dbgen.ProductVariant
 	if len(payload.Variants) > 0 {
 		if oldVariants, err = h.Q.ListVariantsByProduct(ctx, id); err != nil {
-			common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load variants", nil)
+			common.WriteError(w, r, err, "load variants")
 			return
 		}
 	}
@@ -577,7 +577,7 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "product not found", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to update product", nil)
+		common.WriteError(w, r, err, "update product")
 		return
 	}
 	if err := h.writeChildRows(ctx, id, payload, false); err != nil {
@@ -585,7 +585,7 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusConflict, "CONFLICT", "product updated but a variant sku already exists in this store", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "product updated but child rows failed: "+err.Error(), nil)
+		common.WriteError(w, r, err, "save the images, specs or variants of the updated product")
 		return
 	}
 	newSlug := existing.Slug
@@ -618,7 +618,7 @@ func (h *CatalogHandler) DeleteProduct(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, err := h.Q.AdminGetProduct(ctx, dbgen.AdminGetProductParams{ID: id, TenantID: tenantID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load product", nil)
+		common.WriteError(w, r, err, "load product")
 		return
 	}
 	affected, err := h.Q.AdminDeleteProduct(ctx, dbgen.AdminDeleteProductParams{ID: id, TenantID: tenantID})
@@ -627,7 +627,7 @@ func (h *CatalogHandler) DeleteProduct(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusConflict, "CONFLICT", "product is referenced by existing orders", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to delete product", nil)
+		common.WriteError(w, r, err, "delete product")
 		return
 	}
 	if affected == 0 {
@@ -664,7 +664,7 @@ func (h *CatalogHandler) UpdateProductStock(w http.ResponseWriter, r *http.Reque
 			common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "product not found", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load product", nil)
+		common.WriteError(w, r, err, "load product")
 		return
 	}
 	var payload stockPayload
@@ -695,7 +695,7 @@ func (h *CatalogHandler) UpdateProductStock(w http.ResponseWriter, r *http.Reque
 				ProductID: id,
 				TenantID:  tenantID,
 			}); err != nil {
-				common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to update stock", nil)
+				common.WriteError(w, r, err, "update stock")
 				return
 			}
 		case errors.Is(err, pgx.ErrNoRows):
@@ -707,7 +707,7 @@ func (h *CatalogHandler) UpdateProductStock(w http.ResponseWriter, r *http.Reque
 				TenantID:   tenantID,
 			})
 			if err != nil {
-				common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to create variant for stock", nil)
+				common.WriteError(w, r, err, "create variant for stock")
 				return
 			}
 			changes = append(changes, catalog.ProductChange{
@@ -715,7 +715,7 @@ func (h *CatalogHandler) UpdateProductStock(w http.ResponseWriter, r *http.Reque
 				Field: catalog.FieldStock, Old: int32(0), New: *payload.Stock,
 			})
 		default:
-			common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load variant", nil)
+			common.WriteError(w, r, err, "load variant")
 			return
 		}
 	}
@@ -728,7 +728,7 @@ func (h *CatalogHandler) UpdateProductStock(w http.ResponseWriter, r *http.Reque
 		inStock = *payload.Stock > 0
 	}
 	if err := h.Q.AdminSetProductStockFlag(ctx, dbgen.AdminSetProductStockFlagParams{InStock: inStock, ID: id, TenantID: tenantID}); err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to update stock flag", nil)
+		common.WriteError(w, r, err, "update stock flag")
 		return
 	}
 	h.afterProductChanges(ctx, catalog.ChangeSourceSingle, changes, product.Slug)
@@ -743,11 +743,12 @@ func (h *CatalogHandler) UpdateProductStock(w http.ResponseWriter, r *http.Reque
 // tenant with the same 400 as an unknown id (the FKs alone accept any tenant's
 // rows). Invalid (unset) ids are not checked. It writes the error response and
 // returns false when the request must stop.
-func (h *CatalogHandler) catalogRefsOwned(w http.ResponseWriter, ctx context.Context, tenantID, brandID, categoryID pgtype.UUID) bool {
+func (h *CatalogHandler) catalogRefsOwned(w http.ResponseWriter, r *http.Request, tenantID, brandID, categoryID pgtype.UUID) bool {
+	ctx := r.Context()
 	if brandID.Valid {
 		ok, err := h.Q.AdminBrandBelongsToTenant(ctx, dbgen.AdminBrandBelongsToTenantParams{ID: brandID, TenantID: tenantID})
 		if err != nil {
-			common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to check brand", nil)
+			common.WriteError(w, r, err, "check brand")
 			return false
 		}
 		if !ok {
@@ -758,7 +759,7 @@ func (h *CatalogHandler) catalogRefsOwned(w http.ResponseWriter, ctx context.Con
 	if categoryID.Valid {
 		ok, err := h.Q.AdminCategoryBelongsToTenant(ctx, dbgen.AdminCategoryBelongsToTenantParams{ID: categoryID, TenantID: tenantID})
 		if err != nil {
-			common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to check category", nil)
+			common.WriteError(w, r, err, "check category")
 			return false
 		}
 		if !ok {
@@ -786,14 +787,16 @@ func (h *CatalogHandler) resolveProductID(ctx context.Context, raw string) (pgty
 func (h *CatalogHandler) writeChildRows(ctx context.Context, id pgtype.UUID, payload productPayload, isCreate bool) error {
 	tenantID := tenantIDFromContext(ctx)
 	if payload.has("images") || (isCreate && len(payload.Images) > 0) {
-		if err := h.Q.AdminReplaceProductImages(ctx, dbgen.AdminReplaceProductImagesParams{ProductID: id, TenantID: tenantID}); err != nil {
+		urls := make([]string, 0, len(payload.Images))
+		for _, url := range payload.Images {
+			if trimmed := strings.TrimSpace(url); trimmed != "" {
+				urls = append(urls, trimmed)
+			}
+		}
+		if err := h.Q.AdminReplaceProductImages(ctx, dbgen.AdminReplaceProductImagesParams{ProductID: id, TenantID: tenantID, Urls: urls}); err != nil {
 			return err
 		}
-		for i, url := range payload.Images {
-			trimmed := strings.TrimSpace(url)
-			if trimmed == "" {
-				continue
-			}
+		for i, trimmed := range urls {
 			if err := h.Q.AdminInsertProductImage(ctx, dbgen.AdminInsertProductImageParams{
 				ProductID: id,
 				Url:       trimmed,
@@ -832,7 +835,7 @@ func (h *CatalogHandler) writeChildRows(ctx context.Context, id pgtype.UUID, pay
 		if variant.ID != nil && strings.TrimSpace(*variant.ID) != "" {
 			variantID, err := parsePGUUID(*variant.ID)
 			if err != nil {
-				return err
+				return common.ErrBadRequest("invalid variant id")
 			}
 			if _, err := h.Q.AdminUpdateProductVariant(ctx, dbgen.AdminUpdateProductVariantParams{
 				Sku:        optionalText(variant.SKU),
@@ -845,7 +848,9 @@ func (h *CatalogHandler) writeChildRows(ctx context.Context, id pgtype.UUID, pay
 
 				SetWeightGram: variant.WeightGram.set,
 				WeightGram:    variant.WeightGram.value,
-			}); err != nil {
+			}); errors.Is(err, pgx.ErrNoRows) {
+				return common.ErrBadRequest("unknown variant")
+			} else if err != nil {
 				return err
 			}
 			continue

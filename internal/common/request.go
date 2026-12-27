@@ -30,6 +30,11 @@ func UserUUID(r *http.Request) (pgtype.UUID, bool) {
 	return ParseUUID(raw)
 }
 
+// ErrBadRequest is a 400 BAD_REQUEST. message is written for the client.
+func ErrBadRequest(message string) *AppError {
+	return &AppError{HTTPStatus: http.StatusBadRequest, Code: "BAD_REQUEST", Message: message}
+}
+
 // ErrNotFound is a 404 NOT_FOUND.
 func ErrNotFound(message string) *AppError {
 	return &AppError{HTTPStatus: http.StatusNotFound, Code: "NOT_FOUND", Message: message}
@@ -60,8 +65,13 @@ func DecodeJSON(r *http.Request, v any) error {
 }
 
 // WriteError answers an AppError as it is. Any other error is logged with action
-// and answered with a general 500, so its text never reaches the client.
+// and answered with a general 500 INTERNAL, so its text never reaches the client.
 func WriteError(w http.ResponseWriter, r *http.Request, err error, action string) {
+	WriteCodedError(w, r, err, "INTERNAL", action)
+}
+
+// WriteCodedError is WriteError for endpoints whose 500 answer has its own code.
+func WriteCodedError(w http.ResponseWriter, r *http.Request, err error, code, action string) {
 	var appErr *AppError
 	if errors.As(err, &appErr) {
 		status, code := appErr.HTTPStatus, appErr.Code
@@ -71,9 +81,12 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error, action string
 		if code == "" {
 			code = "BAD_REQUEST"
 		}
+		if status >= http.StatusInternalServerError {
+			zerolog.Ctx(r.Context()).Error().Err(err).Str("path", r.URL.Path).Str("code", code).Msg("failed to " + action)
+		}
 		JSONError(w, status, code, appErr.Message, appErr.Details)
 		return
 	}
 	zerolog.Ctx(r.Context()).Error().Err(err).Str("path", r.URL.Path).Msg("failed to " + action)
-	JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to "+action, nil)
+	JSONError(w, http.StatusInternalServerError, code, "failed to "+action, nil)
 }

@@ -87,7 +87,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	items, total, err := h.Svc.List(r.Context(), userID, tenantID, productID, int32(page), int32(perPage))
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to list alerts", nil)
+		common.WriteError(w, r, err, "list alerts")
 		return
 	}
 	data := make([]subscriptionDTO, 0, len(items))
@@ -150,7 +150,7 @@ func (h *Handler) Subscribe(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "type must be BACK_IN_STOCK or PRICE_DROP", nil)
 		return
 	default:
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to subscribe", nil)
+		common.WriteError(w, r, err, "subscribe")
 		return
 	}
 	status := http.StatusOK
@@ -173,7 +173,7 @@ func (h *Handler) Unsubscribe(w http.ResponseWriter, r *http.Request) {
 	}
 	deleted, err := h.Svc.Unsubscribe(r.Context(), id, userID, tenantID)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to delete alert", nil)
+		common.WriteError(w, r, err, "delete alert")
 		return
 	}
 	if !deleted {

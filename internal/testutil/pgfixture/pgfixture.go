@@ -37,7 +37,13 @@ func Open(t testing.TB) *DB {
 		t.Skip("TEST_DATABASE_URL not set; skipping Postgres integration test")
 	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, url)
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
+	}
+	// Tests commit thousands of small transactions and lose nothing in a crash.
+	cfg.ConnConfig.RuntimeParams["synchronous_commit"] = "off"
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatalf("connect test database: %v", err)
 	}
@@ -58,6 +64,8 @@ func Open(t testing.TB) *DB {
 			`DELETE FROM carts WHERE tenant_id = ANY($1::uuid[])`,
 			`DELETE FROM flash_sale_campaigns WHERE tenant_id = ANY($1::uuid[])`,
 			`DELETE FROM products WHERE tenant_id = ANY($1::uuid[])`,
+			`DELETE FROM categories WHERE tenant_id = ANY($1::uuid[])`,
+			`DELETE FROM brands WHERE tenant_id = ANY($1::uuid[])`,
 			`DELETE FROM webhook_endpoints WHERE tenant_id = ANY($1::uuid[])`,
 			`DELETE FROM tenants WHERE id = ANY($1::uuid[])`,
 		} {

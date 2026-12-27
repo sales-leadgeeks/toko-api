@@ -95,7 +95,7 @@ func (h Webhook) AdminConfirmPayment(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, we.status, we.code, we.message, nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to confirm payment", nil)
+		common.WriteError(w, r, err, "confirm payment")
 		return
 	}
 	h.afterSettlement(ctx, res.slugs)

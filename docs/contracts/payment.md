@@ -1,6 +1,6 @@
 # Payment Endpoints
 
-> **Last Updated:** 2026-10-25
+> **Last Updated:** 2026-12-27
 
 ## 6.1 Create or Reuse Payment Intent
 
@@ -49,12 +49,14 @@ Authorization: Bearer <token>
 {
   "error": {
     "code": "INTENT_FAILED",
-    "message": "..."
+    "message": "the payment could not be started, please retry"
   }
 }
 ```
 
-Common error codes: `UNAUTHORIZED`, `BAD_REQUEST`, `NOT_FOUND`, `INTENT_FAILED`, `RESERVATION_EXPIRED`, `ORDER_NOT_PAYABLE`, `INTENT_IN_PROGRESS`, `IDEMPOTENT_REPLAY`.
+`INTENT_FAILED` (`400`, or `504` when the provider did not answer in time) means that the provider or the server failed; the message is always the same.
+
+Common error codes: `UNAUTHORIZED`, `TENANT_FORBIDDEN`, `BAD_REQUEST`, `NOT_FOUND` (also an order of another customer or store), `INTENT_FAILED`, `RESERVATION_EXPIRED`, `ORDER_NOT_PAYABLE`, `INTENT_IN_PROGRESS`, `IDEMPOTENT_REPLAY`.
 
 The backend checks that the order can still take a payment, both before the provider call and again under the order row lock when the new intent is stored (so an order that expired, was cancelled or was paid while the provider call was in flight gets no live payment link). These conflicts are returned as `409 Conflict` (same `error` envelope); no payment is stored:
 
@@ -133,6 +135,10 @@ Common error codes: `UNAUTHORIZED`, `BAD_REQUEST`, `NOT_FOUND`, `STATUS_ERROR`.
 
 - `GET /api/v1/payments/{orderId}/instructions` returns the configured method-specific steps, bank details, and QR URL.
 - `POST /api/v1/payments/{orderId}/proof` accepts a multipart `proof` file up to 5 MB and stores it privately against the order.
+  - The file is a JPEG, PNG, WebP, GIF or HEIC image or a PDF. Its content decides, not its name:
+    `415 UNSUPPORTED_MEDIA_TYPE` for anything else.
+  - `409 PROOF_LIMIT_REACHED` when the order already has 10 proofs.
+  - Staff read them with `GET /api/v1/admin/orders/{id}/payment-proofs` (see admin.md).
   - `409 INVALID_STATE` (`"payment proof can only be uploaded for pending orders"`) when the order
     is not `pending_payment` (expired, cancelled or paid). Hide or disable the upload for those
     orders and handle the 409.

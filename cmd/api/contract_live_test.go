@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -43,6 +44,7 @@ func TestOpenAPIContract(t *testing.T) {
 	}{
 		{"operations", (*contract).operations},
 		{"accounts", (*contract).accounts},
+		{"two-factor", (*contract).twoFactor},
 		{"storefront", (*contract).storefront},
 		{"engagement", (*contract).engagement},
 		{"shopping", (*contract).shopping},
@@ -112,6 +114,15 @@ func (m *mailbox) Send(to, _, body string) error {
 	return nil
 }
 
+// take returns the last mail to an address, once.
+func (m *mailbox) take(to string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	body := m.sent[to]
+	delete(m.sent, to)
+	return body
+}
+
 func newContract(t *testing.T) *contract {
 	t.Helper()
 	db := pgfixture.Open(t) // skips without TEST_DATABASE_URL
@@ -120,6 +131,8 @@ func newContract(t *testing.T) *contract {
 		t.Skip("REDIS_URL not set; skipping the contract test")
 	}
 	run := pgfixture.RandSuffix()
+	bucket := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})) // takes every file
+	t.Cleanup(bucket.Close)
 	vapidPrivate, vapidPublic, err := webpush.GenerateVAPIDKeys()
 	require.NoError(t, err)
 	for k, v := range map[string]string{
@@ -134,6 +147,14 @@ func newContract(t *testing.T) *contract {
 		"RATE_LIMIT_IP_MAX":           "100000",
 		"RATE_LIMIT_USER_MAX":         "100000",
 		"RATE_LIMIT_LOGIN_MAX":        "100000",
+		"STAFF_2FA_ENABLED":           "true",
+		"MEDIA_STORAGE_ENABLED":       "true",
+		"MEDIA_S3_ENDPOINT":           bucket.URL,
+		"MEDIA_S3_BUCKET":             "media",
+		"MEDIA_S3_ACCESS_KEY_ID":      "contract",
+		"MEDIA_S3_SECRET_ACCESS_KEY":  "contract",
+		"MEDIA_PUBLIC_BASE_URL":       "https://cdn.example.test",
+		"TWO_FACTOR_ENCRYPTION_KEY":   base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("k"), 32)),
 		"RATE_LIMIT_PUSH_TEST_MAX":    "100000",
 		"SHIPPING_PROVIDER":           "rajaongkir-mock",
 		"SHIPPING_WEBHOOK_SECRET":     "contract",
@@ -212,7 +233,20 @@ func (c *contract) exec(sql string, args ...any) {
 // deleteEverything removes what the scenarios created, from this tenant and
 // from the tables shared by all tenants.
 func (c *contract) deleteEverything() {
-	users := `(SELECT id FROM users WHERE email LIKE '%-' || $1::text || '@example.test')`
+	c.deleteStore(c.tenant)
+	for _, stmt := range []string{
+		`DELETE FROM audit_logs WHERE user_agent = 'contract-' || $1::text`,
+		`DELETE FROM queue_dlq WHERE kind = 'contract-' || $1::text`,
+		`DELETE FROM loyalty_rewards WHERE name = 'contract-' || $1::text`,
+		`DELETE FROM tenants WHERE slug LIKE 'contract-' || $1::text || '%' OR slug LIKE $1::text || '-%'`,
+		`DELETE FROM users WHERE email LIKE '%-' || $1::text || '@example.test'`,
+	} {
+		c.exec(stmt, c.run)
+	}
+}
+
+// deleteStore removes the rows of one tenant that the fixture does not know.
+func (c *contract) deleteStore(tenant string) {
 	for _, stmt := range []string{
 		`DELETE FROM domain_events WHERE tenant_id = $1`,
 		`DELETE FROM product_alert_events WHERE tenant_id = $1`,
@@ -226,16 +260,7 @@ func (c *contract) deleteEverything() {
 		`DELETE FROM brands WHERE tenant_id = $1`,
 		`DELETE FROM webhook_endpoints WHERE tenant_id = $1`,
 	} {
-		c.exec(stmt, c.tenant)
-	}
-	for _, stmt := range []string{
-		`DELETE FROM audit_logs WHERE user_agent = 'contract-' || $1::text`,
-		`DELETE FROM queue_dlq WHERE kind = 'contract-' || $1::text`,
-		`DELETE FROM loyalty_rewards WHERE name = 'contract-' || $1::text`,
-		`DELETE FROM tenants WHERE slug = 'contract-' || $1::text`,
-		`DELETE FROM users WHERE id IN ` + users,
-	} {
-		c.exec(stmt, c.run)
+		c.exec(stmt, tenant)
 	}
 }
 
@@ -264,6 +289,8 @@ type request struct {
 type response struct {
 	t       *testing.T
 	op      string
+	request string // path and body
+	status  int
 	header  http.Header
 	raw     []byte
 	cookies []*http.Cookie
@@ -315,6 +342,7 @@ func (c *contract) call(r request) response {
 	raw, err := io.ReadAll(res.Body)
 	require.NoError(c.t, err)
 
+	require.NotEmpty(c.t, res.Header.Get("X-Request-Id"), "%s has no request id", r.op)
 	if err := c.spec.CheckResponse(r.op, res.StatusCode, res.Header, raw); err != nil {
 		c.report(r.op, fmt.Sprintf("%s %s -> %d: %v\nbody: %s", method, path, res.StatusCode, err, raw))
 	}
@@ -327,7 +355,7 @@ func (c *contract) call(r request) response {
 	if r.want != 0 && res.StatusCode != r.want {
 		c.t.Fatalf("%s %s -> %d, want %d: %s", method, path, res.StatusCode, r.want, raw)
 	}
-	return response{t: c.t, op: r.op, header: res.Header, raw: raw, cookies: res.Cookies()}
+	return response{t: c.t, op: r.op, request: path + "\n" + string(body), status: res.StatusCode, header: res.Header, raw: raw, cookies: res.Cookies()}
 }
 
 func (c *contract) report(op, msg string) {

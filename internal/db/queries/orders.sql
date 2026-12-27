@@ -39,8 +39,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
 -- name: GetOrderByIDForUser :one
 SELECT *
 FROM orders
-WHERE id = $1 AND user_id = $2
-LIMIT 1;
+WHERE id = sqlc.arg(id)
+  AND user_id = sqlc.arg(user_id)
+  AND tenant_id = sqlc.arg(tenant_id);
 
 -- name: GetOrderByID :one
 SELECT *
@@ -67,14 +68,16 @@ FOR NO KEY UPDATE;
 -- name: ListOrdersForUser :many
 SELECT *
 FROM orders
-WHERE user_id = $1
+WHERE user_id = sqlc.arg(user_id)
+  AND tenant_id = sqlc.arg(tenant_id)
 ORDER BY created_at DESC
-LIMIT $2 OFFSET $3;
+LIMIT sqlc.arg(limit_value) OFFSET sqlc.arg(offset_value);
 
 -- name: CountOrdersForUser :one
 SELECT COUNT(*)
 FROM orders
-WHERE user_id = $1;
+WHERE user_id = sqlc.arg(user_id)
+  AND tenant_id = sqlc.arg(tenant_id);
 
 -- name: UpdateOrderStatus :exec
 UPDATE orders

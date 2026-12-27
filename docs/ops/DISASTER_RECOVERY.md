@@ -27,6 +27,7 @@ The times are targets. Replace them with measured ones after each restore drill.
 | Configuration and secrets | `/opt/toko-api/.env` | a password manager or secret store, not next to the dumps |
 | systemd units, reverse proxy, sudo rules | the host | a private infrastructure repository |
 | Code, migrations | GitHub | any commit can be built and deployed again |
+| Product images, review photos | the bucket `MEDIA_S3_BUCKET` | versioning, or a copy in another account; the database only holds their addresses |
 | Redis | the host | not backed up; it can be lost |
 
 Secrets that cannot be recreated without consequences:
@@ -36,7 +37,9 @@ Secrets that cannot be recreated without consequences:
   subscription useless; customers have to subscribe again.
 - `SHIPPING_WEBHOOK_SECRET` and `XENDIT_CALLBACK_TOKEN`: change them here and at the
   courier or provider at the same time.
-- Payment, SMTP and courier keys: create new ones in the provider's dashboard.
+- `TWO_FACTOR_ENCRYPTION_KEY`: without it no staff member with two-factor sign-in can
+  sign in, until their second factor is removed ([runbook](RUNBOOK.md)).
+- Payment, SMTP, storage and courier keys: create new ones in the provider's dashboard.
 - `DEPLOY_SSH_KEY` (GitHub): create a new pair and install the public key.
 
 ## Backup
@@ -156,10 +159,13 @@ Do these in order. Step 3 is about money.
    - the order does not exist here: contact the customer, then create the order again
      or refund the payment at the provider.
 4. Compare stock with reality for products sold after the backup.
-5. Empty the caches: `redis-cli --scan --pattern 'cache:*' | xargs -r redis-cli del`.
+5. Delete again the accounts that were deleted after the backup, as described in
+   [DATA_PROTECTION.md](DATA_PROTECTION.md). The audit log of the replaced database lists
+   them, if it can still be read.
+6. Empty the caches: `redis-cli --scan --pattern 'cache:*' | xargs -r redis-cli del`.
    Leave the queue; tasks of events that no longer exist are dropped with a log line.
-6. Switch the jobs and the worker on again.
-7. Refresh tokens issued after the backup are unknown: those customers sign in again.
+7. Switch the jobs and the worker on again.
+8. Refresh tokens issued after the backup are unknown: those customers sign in again.
 
 ## Redis
 

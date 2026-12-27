@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/noah-isme/backend-toko/internal/events"
+	"github.com/noah-isme/backend-toko/internal/jobs"
 	"github.com/noah-isme/backend-toko/internal/notify"
 	"github.com/noah-isme/backend-toko/internal/queue"
 	"github.com/noah-isme/backend-toko/internal/testutil/pgfixture"
@@ -213,6 +214,8 @@ func TestWorkerProcessLogsWhatRuns(t *testing.T) {
 	require.Contains(t, start, `"queues":["webhook-delivery","email-delivery","push-delivery"]`)
 	require.Contains(t, start, `"jobs":{"outbox_relay":"15s","product_sales_refresh":"5m0s"}`)
 	require.Contains(t, off, `"level":"warn"`)
-	require.Contains(t, off, `"jobs_off":["checkout_expiry","shipment_tracking"]`)
+	for _, name := range jobs.Names() {
+		require.Contains(t, off, name)
+	}
 	require.Contains(t, port, `"level":"error"`)
 }

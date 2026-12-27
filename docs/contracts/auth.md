@@ -1,6 +1,6 @@
 # Authentication & User Endpoints
 
-> **Last Updated:** 2026-10-25
+> **Last Updated:** 2026-12-27
 
 ## 1.1 Register
 
@@ -58,12 +58,19 @@ Content-Type: application/json
       "name": "John Doe",
       "email": "john@example.com"
     },
-    "accessToken": "eyJhbGc..."
+    "accessToken": "eyJhbGc...",
+    "accessTokenExpiresAt": "2026-12-27T08:15:00Z",
+    "refreshTokenExpiresAt": "2027-01-26T08:00:00Z"
   }
 }
 ```
 
-**Set-Cookie:** `refresh_token=...`
+**Set-Cookie:** `rt=...; HttpOnly; Path=/api/v1/auth` (the name is
+`REFRESH_COOKIE_NAME`).
+
+**Errors:** `401 INVALID_CREDENTIALS`; `401 TWO_FACTOR_REQUIRED` for an account
+with two-factor sign-in (see 1.13); `429 RATE_LIMIT_EXCEEDED` after 10 attempts in
+5 minutes from one address, or 20 in 15 minutes for one account.
 
 ---
 
@@ -71,7 +78,7 @@ Content-Type: application/json
 
 ```http
 POST /api/v1/auth/refresh
-Cookie: refresh_token=...
+Cookie: rt=...
 ```
 
 **Response:** `200 OK`
@@ -79,9 +86,17 @@ Cookie: refresh_token=...
 {
   "data": {
     "accessToken": "eyJhbGc..."
-  }
+  },
+  "accessToken": "eyJhbGc..."
 }
 ```
+
+Read `data.accessToken`; the top-level copy is for older clients.
+
+Each refresh replaces the cookie. The previous cookie value still answers for 30
+seconds, with the same next cookie, so two tabs or a repeated request are fine.
+After that, a previous value ends the session (`401 UNAUTHORIZED`) and every
+holder of the session must sign in again.
 
 ---
 
@@ -89,20 +104,10 @@ Cookie: refresh_token=...
 
 ```http
 POST /api/v1/auth/logout
-Authorization: Bearer <token>
-Cookie: refresh_token=...
+Cookie: rt=...
 ```
 
-**Response:** `200 OK`
-```json
-{
-  "data": {
-    "message": "Logged out successfully"
-  }
-}
-```
-
-**Set-Cookie:** `refresh_token=; Max-Age=0` (clears cookie)
+**Response:** `204 No Content`. Ends the session and clears the refresh cookie.
 
 ---
 
@@ -160,14 +165,7 @@ Content-Type: application/json
 }
 ```
 
-**Response:** `200 OK`
-```json
-{
-  "data": {
-    "message": "Password reset email sent"
-  }
-}
-```
+**Response:** `204 No Content`, whether or not the address has an account.
 
 ---
 
@@ -186,14 +184,11 @@ Content-Type: application/json
 }
 ```
 
-**Response:** `200 OK`
-```json
-{
-  "data": {
-    "message": "Password reset successfully"
-  }
-}
-```
+**Response:** `204 No Content`. Every session of the account ends and its other
+reset links stop working. Two-factor sign-in stays on.
+
+**Errors:** `400 INVALID_TOKEN` (unknown, used or older than `PASSWORD_RESET_TTL`),
+`400 WEAK_PASSWORD` (a password has 8 to 200 characters).
 
 ---
 
@@ -277,16 +272,16 @@ Authorization: Bearer <token>
       "device": "Chrome on macOS",
       "ipAddress": "203.0.113.9",
       "lastActive": "2026-10-25T08:00:00Z",
-      "current": false
+      "current": true
     }
   ]
 }
 ```
 
-One entry per stored refresh session, newest first. Expired sessions are only
-purged when they are next used, so they can still appear. `lastActive` is the
-session's creation time, `current` is always `false` today (the current session
-is not tracked) and `location` is not populated yet (omitted). **Errors:**
+The signed-in devices, the last active one first. `lastActive` is when the session
+last refreshed its access token. `current` marks the caller's own session; it needs
+the refresh cookie, so send the request with credentials. `location` is not
+populated yet (omitted). **Errors:**
 `401 UNAUTHORIZED`, `403 TENANT_FORBIDDEN`.
 
 ---
@@ -353,3 +348,39 @@ belong to, so their access is unchanged. `/api/v1/analytics/*` moves to
 ```json
 { "error": { "code": "FORBIDDEN", "message": "insufficient permissions", "details": { "required": "orders:write" } } }
 ```
+
+---
+
+## 1.13 Two-factor sign-in (staff)
+
+Optional, per account, with an authenticator app (TOTP). Staff can switch it on
+while the server has `STAFF_2FA_ENABLED=true`; otherwise these endpoints answer
+`404 FEATURE_DISABLED`, except `disable` and `verify`, which always work.
+
+| Endpoint | Request | Answer |
+|---|---|---|
+| `GET /auth/2fa` | | `{"data": {"enabled", "available", "recoveryCodesRemaining"}}` |
+| `POST /auth/2fa/setup` | `{"password"}` | `{"data": {"secret", "otpauthUrl", "expiresAt"}}` |
+| `POST /auth/2fa/enable` | `{"code"}` | `{"data": {"enabled": true, "recoveryCodes": [...]}}` |
+| `POST /auth/2fa/recovery-codes` | `{"code"}` | `{"data": {"recoveryCodes": [...]}}` |
+| `POST /auth/2fa/disable` | `{"password", "code"}` | `204` |
+| `POST /auth/2fa/verify` | `{"challengeToken", "code"}` | as login, with the refresh cookie |
+
+A setup must be confirmed with `enable` within 15 minutes. The ten recovery codes
+are shown once; each signs in once. `enable` and `recovery-codes` take the
+six-digit code of the app; `disable` and `verify` also take a recovery code.
+
+**Signing in.** `POST /auth/login` with the right password answers `401`:
+
+```json
+{ "error": { "code": "TWO_FACTOR_REQUIRED", "message": "two-factor code required",
+  "details": { "challengeToken": "eyJ...", "expiresAt": "2026-12-27T08:05:00Z", "methods": ["totp", "recovery_code"] } } }
+```
+
+Send the challenge token with a code to `verify` within five minutes.
+
+**Errors:** `400 TWO_FACTOR_CODE_INVALID` (wrong, or used before), `400
+PASSWORD_INVALID`, `401 TWO_FACTOR_CHALLENGE_EXPIRED`, `403 FORBIDDEN` (setup by a
+customer account), `409 TWO_FACTOR_ALREADY_ENABLED`, `409 TWO_FACTOR_NOT_ENABLED`,
+`409 TWO_FACTOR_SETUP_REQUIRED`, `429 RATE_LIMIT_EXCEEDED` (10 wrong codes in 15
+minutes for one account, or 10 requests in 5 minutes from one address).

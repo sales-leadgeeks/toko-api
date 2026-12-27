@@ -1,6 +1,7 @@
 package reviews_test
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync"
@@ -10,29 +11,36 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
 
+	"github.com/noah-isme/backend-toko/internal/media"
 	"github.com/noah-isme/backend-toko/internal/rbac"
 	"github.com/noah-isme/backend-toko/internal/reviews"
+	"github.com/noah-isme/backend-toko/internal/testutil/mediafixture"
 	fx "github.com/noah-isme/backend-toko/internal/testutil/pgfixture"
 	"github.com/noah-isme/backend-toko/internal/testutil/web"
 )
 
 type env struct {
-	d      *fx.DB
-	h      http.Handler
-	tenant pgtype.UUID
-	path   string
+	d       *fx.DB
+	h       http.Handler
+	storage *mediafixture.Storage
+	svc     *reviews.Service
+	tenant  pgtype.UUID
+	path    string
 }
 
 func newEnv(t *testing.T) env {
 	d := fx.Open(t)
-	h := &reviews.Handler{Svc: &reviews.Service{Q: d.Q, Pool: d.Pool}}
+	storage := &mediafixture.Storage{}
+	h := &reviews.Handler{Svc: &reviews.Service{Q: d.Q, Pool: d.Pool, Media: &media.Service{Pool: d.Pool, Q: d.Q, Storage: storage}}}
 	r := chi.NewRouter()
 	r.Get("/products/{id}/reviews", h.List)
 	r.Get("/products/{id}/reviews/stats", h.Stats)
 	r.Post("/products/{id}/reviews", h.Create)
 	r.Delete("/products/{id}/reviews", h.Delete)
 	r.Post("/reviews/{id}/vote", h.Vote)
-	e := env{d: d, h: r, tenant: d.Tenant()}
+	_, err := d.Pool.Exec(context.Background(), `DELETE FROM media_deletions`) // of earlier tests
+	require.NoError(t, err)
+	e := env{d: d, h: r, storage: storage, svc: h.Svc, tenant: d.Tenant()}
 	product, _ := d.Variant(e.tenant, 1)
 	e.path = "/products/" + fx.UUIDString(product) + "/reviews"
 	return e
@@ -155,4 +163,47 @@ func TestReviewListAndWrites(t *testing.T) {
 	require.Equal(t, 204, web.Do(t, e.h, first, http.MethodDelete, e.path, "").Status)
 	require.Equal(t, 404, web.Do(t, e.h, first, http.MethodDelete, e.path, "").Status)
 	require.Equal(t, 1.0, web.Do(t, e.h, voter, http.MethodGet, e.path+"/stats", "").Get(t, "total_reviews"))
+}
+
+func TestReviewPhotos(t *testing.T) {
+	e := newEnv(t)
+	photo := func(content []byte) web.File { return web.File{Field: "photos", Name: "foto.jpg", Content: content} }
+	jpeg := photo(mediafixture.JPEG(600, 400))
+	post := func(c web.Caller, rating string, files ...web.File) web.Response {
+		return web.Upload(t, e.h, c, e.path, map[string]string{"rating": rating, "comment": " Sesuai foto "}, files...)
+	}
+	author := e.caller()
+	created := post(author, "5", jpeg, jpeg)
+	require.Equal(t, http.StatusCreated, created.Status, created.Raw)
+	require.Equal(t, "Sesuai foto", created.Get(t, "comment"))
+	require.Len(t, created.Get(t, "photos"), 2)
+	require.Equal(t, 6, e.storage.Len())
+	require.Equal(t, created.Get(t, "photos"), web.Do(t, e.h, web.Caller{Tenant: e.tenant}, http.MethodGet, e.path, "").Get(t, 0, "photos"))
+	e.review(t, e.caller(), `{"rating":4,"comment":"Tanpa foto"}`)
+	require.Equal(t, []any{}, web.Do(t, e.h, author, http.MethodGet, e.path, "").Get(t, 0, "photos"))
+
+	for name, tc := range map[string]struct {
+		rating string
+		files  []web.File
+		status int
+		code   string
+	}{
+		"six photos":  {"5", []web.File{jpeg, jpeg, jpeg, jpeg, jpeg, jpeg}, 400, "VALIDATION_ERROR"},
+		"no rating":   {"", []web.File{jpeg}, 400, "VALIDATION_ERROR"},
+		"not a photo": {"5", []web.File{photo([]byte("<html>"))}, 415, "UNSUPPORTED_MEDIA_TYPE"},
+		"too large":   {"5", []web.File{photo(make([]byte, media.MaxFileBytes+1))}, 413, "PAYLOAD_TOO_LARGE"},
+	} {
+		res := post(e.caller(), tc.rating, tc.files...)
+		require.Equal(t, tc.status, res.Status, "%s: %s", name, res.Raw)
+		require.Equal(t, tc.code, res.Code(t), name)
+	}
+	require.Equal(t, http.StatusConflict, post(author, "5", jpeg).Status, "one review per customer")
+	require.Equal(t, 3, e.d.Int(`SELECT count(*) FROM media_deletions WHERE delete_after > now()`), "the photo of the refused review is cleaned up later")
+
+	require.Equal(t, http.StatusNoContent, web.Do(t, e.h, author, http.MethodDelete, e.path, "").Status)
+	require.Equal(t, 6, e.d.Int(`SELECT count(*) FROM media_deletions WHERE delete_after <= now()`))
+
+	e.svc.Media = nil
+	require.Equal(t, "STORAGE_UNAVAILABLE", post(e.caller(), "5", jpeg).Code(t))
+	require.Equal(t, http.StatusCreated, post(e.caller(), "5").Status, "a form without photos needs no storage")
 }

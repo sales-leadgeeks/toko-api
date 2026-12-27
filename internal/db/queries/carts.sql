@@ -30,22 +30,27 @@ LIMIT 1;
 
 -- name: UpdateCartVoucher :exec
 UPDATE carts
-SET applied_voucher_code = $2,
+SET applied_voucher_code = sqlc.arg(applied_voucher_code),
     updated_at = now()
-WHERE id = $1;
+WHERE id = sqlc.arg(id)
+  AND tenant_id = sqlc.arg(tenant_id);
 
 -- name: TouchCart :exec
 UPDATE carts
 SET updated_at = now(),
-    expires_at = $2
-WHERE id = $1;
+    expires_at = sqlc.arg(expires_at)
+WHERE id = sqlc.arg(id)
+  AND tenant_id = sqlc.arg(tenant_id);
 
 -- name: TransferCartToUser :exec
+-- Gives a guest cart to the customer it was merged for.
 UPDATE carts
-SET user_id = $2,
+SET user_id = sqlc.arg(user_id),
     anon_id = NULL,
     updated_at = now()
-WHERE id = $1;
+WHERE id = sqlc.arg(id)
+  AND tenant_id = sqlc.arg(tenant_id)
+  AND (user_id IS NULL OR user_id = sqlc.arg(user_id));
 
 -- name: GetCartByIDForUpdate :one
 -- Checkout locks the cart first, so two checkouts of one cart run one after the

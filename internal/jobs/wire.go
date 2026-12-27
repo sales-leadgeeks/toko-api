@@ -11,7 +11,9 @@ import (
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/lock"
+	"github.com/noah-isme/backend-toko/internal/media"
 	"github.com/noah-isme/backend-toko/internal/resilience"
+	"github.com/noah-isme/backend-toko/internal/search"
 	"github.com/noah-isme/backend-toko/internal/shipping"
 )
 
@@ -32,10 +34,11 @@ type Deps struct {
 const trackingJitter = 0.2
 
 // Names lists the jobs New schedules.
-func Names() []string { return []string{CheckoutExpiryJobName, ShipmentTrackingJobName} }
+func Names() []string {
+	return []string{CheckoutExpiryJobName, ShipmentTrackingJobName, SearchAlertsJobName, HousekeepingJobName}
+}
 
-// New builds the periodic job runner with the checkout_expiry and
-// shipment_tracking jobs.
+// New builds the periodic job runner with the jobs of Names.
 func New(d Deps) (*Runner, error) {
 	if d.Cfg == nil || d.Pool == nil || d.Queries == nil || d.Redis == nil {
 		return nil, fmt.Errorf("jobs: config, pool, queries and redis are required")
@@ -90,6 +93,9 @@ func New(d Deps) (*Runner, error) {
 		Jitter:          trackingJitter,
 		Logger:          logger,
 	}
+	searchAlerts := &SearchAlertsJob{Alerts: &search.Alerts{
+		Pool: d.Pool, Q: d.Queries, CheckEvery: cfg.JobSearchAlertsInterval / 2, BatchSize: cfg.JobBatchSize, Logger: logger,
+	}}
 	return &Runner{
 		Locker:    lock.Locker{R: d.Redis, RetryBackoff: cfg.LockRetryBackoff},
 		LockTTL:   cfg.JobLockTTL,
@@ -98,6 +104,8 @@ func New(d Deps) (*Runner, error) {
 		Jobs: []Spec{
 			{Job: expiry, Interval: cfg.JobCheckoutExpiryInterval},
 			{Job: tracking, Interval: cfg.JobShipmentTrackingInterval},
+			{Job: searchAlerts, Interval: cfg.JobSearchAlertsInterval},
+			{Job: &HousekeepingJob{Q: d.Queries, AuditRetention: cfg.AuditLogRetention, Media: media.New(cfg, d.Pool, d.Queries)}, Interval: cfg.JobHousekeepingInterval},
 		},
 	}, nil
 }
