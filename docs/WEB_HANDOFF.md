@@ -1,0 +1,922 @@
+# Web handoff: API changes for the storefront
+
+This file is the working agreement between `toko-api` and the `toko` storefront
+and admin. It lists every API change the web client should adopt. It needs no
+other context: `openapi.yaml` holds the full schemas of anything already built.
+
+## How to read an entry
+
+| State | Meaning |
+|---|---|
+| `planned` | The shape is decided. Build against it with mocks. It is not deployed yet and may be missing from `openapi.yaml`. |
+| `live` | On `main`, in `openapi.yaml`, and the "Deploy Production" run succeeded. |
+| `changed` | A published shape had to change. The difference is at the top of the entry. |
+
+A published entry is a promise. Fields may be added; nothing listed here is
+removed or renamed without a `changed` note.
+
+An entry marked **Built** is finished and tested in code but still waits for its
+release, so its state stays `planned`.
+
+## Conventions
+
+- Base path: `/api/v1`. Every request carries `X-Tenant-ID` as today.
+- JSON is camelCase, except addresses, Q&A rows, review rows and loyalty, which
+  are snake_case.
+- Money is an integer number of rupiah.
+- Percentages are basis points: `1000` is 10%.
+- Timestamps are RFC 3339 in UTC.
+- Errors: `{"error": {"code": "...", "message": "...", "details": {...}}}`. Branch
+  on `code`, never on `message`. Treat an unknown code as its HTTP status.
+- Page lists: `?page=1&limit=20`, answered with
+  `pagination: {page, perPage, totalItems}`. Lists whose client already reads
+  `meta: {page, limit, total, total_pages}` (Q&A, loyalty) keep that form.
+- "Signed in" means `Authorization: Bearer <accessToken>`. In `apiClient`, pass
+  `requiresAuth: true`, otherwise the token is not sent.
+- A feature behind a flag answers `404 FEATURE_DISABLED` while the flag is off.
+  Hide the feature in that case. `GET /storefront/config` (WEB-47) reports which
+  features are on.
+
+## Index
+
+| ID | Topic | State | Wave |
+|---|---|---|---|
+| [WEB-01](#web-01-voucher-errors-at-checkout) | Voucher errors at checkout | planned | 1 |
+| [WEB-02](#web-02-one-order-per-checkout-attempt) | One order per checkout attempt | planned | 1 |
+| [WEB-03](#web-03-loyalty-redemption) | Loyalty redemption | planned | 1 |
+| [WEB-04](#web-04-refund-limit-details) | Refund limit details (admin) | planned | 1 |
+| [WEB-05](#web-05-admin-order-and-voucher-rules) | Admin order and voucher rules | planned | 1 |
+| [WEB-06](#web-06-shipping-weight) | Shipping weight | planned | 1 |
+| [WEB-10](#web-10-product-qa) | Product Q&A | planned | 2 |
+| [WEB-11](#web-11-helpful-votes-on-reviews) | Helpful votes on reviews | planned | 2 |
+| [WEB-12](#web-12-saved-searches) | Saved searches | planned | 2 |
+| [WEB-13](#web-13-search-suggestions-and-trending) | Search suggestions and trending | planned | 2 |
+| [WEB-20](#web-20-two-factor-sign-in-for-staff) | Two-factor sign-in for staff | planned | 3 |
+| [WEB-21](#web-21-error-messages) | Error messages | planned | 3 |
+| [WEB-30](#web-30-product-images) | Product images (admin) | planned | 4 |
+| [WEB-31](#web-31-search-facets-and-corrections) | Search facets and corrections | planned | 4 |
+| [WEB-32](#web-32-low-stock-alerts) | Low-stock alerts (admin) | planned | 4 |
+| [WEB-33](#web-33-bulk-order-status) | Bulk order status (admin) | planned | 4 |
+| [WEB-34](#web-34-exports-and-pdf-reports) | Exports and PDF reports (admin) | planned | 4 |
+| [WEB-35](#web-35-refund-progress-on-returns) | Refund progress on returns | planned | 4 |
+| [WEB-36](#web-36-newsletter-confirmation-and-unsubscribe) | Newsletter confirmation and unsubscribe | planned | 4 |
+| [WEB-37](#web-37-language-preference) | Language preference | planned | 4 |
+| [WEB-38](#web-38-scheduled-promotions) | Scheduled promotions | planned | 4 |
+| [WEB-40](#web-40-live-order-status) | Live order status | planned | 5 |
+| [WEB-41](#web-41-live-support-chat) | Live support chat | planned | 5 |
+| [WEB-42](#web-42-better-recommendations) | Better recommendations | planned | 5 |
+| [WEB-43](#web-43-feature-flags-and-experiments) | Feature flags and experiments | planned | 5 |
+| [WEB-44](#web-44-cart-reminders-and-alert-preferences) | Cart reminders and alert preferences | planned | 5 |
+| [WEB-45](#web-45-loyalty-program-and-referrals) | Loyalty program and referrals | planned | 5 |
+| [WEB-46](#web-46-bundles-and-quantity-pricing) | Bundles and quantity pricing | planned | 5 |
+| [WEB-47](#web-47-storefront-configuration-and-branding) | Storefront configuration and branding | planned | 5 |
+
+---
+
+## Wave 1: money and stock
+
+### WEB-01 Voucher errors at checkout
+
+- **State:** planned
+- **Endpoints:** `POST /checkout`, `POST /checkout/draft`
+- **Role:** signed in
+- **Flag:** none
+
+`POST /checkout` refuses the order when the cart's voucher cannot be applied to
+the lines being bought. Nothing is created and the cart is unchanged.
+
+| Status | Code | When | `details` |
+|---|---|---|---|
+| 400 | `VOUCHER_INVALID` | The code does not exist in this store | `{"voucherCode": "HEMAT10"}` |
+| 409 | `VOUCHER_NOT_APPLICABLE` | Not started, ended, below the minimum spend, or no eligible product | `{"voucherCode", "reason", "minSpend"?}` |
+| 409 | `VOUCHER_USAGE_EXCEEDED` | The total or per-customer limit is reached | `{"voucherCode", "reason"}` |
+
+`details.reason` is one of `NOT_STARTED`, `EXPIRED`, `MIN_SPEND`,
+`NO_ELIGIBLE_ITEMS`, `USAGE_LIMIT`, `PER_USER_LIMIT`.
+
+```json
+{
+  "error": {
+    "code": "VOUCHER_NOT_APPLICABLE",
+    "message": "voucher cannot be applied to this order",
+    "details": { "voucherCode": "HEMAT10", "reason": "MIN_SPEND", "minSpend": 200000 }
+  }
+}
+```
+
+`POST /checkout/draft` still answers `201`. It gains a `voucher` object whenever
+the cart has a voucher, so the review page can explain a missing discount before
+the shopper places the order:
+
+```json
+{
+  "data": {
+    "totals": { "subtotal": 150000, "discount": 0, "tax": 0, "shipping": 18000, "total": 168000 },
+    "voucher": {
+      "code": "HEMAT10",
+      "applied": false,
+      "discount": 0,
+      "error": { "code": "VOUCHER_NOT_APPLICABLE", "reason": "MIN_SPEND", "minSpend": 200000 }
+    }
+  }
+}
+```
+
+When it applies: `{"code": "HEMAT10", "applied": true, "discount": 15000}`. The
+key is absent when the cart has no voucher.
+
+**UI:** show the reason next to the discount line, offer "Remove voucher"
+(`DELETE /carts/{id}/voucher`), and disable "Place order" while
+`voucher.applied` is `false`. After a voucher error from `POST /checkout`,
+refetch the draft.
+
+### WEB-02 One order per checkout attempt
+
+- **State:** planned
+- **Endpoint:** `POST /checkout`
+- **Role:** signed in
+- **Flag:** `CHECKOUT_REQUIRE_IDEMPOTENCY_KEY` (server side, off until the
+  storefront sends keys)
+
+Send an `Idempotency-Key` header with a new UUID for each checkout attempt.
+
+```http
+POST /api/v1/checkout
+Authorization: Bearer <accessToken>
+Idempotency-Key: 6f1c0a5e-6a3b-4a55-9d3f-0a1c8f7f1b11
+```
+
+| Status | Meaning |
+|---|---|
+| `201` | The order was created. |
+| `200` with header `Idempotent-Replayed: true` | This key already created an order. The body is that order, in the same shape. |
+| `422 IDEMPOTENCY_KEY_REUSED` | The key was used before with a different payload. |
+| `400 IDEMPOTENCY_KEY_INVALID` | The key is longer than 200 characters or has characters outside printable ASCII. |
+| `400 IDEMPOTENCY_KEY_REQUIRED` | No key, once the flag is on. |
+
+A replay is answered even if the address, price or stock changed since, because
+the order already exists. Its `status` is the order's current status.
+
+A successful checkout removes the ordered lines and the voucher from the cart on
+the server. Refetch the cart after `200` or `201`; do not rely on clearing local
+state alone.
+
+**UI:**
+
+- Create one key when the shopper presses "Place order".
+- Reuse the same key only when the outcome is unknown: network failure, timeout
+  or a `5xx` answer. Then retry automatically once, or on the shopper's request.
+- Create a new key after any `4xx` answer, and whenever the cart, address,
+  shipping service, payment method or notes change.
+- Treat `200` and `201` alike and go to the payment page of `data.orderId`.
+
+### WEB-03 Loyalty redemption
+
+- **State:** planned
+- **Endpoint:** `POST /loyalty/redeem`
+- **Role:** signed in
+- **Flag:** none
+
+Accepts an optional `Idempotency-Key` with the same rules as WEB-02. The key is
+scoped to the customer and to this endpoint. The answer now includes the ledger
+row the client schema already accepts:
+
+```json
+{
+  "success": true,
+  "message": "Reward redeemed successfully",
+  "remaining_points": 700,
+  "transaction": {
+    "id": "0b6d...", "user_id": "7c1e...", "type": "redeemed", "points": -500, "balance": 700,
+    "description": "Redeemed reward: voucher-10k",
+    "reference_id": null, "reference_type": "promo", "created_at": "2026-12-27T08:00:00Z"
+  }
+}
+```
+
+Errors: `400 INVALID_REWARD`, `400 INSUFFICIENT_POINTS` (`details: {"required":
+500, "available": 320}`), `404 NOT_FOUND`, `422 IDEMPOTENCY_KEY_REUSED`.
+
+**UI:** send one key per press of "Redeem". Update the balance from
+`remaining_points`.
+
+### WEB-04 Refund limit details
+
+- **State:** planned
+- **Endpoint:** `POST /admin/returns/{returnId}/refund`
+- **Role:** `refunds:write`
+- **Flag:** none
+
+A `409` caused by the refundable amount carries the numbers behind the decision:
+
+```json
+{
+  "error": {
+    "code": "REFUND_EXCEEDS_REFUNDABLE",
+    "message": "refund exceeds the refundable amount",
+    "details": { "requested": 150000, "refundable": 50000, "refunded": 0, "reserved": 100000 }
+  }
+}
+```
+
+`reserved` is the total of other refunds of the same payment that are still in
+progress. The existing `409` codes of this endpoint do not change.
+
+**UI:** when `reserved` is above 0, tell staff that another refund for this
+payment is still in progress and offer a refresh.
+
+### WEB-05 Admin order and voucher rules
+
+- **State:** planned
+- **Endpoints:** `PATCH /admin/orders/{id}/status`,
+  `POST /admin/orders/{id}/confirm-payment`, `POST /admin/vouchers`,
+  `PUT /admin/vouchers/{code}`
+- **Role:** `orders:write`, `refunds:write`, `promotions:write`
+- **Flag:** none
+
+- Cancelling a paid order (`{"status": "CANCELLED"}`) returns its stock and flash
+  sale quota, and the payment appears in `GET /admin/payments/refund-needed`. No
+  refund is sent to the payment provider. Staff refund it by hand and then use
+  `POST /admin/payments/{id}/mark-refunded`.
+- `confirm-payment` answers `409 INVALID_STATE` when the payment is refunded or
+  partly refunded, as it already does for an order that is not awaiting payment.
+- Voucher create and update answer `400 VALIDATION_ERROR` with `details.field`:
+  a percent voucher needs `percentBps` from 1 to 10000, a fixed voucher needs
+  `value` above 0.
+
+**UI:** before cancelling a paid order, warn that the customer must be refunded
+by hand, and link to the refund list afterwards. Validate the voucher form with
+the same limits.
+
+### WEB-06 Shipping weight
+
+- **State:** planned
+- **Endpoints:** `POST /carts/{id}/quote/shipping`, `POST /checkout/draft`,
+  `/admin/products`, `/admin/products/{id}`
+- **Role:** as today; `catalog:write` to edit
+- **Flag:** none
+
+Shipping is quoted from the weight of the cart lines.
+
+- Admin product payloads and responses gain an optional `weightGram` (integer
+  1 to 100000, or `null`) on the product and on each variant. A variant without
+  a weight uses the product's; a product without one uses the store default.
+- `POST /checkout/draft` gains `shippingOption.weightGram`: the weight used for
+  the price.
+- The quote endpoint keeps ignoring a client `weightGram`. Shipping quotes depend
+  on the cart, so fetch them again after a quantity change. `409
+  SHIPPING_COST_CHANGED` keeps its meaning.
+
+**UI:** add a weight field in grams to the product and variant forms. Show the
+total weight on the review page.
+
+---
+
+## Wave 2: contract fixes
+
+### WEB-10 Product Q&A
+
+- **State:** planned
+- **Role:** see each row
+- **Flag:** none
+
+| Endpoint | Role |
+|---|---|
+| `GET /products/{id}/questions?page=1&limit=10&sort=recent` | public |
+| `POST /products/{id}/questions` | signed in |
+| `POST /products/{id}/questions/{questionId}/vote` | signed in |
+| `POST /products/{id}/questions/{questionId}/answer` | staff with `support:write` or `catalog:write` |
+
+`{id}` is the product id or slug. `sort` is `recent` (default), `popular` or
+`unanswered`. `limit` is at most 50.
+
+```json
+{
+  "data": [
+    {
+      "id": "5a0c...", "product_id": "91f2...", "user_id": "7c1e...", "tenant_id": "11aa...",
+      "question": "Apakah garansinya resmi?",
+      "answer": null, "answered_by": null, "answered_at": null,
+      "status": "pending", "helpful_count": 3, "my_vote": null,
+      "created_at": "2026-12-20T03:00:00Z", "updated_at": "2026-12-20T03:00:00Z"
+    }
+  ],
+  "meta": { "page": 1, "limit": 10, "total": 1, "total_pages": 1 }
+}
+```
+
+`my_vote` is `"up"` or `null`. It is filled in only when the request carries a
+valid token.
+
+Vote: `{"direction": "up"}` or `{"direction": "clear"}` (the older name `dir` is
+also accepted). The answer is `{"helpfulCount": 4, "myVote": "up"}`; after
+`clear`, `myVote` is `null`. Repeating a vote is harmless.
+
+Answer: `{"answer": "Ya, garansi resmi 1 tahun."}` returns the question row.
+
+Errors: `400 VALIDATION_ERROR` (question 10 to 500 characters, answer 10 to
+1000), `401 UNAUTHORIZED`, `403 FORBIDDEN`, `404 NOT_FOUND` when the product or
+question does not exist in this store or the question belongs to another product.
+
+**UI:**
+
+- Use the full paths above for voting and answering, in place of
+  `/questions/{id}/vote` and `/questions/{id}/answer`.
+- Map `helpful_count` and `my_vote` in `mapApiQuestionToQuestion`.
+- Show "Answer" only when `permissions` from `GET /auth/me` contains
+  `support:write` or `catalog:write`.
+- `GET /questions/{id}` does not exist; use the list.
+
+### WEB-11 Helpful votes on reviews
+
+- **State:** planned
+- **Endpoint:** `POST /reviews/{id}/vote`
+- **Role:** signed in
+- **Flag:** none
+
+Request `{"dir": "up"}` or `{"dir": "clear"}`. Answer:
+
+```json
+{ "helpfulCount": 12, "myVote": "up" }
+```
+
+One vote per customer and review. Repeating a vote is harmless. Errors: `400
+VALIDATION_ERROR`, `401 UNAUTHORIZED`, `403 OWN_REVIEW` when voting on one's own
+review, `404 NOT_FOUND`, `429 RATE_LIMIT_EXCEEDED`.
+
+`GET /products/{id}/reviews` stays an array. Each row gains `helpful_count`
+(integer) and `my_vote` (`"up"` or `null`, filled in with a valid token). The
+endpoint also honours `sort`: `recent` (default), `rating` (highest first) or
+`helpful`.
+
+**UI:** pass `requiresAuth: true` in `voteHelpful`, send the token when listing
+reviews for a signed-in shopper, map the two new fields, and ask guests to sign
+in when they press "Helpful".
+
+### WEB-12 Saved searches
+
+- **State:** planned
+- **Role:** signed in
+- **Flag:** none
+
+These match `src/entities/search/api.ts`, including the answers without a `data`
+envelope.
+
+| Endpoint | Request | Answer |
+|---|---|---|
+| `GET /search/saved` | | `200` array of saved searches, newest first |
+| `POST /search/saved` | `{"name", "filters", "alertEnabled"}` | `201` saved search |
+| `DELETE /search/saved/{id}` | | `204` |
+| `PATCH /search/saved/{id}/alert` | `{"alertEnabled": true}` | `200` saved search |
+
+```json
+{
+  "id": "c3d1...",
+  "name": "Sepatu lari di bawah 500rb",
+  "filters": { "query": "sepatu lari", "brands": ["adira"], "priceRange": [0, 500000], "sortBy": "relevance" },
+  "createdAt": "2026-12-27T08:00:00Z",
+  "lastUsedAt": "2026-12-27T08:00:00Z",
+  "alertEnabled": true
+}
+```
+
+- `filters` is stored as sent, with the fields of `SearchFilters`. Alerts match
+  on `query`, `categories` and `brands` (slugs), `priceRange` and `inStockOnly`.
+- At most 50 saved searches per customer. `name` is 1 to 100 characters.
+- With alerts on, new matching products create one notification per search and
+  day, of type `saved_search.match`, in `GET /notifications`.
+
+Errors: `400 VALIDATION_ERROR`, `404 NOT_FOUND`, `409 LIMIT_REACHED`
+(`details: {"limit": 50}`).
+
+**UI:** no path change. Handle `409 LIMIT_REACHED`. Link a `saved_search.match`
+notification to `/products` with the filters of `data.savedSearchId`.
+
+### WEB-13 Search suggestions and trending
+
+- **State:** planned
+- **Role:** public; `recent` needs a sign-in
+- **Flag:** none
+
+| Endpoint | Answer |
+|---|---|
+| `GET /search/suggestions?q=sep&limit=10` | array of suggestions |
+| `GET /search/trending?limit=10` | array of suggestions of type `query` |
+| `GET /search/recent?limit=10` | the customer's own recent queries |
+
+```json
+[
+  { "type": "query", "value": "sepatu lari", "label": "sepatu lari", "count": 42 },
+  { "type": "category", "value": "sepatu", "label": "Sepatu", "count": 18 },
+  { "type": "product", "value": "sepatu-lari-adira", "label": "Sepatu Lari Adira", "image": "https://..." }
+]
+```
+
+- `value` is the query text, or the slug of the product, category or brand.
+- `count` is the number of matching products for a category or brand, and the
+  number of searches for a query. `count` and `image` are left out when unknown.
+- `q` needs at least 2 characters; shorter values return `[]`. `limit` is 1 to 20.
+- Only queries made by several different visitors appear in suggestions or
+  trending.
+
+**UI:** no path change. For type `query`, search for `value`; for the others, go
+to the product, category or brand.
+
+---
+
+## Wave 3: security
+
+### WEB-20 Two-factor sign-in for staff
+
+- **State:** planned
+- **Role:** any staff member, for their own account
+- **Flag:** `STAFF_2FA_ENABLED`
+
+Two-factor sign-in is optional. Accounts that have not switched it on sign in
+exactly as today.
+
+| Endpoint | Request | Answer |
+|---|---|---|
+| `GET /auth/2fa` | | `{"data": {"enabled": false, "available": true, "recoveryCodesRemaining": 0}}` |
+| `POST /auth/2fa/setup` | `{"password"}` | `{"data": {"secret": "JBSW...", "otpauthUrl": "otpauth://totp/...", "expiresAt": "..."}}` |
+| `POST /auth/2fa/enable` | `{"code": "123456"}` | `{"data": {"enabled": true, "recoveryCodes": ["abcd-efgh", "..."]}}` |
+| `POST /auth/2fa/recovery-codes` | `{"code": "123456"}` | `{"data": {"recoveryCodes": ["..."]}}` |
+| `POST /auth/2fa/disable` | `{"password", "code"}` | `204` |
+| `POST /auth/2fa/verify` | `{"challengeToken", "code"}` | the same answer and cookie as `POST /auth/login` |
+
+When the account uses two-factor sign-in, `POST /auth/login` answers:
+
+```json
+{
+  "error": {
+    "code": "TWO_FACTOR_REQUIRED",
+    "message": "two-factor code required",
+    "details": { "challengeToken": "eyJ...", "expiresAt": "2026-12-27T08:05:00Z", "methods": ["totp", "recovery_code"] }
+  }
+}
+```
+
+with status `401`. `code` accepts a six-digit code or a recovery code.
+
+Errors: `400 TWO_FACTOR_CODE_INVALID`, `401 TWO_FACTOR_CHALLENGE_EXPIRED` (sign in
+again), `409 TWO_FACTOR_ALREADY_ENABLED`, `409 TWO_FACTOR_NOT_ENABLED`, `429
+RATE_LIMIT_EXCEEDED`.
+
+**UI:** on `TWO_FACTOR_REQUIRED`, show a code form and call `verify`. Keep the
+challenge token in memory only. In the admin profile, show the QR code of
+`otpauthUrl`, then the recovery codes once with a download button.
+
+### WEB-21 Error messages
+
+- **State:** planned
+- **Endpoints:** all
+- **Flag:** none
+
+`5xx` answers carry a general `message` and `details.requestId`. The same id is in
+the `X-Request-Id` response header. Codes and statuses do not change.
+
+**UI:** show a general translated message for `5xx` with the request id in small
+print, so that support can look it up.
+
+---
+
+## Wave 4: product completeness
+
+### WEB-30 Product images
+
+- **State:** planned
+- **Role:** `catalog:read` to list, `catalog:write` to change
+- **Flag:** `MEDIA_STORAGE_ENABLED`
+
+| Endpoint | Request | Answer |
+|---|---|---|
+| `GET /admin/products/{id}/images` | | `{"data": [ProductImage]}` in display order |
+| `POST /admin/products/{id}/images` | multipart: `file`, `altText`?, `position`? | `201 {"data": ProductImage}` |
+| `PATCH /admin/products/{id}/images/{imageId}` | `{"altText"?, "position"?}` | `200 {"data": ProductImage}` |
+| `DELETE /admin/products/{id}/images/{imageId}` | | `204` |
+
+```json
+{
+  "id": "aa10...",
+  "url": "https://cdn.example.com/p/aa10/large.jpg",
+  "altText": "Sepatu lari tampak samping",
+  "position": 0,
+  "width": 1600,
+  "height": 1200,
+  "variants": {
+    "thumb": { "url": "https://cdn.example.com/p/aa10/thumb.jpg", "width": 320, "height": 240 },
+    "medium": { "url": "https://cdn.example.com/p/aa10/medium.jpg", "width": 800, "height": 600 },
+    "large": { "url": "https://cdn.example.com/p/aa10/large.jpg", "width": 1600, "height": 1200 }
+  }
+}
+```
+
+JPEG, PNG or WebP, at most 5 MB and 6000 pixels per side, at most 10 images per
+product. The image at position 0 becomes the product thumbnail.
+
+`GET /products/{slug}` keeps `images` as an array of URLs and gains
+`imageDetails` with the `ProductImage` shape. External image URLs have
+`variants: {}` and no width or height.
+
+Errors: `400 VALIDATION_ERROR`, `409 LIMIT_REACHED`, `413 PAYLOAD_TOO_LARGE`,
+`415 UNSUPPORTED_MEDIA_TYPE`, `503 STORAGE_UNAVAILABLE`.
+
+**UI:** add an upload area with drag to reorder and an alt text field. Prefer
+`imageDetails` for `srcset` and `alt`, and fall back to `images`. Allow the CDN
+host in `next.config.mjs`.
+
+### WEB-31 Search facets and corrections
+
+- **State:** planned
+- **Endpoint:** `GET /products?include=facets`
+- **Role:** public
+- **Flag:** none
+
+`include=facets` already returns `facets` with product counts for categories,
+brands, price buckets and stock. Two additions are planned:
+
+- `category` and `brand` accept a comma-separated list of slugs; a product matches
+  any of them.
+- `meta.correctedQuery` appears with `meta.searchMode = "fuzzy"` and holds the
+  closest known wording of the query.
+- `minRating` (1 to 5) and `onSale=true` filter the list.
+
+**UI:** replace the two taxonomy calls in `searchApi.getFacets` with
+`include=facets`, show the counts, allow several categories and brands, and show
+"Showing results for ..." when `correctedQuery` is present. `GET /search` and
+`GET /search/facets` are not planned; use `GET /products`.
+
+### WEB-32 Low-stock alerts
+
+- **State:** planned
+- **Role:** staff with `inventory:read` receive them; `settings:write` to change
+- **Flag:** none (off per store by default)
+
+Settings key: `PATCH /admin/settings` with
+`{"inventory": {"lowStockThreshold": 5, "lowStockAlerts": true}}`.
+
+When a variant falls to its threshold or below, staff get one notification of
+type `inventory.low_stock` with `data: {"productId", "variantId", "sku", "stock",
+"threshold"}`. Another follows only after the variant was restocked above the
+threshold.
+
+**UI:** add the switch next to the threshold in settings. Link the notification to
+`/admin/inventory?stockStatus=low`.
+
+### WEB-33 Bulk order status
+
+- **State:** planned
+- **Endpoint:** `POST /admin/orders/bulk/status`
+- **Role:** `orders:write`
+- **Flag:** none
+
+Request `{"orderIds": ["...", "..."], "status": "PACKED"}` with 1 to 100 ids. Each
+order is handled on its own with the rules of `PATCH /admin/orders/{id}/status`:
+
+```json
+{
+  "data": {
+    "updated": ["0d1a..."],
+    "failed": [{ "orderId": "77fe...", "code": "INVALID_STATE", "message": "order cannot move to PACKED" }]
+  }
+}
+```
+
+The status is `200` even when some orders failed. `CANCELLED` is not allowed in
+bulk and returns `400 VALIDATION_ERROR`.
+
+**UI:** add checkboxes and a status action to the order list. List failures by
+order number.
+
+### WEB-34 Exports and PDF reports
+
+- **State:** planned
+- **Role:** as listed
+- **Flag:** none
+
+| Endpoint | Role | Formats |
+|---|---|---|
+| `GET /admin/customers/export` | `customers:read` | CSV |
+| `GET /admin/inventory/export` | `inventory:read` | CSV |
+| `GET /admin/reports/*` (the four existing reports) | `analytics:read` | JSON, `format=csv`, new: `format=pdf` |
+
+Files are sent as attachments with `Content-Disposition`. Use `apiDownload`.
+
+**UI:** add "Export" to customers and inventory, and "PDF" next to "CSV" on each
+report.
+
+### WEB-35 Refund progress on returns
+
+- **State:** planned
+- **Endpoints:** `GET /returns`, `GET /returns/{returnId}`, `GET /admin/returns`
+- **Role:** as today
+- **Flag:** none
+
+Each return gains `refund`, which is `null` until a refund starts:
+
+```json
+{ "refund": { "status": "PENDING", "amount": 150000, "currency": "IDR", "updatedAt": "2026-12-27T08:00:00Z" } }
+```
+
+`status` is `PENDING`, `SUCCEEDED` or `FAILED`. `GET /admin/returns` also accepts
+`status`, `page` and `limit`, and returns `pagination`. Without `page` and
+`limit` it still returns every row.
+
+**UI:** show the refund step and amount on the customer's return page.
+
+### WEB-36 Newsletter confirmation and unsubscribe
+
+- **State:** planned
+- **Role:** public
+- **Flag:** `NEWSLETTER_DOUBLE_OPT_IN`
+
+| Endpoint | Request | Answer |
+|---|---|---|
+| `POST /newsletter/subscribe` | `{"email", "locale"?}` | `200 {"data": {"message", "email", "status"}}` |
+| `POST /newsletter/confirm` | `{"token"}` | `200 {"data": {"status": "SUBSCRIBED"}}` |
+| `POST /newsletter/unsubscribe` | `{"token"}` | `200 {"data": {"status": "UNSUBSCRIBED"}}` |
+
+With the flag on, `subscribe` answers `status: "PENDING"` and sends a confirmation
+email. The answer is the same whether or not the address is already subscribed.
+The email links to `{PUBLIC_BASE_URL}/newsletter/confirm?token=...`, and every
+newsletter email links to `{PUBLIC_BASE_URL}/newsletter/unsubscribe?token=...`.
+
+Errors: `400 VALIDATION_ERROR`, `400 TOKEN_INVALID` (unknown, used or older than
+7 days).
+
+**UI:** add the pages `/newsletter/confirm` and `/newsletter/unsubscribe`. Each
+reads `token` and calls the endpoint when the visitor presses a button, because
+mail scanners open links. For `PENDING`, tell the visitor to check their inbox.
+The operator switches the flag on after these pages are released.
+
+### WEB-37 Language preference
+
+- **State:** planned
+- **Endpoints:** `POST /auth/register`, `PATCH /users/me`, `GET /auth/me`
+- **Role:** as today
+- **Flag:** none
+
+An optional `locale` (`"id"` or `"en"`, default `"id"`) decides the language of
+transactional email. `GET /auth/me` returns it.
+
+**UI:** send the current language at registration, and `PATCH /users/me` with
+`{"locale": "en"}` when a signed-in shopper changes language.
+
+### WEB-38 Scheduled promotions
+
+- **State:** planned
+- **Endpoints:** `GET /flash-sales`, `GET /vouchers`, `/admin/flash-sales`
+- **Role:** as today
+- **Flag:** none
+
+Flash sales and vouchers start and end at their set times without staff action.
+
+- Each campaign in `GET /flash-sales` gains `phase`: `"upcoming"` or `"live"`. The
+  answer gains `meta.serverTime`.
+- The admin list and detail gain `phase`: `"draft"`, `"upcoming"`, `"live"` or
+  `"ended"`. `status` keeps its values.
+
+**UI:** decide the countdown and "Buy" state from `phase`, correct the countdown
+with `meta.serverTime`, and refetch when it reaches zero.
+
+---
+
+## Wave 5: advanced features
+
+### WEB-40 Live order status
+
+- **State:** planned
+- **Endpoint:** `GET /orders/{orderId}/events`
+- **Role:** signed in, own order
+- **Flag:** `ORDER_EVENTS_ENABLED`
+
+A `text/event-stream` answer. The browser's `EventSource` cannot send the
+`Authorization` header, so read the stream with `fetch`.
+
+```text
+retry: 5000
+
+id: 1766822400000
+event: order.snapshot
+data: {"orderId":"0d1a...","status":"PAID","paymentStatus":"PAID","updatedAt":"2026-12-27T08:00:00Z"}
+
+id: 1766822460000
+event: order.updated
+data: {"orderId":"0d1a...","status":"SHIPPED","paymentStatus":"PAID","updatedAt":"2026-12-27T08:01:00Z"}
+
+: keep-alive
+```
+
+`order.snapshot` is always the first event, so nothing is lost on reconnect. A
+comment line arrives at least every 25 seconds. The server ends the stream when
+the order reaches a final state, and after 15 minutes at most.
+
+Errors: `401`, `404 NOT_FOUND`, `404 FEATURE_DISABLED`, `429 TOO_MANY_STREAMS`
+(more than 5 per customer).
+
+**UI:** use it on the order detail, tracking and payment pages. Reconnect after
+`retry` milliseconds with a fresh token. On any error fall back to today's
+polling.
+
+### WEB-41 Live support chat
+
+- **State:** planned
+- **Role:** the ticket's customer, or staff with `support:read` and
+  `support:write`
+- **Flag:** `SUPPORT_CHAT_ENABLED`
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /support/tickets/{ticketId}/events` | customer stream |
+| `GET /admin/support/tickets/{ticketId}/events` | staff stream |
+| `POST /support/tickets/{ticketId}/read` | mark staff messages read, `204` |
+| `POST /admin/support/tickets/{ticketId}/read` | mark customer messages read, `204` |
+
+Messages are sent with the existing `POST .../messages` endpoints. The stream
+works like WEB-40 and sends:
+
+- `ticket.message` with a `SupportMessage`
+  (`{id, ticketId, authorId, authorType, message, createdAt}`)
+- `ticket.updated` with `{ticketId, status, updatedAt}`
+- `ticket.read` with `{ticketId, readerType, readAt}`
+
+`Last-Event-ID` resumes after the given message. Without it the stream starts
+with new messages only, so load the history first. Ticket lists gain
+`unreadCount` and `lastMessageAt`.
+
+**UI:** append messages by `id` and ignore duplicates. Show unread badges. Without
+the feature, keep the current refresh.
+
+### WEB-42 Better recommendations
+
+- **State:** planned
+- **Endpoints:** the four existing recommendation endpoints, and
+  `POST /events/product-view`
+- **Role:** public
+- **Flag:** `RECOMMENDATIONS_V2_ENABLED`
+
+Paths and shapes stay the same. Each product gains an optional `reason`:
+`"co_purchase"`, `"browsing"` or `"popular"`. When there is not enough data the
+answer falls back to popular products, so lists are not empty.
+
+`POST /events/product-view` with `{"productId", "anonId"?}` answers `204`. For a
+signed-in shopper it is stored only while the privacy preference
+`analyticsTracking` is on. For a guest, send it only after the visitor accepted
+analytics.
+
+**UI:** send one view event per product page visit when consent allows it, and
+ignore failures. Choose the section title from `reason`.
+
+### WEB-43 Feature flags and experiments
+
+- **State:** planned
+- **Role:** public; `settings:read` and `settings:write` for admin
+- **Flag:** `EXPERIMENTS_ENABLED`
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /features?anonId=...` | flags and assigned variants |
+| `POST /experiments/{key}/exposure` | `{"variant", "anonId"?}` answers `204` |
+| `GET /admin/features`, `PUT /admin/features/{key}` | manage flags |
+| `GET /admin/experiments`, `PUT /admin/experiments/{key}` | manage experiments and read exposure counts |
+
+```json
+{
+  "data": {
+    "flags": { "new-product-card": true },
+    "experiments": { "checkout-cta": { "variant": "b" } }
+  }
+}
+```
+
+The same visitor always gets the same variant: signed-in shoppers by account,
+guests by `anonId`. An experiment missing from the answer means "use the default".
+
+Admin bodies: a flag is `{"enabled": true, "rolloutBps": 10000, "description"}`.
+An experiment is `{"status": "draft" | "running" | "stopped", "description",
+"variants": [{"key": "a", "weight": 50}, {"key": "b", "weight": 50}]}`.
+
+**UI:** load once per session, and record an exposure when the variant is first
+shown.
+
+### WEB-44 Cart reminders and alert preferences
+
+- **State:** planned
+- **Endpoints:** `GET /users/me/privacy`, `PUT /users/me/privacy`
+- **Role:** signed in
+- **Flag:** `CART_REMINDERS_ENABLED`
+
+The preferences gain `cartReminders` (boolean, default `false`). Reminders are sent
+only when it is on, for carts left with items for some hours, with a limit per
+customer and week. `PUT` leaves `cartReminders` unchanged when it is missing.
+
+Back-in-stock and price-drop alerts keep the `/alerts` endpoints and follow the
+same weekly limit. New notification type: `cart.reminder` with `data: {"cartId"}`.
+
+**UI:** add the switch to privacy settings with a short explanation. Link the
+notification and email to `/cart`.
+
+### WEB-45 Loyalty program and referrals
+
+- **State:** planned
+- **Role:** see each row
+- **Flag:** `LOYALTY_PROGRAM_ENABLED`, `REFERRALS_ENABLED`
+
+| Endpoint | Role |
+|---|---|
+| `GET /loyalty/program` | public |
+| `GET /loyalty/referral` | signed in |
+| `GET /admin/loyalty/program`, `PUT /admin/loyalty/program` | `settings:read`, `settings:write` |
+
+```json
+{
+  "data": {
+    "enabled": true,
+    "earning": { "pointsPerAmount": 1, "amount": 1000 },
+    "tiers": [
+      { "name": "bronze", "minLifetimePoints": 0, "multiplierBps": 10000 },
+      { "name": "silver", "minLifetimePoints": 1000, "multiplierBps": 12500 }
+    ],
+    "rewards": [{ "id": "7ab0...", "name": "voucher-10k", "description": "Voucher Rp10.000", "pointsCost": 500 }]
+  }
+}
+```
+
+Points are added when an order is delivered, and taken back when it is refunded.
+
+`GET /loyalty/referral` answers `{"data": {"code": "BUDI7K2", "url": "https://.../register?ref=BUDI7K2",
+"rewardPoints": 250, "pending": 1, "rewarded": 3, "limit": 20}}`.
+`POST /auth/register` accepts an optional `referralCode`; an unknown code is
+ignored. The reward is given after the new customer's first delivered order.
+
+**UI:** replace `TIER_BENEFITS` thresholds and `REWARD_CATALOG` costs with this
+data, and send the reward's `id` as `reward_id`. Keep `ref` from the URL until
+registration. Add a "Share" card on the loyalty page.
+
+### WEB-46 Bundles and quantity pricing
+
+- **State:** planned
+- **Role:** public to read, `promotions:read` and `promotions:write` for admin
+- **Flag:** `BUNDLES_ENABLED`, `QUANTITY_PRICING_ENABLED`
+
+`GET /products/{slug}` gains:
+
+```json
+{
+  "priceTiers": [{ "minQty": 3, "unitPrice": 95000 }, { "minQty": 10, "unitPrice": 90000 }],
+  "bundles": [
+    {
+      "id": "be01...", "name": "Paket Lari", "price": 450000, "savings": 50000,
+      "items": [{ "productId": "91f2...", "variantId": "33c0...", "title": "Sepatu Lari Adira", "slug": "sepatu-lari-adira", "qty": 1 }]
+    }
+  ]
+}
+```
+
+- Quantity prices are applied by the server: the cart line's `unitPrice` is the
+  price for its quantity, and the line gains `baseUnitPrice`.
+- `POST /carts/{id}/bundles` with `{"bundleId", "qty": 1}` adds every item of the
+  bundle and returns the cart. The cart gains
+  `bundles: [{"bundleId", "name", "qty", "discount"}]` and
+  `pricing.bundleDiscount`. Removing one of its items ends the bundle price.
+- Orders show the bundle discount in `pricing.discount`.
+
+Admin: `GET`/`POST /admin/bundles`, `GET`/`PATCH`/`DELETE /admin/bundles/{id}`, and
+`PUT /admin/products/{id}/price-tiers` with `{"tiers": [{"minQty", "unitPrice"}]}`.
+
+Errors: `404 NOT_FOUND`, `409 BUNDLE_UNAVAILABLE`, `409 OUT_OF_STOCK`.
+
+**UI:** show the tier table and bundle cards on the product page. Always show the
+prices returned by the cart and the draft.
+
+### WEB-47 Storefront configuration and branding
+
+- **State:** planned
+- **Endpoint:** `GET /storefront/config`
+- **Role:** public
+- **Flag:** none
+
+```json
+{
+  "data": {
+    "tenant": { "id": "11aa...", "slug": "default", "name": "Toko Kios" },
+    "branding": { "logoUrl": null, "faviconUrl": null, "primaryColor": "#2563eb", "tagline": null },
+    "contact": { "email": null, "phone": null, "whatsapp": null, "address": null },
+    "social": { "instagram": null, "facebook": null, "tiktok": null },
+    "locale": { "default": "id", "currency": "IDR" },
+    "features": {
+      "orderEvents": false, "supportChat": false, "experiments": false, "referrals": false,
+      "loyaltyProgram": false, "bundles": false, "quantityPricing": false,
+      "newsletterDoubleOptIn": false, "staffTwoFactor": false
+    }
+  }
+}
+```
+
+Cached for 60 seconds. Staff edit `branding`, `contact` and `social` with the
+existing `PATCH /admin/settings` under keys of the same names. Colours are
+`#rrggbb`; links must be `https`. Invalid values return `400 VALIDATION_ERROR`.
+Unknown features must be read as `false`.
+
+**UI:** load it in the root layout on the server, use the values with today's
+constants as the fallback, and use `features` to show or hide Wave 5 features.
