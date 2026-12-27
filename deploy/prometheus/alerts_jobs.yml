@@ -1,7 +1,11 @@
-# Periodic jobs (worker_job_* metrics of the worker and the API).
+# Periodic jobs (worker_job_* metrics of the worker and the API): the jobs of the worker,
+# its outbox relay and popularity refresh, and the product alerts of the API.
 #
-# Every process reports the runs it did itself, and a job runs on one replica at
-# a time, so the newest success of all replicas counts.
+# Every process reports the runs it did itself, and a job runs on one replica at a time,
+# so the newest success of all replicas counts.
+#
+# These metrics have a label "job" of their own. Prometheus renames it unless the scrape
+# config has "honor_labels: true" (scrape.example.yml); the rules do not work then.
 groups:
   - name: periodic-jobs
     rules:
@@ -12,7 +16,20 @@ groups:
           severity: critical
         annotations:
           summary: "Periodic job {{ $labels.job }} has stopped succeeding"
-          description: "{{ $labels.job }} has not succeeded for more than five of its intervals. See RUNBOOK 'Periodic jobs'."
+          description: "{{ $labels.job }} has not succeeded for more than five of its intervals."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#periodic-jobs-worker"
+      # Hourly jobs are reported after two failures in a row, before PeriodicJobStalled.
+      - alert: PeriodicJobFailing
+        expr: >-
+          sum by (job) (increase(worker_job_runs_total{status="error"}[2h]))
+          / sum by (job) (increase(worker_job_runs_total{status=~"success|error"}[2h])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Periodic job {{ $labels.job }} fails often"
+          description: "More than half of the runs of {{ $labels.job }} within two hours failed."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#periodic-jobs-worker"
       - alert: PeriodicJobsMissing
         expr: absent(worker_job_interval_seconds{job="checkout_expiry"})
         for: 15m
@@ -21,6 +38,18 @@ groups:
         annotations:
           summary: "No worker runs the periodic jobs"
           description: "Unpaid orders are not expired and keep their stock. The worker is down, is not scraped, or runs with WORKER_JOBS_ENABLED=false."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#periodic-jobs-worker"
+      - alert: ProcessMissing
+        expr: >-
+          absent(worker_job_interval_seconds{job="outbox_relay"})
+          or absent(worker_job_interval_seconds{job="product_alerts"})
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The {{ if eq $labels.job \"outbox_relay\" }}worker{{ else }}API{{ end }} is down or not scraped"
+          description: "No process reports the job {{ $labels.job }}, which always runs."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#periodic-jobs-worker"
       - alert: PeriodicJobItemErrors
         expr: sum by (job) (increase(worker_job_items_total{action="errors"}[30m])) > 5
         for: 0m
@@ -28,4 +57,5 @@ groups:
           severity: warning
         annotations:
           summary: "Periodic job {{ $labels.job }} cannot handle some items"
-          description: "{{ $value }} items failed in 30 minutes while the runs went on. Search the logs for the job's name."
+          description: "{{ $value | humanize }} items failed in 30 minutes while the runs went on."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#periodic-jobs-worker"
