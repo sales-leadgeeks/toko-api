@@ -53,3 +53,15 @@ to verify and how to roll back.
 - **Verify:** the report lists nothing.
 - **Roll back:** `UPDATE vouchers v SET used_count = b.used_count FROM
   voucher_used_count_backup b WHERE b.id = v.id;`
+
+## OP-06 Require an Idempotency-Key on checkout
+
+- **What:** set `CHECKOUT_REQUIRE_IDEMPOTENCY_KEY=true` for `toko-api`.
+- **Why:** with a key, a repeated checkout always returns the same order.
+- **When:** after the storefront has adopted WEB-02 in `docs/WEB_HANDOFF.md` and
+  `toko_checkout_without_idempotency_key_total` has not grown for a week.
+- **How:** add the variable to the service's environment file, then run
+  `sudo systemctl restart toko-api`.
+- **Verify:** place an order in the storefront. A request without the header answers
+  `400 IDEMPOTENCY_KEY_REQUIRED`.
+- **Roll back:** set it to `false` and restart.

@@ -151,6 +151,8 @@ type Querier interface {
 	CheckFavorite(ctx context.Context, arg CheckFavoriteParams) (int32, error)
 	CheckQuestionVote(ctx context.Context, arg CheckQuestionVoteParams) (pgtype.UUID, error)
 	CheckUserReview(ctx context.Context, arg CheckUserReviewParams) (pgtype.UUID, error)
+	// After checkout: the voucher now belongs to the order.
+	ClearCartVoucher(ctx context.Context, id pgtype.UUID) error
 	CommitFlashSaleReservations(ctx context.Context, orderID pgtype.UUID) error
 	CountAddressesByUser(ctx context.Context, userID pgtype.UUID) (int64, error)
 	CountAlertSubscriptionsForUser(ctx context.Context, arg CountAlertSubscriptionsForUserParams) (int64, error)
@@ -161,7 +163,6 @@ type Querier interface {
 	CountNewsletterSubscribers(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountNotifications(ctx context.Context, arg CountNotificationsParams) (int64, error)
 	CountOrderItems(ctx context.Context, orderID pgtype.UUID) (int64, error)
-	CountOrdersForDay(ctx context.Context, arg CountOrdersForDayParams) (int64, error)
 	CountOrdersForUser(ctx context.Context, userID pgtype.UUID) (int64, error)
 	// Search predicate shared by every public list/facet query below:
 	//   match_mode 'fts'   -> websearch_to_tsquery('simple', q) against the stored
@@ -219,6 +220,7 @@ type Querier interface {
 	DeleteDlqByDelivery(ctx context.Context, deliveryID pgtype.UUID) error
 	DeleteEmailVerificationsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeleteExpiredRecommendationCache(ctx context.Context) error
+	DeleteOrderedCartItems(ctx context.Context, arg DeleteOrderedCartItemsParams) error
 	DeletePasswordReset(ctx context.Context, id pgtype.UUID) error
 	DeletePasswordResetsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeletePushSubscription(ctx context.Context, arg DeletePushSubscriptionParams) error
@@ -252,6 +254,9 @@ type Querier interface {
 	GetBrandByID(ctx context.Context, arg GetBrandByIDParams) (GetBrandByIDRow, error)
 	GetBrandBySlug(ctx context.Context, arg GetBrandBySlugParams) (GetBrandBySlugRow, error)
 	GetCartByID(ctx context.Context, arg GetCartByIDParams) (Cart, error)
+	// Checkout locks the cart first, so two checkouts of one cart run one after the
+	// other. Carts come before orders in the lock order of internal/reservation.
+	GetCartByIDForUpdate(ctx context.Context, arg GetCartByIDForUpdateParams) (Cart, error)
 	GetCartItemByID(ctx context.Context, id pgtype.UUID) (CartItem, error)
 	GetCategoryByID(ctx context.Context, arg GetCategoryByIDParams) (GetCategoryByIDRow, error)
 	GetCategoryBySlug(ctx context.Context, arg GetCategoryBySlugParams) (GetCategoryBySlugRow, error)
@@ -278,6 +283,8 @@ type Querier interface {
 	// request timed out.
 	GetOrderByIDForUpdate(ctx context.Context, id pgtype.UUID) (Order, error)
 	GetOrderByIDForUser(ctx context.Context, arg GetOrderByIDForUserParams) (Order, error)
+	// The order a customer's checkout attempt created, if any.
+	GetOrderByIdempotencyKey(ctx context.Context, arg GetOrderByIdempotencyKeyParams) (Order, error)
 	GetOrderByTenant(ctx context.Context, arg GetOrderByTenantParams) (GetOrderByTenantRow, error)
 	// Order invoices (PDF) and per-tenant invoice numbering.
 	// Tenant-scoped; user_id narrows to the order owner (NULL for admin access).
@@ -454,6 +461,9 @@ type Querier interface {
 	ListVariantsByProduct(ctx context.Context, productID pgtype.UUID) ([]ProductVariant, error)
 	ListWebhookDeliveries(ctx context.Context, arg ListWebhookDeliveriesParams) ([]ListWebhookDeliveriesRow, error)
 	ListWebhookEndpoints(ctx context.Context, arg ListWebhookEndpointsParams) ([]WebhookEndpoint, error)
+	// Freezes the lines while checkout prices and orders them. A quantity change that
+	// arrives meanwhile waits and then finds the line gone.
+	LockCartItems(ctx context.Context, cartID pgtype.UUID) ([]pgtype.UUID, error)
 	// Checkout locks the flash-sale items it is about to reserve, in ascending id,
 	// after all variant rows. Matching the two id lists independently can lock a
 	// few extra (campaign, product) rows; that is harmless and keeps the order.
@@ -493,6 +503,9 @@ type Querier interface {
 	// Turns the order's reservation into a use when the order is paid.
 	MarkVoucherUsageUsed(ctx context.Context, arg MarkVoucherUsageUsedParams) (int64, error)
 	MoveToDLQ(ctx context.Context, arg MoveToDLQParams) error
+	// Next number of the day. No row means the day has no counter yet: call
+	// StartOrderNumbers.
+	NextOrderNumber(ctx context.Context, day pgtype.Date) (int64, error)
 	// System-level retention job: deletes a bounded batch of delivered or
 	// abandoned rows older than the cutoff.
 	PruneFinishedAlertDeliveries(ctx context.Context, arg PruneFinishedAlertDeliveriesParams) (int64, error)
@@ -518,6 +531,9 @@ type Querier interface {
 	// Transaction-local (is_local => true, i.e. SET LOCAL) pg_trgm threshold; only call it inside
 	// a transaction so pooled connections never keep the setting.
 	SetLocalWordSimilarityThreshold(ctx context.Context, threshold string) error
+	// Creates the day's counter after the highest number already used that day. When
+	// another checkout created it first, it takes the next number instead.
+	StartOrderNumbers(ctx context.Context, arg StartOrderNumbersParams) (int64, error)
 	// Stops polling shipments whose last carrier event is older than the max age.
 	StopTrackingStaleShipments(ctx context.Context, arg StopTrackingStaleShipmentsParams) (int64, error)
 	SubscribeNewsletter(ctx context.Context, arg SubscribeNewsletterParams) (NewsletterSubscriber, error)

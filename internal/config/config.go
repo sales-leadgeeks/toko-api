@@ -19,121 +19,124 @@ import (
 
 // Config holds application configuration loaded from the environment.
 type Config struct {
-	AppEnv                     string
-	Port                       string
-	DatabaseURL                string
-	RedisURL                   string
-	RedisCachePrefix           string
-	QueueRedisPrefix           string
-	DBMaxOpenConns             int
-	DBMaxIdleConns             int
-	WorkerDBMaxOpenConns       int
-	WorkerDBMaxIdleConns       int
-	DBConnMaxLifetime          time.Duration
-	DBStatementCacheCapacity   int
-	HTTPMaxInFlight            int
-	JWTSecret                  string
-	JWTIssuer                  string
-	JWTAudience                string
-	JWTClockSkew               time.Duration
-	CORSAllowedOrigins         []string
-	MidtransServerKey          string
-	MidtransClientKey          string
-	MidtransBaseURL            string
-	XenditSecretKey            string
-	XenditCallbackToken        string
-	XenditBaseURL              string
-	PaymentBankName            string
-	PaymentBankAccountName     string
-	PaymentBankAccountNumber   string
-	PaymentQRURL               string
-	PaymentProvider            string
-	PaymentSandbox             bool
-	PaymentIntentTTL           time.Duration
-	PaymentCallbackBaseURL     string
-	RajaOngkirAPIKey           string
-	RajaOngkirBaseURL          string
-	ShippingOriginCode         string
-	ShippingTrackReplayTTL     time.Duration
-	ShippingProvider           string
-	ShippingCallbackBaseURL    string
-	ShippingWebhookSecret      string        // X-Webhook-Secret for courier webhooks; unset = accepted only in development
-	ShippingDefaultWeightGram  int           // SHIPPING_DEFAULT_WEIGHT_GRAM, default 1000
-	ShippingCouriers           []string      // SHIPPING_COURIERS, default "jne"
-	ShippingQuoteCacheTTL      time.Duration // SHIPPING_QUOTE_CACHE_TTL, default 15m; 0 disables
-	NotifyOnShipped            bool
-	NotifyOnOutForDelivery     bool
-	NotifyOnDelivered          bool
-	AccessTokenTTL             time.Duration
-	RefreshTokenTTL            time.Duration
-	PasswordResetTTL           time.Duration
-	RefreshCookieName          string
-	RefreshCookieDomain        string
-	RefreshCookieSecure        bool
-	RefreshCookieSameSite      http.SameSite
-	PublicBaseURL              string
-	CatalogDefaultPage         int
-	CatalogDefaultLimit        int
-	CatalogMaxLimit            int
-	CatalogCacheTTL            time.Duration
-	CartTTL                    time.Duration
-	PricingTaxRateBPS          int
-	CurrencyCode               string
-	CurrencyMinorUnit          int
-	IdempotencyTTL             time.Duration
-	VoucherMaxStack            int
-	VoucherDefaultPriority     int
-	VoucherPerUserLimit        int
-	AnalyticsCacheTTL          time.Duration
-	AnalyticsDefaultRange      int
-	NotifyEmailEnabled         bool
-	NotifyEmailFrom            string
-	NotifyEmailTopics          map[string]bool
-	SMTPHost                   string
-	SMTPPort                   int
-	SMTPUsername               string
-	SMTPPassword               string
-	SMTPFrom                   string
-	SMTPImplicitTLS            bool
-	SMTPAllowInsecureTLS       bool
-	SMTPTimeout                time.Duration
-	WebhookDeliveryEnabled     bool
-	WebhookDefaultMaxAttempts  int
-	WebhookBackoffBaseSec      int
-	WebhookRequestTimeout      time.Duration
-	WebhookAllowInsecureTLS    bool
-	WebhookReplayTTL           time.Duration
-	EventWorkerConcurrency     int
-	CircuitPaymentMinReq       int
-	CircuitPaymentFailureRate  float64
-	CircuitPaymentOpenFor      time.Duration
-	CircuitShippingMinReq      int
-	CircuitShippingFailureRate float64
-	CircuitShippingOpenFor     time.Duration
-	CircuitWebhookMinReq       int
-	CircuitWebhookFailureRate  float64
-	CircuitWebhookOpenFor      time.Duration
-	RetryBase                  time.Duration
-	RetryMaxAttempts           int
-	RetryJitterPercent         float64
-	OutboundTimeout            time.Duration
-	QueueVisibilityTimeout     time.Duration
-	QueueMaxAttempts           int
-	QueueBackoffBase           time.Duration
-	QueueBackoffJitter         float64
-	QueueDLQRetentionDays      int
-	QueueConcurrencyWebhook    int
-	QueueConcurrencyEmail      int
-	QueueConcurrencyAnalytics  int
-	LockTTL                    time.Duration
-	LockRetryBackoff           time.Duration
-	WorkerShutdownGrace        time.Duration
-	WorkerHeartbeatInterval    time.Duration
-	WorkerJobSoftDeadline      time.Duration
-	APIMaxShutdownGrace        time.Duration
-	EnableAPIEmbeddedWorkers   bool
-	AdminDLQPageSize           int
-	ProductSalesRefresh        time.Duration // worker recompute interval for product_sales (popularity sort); 0 disables
+	AppEnv                    string
+	Port                      string
+	DatabaseURL               string
+	RedisURL                  string
+	RedisCachePrefix          string
+	QueueRedisPrefix          string
+	DBMaxOpenConns            int
+	DBMaxIdleConns            int
+	WorkerDBMaxOpenConns      int
+	WorkerDBMaxIdleConns      int
+	DBConnMaxLifetime         time.Duration
+	DBStatementCacheCapacity  int
+	HTTPMaxInFlight           int
+	JWTSecret                 string
+	JWTIssuer                 string
+	JWTAudience               string
+	JWTClockSkew              time.Duration
+	CORSAllowedOrigins        []string
+	MidtransServerKey         string
+	MidtransClientKey         string
+	MidtransBaseURL           string
+	XenditSecretKey           string
+	XenditCallbackToken       string
+	XenditBaseURL             string
+	PaymentBankName           string
+	PaymentBankAccountName    string
+	PaymentBankAccountNumber  string
+	PaymentQRURL              string
+	PaymentProvider           string
+	PaymentSandbox            bool
+	PaymentIntentTTL          time.Duration
+	PaymentCallbackBaseURL    string
+	RajaOngkirAPIKey          string
+	RajaOngkirBaseURL         string
+	ShippingOriginCode        string
+	ShippingTrackReplayTTL    time.Duration
+	ShippingProvider          string
+	ShippingCallbackBaseURL   string
+	ShippingWebhookSecret     string        // X-Webhook-Secret for courier webhooks; unset = accepted only in development
+	ShippingDefaultWeightGram int           // SHIPPING_DEFAULT_WEIGHT_GRAM, default 1000
+	ShippingCouriers          []string      // SHIPPING_COURIERS, default "jne"
+	ShippingQuoteCacheTTL     time.Duration // SHIPPING_QUOTE_CACHE_TTL, default 15m; 0 disables
+	NotifyOnShipped           bool
+	NotifyOnOutForDelivery    bool
+	NotifyOnDelivered         bool
+	AccessTokenTTL            time.Duration
+	RefreshTokenTTL           time.Duration
+	PasswordResetTTL          time.Duration
+	RefreshCookieName         string
+	RefreshCookieDomain       string
+	RefreshCookieSecure       bool
+	RefreshCookieSameSite     http.SameSite
+	PublicBaseURL             string
+	CatalogDefaultPage        int
+	CatalogDefaultLimit       int
+	CatalogMaxLimit           int
+	CatalogCacheTTL           time.Duration
+	CartTTL                   time.Duration
+	PricingTaxRateBPS         int
+	CurrencyCode              string
+	CurrencyMinorUnit         int
+	IdempotencyTTL            time.Duration
+	VoucherMaxStack           int
+	VoucherDefaultPriority    int
+	VoucherPerUserLimit       int
+	// CheckoutRequireIdempotencyKey refuses POST /checkout without an
+	// Idempotency-Key header.
+	CheckoutRequireIdempotencyKey bool
+	AnalyticsCacheTTL             time.Duration
+	AnalyticsDefaultRange         int
+	NotifyEmailEnabled            bool
+	NotifyEmailFrom               string
+	NotifyEmailTopics             map[string]bool
+	SMTPHost                      string
+	SMTPPort                      int
+	SMTPUsername                  string
+	SMTPPassword                  string
+	SMTPFrom                      string
+	SMTPImplicitTLS               bool
+	SMTPAllowInsecureTLS          bool
+	SMTPTimeout                   time.Duration
+	WebhookDeliveryEnabled        bool
+	WebhookDefaultMaxAttempts     int
+	WebhookBackoffBaseSec         int
+	WebhookRequestTimeout         time.Duration
+	WebhookAllowInsecureTLS       bool
+	WebhookReplayTTL              time.Duration
+	EventWorkerConcurrency        int
+	CircuitPaymentMinReq          int
+	CircuitPaymentFailureRate     float64
+	CircuitPaymentOpenFor         time.Duration
+	CircuitShippingMinReq         int
+	CircuitShippingFailureRate    float64
+	CircuitShippingOpenFor        time.Duration
+	CircuitWebhookMinReq          int
+	CircuitWebhookFailureRate     float64
+	CircuitWebhookOpenFor         time.Duration
+	RetryBase                     time.Duration
+	RetryMaxAttempts              int
+	RetryJitterPercent            float64
+	OutboundTimeout               time.Duration
+	QueueVisibilityTimeout        time.Duration
+	QueueMaxAttempts              int
+	QueueBackoffBase              time.Duration
+	QueueBackoffJitter            float64
+	QueueDLQRetentionDays         int
+	QueueConcurrencyWebhook       int
+	QueueConcurrencyEmail         int
+	QueueConcurrencyAnalytics     int
+	LockTTL                       time.Duration
+	LockRetryBackoff              time.Duration
+	WorkerShutdownGrace           time.Duration
+	WorkerHeartbeatInterval       time.Duration
+	WorkerJobSoftDeadline         time.Duration
+	APIMaxShutdownGrace           time.Duration
+	EnableAPIEmbeddedWorkers      bool
+	AdminDLQPageSize              int
+	ProductSalesRefresh           time.Duration // worker recompute interval for product_sales (popularity sort); 0 disables
 
 	// JobsConfig holds the worker's periodic job settings (internal/jobs).
 	JobsConfig
@@ -255,15 +258,17 @@ func Load() (*Config, error) {
 		VoucherMaxStack:          parsePositiveIntAllowZero(k.String("VOUCHER_MAX_STACK"), 1),
 		VoucherDefaultPriority:   parsePositiveIntAllowZero(k.String("VOUCHER_DEFAULT_PRIORITY"), 100),
 		VoucherPerUserLimit:      parsePositiveIntAllowZero(k.String("VOUCHER_PER_USER_LIMIT_DEFAULT"), 1),
-		AnalyticsCacheTTL:        time.Duration(analyticsTTL) * time.Second,
-		AnalyticsDefaultRange:    parsePositiveIntAllowZero(k.String("ANALYTICS_DEFAULT_RANGE_DAYS"), 30),
-		NotifyEmailEnabled:       parseBoolWithDefault(k.String("NOTIFY_EMAIL_ENABLED"), true),
-		NotifyEmailFrom:          valueOrDefault(k.String("NOTIFY_FROM_EMAIL"), "no-reply@toko.local"),
-		NotifyEmailTopics:        parseTopicToggles(k, "NOTIFY_EMAIL_TOPIC_", true),
-		SMTPHost:                 strings.TrimSpace(k.String("SMTP_HOST")),
-		SMTPPort:                 parsePositiveInt(k.String("SMTP_PORT"), 587),
-		SMTPUsername:             k.String("SMTP_USERNAME"),
-		SMTPPassword:             k.String("SMTP_PASSWORD"),
+
+		CheckoutRequireIdempotencyKey: parseBool(k.String("CHECKOUT_REQUIRE_IDEMPOTENCY_KEY")),
+		AnalyticsCacheTTL:             time.Duration(analyticsTTL) * time.Second,
+		AnalyticsDefaultRange:         parsePositiveIntAllowZero(k.String("ANALYTICS_DEFAULT_RANGE_DAYS"), 30),
+		NotifyEmailEnabled:            parseBoolWithDefault(k.String("NOTIFY_EMAIL_ENABLED"), true),
+		NotifyEmailFrom:               valueOrDefault(k.String("NOTIFY_FROM_EMAIL"), "no-reply@toko.local"),
+		NotifyEmailTopics:             parseTopicToggles(k, "NOTIFY_EMAIL_TOPIC_", true),
+		SMTPHost:                      strings.TrimSpace(k.String("SMTP_HOST")),
+		SMTPPort:                      parsePositiveInt(k.String("SMTP_PORT"), 587),
+		SMTPUsername:                  k.String("SMTP_USERNAME"),
+		SMTPPassword:                  k.String("SMTP_PASSWORD"),
 		// Falls back to NOTIFY_FROM_EMAIL so a deployment only has to set the
 		// sender address once.
 		SMTPFrom:                   valueOrDefault(k.String("SMTP_FROM"), valueOrDefault(k.String("NOTIFY_FROM_EMAIL"), "no-reply@toko.local")),

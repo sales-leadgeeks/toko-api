@@ -42,3 +42,17 @@ SELECT id, cart_id, product_id, variant_id, title, slug, qty, unit_price, subtot
 FROM cart_items
 WHERE id = $1
 LIMIT 1;
+
+-- name: LockCartItems :many
+-- Freezes the lines while checkout prices and orders them. A quantity change that
+-- arrives meanwhile waits and then finds the line gone.
+SELECT id
+FROM cart_items
+WHERE cart_id = $1
+ORDER BY id
+FOR UPDATE;
+
+-- name: DeleteOrderedCartItems :exec
+DELETE FROM cart_items
+WHERE cart_id = sqlc.arg(cart_id)
+  AND id = ANY(sqlc.arg(item_ids)::uuid[]);

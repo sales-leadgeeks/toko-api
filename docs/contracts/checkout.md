@@ -66,7 +66,7 @@ Authorization: Bearer <token>
 
 `orderNumber` follows the pattern `ORD-YYYYMMDD-NNN`:
 - `YYYYMMDD` — the UTC date of order creation
-- `NNN` — a zero-padded sequence number starting at `001`, incremented per order within the same UTC day
+- `NNN` — a zero-padded sequence number starting at `001`, incremented per order within the same UTC day. Numbers are unique but may have gaps: a checkout that fails late uses up its number
 
 Example: the first order on 2025-12-07 is `ORD-20251207-001`, the second is `ORD-20251207-002`.
 
@@ -142,14 +142,20 @@ A use is recorded when the order is paid. Settlement never refuses a paid order 
 
 ### Idempotency-Key
 
-`POST /api/v1/checkout` and `POST /api/v1/checkout/draft` accept an optional `Idempotency-Key` request header (also accepted on `POST /payments/intent` and the cart write routes):
+`POST /api/v1/checkout` stores the key on the order, scoped to the tenant and the signed-in customer. Send one new key (a UUID) per checkout attempt.
 
-- Same key while the first request is still in flight, or after it succeeded (status < 400): `409 IDEMPOTENT_REPLAY` (`{"error":{"code":"IDEMPOTENT_REPLAY","message":"duplicate request"}}`); the handler does not run again. The key is kept for `IDEMPOTENCY_TTL_SEC` (default 600 s).
-- A non-2xx response (or a server panic) releases the key, so a retry with the same key reaches the handler again.
-- If the idempotency store (Redis) is unavailable the request is served **without** idempotency rather than failing (fail open; logged and counted in `toko_idempotency_fail_open_total`).
-- The server key is the hash of the header value only (not scoped to user, tenant or path), so clients must make keys unique, e.g. `<purpose>:<resourceId>:<uuid>`.
-- **Known gap on `POST /checkout`:** if the order commit succeeded server-side but the client observed an error (connection drop, or a post-commit failure reported as 5xx), the key is released, so a retry with the same key may create a second order, exactly as a retry without a key does today.
+| Request | Answer |
+|------|------|
+| First request with a key | `201` and the new order |
+| Same key, same request | `200`, header `Idempotent-Replayed: true`, and the order the key created. Looked up before address, shipping, price and stock checks. `status` is the order's current status; an order still waiting for payment carries its payment link |
+| Same key, different request | `422 IDEMPOTENCY_KEY_REUSED` |
+| Key longer than 200 characters or not printable ASCII | `400 IDEMPOTENCY_KEY_INVALID` |
+| No key | Served, logged and counted in `toko_checkout_without_idempotency_key_total`. With `CHECKOUT_REQUIRE_IDEMPOTENCY_KEY=true`: `400 IDEMPOTENCY_KEY_REQUIRED` |
 
-| HTTP | Code | Description |
-|------|------|-------------|
-| 409 | `IDEMPOTENT_REPLAY` | A request with the same `Idempotency-Key` is still in flight or already succeeded |
+A refused checkout creates nothing, so its key stays unused. Reuse a key only when the outcome is unknown (network failure, timeout, `5xx`). Two checkouts of one cart run one after the other: the second one replays, or finds the cart empty.
+
+`POST /checkout/draft`, `POST /payments/intent` and the cart write routes keep the short-lived key described in the spec (`409 IDEMPOTENT_REPLAY` within `IDEMPOTENCY_TTL_SEC`).
+
+### Cart after checkout
+
+The order takes exactly the ordered lines and the voucher out of the cart, in the same transaction. A line added while the checkout ran stays. A refused checkout leaves the cart unchanged.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -242,13 +243,16 @@ func TestAttachPaymentIntent(t *testing.T) {
 // fakeShippingClient is the provider behind the checkout's Quoter in these
 // tests: REG 15000 / YES 30000 unless rates or err are set.
 type fakeShippingClient struct {
+	mu    sync.Mutex // guards calls: concurrent checkouts share the fake
 	rates []shipping.Rate
 	err   error
 	calls int
 }
 
 func (f *fakeShippingClient) Rates(_ context.Context, r shipping.RateReq) ([]shipping.Rate, error) {
+	f.mu.Lock()
 	f.calls++
+	f.mu.Unlock()
 	if f.err != nil {
 		return nil, f.err
 	}

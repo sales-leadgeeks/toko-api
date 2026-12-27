@@ -543,24 +543,26 @@ type Notification struct {
 }
 
 type Order struct {
-	ID                 pgtype.UUID        `json:"id"`
-	UserID             pgtype.UUID        `json:"user_id"`
-	CartID             pgtype.UUID        `json:"cart_id"`
-	Status             OrderStatus        `json:"status"`
-	Currency           string             `json:"currency"`
-	PricingSubtotal    int64              `json:"pricing_subtotal"`
-	PricingDiscount    int64              `json:"pricing_discount"`
-	PricingTax         int64              `json:"pricing_tax"`
-	PricingShipping    int64              `json:"pricing_shipping"`
-	PricingTotal       int64              `json:"pricing_total"`
-	ShippingAddress    []byte             `json:"shipping_address"`
-	ShippingOption     []byte             `json:"shipping_option"`
-	Notes              pgtype.Text        `json:"notes"`
-	CreatedAt          pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
-	AppliedVoucherCode pgtype.Text        `json:"applied_voucher_code"`
-	TenantID           pgtype.UUID        `json:"tenant_id"`
-	OrderNumber        pgtype.Text        `json:"order_number"`
+	ID                     pgtype.UUID        `json:"id"`
+	UserID                 pgtype.UUID        `json:"user_id"`
+	CartID                 pgtype.UUID        `json:"cart_id"`
+	Status                 OrderStatus        `json:"status"`
+	Currency               string             `json:"currency"`
+	PricingSubtotal        int64              `json:"pricing_subtotal"`
+	PricingDiscount        int64              `json:"pricing_discount"`
+	PricingTax             int64              `json:"pricing_tax"`
+	PricingShipping        int64              `json:"pricing_shipping"`
+	PricingTotal           int64              `json:"pricing_total"`
+	ShippingAddress        []byte             `json:"shipping_address"`
+	ShippingOption         []byte             `json:"shipping_option"`
+	Notes                  pgtype.Text        `json:"notes"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+	AppliedVoucherCode     pgtype.Text        `json:"applied_voucher_code"`
+	TenantID               pgtype.UUID        `json:"tenant_id"`
+	OrderNumber            pgtype.Text        `json:"order_number"`
+	IdempotencyKey         pgtype.Text        `json:"idempotency_key"`
+	IdempotencyFingerprint pgtype.Text        `json:"idempotency_fingerprint"`
 }
 
 type OrderInvoice struct {
@@ -581,6 +583,11 @@ type OrderItem struct {
 	Qty       int32       `json:"qty"`
 	UnitPrice int64       `json:"unit_price"`
 	Subtotal  int64       `json:"subtotal"`
+}
+
+type OrderNumberCounter struct {
+	Day       pgtype.Date `json:"day"`
+	LastValue int64       `json:"last_value"`
 }
 
 type OrderProductPair struct {

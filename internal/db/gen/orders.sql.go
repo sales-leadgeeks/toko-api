@@ -24,24 +24,6 @@ func (q *Queries) CountOrderItems(ctx context.Context, orderID pgtype.UUID) (int
 	return count, err
 }
 
-const countOrdersForDay = `-- name: CountOrdersForDay :one
-SELECT COUNT(*)
-FROM orders
-WHERE created_at >= $1 AND created_at < $2
-`
-
-type CountOrdersForDayParams struct {
-	StartAt pgtype.Timestamptz `json:"start_at"`
-	EndAt   pgtype.Timestamptz `json:"end_at"`
-}
-
-func (q *Queries) CountOrdersForDay(ctx context.Context, arg CountOrdersForDayParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countOrdersForDay, arg.StartAt, arg.EndAt)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countOrdersForUser = `-- name: CountOrdersForUser :one
 SELECT COUNT(*)
 FROM orders
@@ -56,27 +38,29 @@ func (q *Queries) CountOrdersForUser(ctx context.Context, userID pgtype.UUID) (i
 }
 
 const createOrder = `-- name: CreateOrder :one
-INSERT INTO orders (user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, applied_voucher_code, tenant_id, order_number)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-RETURNING id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number
+INSERT INTO orders (user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+RETURNING id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint
 `
 
 type CreateOrderParams struct {
-	UserID             pgtype.UUID `json:"user_id"`
-	CartID             pgtype.UUID `json:"cart_id"`
-	Status             OrderStatus `json:"status"`
-	Currency           string      `json:"currency"`
-	PricingSubtotal    int64       `json:"pricing_subtotal"`
-	PricingDiscount    int64       `json:"pricing_discount"`
-	PricingTax         int64       `json:"pricing_tax"`
-	PricingShipping    int64       `json:"pricing_shipping"`
-	PricingTotal       int64       `json:"pricing_total"`
-	ShippingAddress    []byte      `json:"shipping_address"`
-	ShippingOption     []byte      `json:"shipping_option"`
-	Notes              pgtype.Text `json:"notes"`
-	AppliedVoucherCode pgtype.Text `json:"applied_voucher_code"`
-	TenantID           pgtype.UUID `json:"tenant_id"`
-	OrderNumber        pgtype.Text `json:"order_number"`
+	UserID                 pgtype.UUID `json:"user_id"`
+	CartID                 pgtype.UUID `json:"cart_id"`
+	Status                 OrderStatus `json:"status"`
+	Currency               string      `json:"currency"`
+	PricingSubtotal        int64       `json:"pricing_subtotal"`
+	PricingDiscount        int64       `json:"pricing_discount"`
+	PricingTax             int64       `json:"pricing_tax"`
+	PricingShipping        int64       `json:"pricing_shipping"`
+	PricingTotal           int64       `json:"pricing_total"`
+	ShippingAddress        []byte      `json:"shipping_address"`
+	ShippingOption         []byte      `json:"shipping_option"`
+	Notes                  pgtype.Text `json:"notes"`
+	AppliedVoucherCode     pgtype.Text `json:"applied_voucher_code"`
+	TenantID               pgtype.UUID `json:"tenant_id"`
+	OrderNumber            pgtype.Text `json:"order_number"`
+	IdempotencyKey         pgtype.Text `json:"idempotency_key"`
+	IdempotencyFingerprint pgtype.Text `json:"idempotency_fingerprint"`
 }
 
 func (q *Queries) CreateOrder(ctx context.Context, arg CreateOrderParams) (Order, error) {
@@ -96,6 +80,8 @@ func (q *Queries) CreateOrder(ctx context.Context, arg CreateOrderParams) (Order
 		arg.AppliedVoucherCode,
 		arg.TenantID,
 		arg.OrderNumber,
+		arg.IdempotencyKey,
+		arg.IdempotencyFingerprint,
 	)
 	var i Order
 	err := row.Scan(
@@ -117,6 +103,8 @@ func (q *Queries) CreateOrder(ctx context.Context, arg CreateOrderParams) (Order
 		&i.AppliedVoucherCode,
 		&i.TenantID,
 		&i.OrderNumber,
+		&i.IdempotencyKey,
+		&i.IdempotencyFingerprint,
 	)
 	return i, err
 }
@@ -152,7 +140,7 @@ func (q *Queries) CreateOrderItem(ctx context.Context, arg CreateOrderItemParams
 }
 
 const getOrderByID = `-- name: GetOrderByID :one
-SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number
+SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint
 FROM orders
 WHERE id = $1
 LIMIT 1
@@ -180,12 +168,14 @@ func (q *Queries) GetOrderByID(ctx context.Context, id pgtype.UUID) (Order, erro
 		&i.AppliedVoucherCode,
 		&i.TenantID,
 		&i.OrderNumber,
+		&i.IdempotencyKey,
+		&i.IdempotencyFingerprint,
 	)
 	return i, err
 }
 
 const getOrderByIDForUpdate = `-- name: GetOrderByIDForUpdate :one
-SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number
+SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint
 FROM orders
 WHERE id = $1
 LIMIT 1
@@ -223,12 +213,14 @@ func (q *Queries) GetOrderByIDForUpdate(ctx context.Context, id pgtype.UUID) (Or
 		&i.AppliedVoucherCode,
 		&i.TenantID,
 		&i.OrderNumber,
+		&i.IdempotencyKey,
+		&i.IdempotencyFingerprint,
 	)
 	return i, err
 }
 
 const getOrderByIDForUser = `-- name: GetOrderByIDForUser :one
-SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number
+SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint
 FROM orders
 WHERE id = $1 AND user_id = $2
 LIMIT 1
@@ -261,6 +253,51 @@ func (q *Queries) GetOrderByIDForUser(ctx context.Context, arg GetOrderByIDForUs
 		&i.AppliedVoucherCode,
 		&i.TenantID,
 		&i.OrderNumber,
+		&i.IdempotencyKey,
+		&i.IdempotencyFingerprint,
+	)
+	return i, err
+}
+
+const getOrderByIdempotencyKey = `-- name: GetOrderByIdempotencyKey :one
+SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint
+FROM orders
+WHERE tenant_id = $1
+  AND user_id = $2
+  AND idempotency_key = $3::text
+`
+
+type GetOrderByIdempotencyKeyParams struct {
+	TenantID       pgtype.UUID `json:"tenant_id"`
+	UserID         pgtype.UUID `json:"user_id"`
+	IdempotencyKey string      `json:"idempotency_key"`
+}
+
+// The order a customer's checkout attempt created, if any.
+func (q *Queries) GetOrderByIdempotencyKey(ctx context.Context, arg GetOrderByIdempotencyKeyParams) (Order, error) {
+	row := q.db.QueryRow(ctx, getOrderByIdempotencyKey, arg.TenantID, arg.UserID, arg.IdempotencyKey)
+	var i Order
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.CartID,
+		&i.Status,
+		&i.Currency,
+		&i.PricingSubtotal,
+		&i.PricingDiscount,
+		&i.PricingTax,
+		&i.PricingShipping,
+		&i.PricingTotal,
+		&i.ShippingAddress,
+		&i.ShippingOption,
+		&i.Notes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.AppliedVoucherCode,
+		&i.TenantID,
+		&i.OrderNumber,
+		&i.IdempotencyKey,
+		&i.IdempotencyFingerprint,
 	)
 	return i, err
 }
@@ -319,7 +356,7 @@ func (q *Queries) ListOrderItemsByOrder(ctx context.Context, orderID pgtype.UUID
 }
 
 const listOrdersForUser = `-- name: ListOrdersForUser :many
-SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number
+SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint
 FROM orders
 WHERE user_id = $1
 ORDER BY created_at DESC
@@ -360,6 +397,8 @@ func (q *Queries) ListOrdersForUser(ctx context.Context, arg ListOrdersForUserPa
 			&i.AppliedVoucherCode,
 			&i.TenantID,
 			&i.OrderNumber,
+			&i.IdempotencyKey,
+			&i.IdempotencyFingerprint,
 		); err != nil {
 			return nil, err
 		}
@@ -369,6 +408,49 @@ func (q *Queries) ListOrdersForUser(ctx context.Context, arg ListOrdersForUserPa
 		return nil, err
 	}
 	return items, nil
+}
+
+const nextOrderNumber = `-- name: NextOrderNumber :one
+UPDATE order_number_counters
+SET last_value = last_value + 1
+WHERE day = $1
+RETURNING last_value
+`
+
+// Next number of the day. No row means the day has no counter yet: call
+// StartOrderNumbers.
+func (q *Queries) NextOrderNumber(ctx context.Context, day pgtype.Date) (int64, error) {
+	row := q.db.QueryRow(ctx, nextOrderNumber, day)
+	var last_value int64
+	err := row.Scan(&last_value)
+	return last_value, err
+}
+
+const startOrderNumbers = `-- name: StartOrderNumbers :one
+INSERT INTO order_number_counters AS c (day, last_value)
+VALUES (
+  $1,
+  (SELECT COALESCE(MAX(substring(o.order_number FROM '^ORD-[0-9]{8}-([0-9]{1,15})$')::bigint), 0) + 1
+   FROM orders o
+   WHERE o.created_at >= $2 AND o.created_at < $3)
+)
+ON CONFLICT (day) DO UPDATE SET last_value = c.last_value + 1
+RETURNING last_value
+`
+
+type StartOrderNumbersParams struct {
+	Day     pgtype.Date        `json:"day"`
+	StartAt pgtype.Timestamptz `json:"start_at"`
+	EndAt   pgtype.Timestamptz `json:"end_at"`
+}
+
+// Creates the day's counter after the highest number already used that day. When
+// another checkout created it first, it takes the next number instead.
+func (q *Queries) StartOrderNumbers(ctx context.Context, arg StartOrderNumbersParams) (int64, error) {
+	row := q.db.QueryRow(ctx, startOrderNumbers, arg.Day, arg.StartAt, arg.EndAt)
+	var last_value int64
+	err := row.Scan(&last_value)
+	return last_value, err
 }
 
 const updateOrderStatus = `-- name: UpdateOrderStatus :exec

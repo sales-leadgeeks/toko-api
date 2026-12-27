@@ -11,6 +11,19 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearCartVoucher = `-- name: ClearCartVoucher :exec
+UPDATE carts
+SET applied_voucher_code = NULL,
+    updated_at = now()
+WHERE id = $1
+`
+
+// After checkout: the voucher now belongs to the order.
+func (q *Queries) ClearCartVoucher(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, clearCartVoucher, id)
+	return err
+}
+
 const createCart = `-- name: CreateCart :one
 INSERT INTO carts (user_id, anon_id, expires_at, tenant_id)
 VALUES ($1, $2, $3, $4)
@@ -122,6 +135,37 @@ type GetCartByIDParams struct {
 
 func (q *Queries) GetCartByID(ctx context.Context, arg GetCartByIDParams) (Cart, error) {
 	row := q.db.QueryRow(ctx, getCartByID, arg.ID, arg.TenantID)
+	var i Cart
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.AnonID,
+		&i.AppliedVoucherCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ExpiresAt,
+		&i.TenantID,
+	)
+	return i, err
+}
+
+const getCartByIDForUpdate = `-- name: GetCartByIDForUpdate :one
+SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id
+FROM carts
+WHERE id = $1
+  AND tenant_id = $2
+FOR UPDATE
+`
+
+type GetCartByIDForUpdateParams struct {
+	ID       pgtype.UUID `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+// Checkout locks the cart first, so two checkouts of one cart run one after the
+// other. Carts come before orders in the lock order of internal/reservation.
+func (q *Queries) GetCartByIDForUpdate(ctx context.Context, arg GetCartByIDForUpdateParams) (Cart, error) {
+	row := q.db.QueryRow(ctx, getCartByIDForUpdate, arg.ID, arg.TenantID)
 	var i Cart
 	err := row.Scan(
 		&i.ID,

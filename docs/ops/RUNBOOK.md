@@ -222,6 +222,26 @@ Their stock stays reserved until the window closes (at most 24 h after the deplo
 
 **Reservation anomaly.** A `reservation_anomaly` warning / `reservations_anomalous` counter means expired `RESERVED` reservations exist on orders that are `PAID` or later. They are left untouched; investigate the order's settlement (`payment_events`, webhook logs).
 
+## Checkout attempts
+
+`POST /checkout` stores its `Idempotency-Key` on the order (`orders.idempotency_key`), so a repeated request returns the same order.
+
+- `toko_checkout_without_idempotency_key_total` counts checkouts without a key. When it stays flat for a week, switch on `CHECKOUT_REQUIRE_IDEMPOTENCY_KEY` (OP-06 in `docs/OPERATOR_TODO.md`).
+- `toko_checkout_replayed_total` counts repeated attempts. A sudden rise means that clients time out before checkout answers: check checkout latency and the payment provider.
+- Order numbers come from `order_number_counters`, one row per UTC day. Numbers may have gaps.
+
+## Migrations 000071-000074 (voucher usage status, checkout attempts)
+
+All four only add to the schema and are compatible with the previous binaries.
+
+| File | Change | Lock |
+|---|---|---|
+| 000071 | `voucher_usages.status` and `released_at`, with a `NOT VALID` check | ACCESS EXCLUSIVE on `voucher_usages`, milliseconds |
+| 000073 | two nullable columns on `orders`, new table `order_number_counters` | ACCESS EXCLUSIVE on `orders`, milliseconds |
+| 000072, 000074 | partial indexes on `voucher_usages` and `orders` | built `CONCURRENTLY`; writes continue |
+
+`lock_timeout` is 5 seconds. On a timeout nothing changes and the version is dirty: run `migrate force <previous version>`, then deploy again. An interrupted index build leaves an INVALID index: the comment in the file has the exact commands.
+
 ## Late payments
 A `PAID` provider callback for an order that is already `EXPIRED` or `CANCELLED` records the payment as `PAID` but leaves the order and its (released) stock alone. Midtrans Snap intents now carry an explicit expiry equal to `PAYMENT_INTENT_EXPIRES_MIN`, and older intents without it are kept payable for Midtrans' 24 h default (see "Old Midtrans intents"), so this should be rare: callbacks delayed past the grace period, payments on `CANCELLED` orders, or a Midtrans default window other than 24 h for some method.
 - Detection: metric `payment_late_total{provider}`; warn log `payment.late: payment captured for an order that is no longer payable; refund required` with `order_id`, `payment_id`, `tenant_id`; domain events `SELECT * FROM domain_events WHERE topic = 'payment.late' ORDER BY occurred_at DESC;`; or

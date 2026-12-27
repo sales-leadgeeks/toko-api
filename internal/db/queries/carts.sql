@@ -46,3 +46,19 @@ SET user_id = $2,
     anon_id = NULL,
     updated_at = now()
 WHERE id = $1;
+
+-- name: GetCartByIDForUpdate :one
+-- Checkout locks the cart first, so two checkouts of one cart run one after the
+-- other. Carts come before orders in the lock order of internal/reservation.
+SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id
+FROM carts
+WHERE id = sqlc.arg(id)
+  AND tenant_id = sqlc.arg(tenant_id)
+FOR UPDATE;
+
+-- name: ClearCartVoucher :exec
+-- After checkout: the voucher now belongs to the order.
+UPDATE carts
+SET applied_voucher_code = NULL,
+    updated_at = now()
+WHERE id = $1;

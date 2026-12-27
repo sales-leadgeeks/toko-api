@@ -73,6 +73,22 @@ func (q *Queries) DeleteCartItem(ctx context.Context, arg DeleteCartItemParams) 
 	return err
 }
 
+const deleteOrderedCartItems = `-- name: DeleteOrderedCartItems :exec
+DELETE FROM cart_items
+WHERE cart_id = $1
+  AND id = ANY($2::uuid[])
+`
+
+type DeleteOrderedCartItemsParams struct {
+	CartID  pgtype.UUID   `json:"cart_id"`
+	ItemIds []pgtype.UUID `json:"item_ids"`
+}
+
+func (q *Queries) DeleteOrderedCartItems(ctx context.Context, arg DeleteOrderedCartItemsParams) error {
+	_, err := q.db.Exec(ctx, deleteOrderedCartItems, arg.CartID, arg.ItemIds)
+	return err
+}
+
 const findCartItemByProductVariant = `-- name: FindCartItemByProductVariant :one
 SELECT id, cart_id, product_id, variant_id, title, slug, qty, unit_price, subtotal, campaign_id
 FROM cart_items
@@ -191,6 +207,36 @@ func (q *Queries) ListCartItems(ctx context.Context, cartID pgtype.UUID) ([]List
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockCartItems = `-- name: LockCartItems :many
+SELECT id
+FROM cart_items
+WHERE cart_id = $1
+ORDER BY id
+FOR UPDATE
+`
+
+// Freezes the lines while checkout prices and orders them. A quantity change that
+// arrives meanwhile waits and then finds the line gone.
+func (q *Queries) LockCartItems(ctx context.Context, cartID pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, lockCartItems, cartID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

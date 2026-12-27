@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -29,9 +30,15 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid payload", nil)
 		return
 	}
+	payload.IdempotencyKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	out, err := h.Svc.Create(r.Context(), &userID, payload)
 	if err != nil {
 		h.writeError(w, err)
+		return
+	}
+	if out.Replayed {
+		w.Header().Set("Idempotent-Replayed", "true")
+		common.JSON(w, http.StatusOK, map[string]any{"data": out})
 		return
 	}
 	common.JSON(w, http.StatusCreated, map[string]any{"data": out})

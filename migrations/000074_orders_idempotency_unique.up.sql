@@ -1,0 +1,13 @@
+-- At most one order per tenant, customer and Idempotency-Key. Partial: orders
+-- without a key are not indexed, so the build only reads the table once and
+-- existing rows cannot collide.
+--
+-- This file must contain exactly one statement: CREATE INDEX CONCURRENTLY refuses
+-- to run inside a transaction block.
+--
+-- Recovery: if the build is interrupted, golang-migrate marks version 74 dirty and
+-- Postgres may leave an INVALID index behind. Fix with:
+--   migrate force 73
+--   psql -c 'DROP INDEX CONCURRENTLY IF EXISTS uq_orders_tenant_user_idempotency_key;'
+--   migrate up
+CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_orders_tenant_user_idempotency_key ON orders (tenant_id, user_id, idempotency_key) WHERE idempotency_key IS NOT NULL;

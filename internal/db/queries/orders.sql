@@ -1,12 +1,36 @@
 -- name: CreateOrder :one
-INSERT INTO orders (user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, applied_voucher_code, tenant_id, order_number)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+INSERT INTO orders (user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 RETURNING *;
 
--- name: CountOrdersForDay :one
-SELECT COUNT(*)
+-- name: GetOrderByIdempotencyKey :one
+-- The order a customer's checkout attempt created, if any.
+SELECT *
 FROM orders
-WHERE created_at >= sqlc.arg(start_at) AND created_at < sqlc.arg(end_at);
+WHERE tenant_id = sqlc.arg(tenant_id)
+  AND user_id = sqlc.arg(user_id)
+  AND idempotency_key = sqlc.arg(idempotency_key)::text;
+
+-- name: NextOrderNumber :one
+-- Next number of the day. No row means the day has no counter yet: call
+-- StartOrderNumbers.
+UPDATE order_number_counters
+SET last_value = last_value + 1
+WHERE day = sqlc.arg(day)
+RETURNING last_value;
+
+-- name: StartOrderNumbers :one
+-- Creates the day's counter after the highest number already used that day. When
+-- another checkout created it first, it takes the next number instead.
+INSERT INTO order_number_counters AS c (day, last_value)
+VALUES (
+  sqlc.arg(day),
+  (SELECT COALESCE(MAX(substring(o.order_number FROM '^ORD-[0-9]{8}-([0-9]{1,15})$')::bigint), 0) + 1
+   FROM orders o
+   WHERE o.created_at >= sqlc.arg(start_at) AND o.created_at < sqlc.arg(end_at))
+)
+ON CONFLICT (day) DO UPDATE SET last_value = c.last_value + 1
+RETURNING last_value;
 
 -- name: CreateOrderItem :exec
 INSERT INTO order_items (order_id, product_id, variant_id, title, slug, qty, unit_price, subtotal)

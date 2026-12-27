@@ -21,6 +21,7 @@ import (
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/db/txretry"
 	"github.com/noah-isme/backend-toko/internal/events"
+	"github.com/noah-isme/backend-toko/internal/obs"
 	"github.com/noah-isme/backend-toko/internal/payment"
 	"github.com/noah-isme/backend-toko/internal/pricing"
 	"github.com/noah-isme/backend-toko/internal/shipping"
@@ -51,6 +52,8 @@ type Input struct {
 	ShippingCost      *int64  `json:"shippingCost"`
 	PaymentMethod     string  `json:"paymentMethod"`
 	Notes             *string `json:"notes"`
+	// IdempotencyKey is the Idempotency-Key header; it names one checkout attempt.
+	IdempotencyKey string `json:"-"`
 }
 
 // Output is the response shape for POST /api/v1/checkout, matching the contract.
@@ -64,6 +67,18 @@ type Output struct {
 	PaymentURL    string     `json:"paymentUrl"`
 	PaymentExpiry *time.Time `json:"paymentExpiry"`
 	CreatedAt     time.Time  `json:"createdAt"`
+	// Replayed is set when an earlier attempt with the same key created the order.
+	Replayed bool `json:"-"`
+}
+
+func (o *Output) setPayment(pay dbgen.Payment) {
+	if pay.RedirectUrl.Valid {
+		o.PaymentURL = pay.RedirectUrl.String
+	}
+	if pay.ExpiresAt.Valid {
+		t := pay.ExpiresAt.Time
+		o.PaymentExpiry = &t
+	}
 }
 
 // DraftOutput is the checkout review payload: everything the shopper needs to
@@ -134,6 +149,9 @@ type Service struct {
 	Currency                string
 	Events                  *events.Bus
 	InventoryReservationTTL time.Duration
+	// RequireIdempotencyKey refuses checkouts without an Idempotency-Key
+	// (CHECKOUT_REQUIRE_IDEMPOTENCY_KEY). Without it they are served and counted.
+	RequireIdempotencyKey bool
 	// Logger is optional; nil disables checkout warnings.
 	Logger *zerolog.Logger
 }
@@ -155,15 +173,12 @@ func attachPaymentIntent(ctx context.Context, creator intentCreator, logger *zer
 		}
 		return
 	}
-	if pay.RedirectUrl.Valid {
-		out.PaymentURL = pay.RedirectUrl.String
-	}
-	if pay.ExpiresAt.Valid {
-		t := pay.ExpiresAt.Time
-		out.PaymentExpiry = &t
-	}
+	out.setPayment(pay)
 }
 
+// Create places the order for one checkout attempt. A repeated attempt (same
+// IdempotencyKey and request) is answered with the order it already created,
+// before the address, shipping, price or stock is looked at again.
 func (s *Service) Create(ctx context.Context, userID *string, in Input) (Output, error) {
 	if s == nil || s.Q == nil || s.Pool == nil {
 		return Output{}, errors.New("checkout service not configured")
@@ -204,6 +219,24 @@ func (s *Service) Create(ctx context.Context, userID *string, in Input) (Output,
 	if err != nil {
 		return Output{}, fmt.Errorf("invalid shipping address id: %w", err)
 	}
+	if err := validateIdempotencyKey(in.IdempotencyKey); err != nil {
+		return Output{}, err
+	}
+	if in.IdempotencyKey == "" {
+		if s.RequireIdempotencyKey {
+			return Output{}, errIdempotencyKeyRequired()
+		}
+		obs.IncCheckoutWithoutKey()
+		if s.Logger != nil {
+			s.Logger.Info().Str("cartId", in.CartID).Msg("checkout: request without Idempotency-Key")
+		}
+	}
+	att := newAttempt(tID, uID, cID, addrID, in)
+	if existing, found, err := att.find(ctx, s.Q); err != nil {
+		return Output{}, err
+	} else if found {
+		return s.replay(ctx, existing, in), nil
+	}
 
 	addrRow, err := s.Q.GetAddressByID(ctx, dbgen.GetAddressByIDParams{ID: addrID, UserID: uID})
 	if err != nil {
@@ -230,31 +263,15 @@ func (s *Service) Create(ctx context.Context, userID *string, in Input) (Output,
 		"cost":    rate.Price,
 	})
 
-	var (
-		order       dbgen.Order
-		orderNumber string
-		summary     pricing.Summary
-	)
-	// The transaction is retried when PostgreSQL picks it as a deadlock victim
-	// so a concurrent expiry or settlement never fails the customer's checkout.
-	err = txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
-		var txErr error
-		order, orderNumber, summary, txErr = s.createOrderTx(ctx, tID, cID, uID, in, rate.Price, shippingAddress, shippingOption)
-		return txErr
-	})
+	order, err := s.placeOrder(ctx, att, cID, in, rate.Price, shippingAddress, shippingOption)
+	var already errAlreadyOrdered
+	if errors.As(err, &already) {
+		return s.replay(ctx, already.order, in), nil
+	}
 	if err != nil {
 		return Output{}, err
 	}
-
-	out := Output{
-		OrderID:       cart.UUIDString(order.ID),
-		OrderNumber:   orderNumber,
-		Status:        strings.ToLower(string(order.Status)),
-		Total:         int64(summary.Total),
-		Currency:      s.Currency,
-		PaymentMethod: in.PaymentMethod,
-		CreatedAt:     order.CreatedAt.Time,
-	}
+	out := s.output(order, in.PaymentMethod)
 
 	// A provider failure leaves the order PENDING_PAYMENT with an empty
 	// paymentUrl, per docs/contracts/checkout.md: the customer retries via
@@ -263,7 +280,7 @@ func (s *Service) Create(ctx context.Context, userID *string, in Input) (Output,
 	// grace) has passed by the checkout-expiry job (internal/jobs), which
 	// releases its stock.
 	if s.PaymentSvc != nil {
-		attachPaymentIntent(ctx, s.PaymentSvc, s.Logger, &out, int64(summary.Total), in.PaymentMethod)
+		attachPaymentIntent(ctx, s.PaymentSvc, s.Logger, &out, out.Total, in.PaymentMethod)
 	}
 
 	if s.Events != nil {
@@ -272,7 +289,7 @@ func (s *Service) Create(ctx context.Context, userID *string, in Input) (Output,
 			"orderId":     out.OrderID,
 			"orderNumber": out.OrderNumber,
 			"userId":      *userID,
-			"total":       summary.Total,
+			"total":       out.Total,
 		}
 		if user.Email != "" {
 			payload["email"] = user.Email
@@ -282,41 +299,84 @@ func (s *Service) Create(ctx context.Context, userID *string, in Input) (Output,
 	return out, nil
 }
 
-// createOrderTx creates the order, its items and its stock/flash-sale
-// reservations in one transaction. Locks follow the global order documented in
-// internal/reservation: every product_variants row in ascending variant_id
-// first, then every flash_sale_items row in ascending id.
-func (s *Service) createOrderTx(ctx context.Context, tID, cID, uID pgtype.UUID, in Input, shippingCost int64, shippingAddress, shippingOption []byte) (dbgen.Order, string, pricing.Summary, error) {
-	var (
-		zeroOrder   dbgen.Order
-		zeroSummary pricing.Summary
-	)
+// placeOrder runs createOrderTx until it commits or fails for good. It is run
+// again when PostgreSQL picks it as a deadlock victim, so a concurrent expiry or
+// settlement never fails the customer's checkout, and with a new number when the
+// order number is already taken.
+func (s *Service) placeOrder(ctx context.Context, att attempt, cartID pgtype.UUID, in Input, shippingCost int64, shippingAddress, shippingOption []byte) (dbgen.Order, error) {
+	for try := 1; ; try++ {
+		number, err := nextOrderNumber(ctx, s.Q, time.Now().UTC())
+		if err != nil {
+			return dbgen.Order{}, err
+		}
+		var order dbgen.Order
+		err = txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
+			var txErr error
+			order, txErr = s.createOrderTx(ctx, att, cartID, number, in, shippingCost, shippingAddress, shippingOption)
+			return txErr
+		})
+		switch {
+		case err == nil:
+			return order, nil
+		case violates(err, orderNumberConstraint) && try < maxOrderNumberAttempts:
+			continue
+		case violates(err, idempotencyConstraint):
+			// The key was used at the same moment for another cart.
+			existing, found, findErr := att.find(ctx, s.Q)
+			if findErr != nil {
+				return dbgen.Order{}, findErr
+			}
+			if found {
+				return dbgen.Order{}, errAlreadyOrdered{order: existing}
+			}
+		}
+		return dbgen.Order{}, err
+	}
+}
+
+// createOrderTx creates the order, its items and its reservations in one
+// transaction, and takes the ordered lines and the voucher out of the cart. Locks
+// follow the global order documented in internal/reservation: the cart, then
+// every product_variants row in ascending variant_id, then every flash_sale_items
+// row in ascending id.
+func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUID, orderNumber string, in Input, shippingCost int64, shippingAddress, shippingOption []byte) (dbgen.Order, error) {
+	var zeroOrder dbgen.Order
+	tID, uID := att.tenantID, att.userID
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return zeroOrder, "", zeroSummary, err
+		return zeroOrder, err
 	}
 	defer func() {
 		_ = tx.Rollback(ctx)
 	}()
 	qtx := s.Q.WithTx(tx)
 
-	cartRow, err := qtx.GetCartByID(ctx, dbgen.GetCartByIDParams{ID: cID, TenantID: tID})
+	cartRow, err := qtx.GetCartByIDForUpdate(ctx, dbgen.GetCartByIDForUpdateParams{ID: cID, TenantID: tID})
 	if err != nil {
-		return zeroOrder, "", zeroSummary, err
+		return zeroOrder, err
+	}
+	// The same attempt may have committed while this one waited for the cart.
+	if existing, found, err := att.find(ctx, qtx); err != nil {
+		return zeroOrder, err
+	} else if found {
+		return zeroOrder, errAlreadyOrdered{order: existing}
 	}
 	if cartRow.UserID.Valid && !cart.UUIDEqual(cartRow.UserID, uID) {
-		return zeroOrder, "", zeroSummary, errors.New("cart does not belong to user")
+		return zeroOrder, errors.New("cart does not belong to user")
+	}
+	if _, err := qtx.LockCartItems(ctx, cID); err != nil {
+		return zeroOrder, err
 	}
 	items, err := qtx.ListCartItems(ctx, cID)
 	if err != nil {
-		return zeroOrder, "", zeroSummary, err
+		return zeroOrder, err
 	}
 	if len(items) == 0 {
-		return zeroOrder, "", zeroSummary, errors.New("cart is empty")
+		return zeroOrder, errors.New("cart is empty")
 	}
 	for _, it := range items {
 		if !it.VariantID.Valid {
-			return zeroOrder, "", zeroSummary, fmt.Errorf("product %s has no inventory variant", cart.UUIDString(it.ProductID))
+			return zeroOrder, fmt.Errorf("product %s has no inventory variant", cart.UUIDString(it.ProductID))
 		}
 	}
 	// A line may have been added before its product was set to draft or
@@ -325,10 +385,10 @@ func (s *Service) createOrderTx(ctx context.Context, tID, cID, uID pgtype.UUID, 
 	for _, it := range items {
 		prod, err := qtx.GetProductForCart(ctx, dbgen.GetProductForCartParams{ID: it.ProductID, TenantID: tID})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return zeroOrder, "", zeroSummary, err
+			return zeroOrder, err
 		}
 		if errors.Is(err, pgx.ErrNoRows) || prod.Status != "published" {
-			return zeroOrder, "", zeroSummary, &common.AppError{
+			return zeroOrder, &common.AppError{
 				HTTPStatus: http.StatusConflict,
 				Code:       "PRODUCT_UNAVAILABLE",
 				Message:    fmt.Sprintf("%s is no longer available", it.Title),
@@ -342,20 +402,16 @@ func (s *Service) createOrderTx(ctx context.Context, tID, cID, uID pgtype.UUID, 
 	}
 	applied, err := s.evaluateVoucher(ctx, qtx, tID, uID, cartRow.AppliedVoucherCode, items, false)
 	if err != nil {
-		return zeroOrder, "", zeroSummary, voucherAppError(err)
+		return zeroOrder, voucherAppError(err)
 	}
 	summary := pricing.Compute(pricingItems, pricing.Money(applied.Discount), s.TaxBps, pricing.Money(shippingCost))
 	// No payment provider accepts an intent for 0, so such an order could
 	// never be paid: refuse it before any row is written.
 	if summary.Total <= 0 {
-		return zeroOrder, "", zeroSummary, errOrderTotalNotPayable(summary.Total)
+		return zeroOrder, errOrderTotalNotPayable(summary.Total)
 	}
 
-	orderNumber, err := nextOrderNumber(ctx, qtx, time.Now().UTC())
-	if err != nil {
-		return zeroOrder, "", zeroSummary, err
-	}
-
+	key, fingerprint := att.columns()
 	order, err := qtx.CreateOrder(ctx, dbgen.CreateOrderParams{
 		UserID:             uID,
 		CartID:             cID,
@@ -372,9 +428,12 @@ func (s *Service) createOrderTx(ctx context.Context, tID, cID, uID pgtype.UUID, 
 		AppliedVoucherCode: cartRow.AppliedVoucherCode,
 		TenantID:           tID,
 		OrderNumber:        pgtype.Text{String: orderNumber, Valid: true},
+
+		IdempotencyKey:         key,
+		IdempotencyFingerprint: fingerprint,
 	})
 	if err != nil {
-		return zeroOrder, "", zeroSummary, err
+		return zeroOrder, err
 	}
 	for _, it := range items {
 		if err := qtx.CreateOrderItem(ctx, dbgen.CreateOrderItemParams{
@@ -387,7 +446,7 @@ func (s *Service) createOrderTx(ctx context.Context, tID, cID, uID pgtype.UUID, 
 			UnitPrice: it.UnitPrice,
 			Subtotal:  it.Subtotal,
 		}); err != nil {
-			return zeroOrder, "", zeroSummary, err
+			return zeroOrder, err
 		}
 	}
 
@@ -400,9 +459,9 @@ func (s *Service) createOrderTx(ctx context.Context, tID, cID, uID pgtype.UUID, 
 	for _, it := range byVariant {
 		if _, err := qtx.ReserveVariantStock(ctx, dbgen.ReserveVariantStockParams{ID: it.VariantID, Qty: it.Qty}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return zeroOrder, "", zeroSummary, fmt.Errorf("insufficient stock for %s", it.Title)
+				return zeroOrder, fmt.Errorf("insufficient stock for %s", it.Title)
 			}
-			return zeroOrder, "", zeroSummary, err
+			return zeroOrder, err
 		}
 		if _, err := qtx.CreateInventoryReservation(ctx, dbgen.CreateInventoryReservationParams{
 			TenantID:  tID,
@@ -412,7 +471,7 @@ func (s *Service) createOrderTx(ctx context.Context, tID, cID, uID pgtype.UUID, 
 			Qty:       it.Qty,
 			ExpiresAt: pgtype.Timestamptz{Time: reservationExpiry, Valid: true},
 		}); err != nil {
-			return zeroOrder, "", zeroSummary, err
+			return zeroOrder, err
 		}
 	}
 
@@ -428,7 +487,7 @@ func (s *Service) createOrderTx(ctx context.Context, tID, cID, uID pgtype.UUID, 
 			CampaignIds: campaignIDs,
 			ProductIds:  productIDs,
 		}); err != nil {
-			return zeroOrder, "", zeroSummary, err
+			return zeroOrder, err
 		}
 	}
 	for _, it := range byVariant {
@@ -443,15 +502,34 @@ func (s *Service) createOrderTx(ctx context.Context, tID, cID, uID pgtype.UUID, 
 			Qty:        it.Qty,
 		}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return zeroOrder, "", zeroSummary, fmt.Errorf("flash sale stock unavailable for %s", it.Title)
+				return zeroOrder, fmt.Errorf("flash sale stock unavailable for %s", it.Title)
 			}
-			return zeroOrder, "", zeroSummary, err
+			return zeroOrder, err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return zeroOrder, "", zeroSummary, err
+	if err := clearOrderedLines(ctx, qtx, cID, items); err != nil {
+		return zeroOrder, err
 	}
-	return order, orderNumber, summary, nil
+	if err := tx.Commit(ctx); err != nil {
+		return zeroOrder, err
+	}
+	return order, nil
+}
+
+// clearOrderedLines removes exactly the lines that were ordered, and the voucher,
+// from the cart. A line added while the checkout ran stays.
+func clearOrderedLines(ctx context.Context, q *dbgen.Queries, cartID pgtype.UUID, items []dbgen.ListCartItemsRow) error {
+	ids := make([]pgtype.UUID, 0, len(items))
+	for _, it := range items {
+		ids = append(ids, it.ID)
+	}
+	if err := q.DeleteOrderedCartItems(ctx, dbgen.DeleteOrderedCartItemsParams{CartID: cartID, ItemIds: ids}); err != nil {
+		return fmt.Errorf("remove ordered cart lines: %w", err)
+	}
+	if err := q.ClearCartVoucher(ctx, cartID); err != nil {
+		return fmt.Errorf("clear cart voucher: %w", err)
+	}
+	return nil
 }
 
 // sortedByVariant returns the cart items ordered by variant id (bytewise, the
@@ -693,22 +771,6 @@ func derefString(v *string) string {
 		return ""
 	}
 	return *v
-}
-
-// nextOrderNumber allocates a per-day sequence (ORD-YYYYMMDD-NNN) within the
-// current transaction. The count is scoped to the UTC day window; a unique
-// partial index in the migration surfaces the rare concurrent-collision case.
-func nextOrderNumber(ctx context.Context, qtx *dbgen.Queries, now time.Time) (string, error) {
-	startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	endOfDay := startOfDay.Add(24 * time.Hour)
-	count, err := qtx.CountOrdersForDay(ctx, dbgen.CountOrdersForDayParams{
-		StartAt: pgtype.Timestamptz{Time: startOfDay, Valid: true},
-		EndAt:   pgtype.Timestamptz{Time: endOfDay, Valid: true},
-	})
-	if err != nil {
-		return "", fmt.Errorf("count orders for day: %w", err)
-	}
-	return formatOrderNumber(startOfDay, count), nil
 }
 
 // formatOrderNumber renders the contract's ORD-YYYYMMDD-NNN sequence for the

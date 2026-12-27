@@ -552,6 +552,7 @@ func main() {
 		Currency:                cfg.CurrencyCode,
 		Events:                  bus,
 		InventoryReservationTTL: cfg.PaymentIntentTTL,
+		RequireIdempotencyKey:   cfg.CheckoutRequireIdempotencyKey,
 		Logger:                  &logger,
 	}
 	checkoutHandler := &checkout.Handler{Svc: checkoutSvc}
@@ -926,7 +927,8 @@ func main() {
 			})
 		})
 
-		v.With(idem.Middleware, authMiddleware.RequireAuth, tenantMembership).Post("/checkout", checkoutHandler.Checkout)
+		// No idem.Middleware: checkout keeps the Idempotency-Key on the order itself.
+		v.With(authMiddleware.RequireAuth, tenantMembership).Post("/checkout", checkoutHandler.Checkout)
 
 		v.With(idem.Middleware, authMiddleware.RequireAuth, tenantMembership).Post("/checkout/draft", checkoutHandler.CreateDraft)
 		v.Group(func(authR chi.Router) {

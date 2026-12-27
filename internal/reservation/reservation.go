@@ -4,6 +4,7 @@
 // Lock order. Every transaction that touches settlement rows takes locks in
 // this order, so none of them can deadlock with another:
 //
+//  0. carts row, then its cart_items (checkout only)
 //  1. orders row (GetOrderByIDForUpdate / LockPendingOrderForExpiry)
 //  2. payments rows of that order
 //  3. inventory_reservations rows, ascending variant_id
