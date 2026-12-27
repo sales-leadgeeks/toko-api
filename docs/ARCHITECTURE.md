@@ -138,7 +138,9 @@ row, and checkout, the webhook, cancel and the per-order expiry transaction retr
 
 ## Domain Events and Notification Delivery
 
-Emitters (checkout, payment webhooks, shipping) call `events.Bus.EmitLogged` after their business transaction commits. The bus inserts a `domain_events` row with `dispatched_at = NULL` (the table is the outbox), then fans out: webhook deliveries are scheduled, in-app notifications are created (unique per event and user), and opaque `{eventId, topic}` tasks are enqueued for `email-delivery` and `push-delivery` (deduplicated by event id). When every handler succeeds the row is marked dispatched; otherwise the failure is recorded and the worker's outbox relay re-dispatches it. The row also stores the emitting request's `tenant_id`; the relay restores it before re-dispatching, because webhook scheduling only targets the event tenant's endpoints. Emit failures are logged with the request logger and never fail the business operation; `EmitLogged` runs detached from client cancellation.
+Emitters (checkout, order cancellation, payment webhooks, shipping, returns) call `events.Bus.EmitLogged` after their business transaction commits. The bus inserts a `domain_events` row with `dispatched_at = NULL` (the table is the outbox), then fans out: webhook deliveries are scheduled, in-app notifications are created (unique per event and user), and opaque `{eventId, topic}` tasks are enqueued for `email-delivery` and `push-delivery` (deduplicated by event id). When every handler succeeds the row is marked dispatched; otherwise the failure is recorded and the worker's outbox relay re-dispatches it. The row also stores the emitting request's `tenant_id`; the relay restores it before re-dispatching, because webhook scheduling only targets the event tenant's endpoints. Emit failures are logged with the request logger and never fail the business operation; `EmitLogged` runs detached from client cancellation.
+
+The wording of all mail is in `internal/mail/templates` (`id.tmpl`, `en.tmpl`), with one HTML and one plain-text layout. `notify.EmailContent` reads what an order mail shows from the store of the event when the mail is sent. Account and newsletter mail does not pass the queue: it carries tokens, which must not be stored, so the API sends it in the background (`mail.Mailer`). A test keeps a golden file of every mail in both languages.
 
 `cmd/worker` loads the event for each email/push task, renders the message and sends it (SMTP, or VAPID web push to the user's stored subscriptions honouring push preferences). Failures retry with backoff and land in `queue_dlq` after `QUEUE_MAX_ATTEMPTS`; errors stored there are redacted so the global admin DLQ exposes no recipient address or endpoint URL.
 
@@ -186,7 +188,7 @@ Both paths expect PostgreSQL and Redis configuration from the deployment environ
 | **Midtrans** | Payment gateway | `internal/payment` |
 | **Xendit** | Payment gateway (alt) | `internal/payment` |
 | **RajaOngkir** | Shipping rates + tracking | `internal/shipping` |
-| **SMTP** | Transactional email (order/payment/shipment mail sent by `cmd/worker` from the `email-delivery` queue; auth mail sent inline) | `internal/common` (SMTPSender), `internal/notify` (EmailWorker) |
+| **SMTP** | Transactional email (order, payment, shipment, return and alert mail sent by `cmd/worker` from the `email-delivery` queue; account and newsletter mail sent by the API in the background) | `internal/common` (SMTPSender), `internal/mail` (wording), `internal/notify` (EmailWorker) |
 | **Web Push services** (FCM, Mozilla, WNS, Apple) | VAPID web push from the `push-delivery` queue and `POST /push/send-test` | `internal/push` (WebPushSender, SSRF-safe client from `common.NewOutboundHTTPClient`) |
 | **Prometheus** | Metrics export | `internal/obs` |
 | **OpenTelemetry** | Distributed tracing | `internal/obs` |

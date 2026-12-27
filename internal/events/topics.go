@@ -20,6 +20,16 @@ const (
 	TopicShipmentShipped        = "shipment.shipped"
 	TopicShipmentOutForDelivery = "shipment.out_for_delivery"
 	TopicShipmentDelivered      = "shipment.delivered"
+	// Return topics follow a return through its statuses. Like payment events
+	// they carry the order as the aggregate id, and the return in the payload.
+	TopicReturnRequested = "return.requested"
+	TopicReturnApproved  = "return.approved"
+	TopicReturnRejected  = "return.rejected"
+	TopicReturnReceived  = "return.received"
+	TopicReturnCanceled  = "return.canceled"
+	// TopicReturnRefunded is emitted once the refund of a return is on record. A
+	// refund the gateway refused emits nothing: staff see it and try again.
+	TopicReturnRefunded = "return.refunded"
 	// Alert topics are emitted only on the dedicated alerts bus (no webhook
 	// scheduler); see internal/alerts.
 	TopicAlertBackInStock = "alert.back_in_stock"
@@ -45,6 +55,12 @@ func DefaultTopics() []string {
 		TopicShipmentShipped,
 		TopicShipmentOutForDelivery,
 		TopicShipmentDelivered,
+		TopicReturnRequested,
+		TopicReturnApproved,
+		TopicReturnRejected,
+		TopicReturnReceived,
+		TopicReturnCanceled,
+		TopicReturnRefunded,
 		TopicAlertBackInStock,
 		TopicAlertPriceDrop,
 	}

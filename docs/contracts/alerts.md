@@ -180,8 +180,8 @@ Errors: `400 BAD_REQUEST` (invalid id), `404 NOT_FOUND` (no such subscription fo
    `slug` to link to the product page.
 
 2. **Email** goes through the existing email notifier on domain topics
-   `alert.back_in_stock` and `alert.price_drop`. Subjects are `Stok kembali tersedia` and `Harga turun`,
-   and the body includes the message above. Each topic can be switched off with
+   `alert.back_in_stock` and `alert.price_drop`, in the language of the customer. It names
+   the product and its price and links to the product page. Each topic can be switched off with
    `NOTIFY_EMAIL_TOPIC_ALERT_BACK_IN_STOCK=false` and
    `NOTIFY_EMAIL_TOPIC_ALERT_PRICE_DROP=false`. The domain event row and an
    email delivery row are written in the same transaction as the in-app

@@ -15,6 +15,8 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/events"
+	"github.com/noah-isme/backend-toko/internal/mail"
 )
 
 // EventLoader loads a domain event by id. Satisfied by *dbgen.Queries.
@@ -22,8 +24,14 @@ type EventLoader interface {
 	GetDomainEvent(ctx context.Context, id pgtype.UUID) (dbgen.DomainEvent, error)
 }
 
-// EmailWorker handles email-delivery tasks in cmd/worker: it loads the event,
-// renders the email and sends it. A returned error makes the queue retry with
+// ContentLoader finds what the mail of an event shows. ok is false when there is
+// nobody (any more) who should receive it. Satisfied by EmailContent.
+type ContentLoader interface {
+	Load(ctx context.Context, event dbgen.DomainEvent) (content Content, ok bool, err error)
+}
+
+// EmailWorker handles email-delivery tasks in cmd/worker: it loads the event and
+// what the mail shows, renders the mail and sends it. A returned error makes the queue retry with
 // backoff and, after the last attempt, park the task in queue_dlq.
 //
 // Errors returned to the queue are redacted (failure class, SMTP code and relay
@@ -31,6 +39,7 @@ type EventLoader interface {
 // tenant's admin can read, and relay replies often echo the recipient address.
 type EmailWorker struct {
 	Events       EventLoader
+	Content      ContentLoader
 	Mail         common.EmailSender
 	Enabled      bool
 	TopicToggles map[string]bool
@@ -41,7 +50,7 @@ type EmailWorker struct {
 
 // Handle processes one email-delivery task payload.
 func (w *EmailWorker) Handle(ctx context.Context, payload []byte) error {
-	if w == nil || w.Events == nil || w.Mail == nil {
+	if w == nil || w.Events == nil || w.Content == nil || w.Mail == nil {
 		return errors.New("email worker: not configured")
 	}
 	var task EmailTask
@@ -67,12 +76,25 @@ func (w *EmailWorker) Handle(ctx context.Context, payload []byte) error {
 		logger.Debug().Msg("email task skipped: topic disabled")
 		return nil
 	}
-	to, subject, body, ok := RenderEmail(event)
-	if !ok {
-		logger.Debug().Msg("email task skipped: no recipient")
+	to := recipientOf(event)
+	if to == "" || events.IsCustomerSilent(event.Topic) || !mail.Has(event.Topic) {
+		logger.Debug().Msg("email task skipped: no recipient or no mail for this topic")
 		return nil
 	}
-	sendErr := w.Mail.Send(to, subject, body)
+	content, ok, err := w.Content.Load(ctx, event)
+	if err != nil {
+		return fmt.Errorf("email worker: load content: %w", err)
+	}
+	if !ok {
+		logger.Debug().Msg("email task skipped: the customer is gone or does not want it")
+		return nil
+	}
+	msg, err := mail.Render(event.Topic, content.Locale, content.Data)
+	if err != nil {
+		return fmt.Errorf("email worker: %w", err)
+	}
+	msg.To = to
+	sendErr := common.SendEmail(w.Mail, msg)
 	if sendErr == nil {
 		return nil
 	}

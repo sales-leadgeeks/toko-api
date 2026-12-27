@@ -1,0 +1,42 @@
+Subject: Konfirmasi langganan buletin Toko Kios
+
+Halo,
+
+Alamat ini didaftarkan untuk menerima buletin Toko Kios. Tekan tombol di bawah untuk mulai berlangganan. Tautannya berlaku 7 hari.
+
+Jika bukan Anda yang mendaftar, abaikan email ini. Tanpa konfirmasi, Anda tidak akan menerima buletin.
+
+Konfirmasi langganan:
+https://shop.example/newsletter/confirm?token=tok-en_1
+
+--
+Email ini dikirim otomatis oleh Toko Kios. Pertanyaan? Tulis ke halo@shop.example
+Berhenti berlangganan: https://shop.example/newsletter/unsubscribe?token=bye
+
+==== HTML ====
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Konfirmasi langganan buletin Toko Kios</title>
+</head>
+<body style="margin:0;padding:0;background:#f4f5f7;color:#1f2933;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.5">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7">
+<tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border:1px solid #d9dee4">
+<tr><td style="padding:20px 24px;border-bottom:1px solid #d9dee4;font-size:18px;font-weight:bold">Toko Kios</td></tr>
+<tr><td style="padding:24px">
+<h1 style="margin:0 0 16px;font-size:20px;line-height:1.3">Konfirmasi langganan buletin Toko Kios</h1>
+<p style="margin:0 0 16px">Halo,</p>
+<p style="margin:0 0 16px">Alamat ini didaftarkan untuk menerima buletin Toko Kios. Tekan tombol di bawah untuk mulai berlangganan. Tautannya berlaku 7 hari.</p>
+<p style="margin:0 0 16px">Jika bukan Anda yang mendaftar, abaikan email ini. Tanpa konfirmasi, Anda tidak akan menerima buletin.</p>
+<table role="presentation" cellpadding="0" cellspacing="0" style="margin:24px 0 16px"><tr><td style="background:#1d4ed8"><a href="https://shop.example/newsletter/confirm?token=tok-en_1" style="display:inline-block;padding:12px 24px;color:#ffffff;font-weight:bold;text-decoration:none">Konfirmasi langganan</a></td></tr></table>
+<p style="margin:0;font-size:13px;color:#52606d">Jika tombol tidak berfungsi, salin alamat ini ke browser Anda:<br><a href="https://shop.example/newsletter/confirm?token=tok-en_1" style="color:#1d4ed8;word-break:break-all">https://shop.example/newsletter/confirm?token=tok-en_1</a></p>
+</td></tr>
+<tr><td style="padding:16px 24px;border-top:1px solid #d9dee4;font-size:13px;color:#52606d">Email ini dikirim otomatis oleh Toko Kios. Pertanyaan? Tulis ke <a href="mailto:halo@shop.example" style="color:#1d4ed8">halo@shop.example</a>.<br><a href="https://shop.example/newsletter/unsubscribe?token=bye" style="color:#1d4ed8">Berhenti berlangganan</a></td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>

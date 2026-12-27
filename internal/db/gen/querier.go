@@ -328,6 +328,7 @@ type Querier interface {
 	GetLoyaltyRedemptionByKey(ctx context.Context, arg GetLoyaltyRedemptionByKeyParams) (GetLoyaltyRedemptionByKeyRow, error)
 	GetLoyaltyTransactionCount(ctx context.Context, arg GetLoyaltyTransactionCountParams) (int64, error)
 	GetLoyaltyTransactions(ctx context.Context, arg GetLoyaltyTransactionsParams) ([]GetLoyaltyTransactionsRow, error)
+	GetMailRecipient(ctx context.Context, id pgtype.UUID) (GetMailRecipientRow, error)
 	GetNewsletterSubscriber(ctx context.Context, arg GetNewsletterSubscriberParams) (GetNewsletterSubscriberRow, error)
 	GetOrderByID(ctx context.Context, id pgtype.UUID) (Order, error)
 	// Settlement writers (payment webhook, admin payment confirmation, checkout
@@ -347,6 +348,8 @@ type Querier interface {
 	// Order invoices (PDF) and per-tenant invoice numbering.
 	// Tenant-scoped; user_id narrows to the order owner (NULL for admin access).
 	GetOrderForInvoice(ctx context.Context, arg GetOrderForInvoiceParams) (GetOrderForInvoiceRow, error)
+	// No row when the order has no customer (any more).
+	GetOrderForMail(ctx context.Context, arg GetOrderForMailParams) (GetOrderForMailRow, error)
 	GetOrderInvoice(ctx context.Context, arg GetOrderInvoiceParams) (GetOrderInvoiceRow, error)
 	GetOrderStatus(ctx context.Context, id pgtype.UUID) (OrderStatus, error)
 	// Re-reads the order status inside the numbering transaction and holds a
@@ -368,6 +371,7 @@ type Querier interface {
 	GetPushPreferences(ctx context.Context, userID pgtype.UUID) (PushPreference, error)
 	GetPushSubscription(ctx context.Context, arg GetPushSubscriptionParams) (PushSubscription, error)
 	GetPushSubscriptionsByUser(ctx context.Context, userID pgtype.UUID) ([]PushSubscription, error)
+	GetReturnForMail(ctx context.Context, arg GetReturnForMailParams) (GetReturnForMailRow, error)
 	GetReviewStats(ctx context.Context, arg GetReviewStatsParams) (GetReviewStatsRow, error)
 	// Revenue rule (docs/contracts/analytics.md "Revenue rule"), shared by every
 	// analytics/admin revenue query:
@@ -377,6 +381,10 @@ type Querier interface {
 	//   order-level revenue = pricing_total - refunded (net).
 	GetSalesDailyRange(ctx context.Context, arg GetSalesDailyRangeParams) ([]GetSalesDailyRangeRow, error)
 	GetShipmentByOrder(ctx context.Context, orderID pgtype.UUID) (GetShipmentByOrderRow, error)
+	GetShipmentForMail(ctx context.Context, arg GetShipmentForMailParams) (GetShipmentForMailRow, error)
+	// What a mail shows. The queries about an order name the store of the event.
+	// The name and address staff saved in the settings, or those of the tenant.
+	GetStoreForMail(ctx context.Context, tenantID pgtype.UUID) (GetStoreForMailRow, error)
 	// Resolves an email to a user only when that user already has a membership in
 	// the tenant, so staff assignment cannot probe or enrol accounts platform-wide.
 	GetTenantMemberUserIDByEmail(ctx context.Context, arg GetTenantMemberUserIDByEmailParams) (pgtype.UUID, error)

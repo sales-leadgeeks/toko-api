@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="{{.Locale}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Subject}}</title>
+</head>
+<body style="margin:0;padding:0;background:#f4f5f7;color:#1f2933;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.5">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7">
+<tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border:1px solid #d9dee4">
+<tr><td style="padding:20px 24px;border-bottom:1px solid #d9dee4;font-size:18px;font-weight:bold">{{.Store}}</td></tr>
+<tr><td style="padding:24px">
+<h1 style="margin:0 0 16px;font-size:20px;line-height:1.3">{{.Subject}}</h1>
+<p style="margin:0 0 16px">{{label "greeting"}}{{with .Name}} {{.}}{{end}},</p>
+{{- range .Paragraphs}}
+<p style="margin:0 0 16px">{{.}}</p>
+{{- end}}
+{{- with .Order}}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:8px 0 16px;border-top:1px solid #d9dee4">
+<tr><td style="padding:12px 0 4px"><strong>{{label "order"}} {{.Number}}</strong>{{if not .PlacedAt.IsZero}}<br><span style="color:#52606d">{{date .PlacedAt}}</span>{{end}}</td></tr>
+</table>
+{{- if .Items}}
+<table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 16px;border-collapse:collapse">
+<tr><th scope="col" align="left" style="padding:6px 0;border-bottom:1px solid #d9dee4">{{label "item"}}</th><th scope="col" align="right" style="padding:6px 0 6px 12px;border-bottom:1px solid #d9dee4">{{label "amount"}}</th></tr>
+{{- range .Items}}
+<tr><td style="padding:6px 0">{{.Qty}} &times; {{.Title}}</td><td align="right" style="padding:6px 0 6px 12px;white-space:nowrap">{{rupiah .Subtotal}}</td></tr>
+{{- end}}
+<tr><td style="padding:6px 0;border-top:1px solid #d9dee4">{{label "subtotal"}}</td><td align="right" style="padding:6px 0 6px 12px;border-top:1px solid #d9dee4;white-space:nowrap">{{rupiah .Subtotal}}</td></tr>
+{{- if .Discount}}
+<tr><td style="padding:6px 0">{{label "discount"}}</td><td align="right" style="padding:6px 0 6px 12px;white-space:nowrap">-{{rupiah .Discount}}</td></tr>
+{{- end}}
+<tr><td style="padding:6px 0">{{label "shipping"}}</td><td align="right" style="padding:6px 0 6px 12px;white-space:nowrap">{{rupiah .Shipping}}</td></tr>
+{{- if .Tax}}
+<tr><td style="padding:6px 0">{{label "tax"}}</td><td align="right" style="padding:6px 0 6px 12px;white-space:nowrap">{{rupiah .Tax}}</td></tr>
+{{- end}}
+<tr><td style="padding:6px 0"><strong>{{label "total"}}</strong></td><td align="right" style="padding:6px 0 6px 12px;white-space:nowrap"><strong>{{rupiah .Total}}</strong></td></tr>
+</table>
+{{- end}}
+{{- if .Address}}
+<p style="margin:0 0 16px"><strong>{{label "address"}}</strong>{{range .Address}}<br>{{.}}{{end}}</p>
+{{- end}}
+{{- end}}
+{{- with .Shipment}}{{if or .Courier .TrackingNumber}}
+<p style="margin:0 0 16px">
+{{- with .Courier}}<strong>{{label "courier"}}</strong>: {{.}}<br>{{end}}
+{{- with .TrackingNumber}}<strong>{{label "tracking"}}</strong>: {{.}}{{end}}</p>
+{{- end}}{{end}}
+{{- if .Button}}
+<table role="presentation" cellpadding="0" cellspacing="0" style="margin:24px 0 16px"><tr><td style="background:#1d4ed8"><a href="{{.Link}}" style="display:inline-block;padding:12px 24px;color:#ffffff;font-weight:bold;text-decoration:none">{{.Button}}</a></td></tr></table>
+<p style="margin:0;font-size:13px;color:#52606d">{{label "fallback"}}<br><a href="{{.Link}}" style="color:#1d4ed8;word-break:break-all">{{.Link}}</a></p>
+{{- end}}
+</td></tr>
+<tr><td style="padding:16px 24px;border-top:1px solid #d9dee4;font-size:13px;color:#52606d">{{label "sentby"}} {{.Store}}.
+{{- with .Contact}} {{label "questions"}} <a href="mailto:{{.}}" style="color:#1d4ed8">{{.}}</a>.{{end}}
+{{- with .Unsubscribe}}<br><a href="{{.}}" style="color:#1d4ed8">{{label "unsubscribe"}}</a>{{end}}</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>

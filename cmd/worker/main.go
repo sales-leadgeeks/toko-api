@@ -126,6 +126,7 @@ func main() {
 		cfg.NotifyOnShipped, cfg.NotifyOnOutForDelivery, cfg.NotifyOnDelivered)
 	emailWorker := &notify.EmailWorker{
 		Events:       queries,
+		Content:      notify.EmailContent{Q: queries, BaseURL: cfg.PublicBaseURL},
 		Mail:         notify.NewMailer(cfg, logger),
 		Enabled:      cfg.NotifyEmailEnabled,
 		TopicToggles: emailToggles,

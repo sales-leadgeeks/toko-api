@@ -1,0 +1,225 @@
+{{/*
+Wording of every mail in Indonesian. Each mail has a subject and a body, and a
+button when it has a link. An empty line starts a new paragraph. The mail of a
+domain event has the name of its topic.
+*/}}
+
+{{define "label.greeting"}}Halo{{end}}
+{{define "label.order"}}Pesanan{{end}}
+{{define "label.item"}}Barang{{end}}
+{{define "label.amount"}}Jumlah{{end}}
+{{define "label.subtotal"}}Subtotal{{end}}
+{{define "label.discount"}}Diskon{{end}}
+{{define "label.shipping"}}Ongkos kirim{{end}}
+{{define "label.tax"}}Pajak{{end}}
+{{define "label.total"}}Total{{end}}
+{{define "label.address"}}Alamat pengiriman{{end}}
+{{define "label.courier"}}Kurir{{end}}
+{{define "label.tracking"}}Nomor resi{{end}}
+{{define "label.fallback"}}Jika tombol tidak berfungsi, salin alamat ini ke browser Anda:{{end}}
+{{define "label.sentby"}}Email ini dikirim otomatis oleh{{end}}
+{{define "label.questions"}}Pertanyaan? Tulis ke{{end}}
+{{define "label.unsubscribe"}}Berhenti berlangganan{{end}}
+
+{{define "order.created.subject"}}Pesanan {{.Order.Number}} kami terima{{end}}
+{{define "order.created.body"}}
+Terima kasih sudah berbelanja di {{.Store}}. Pesanan Anda sudah kami terima.
+
+Selesaikan pembayaran{{if not .Order.PayBefore.IsZero}} sebelum {{datetime .Order.PayBefore}}{{end}}
+supaya pesanan bisa kami proses.
+{{end}}
+{{define "order.created.button"}}Lihat pesanan{{end}}
+
+{{define "order.paid.subject"}}Pembayaran pesanan {{.Order.Number}} berhasil{{end}}
+{{define "order.paid.body"}}
+Pembayaran sebesar {{rupiah .Order.Total}} sudah kami terima. Kami segera menyiapkan pesanan Anda.
+
+Perkembangannya bisa Anda lihat di halaman pesanan.
+{{end}}
+{{define "order.paid.button"}}Lihat pesanan{{end}}
+
+{{define "order.canceled.subject"}}Pesanan {{.Order.Number}} dibatalkan{{end}}
+{{define "order.canceled.body"}}
+Pesanan ini dibatalkan pada {{datetime .At}}.
+
+Jika Anda sudah membayarnya, dana akan kami kembalikan.
+{{end}}
+{{define "order.canceled.button"}}Lihat pesanan{{end}}
+
+{{define "payment.failed.subject"}}Pembayaran pesanan {{.Order.Number}} gagal{{end}}
+{{define "payment.failed.body"}}
+Pembayaran sebesar {{rupiah .Order.Total}} untuk pesanan ini tidak berhasil, jadi pesanan belum bisa
+kami proses.
+
+Status terbarunya ada di halaman pesanan. Anda juga bisa membuat pesanan baru kapan saja.
+{{end}}
+{{define "payment.failed.button"}}Lihat pesanan{{end}}
+
+{{define "payment.expired.subject"}}Batas waktu pembayaran pesanan {{.Order.Number}} sudah lewat{{end}}
+{{define "payment.expired.body"}}
+Kami belum menerima pembayaran sebesar {{rupiah .Order.Total}} sampai batas waktunya, jadi pesanan ini
+tidak kami proses.
+
+Sudah mentransfer? Hubungi kami dan sertakan bukti pembayarannya.
+{{end}}
+{{define "payment.expired.button"}}Lihat pesanan{{end}}
+
+{{define "shipment.shipped.subject"}}Pesanan {{.Order.Number}} dikirim{{end}}
+{{define "shipment.shipped.body"}}
+Pesanan Anda sudah kami serahkan kepada kurir dan sedang menuju alamat Anda.
+{{end}}
+{{define "shipment.shipped.button"}}Lacak pesanan{{end}}
+
+{{define "shipment.out_for_delivery.subject"}}Pesanan {{.Order.Number}} sedang diantar{{end}}
+{{define "shipment.out_for_delivery.body"}}
+Kurir sedang mengantar pesanan Anda. Pastikan ada yang bisa menerima paketnya.
+{{end}}
+{{define "shipment.out_for_delivery.button"}}Lacak pesanan{{end}}
+
+{{define "shipment.delivered.subject"}}Pesanan {{.Order.Number}} sudah sampai{{end}}
+{{define "shipment.delivered.body"}}
+Pesanan Anda sudah sampai di tujuan. Terima kasih sudah berbelanja di {{.Store}}.
+
+Ada masalah dengan barangnya? Anda bisa mengajukan pengembalian lewat akun Anda.
+{{end}}
+{{define "shipment.delivered.button"}}Lihat pesanan{{end}}
+
+{{define "return.requested.subject"}}Permintaan pengembalian pesanan {{.Order.Number}} kami terima{{end}}
+{{define "return.requested.body"}}
+Permintaan pengembalian Anda sudah kami terima. Kami memeriksanya dan mengabari Anda lewat email.
+
+{{with .Return}}{{with .Reason}}Alasan yang Anda tulis: {{.}}{{end}}{{end}}
+{{end}}
+{{define "return.requested.button"}}Lihat pengembalian{{end}}
+
+{{define "return.approved.subject"}}Pengembalian pesanan {{.Order.Number}} disetujui{{end}}
+{{define "return.approved.body"}}
+Permintaan pengembalian Anda kami setujui.
+
+Jika barangnya perlu dikirim kembali, kemas dengan baik dan simpan bukti kirimnya. Kami mengabari Anda
+setelah pengembalian dana diproses.
+{{end}}
+{{define "return.approved.button"}}Lihat pengembalian{{end}}
+
+{{define "return.rejected.subject"}}Pengembalian pesanan {{.Order.Number}} tidak disetujui{{end}}
+{{define "return.rejected.body"}}
+Maaf, permintaan pengembalian untuk pesanan ini tidak bisa kami setujui.
+
+Jika ada pertanyaan, hubungi kami lewat halaman Bantuan di akun Anda.
+{{end}}
+{{define "return.rejected.button"}}Lihat pengembalian{{end}}
+
+{{define "return.received.subject"}}Barang dari pesanan {{.Order.Number}} sudah kami terima kembali{{end}}
+{{define "return.received.body"}}
+Barang yang Anda kembalikan sudah kami terima. Kami memeriksanya, lalu memproses pengembalian dana.
+{{end}}
+{{define "return.received.button"}}Lihat pengembalian{{end}}
+
+{{define "return.refunded.subject"}}Pengembalian dana pesanan {{.Order.Number}} diproses{{end}}
+{{define "return.refunded.body"}}
+Pengembalian dana{{with .Return}}{{with .RefundAmount}} sebesar {{rupiah .}}{{end}}{{end}} untuk pesanan ini sudah kami proses.
+
+Dana dikirim lewat metode pembayaran yang Anda pakai. Waktu masuknya bergantung pada bank atau
+penyedia pembayaran Anda, biasanya beberapa hari kerja.
+{{end}}
+{{define "return.refunded.button"}}Lihat pengembalian{{end}}
+
+{{define "return.canceled.subject"}}Pengembalian pesanan {{.Order.Number}} dibatalkan{{end}}
+{{define "return.canceled.body"}}
+Permintaan pengembalian untuk pesanan ini dibatalkan.
+
+Jika ini tidak sesuai, hubungi kami lewat halaman Bantuan di akun Anda.
+{{end}}
+{{define "return.canceled.button"}}Lihat pengembalian{{end}}
+
+{{define "alert.back_in_stock.subject"}}{{.Product.Title}} tersedia lagi{{end}}
+{{define "alert.back_in_stock.body"}}
+{{.Product.Title}} sudah tersedia kembali{{with .Product.Price}} dengan harga {{rupiah .}}{{end}}.
+
+Anda menerima email ini karena meminta pemberitahuan untuk produk ini.
+{{end}}
+{{define "alert.back_in_stock.button"}}Lihat produk{{end}}
+
+{{define "alert.price_drop.subject"}}Harga {{.Product.Title}} turun{{end}}
+{{define "alert.price_drop.body"}}
+Harga {{.Product.Title}} turun{{with .Product.PreviousPrice}} dari {{rupiah .}}{{end}} menjadi {{rupiah .Product.Price}}.
+
+Anda menerima email ini karena meminta pemberitahuan untuk produk ini.
+{{end}}
+{{define "alert.price_drop.button"}}Lihat produk{{end}}
+
+{{define "account.verify_email.subject"}}Konfirmasi alamat email Anda{{end}}
+{{define "account.verify_email.body"}}
+Tekan tombol di bawah untuk memastikan bahwa alamat email ini milik Anda. Tautannya berlaku
+{{duration .ValidFor}}.
+
+Jika Anda tidak mendaftar di {{.Store}}, abaikan email ini.
+{{end}}
+{{define "account.verify_email.button"}}Konfirmasi email{{end}}
+
+{{define "account.reset_password.subject"}}Atur ulang kata sandi Anda{{end}}
+{{define "account.reset_password.body"}}
+Kami menerima permintaan untuk mengatur ulang kata sandi akun Anda di {{.Store}}. Tautan di bawah
+berlaku {{duration .ValidFor}} dan hanya bisa dipakai sekali.
+
+Jika Anda tidak memintanya, abaikan email ini. Kata sandi Anda tidak berubah.
+{{end}}
+{{define "account.reset_password.button"}}Atur ulang kata sandi{{end}}
+
+{{define "account.password_changed.subject"}}Kata sandi Anda sudah diganti{{end}}
+{{define "account.password_changed.body"}}
+Kata sandi akun Anda di {{.Store}} diganti pada {{datetime .At}}. Semua perangkat yang sebelumnya masuk
+sudah dikeluarkan.
+
+Bukan Anda yang menggantinya? Segera atur ulang kata sandi Anda.
+{{end}}
+{{define "account.password_changed.button"}}Atur ulang kata sandi{{end}}
+
+{{define "account.two_factor_enabled.subject"}}Verifikasi dua langkah aktif{{end}}
+{{define "account.two_factor_enabled.body"}}
+Verifikasi dua langkah untuk akun Anda di {{.Store}} diaktifkan pada {{datetime .At}}. Mulai sekarang Anda
+memerlukan kode dari aplikasi autentikator untuk masuk. Simpan kode pemulihan di tempat yang aman.
+
+Bukan Anda yang mengaktifkannya? Segera atur ulang kata sandi Anda.
+{{end}}
+{{define "account.two_factor_enabled.button"}}Atur ulang kata sandi{{end}}
+
+{{define "account.two_factor_disabled.subject"}}Verifikasi dua langkah dimatikan{{end}}
+{{define "account.two_factor_disabled.body"}}
+Verifikasi dua langkah untuk akun Anda di {{.Store}} dimatikan pada {{datetime .At}}. Untuk masuk, kini
+cukup kata sandi saja.
+
+Bukan Anda yang mematikannya? Segera atur ulang kata sandi Anda.
+{{end}}
+{{define "account.two_factor_disabled.button"}}Atur ulang kata sandi{{end}}
+
+{{define "account.deleted.subject"}}Akun Anda sudah dihapus{{end}}
+{{define "account.deleted.body"}}
+Akun Anda di {{.Store}} dihapus pada {{datetime .At}}, beserta data pribadi Anda. Catatan pesanan dan
+pembayaran tetap kami simpan untuk pembukuan, tanpa nama dan alamat Anda.
+
+Terima kasih sudah pernah berbelanja bersama kami.
+{{end}}
+
+{{define "newsletter.confirm.subject"}}Konfirmasi langganan buletin {{.Store}}{{end}}
+{{define "newsletter.confirm.body"}}
+Alamat ini didaftarkan untuk menerima buletin {{.Store}}. Tekan tombol di bawah untuk mulai
+berlangganan. Tautannya berlaku {{duration .ValidFor}}.
+
+Jika bukan Anda yang mendaftar, abaikan email ini. Tanpa konfirmasi, Anda tidak akan menerima buletin.
+{{end}}
+{{define "newsletter.confirm.button"}}Konfirmasi langganan{{end}}
+
+{{define "newsletter.welcome.subject"}}Selamat datang di buletin {{.Store}}{{end}}
+{{define "newsletter.welcome.body"}}
+Terima kasih sudah berlangganan. Anda akan menerima kabar tentang promo, produk baru, dan flash sale.
+
+{{with .Voucher}}Sebagai sambutan, pakai kode voucher {{.Code}} untuk potongan {{rupiah .Amount}}.{{end}}
+{{end}}
+{{define "newsletter.welcome.button"}}Mulai belanja{{end}}
+
+{{define "newsletter.already_subscribed.subject"}}Anda sudah berlangganan buletin {{.Store}}{{end}}
+{{define "newsletter.already_subscribed.body"}}
+Alamat ini baru saja didaftarkan lagi untuk buletin {{.Store}}. Anda sudah berlangganan, jadi tidak ada
+yang perlu dilakukan.
+{{end}}
