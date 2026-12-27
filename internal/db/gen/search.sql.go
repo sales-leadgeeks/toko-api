@@ -309,8 +309,8 @@ WHERE p.tenant_id = $1
   AND COALESCE(p.first_published_at, p.created_at) > $2
   AND COALESCE(p.first_published_at, p.created_at) <= $3
   AND ($4::text IS NULL OR p.search_vector_simple @@ websearch_to_tsquery('simple', $4::text))
-  AND (cardinality($5::text[]) = 0 OR c.slug = ANY($5::text[]))
-  AND (cardinality($6::text[]) = 0 OR b.slug = ANY($6::text[]))
+  AND (COALESCE(cardinality($5::text[]), 0) = 0 OR c.slug = ANY($5::text[]))
+  AND (COALESCE(cardinality($6::text[]), 0) = 0 OR b.slug = ANY($6::text[]))
   AND ($7::bigint IS NULL OR p.price >= $7::bigint)
   AND ($8::bigint IS NULL OR p.price <= $8::bigint)
   AND (NOT $9::boolean OR p.in_stock)

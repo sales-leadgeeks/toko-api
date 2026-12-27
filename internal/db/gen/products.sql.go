@@ -22,8 +22,8 @@ WHERE p.tenant_id = $1
        OR ($3::text = 'fuzzy' AND $2::text <% p.title)
        OR ($3::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', $2)))
-  AND (cardinality($4::text[]) = 0 OR c.slug = ANY($4::text[]))
-  AND (cardinality($5::text[]) = 0 OR b.slug = ANY($5::text[]))
+  AND (COALESCE(cardinality($4::text[]), 0) = 0 OR c.slug = ANY($4::text[]))
+  AND (COALESCE(cardinality($5::text[]), 0) = 0 OR b.slug = ANY($5::text[]))
   AND ($6::bigint IS NULL OR p.price >= $6)
   AND ($7::bigint IS NULL OR p.price <= $7)
   AND ($8::boolean IS NULL OR p.in_stock = $8)
@@ -93,7 +93,7 @@ WHERE p.tenant_id = $1
        OR ($3::text = 'fuzzy' AND $2::text <% p.title)
        OR ($3::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', $2)))
-  AND (cardinality($4::text[]) = 0 OR c.slug = ANY($4::text[]))
+  AND (COALESCE(cardinality($4::text[]), 0) = 0 OR c.slug = ANY($4::text[]))
   AND ($5::bigint IS NULL OR p.price >= $5)
   AND ($6::bigint IS NULL OR p.price <= $6)
   AND ($7::boolean IS NULL OR p.in_stock = $7)
@@ -176,7 +176,7 @@ WHERE p.tenant_id = $1
        OR ($3::text = 'fuzzy' AND $2::text <% p.title)
        OR ($3::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', $2)))
-  AND (cardinality($4::text[]) = 0 OR b.slug = ANY($4::text[]))
+  AND (COALESCE(cardinality($4::text[]), 0) = 0 OR b.slug = ANY($4::text[]))
   AND ($5::bigint IS NULL OR p.price >= $5)
   AND ($6::bigint IS NULL OR p.price <= $6)
   AND ($7::boolean IS NULL OR p.in_stock = $7)
@@ -259,8 +259,8 @@ WHERE p.tenant_id = $1
        OR ($3::text = 'fuzzy' AND $2::text <% p.title)
        OR ($3::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', $2)))
-  AND (cardinality($4::text[]) = 0 OR c.slug = ANY($4::text[]))
-  AND (cardinality($5::text[]) = 0 OR b.slug = ANY($5::text[]))
+  AND (COALESCE(cardinality($4::text[]), 0) = 0 OR c.slug = ANY($4::text[]))
+  AND (COALESCE(cardinality($5::text[]), 0) = 0 OR b.slug = ANY($5::text[]))
   AND ($6::bigint IS NULL OR p.price >= $6)
   AND ($7::bigint IS NULL OR p.price <= $7)
   AND ($8::float8 IS NULL
@@ -333,8 +333,8 @@ WHERE p.tenant_id = $2
        OR ($4::text = 'fuzzy' AND $3::text <% p.title)
        OR ($4::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', $3)))
-  AND (cardinality($5::text[]) = 0 OR c.slug = ANY($5::text[]))
-  AND (cardinality($6::text[]) = 0 OR b.slug = ANY($6::text[]))
+  AND (COALESCE(cardinality($5::text[]), 0) = 0 OR c.slug = ANY($5::text[]))
+  AND (COALESCE(cardinality($6::text[]), 0) = 0 OR b.slug = ANY($6::text[]))
   AND ($7::boolean IS NULL OR p.in_stock = $7)
   AND ($8::float8 IS NULL
        OR (SELECT AVG(rated.rating) FROM reviews rated WHERE rated.product_id = p.id AND rated.tenant_id = p.tenant_id) >= $8)
@@ -650,8 +650,8 @@ WHERE p.tenant_id = $1
        OR ($3::text = 'fuzzy' AND $2::text <% p.title)
        OR ($3::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', $2)))
-  AND (cardinality($4::text[]) = 0 OR c.slug = ANY($4::text[]))
-  AND (cardinality($5::text[]) = 0 OR b.slug = ANY($5::text[]))
+  AND (COALESCE(cardinality($4::text[]), 0) = 0 OR c.slug = ANY($4::text[]))
+  AND (COALESCE(cardinality($5::text[]), 0) = 0 OR b.slug = ANY($5::text[]))
   AND ($6::bigint IS NULL OR p.price >= $6)
   AND ($7::bigint IS NULL OR p.price <= $7)
   AND ($8::boolean IS NULL OR p.in_stock = $8)
