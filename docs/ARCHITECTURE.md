@@ -190,7 +190,7 @@ Intervals, counters and problems: [runbook](ops/RUNBOOK.md#periodic-jobs-worker)
 
 | Topic | How |
 |---|---|
-| Stores | Header or subdomain names the store (`internal/tenant`). Queries for data of a store filter by it. Roles and permissions belong to the membership in a store (`internal/rbac`). |
+| Stores | `X-Tenant-ID` names the store (`internal/tenant`, [DESIGN](DESIGN.md#stores)). Queries for data of a store filter by it. Roles and permissions belong to the membership in a store (`internal/rbac`). |
 | Sign-in | Access token (HS256, 15 minutes) and a refresh token in a cookie, with sessions in PostgreSQL |
 | Answers | `common.JSON` and `common.WriteError`; an unexpected error is logged and answered with a general `500` |
 | Repeated requests | Checkout keeps its `Idempotency-Key` on the order. Other writes use the Redis middleware. Payment intents and refunds are never sent twice by the client (`internal/payment/httpclient.go`). |

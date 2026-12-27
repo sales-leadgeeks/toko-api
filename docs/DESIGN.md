@@ -90,8 +90,13 @@ and the one-click unsubscribe of mail programs need none, because they carry a s
 
 ## Stores
 
-The store of a request is `X-Tenant-ID`, else the subdomain, else the default store
-(`TENANT_DEFAULT_ID`, or the store with the slug `default`).
+The store of a request is the id in `X-Tenant-ID`. Without the header:
+
+- When the API's host is a subdomain of the host in `PUBLIC_BASE_URL`, the subdomain is taken as the id. A slug, or a
+  name like `api`, is no id and finds no store. So send the header when the API runs on `api.` of the shop's domain.
+- Otherwise it is the default store (`TENANT_DEFAULT_ID`, or the store with the slug `default`).
+
+Who may do what:
 
 - The catalog and guest carts need no account.
 - Everything that belongs to a person needs a token and an active membership in the store.

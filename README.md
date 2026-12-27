@@ -57,7 +57,7 @@ the API and the worker. [OPERATOR_TODO.md](docs/OPERATOR_TODO.md) says what to d
 | `RECOMMENDATIONS_V2_ENABLED` **W** | Recommendations from orders and product views |
 | `EXPERIMENTS_ENABLED` | Feature flags and experiments per store |
 | `CART_REMINDERS_ENABLED` **W** | Reminders of carts customers left, and a weekly limit for them and for alert mail |
-| `LOYALTY_PROGRAM_ENABLED` **W** | Points for delivered orders, by the rules of the store |
+| `LOYALTY_PROGRAM_ENABLED` **W** | Points for delivered orders, by the rules of the store. `LOYALTY_PROGRAM_STORES` **W** names the stores that may use it (default: the default store). |
 | `REFERRALS_ENABLED` **W** | Points for inviting customers; needs the loyalty program |
 | `BUNDLES_ENABLED` | A lower price for products bought together |
 | `QUANTITY_PRICING_ENABLED` | Lower unit prices for larger quantities |
@@ -75,7 +75,7 @@ off. Web push is off until its keys are set, and mail until `SMTP_HOST` is set.
 ## Configuration
 
 Settings are environment variables. `.env.example` has the common ones, `internal/config` and
-`internal/app/env.go` read them all. With `APP_ENV=production` the programs refuse to start with
+`internal/app` read them all. With `APP_ENV=production` the programs refuse to start with
 unsafe settings: a short `JWT_SECRET`, `REFRESH_COOKIE_SECURE` off, a payment sandbox, mock
 shipping, no `SMTP_HOST` (unless `NOTIFY_EMAIL_ENABLED=false`), or `PUBLIC_BASE_URL` or
 `CORS_ALLOWED_ORIGINS` without `https`.

@@ -29,3 +29,4 @@ Implement **shared-database, row-scoped** multi-tenancy:
 - 2026-10: Membership and roles are checked by `internal/rbac` ([ADR-011](011-tenant-rbac.md)).
 - 2026-12: `tenant_guard` also checks queries for the rows of a customer in the other SQL files. `TestAccessMatrix`
   (`internal/app`) sends every route as another store and as another customer.
+- 2026-12: A request names the store by its id. A subdomain works only when it is that id; slugs are not looked up.

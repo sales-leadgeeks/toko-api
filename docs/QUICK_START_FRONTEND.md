@@ -11,6 +11,7 @@ How a web shop signs in, shows products, fills a cart and pays. The code needs n
 ```bash
 # .env.local of the web shop
 NEXT_PUBLIC_API_URL=http://localhost:8080/api/v1
+NEXT_PUBLIC_STORE_ID=            # id of the store, from GET /storefront/config
 ```
 
 Paths below start after `/api/v1`. Send:
@@ -20,7 +21,7 @@ Paths below start after `/api/v1`. Send:
 | `credentials: 'include'` | Always. The refresh token is an `HttpOnly` cookie. |
 | `Authorization: Bearer <accessToken>` | When somebody is signed in, on cart requests too. |
 | `X-CSRF-Token` with the value of the cookie `X-CSRF-Token` | On `POST`, `PUT`, `PATCH` and `DELETE` without a bearer token: register, sign in, refresh, guest carts. Any `GET` sets the cookie. |
-| `X-Tenant-ID: <store id>` | When the API serves several stores and the shop does not call it on the subdomain of a store. Without it the default store answers. |
+| `X-Tenant-ID: <store id>` | In production always ([why](DESIGN.md#stores)). On `localhost` the default store answers without it. |
 
 The origin of the shop must be in `CORS_ALLOWED_ORIGINS`. When shop and API run on different
 hosts, set `SECURITY_CSRF_COOKIE_DOMAIN` to the domain they share, otherwise the page cannot read
@@ -32,6 +33,7 @@ the CSRF cookie.
 import type { ApiError, ApiResponse, LoginResponse } from './types';
 
 const API = process.env.NEXT_PUBLIC_API_URL;
+const STORE = process.env.NEXT_PUBLIC_STORE_ID;
 
 let accessToken: string | null = null; // in memory: scripts cannot steal it from storage
 let refreshing: Promise<boolean> | null = null;
@@ -49,6 +51,7 @@ function csrfToken(): string {
 
 async function send(method: string, path: string, body?: unknown, extra?: Record<string, string>, token = accessToken) {
   const headers: Record<string, string> = { ...extra };
+  if (STORE) headers['X-Tenant-ID'] = STORE;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (token) {
     headers.Authorization = `Bearer ${token}`;
