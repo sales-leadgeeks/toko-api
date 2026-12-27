@@ -84,6 +84,9 @@ type Config struct {
 	VoucherMaxStack           int
 	VoucherDefaultPriority    int
 	VoucherPerUserLimit       int
+	// VoucherReserveAtCheckout counts a voucher use when the order is created
+	// instead of when it is paid.
+	VoucherReserveAtCheckout bool
 	// CheckoutRequireIdempotencyKey refuses POST /checkout without an
 	// Idempotency-Key header.
 	CheckoutRequireIdempotencyKey bool
@@ -259,6 +262,7 @@ func Load() (*Config, error) {
 		VoucherDefaultPriority:   parsePositiveIntAllowZero(k.String("VOUCHER_DEFAULT_PRIORITY"), 100),
 		VoucherPerUserLimit:      parsePositiveIntAllowZero(k.String("VOUCHER_PER_USER_LIMIT_DEFAULT"), 1),
 
+		VoucherReserveAtCheckout:      parseBool(k.String("VOUCHER_RESERVE_AT_CHECKOUT")),
 		CheckoutRequireIdempotencyKey: parseBool(k.String("CHECKOUT_REQUIRE_IDEMPOTENCY_KEY")),
 		AnalyticsCacheTTL:             time.Duration(analyticsTTL) * time.Second,
 		AnalyticsDefaultRange:         parsePositiveIntAllowZero(k.String("ANALYTICS_DEFAULT_RANGE_DAYS"), 30),

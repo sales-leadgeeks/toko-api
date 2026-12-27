@@ -526,6 +526,9 @@ type Querier interface {
 	// Reserve stock at order creation. The predicate makes concurrent checkouts
 	// fail instead of silently overselling the last units.
 	ReserveVariantStock(ctx context.Context, arg ReserveVariantStockParams) (pgtype.UUID, error)
+	// Holds one use for an order that waits for payment. The caller holds the voucher
+	// row lock and has checked the limits; IncreaseVoucherUsedCount counts the use.
+	ReserveVoucherUsage(ctx context.Context, arg ReserveVoucherUsageParams) error
 	ResetDeliveryForReplay(ctx context.Context, id pgtype.UUID) (WebhookDelivery, error)
 	RotateSessionToken(ctx context.Context, arg RotateSessionTokenParams) (Session, error)
 	// Transaction-local (is_local => true, i.e. SET LOCAL) pg_trgm threshold; only call it inside

@@ -27,9 +27,9 @@ const (
 	idempotencyConstraint = "uq_orders_tenant_user_idempotency_key"
 	orderNumberConstraint = "idx_orders_order_number_unique"
 
-	// maxOrderNumberAttempts bounds retries when an order number is taken, which
-	// can only happen while a release that numbers orders differently still runs.
-	maxOrderNumberAttempts = 5
+	// maxOrderAttempts bounds how often an order is placed again because its number
+	// was taken or its voucher changed meanwhile.
+	maxOrderAttempts = 5
 )
 
 // validateIdempotencyKey accepts an empty key or up to 200 printable ASCII

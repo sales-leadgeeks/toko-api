@@ -218,7 +218,9 @@ only skips this CSRF check.
 ### Idempotency
 
 The Redis-backed `Idem` middleware wraps all mutating routes in the `/carts`
-group, both checkout routes, and `POST /api/v1/payments/intent`. Clients may
+group, `POST /api/v1/checkout/draft`, and `POST /api/v1/payments/intent`.
+`POST /api/v1/checkout` keeps its key on the order instead and replays it (see
+[contracts/checkout.md](contracts/checkout.md#idempotency-key)). Clients may
 send an `Idempotency-Key` header. With no header, or when Redis is not
 configured, the request proceeds without an idempotency check.
 

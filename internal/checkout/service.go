@@ -149,6 +149,9 @@ type Service struct {
 	Currency                string
 	Events                  *events.Bus
 	InventoryReservationTTL time.Duration
+	// ReserveVouchers counts a voucher use when the order is created instead of
+	// when it is paid (VOUCHER_RESERVE_AT_CHECKOUT).
+	ReserveVouchers bool
 	// RequireIdempotencyKey refuses checkouts without an Idempotency-Key
 	// (CHECKOUT_REQUIRE_IDEMPOTENCY_KEY). Without it they are served and counted.
 	RequireIdempotencyKey bool
@@ -301,8 +304,8 @@ func (s *Service) Create(ctx context.Context, userID *string, in Input) (Output,
 
 // placeOrder runs createOrderTx until it commits or fails for good. It is run
 // again when PostgreSQL picks it as a deadlock victim, so a concurrent expiry or
-// settlement never fails the customer's checkout, and with a new number when the
-// order number is already taken.
+// settlement never fails the customer's checkout, when the order number is already
+// taken, and when the voucher changed between pricing and reservation.
 func (s *Service) placeOrder(ctx context.Context, att attempt, cartID pgtype.UUID, in Input, shippingCost int64, shippingAddress, shippingOption []byte) (dbgen.Order, error) {
 	for try := 1; ; try++ {
 		number, err := nextOrderNumber(ctx, s.Q, time.Now().UTC())
@@ -318,7 +321,7 @@ func (s *Service) placeOrder(ctx context.Context, att attempt, cartID pgtype.UUI
 		switch {
 		case err == nil:
 			return order, nil
-		case violates(err, orderNumberConstraint) && try < maxOrderNumberAttempts:
+		case (violates(err, orderNumberConstraint) || errors.Is(err, voucher.ErrChanged)) && try < maxOrderAttempts:
 			continue
 		case violates(err, idempotencyConstraint):
 			// The key was used at the same moment for another cart.
@@ -338,7 +341,7 @@ func (s *Service) placeOrder(ctx context.Context, att attempt, cartID pgtype.UUI
 // transaction, and takes the ordered lines and the voucher out of the cart. Locks
 // follow the global order documented in internal/reservation: the cart, then
 // every product_variants row in ascending variant_id, then every flash_sale_items
-// row in ascending id.
+// row in ascending id, then the voucher.
 func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUID, orderNumber string, in Input, shippingCost int64, shippingAddress, shippingOption []byte) (dbgen.Order, error) {
 	var zeroOrder dbgen.Order
 	tID, uID := att.tenantID, att.userID
@@ -400,7 +403,8 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	for _, it := range items {
 		pricingItems = append(pricingItems, pricing.Item{Qty: int(it.Qty), UnitPrice: pricing.Money(it.UnitPrice)})
 	}
-	applied, err := s.evaluateVoucher(ctx, qtx, tID, uID, cartRow.AppliedVoucherCode, items, false)
+	voucherInput := voucherInputFor(tID, uID, cartRow.AppliedVoucherCode, items)
+	applied, err := s.evaluateVoucher(ctx, qtx, voucherInput)
 	if err != nil {
 		return zeroOrder, voucherAppError(err)
 	}
@@ -509,6 +513,12 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	}
 	if err := clearOrderedLines(ctx, qtx, cID, items); err != nil {
 		return zeroOrder, err
+	}
+	if s.ReserveVouchers && voucherInput.Code != "" {
+		// Last: vouchers end the lock order.
+		if err := s.Vouchers.ReserveTx(ctx, qtx, voucherInput, applied, order.ID); err != nil {
+			return zeroOrder, voucherAppError(err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return zeroOrder, err
@@ -620,7 +630,7 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 	for _, it := range items {
 		pricingItems = append(pricingItems, pricing.Item{Qty: int(it.Qty), UnitPrice: pricing.Money(it.UnitPrice)})
 	}
-	applied, err := s.evaluateVoucher(ctx, s.Q, tID, uID, cartRow.AppliedVoucherCode, items, false)
+	applied, err := s.evaluateVoucher(ctx, s.Q, voucherInputFor(tID, uID, cartRow.AppliedVoucherCode, items))
 	var rejection *voucher.Rejection
 	if err != nil && !errors.As(err, &rejection) {
 		return DraftOutput{}, err
@@ -661,20 +671,23 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 	}, nil
 }
 
+func voucherInputFor(tenantID, userID pgtype.UUID, code pgtype.Text, items []dbgen.ListCartItemsRow) voucher.EvaluateInput {
+	return voucher.EvaluateInput{
+		TenantID: tenantID,
+		Code:     strings.TrimSpace(code.String),
+		UserID:   userID,
+		Lines:    cart.VoucherLines(items),
+	}
+}
+
 // evaluateVoucher prices the cart's voucher on exactly the lines being ordered.
 // A cart without a voucher gives an empty evaluation. A voucher that does not
 // apply is a *voucher.Rejection, never a silent zero discount.
-func (s *Service) evaluateVoucher(ctx context.Context, q voucher.EvaluateQueries, tenantID, userID pgtype.UUID, code pgtype.Text, items []dbgen.ListCartItemsRow, lock bool) (voucher.Evaluation, error) {
-	if !code.Valid || strings.TrimSpace(code.String) == "" {
+func (s *Service) evaluateVoucher(ctx context.Context, q voucher.EvaluateQueries, in voucher.EvaluateInput) (voucher.Evaluation, error) {
+	if in.Code == "" {
 		return voucher.Evaluation{}, nil
 	}
-	return s.Vouchers.EvaluateOn(ctx, q, voucher.EvaluateInput{
-		TenantID: tenantID,
-		Code:     code.String,
-		UserID:   userID,
-		Lines:    cart.VoucherLines(items),
-		Lock:     lock,
-	})
+	return s.Vouchers.EvaluateOn(ctx, q, in)
 }
 
 // voucherAppError turns a rejection into its API error and passes every other

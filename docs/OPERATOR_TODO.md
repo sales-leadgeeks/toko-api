@@ -54,6 +54,22 @@ to verify and how to roll back.
 - **Roll back:** `UPDATE vouchers v SET used_count = b.used_count FROM
   voucher_used_count_backup b WHERE b.id = v.id;`
 
+## OP-05 Reserve vouchers at checkout
+
+- **What:** set `VOUCHER_RESERVE_AT_CHECKOUT=true` for `toko-api`.
+- **Why:** a voucher use is then counted when the order is created, so limits also
+  hold for orders that wait for payment.
+- **When:** after the release that contains it runs on both `toko-api` and
+  `toko-worker`, periodic jobs are on (OP-02), and the report of OP-04 is empty.
+- **How:** add the variable to the service's environment file, then run
+  `sudo systemctl restart toko-api`.
+- **Verify:** place an order with a voucher and leave it unpaid.
+  `SELECT status FROM voucher_usages ORDER BY used_at DESC LIMIT 1;` shows
+  `RESERVED`, and `RELEASED` after the order expired. The report of OP-04 stays empty.
+- **Roll back:** set it to `false` and restart `toko-api`. Reservations that exist are
+  still used or released normally. Do not go back to binaries older than this
+  release while `RESERVED` rows exist.
+
 ## OP-06 Require an Idempotency-Key on checkout
 
 - **What:** set `CHECKOUT_REQUIRE_IDEMPOTENCY_KEY=true` for `toko-api`.

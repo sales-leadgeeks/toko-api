@@ -1,6 +1,7 @@
 package checkout
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 
@@ -138,5 +139,91 @@ func TestDraftWithoutVoucherOmitsIt(t *testing.T) {
 	draft, err := e.svc.CreateDraft(e.ctx, &e.user, e.input(nil))
 	if err != nil || draft.Voucher != nil {
 		t.Fatalf("voucher = %+v, err = %v; want none", draft.Voucher, err)
+	}
+}
+
+func TestReservedVoucherIsCountedAtCheckout(t *testing.T) {
+	for _, reserve := range []bool{false, true} {
+		e := newCheckoutEnv(t)
+		code := e.withVoucher(t, `usage_limit = 1`)
+		e.svc.ReserveVouchers = reserve
+		out, err := e.svc.Create(e.ctx, &e.user, e.input(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := 0
+		if reserve {
+			want = 1
+		}
+		if n := e.d.Int(`SELECT used_count FROM vouchers WHERE code = $1`, code); n != want {
+			t.Fatalf("reserve=%v: used_count = %d, want %d", reserve, n, want)
+		}
+		if n := e.d.Int(`SELECT count(*) FROM voucher_usages WHERE order_id = $1 AND status = 'RESERVED' AND amount = 5000`, out.OrderID); n != want {
+			t.Fatalf("reserve=%v: reservations = %d, want %d", reserve, n, want)
+		}
+	}
+}
+
+// More shoppers than uses check out at once: exactly the limit succeeds.
+func TestConcurrentReservationsStayWithinTheLimit(t *testing.T) {
+	e := newCheckoutEnv(t)
+	code := e.withVoucher(t, `usage_limit = 3, per_user_limit = 0`)
+	e.svc.ReserveVouchers = true
+	inputs := make([]Input, 9)
+	for i := range inputs {
+		inputs[i] = e.input(nil)
+		inputs[i].CartID = e.anotherCart(t)
+		e.exec(t, `UPDATE carts SET applied_voucher_code = $1 WHERE id = $2`, code, inputs[i].CartID)
+	}
+	_, errs := e.run(inputs)
+	ok := 0
+	for _, err := range errs {
+		if err == nil {
+			ok++
+			continue
+		}
+		requireAppError(t, err, http.StatusConflict, "VOUCHER_USAGE_EXCEEDED")
+	}
+	if ok != 3 || e.orders() != 3 || e.d.Int(`SELECT used_count FROM vouchers WHERE code = $1`, code) != 3 {
+		t.Fatalf("succeeded = %d, orders = %d; want 3", ok, e.orders())
+	}
+}
+
+func TestConcurrentReservationsStayWithinThePerUserLimit(t *testing.T) {
+	e := newCheckoutEnv(t)
+	code := e.withVoucher(t, `per_user_limit = 1`)
+	e.svc.ReserveVouchers = true
+	inputs := make([]Input, 5)
+	for i := range inputs {
+		inputs[i] = e.input(nil)
+		inputs[i].CartID = e.anotherCart(t)
+		e.exec(t, `UPDATE carts SET applied_voucher_code = $1 WHERE id = $2`, code, inputs[i].CartID)
+	}
+	_, errs := e.run(inputs)
+	ok := 0
+	for _, err := range errs {
+		if err == nil {
+			ok++
+		}
+	}
+	if ok != 1 || e.orders() != 1 {
+		t.Fatalf("succeeded = %d, orders = %d; want 1", ok, e.orders())
+	}
+}
+
+func TestReserveTxRefusesAChangedDiscount(t *testing.T) {
+	e := newCheckoutEnv(t)
+	code := e.withVoucher(t, "")
+	in := voucher.EvaluateInput{TenantID: e.tenant, Code: code, UserID: mustUUID(t, e.user), Lines: []voucher.Line{{Subtotal: 20000}}}
+	priced, err := e.svc.Vouchers.EvaluateOn(e.ctx, e.d.Q, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.exec(t, `UPDATE vouchers SET value = 4000 WHERE code = $1`, code)
+	if err := e.svc.Vouchers.ReserveTx(e.ctx, e.d.Q, in, priced, mustUUID(t, e.cart)); !errors.Is(err, voucher.ErrChanged) {
+		t.Fatalf("err = %v, want ErrChanged", err)
+	}
+	if n := e.d.Int(`SELECT used_count FROM vouchers WHERE code = $1`, code); n != 0 {
+		t.Fatalf("used_count = %d, want 0", n)
 	}
 }

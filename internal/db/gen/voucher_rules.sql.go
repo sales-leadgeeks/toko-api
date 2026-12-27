@@ -289,3 +289,27 @@ func (q *Queries) ReleaseVoucherReservations(ctx context.Context, orderIds []pgt
 	}
 	return result.RowsAffected(), nil
 }
+
+const reserveVoucherUsage = `-- name: ReserveVoucherUsage :exec
+INSERT INTO voucher_usages (voucher_id, user_id, order_id, amount, status)
+VALUES ($1, $2, $3, $4, 'RESERVED')
+`
+
+type ReserveVoucherUsageParams struct {
+	VoucherID pgtype.UUID `json:"voucher_id"`
+	UserID    pgtype.UUID `json:"user_id"`
+	OrderID   pgtype.UUID `json:"order_id"`
+	Amount    int64       `json:"amount"`
+}
+
+// Holds one use for an order that waits for payment. The caller holds the voucher
+// row lock and has checked the limits; IncreaseVoucherUsedCount counts the use.
+func (q *Queries) ReserveVoucherUsage(ctx context.Context, arg ReserveVoucherUsageParams) error {
+	_, err := q.db.Exec(ctx, reserveVoucherUsage,
+		arg.VoucherID,
+		arg.UserID,
+		arg.OrderID,
+		arg.Amount,
+	)
+	return err
+}

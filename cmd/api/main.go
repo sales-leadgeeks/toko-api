@@ -552,6 +552,7 @@ func main() {
 		Currency:                cfg.CurrencyCode,
 		Events:                  bus,
 		InventoryReservationTTL: cfg.PaymentIntentTTL,
+		ReserveVouchers:         cfg.VoucherReserveAtCheckout,
 		RequireIdempotencyKey:   cfg.CheckoutRequireIdempotencyKey,
 		Logger:                  &logger,
 	}

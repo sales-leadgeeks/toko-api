@@ -85,6 +85,42 @@ func (s *Service) EvaluateOn(ctx context.Context, q EvaluateQueries, in Evaluate
 	return Evaluate(ctx, q, s.now(), s.DefaultPerUserLimit, in)
 }
 
+// ErrChanged means the voucher no longer gives the discount the order was priced
+// with. The caller prices the order again.
+var ErrChanged = errors.New("voucher changed while the order was being placed")
+
+// ReserveQueries is the slice of the generated queries ReserveTx needs.
+type ReserveQueries interface {
+	EvaluateQueries
+	ReserveVoucherUsage(ctx context.Context, arg dbgen.ReserveVoucherUsageParams) error
+	IncreaseVoucherUsedCount(ctx context.Context, id pgtype.UUID) error
+}
+
+// ReserveTx holds one use of the voucher for an unpaid order on q (the caller's
+// transaction). It locks the voucher row, evaluates it again and counts the use,
+// so concurrent orders can never exceed a limit. priced is the evaluation the
+// order was priced with; when the voucher gives another discount now, ReserveTx
+// returns ErrChanged. Call it last: vouchers end the lock order.
+func (s *Service) ReserveTx(ctx context.Context, q ReserveQueries, in EvaluateInput, priced Evaluation, orderID pgtype.UUID) error {
+	in.Lock = true
+	current, err := s.EvaluateOn(ctx, q, in)
+	if err != nil {
+		return err
+	}
+	if current.Voucher.ID != priced.Voucher.ID || current.Discount != priced.Discount {
+		return ErrChanged
+	}
+	if err := q.ReserveVoucherUsage(ctx, dbgen.ReserveVoucherUsageParams{
+		VoucherID: current.Voucher.ID, UserID: in.UserID, OrderID: orderID, Amount: current.Discount,
+	}); err != nil {
+		return fmt.Errorf("reserve voucher usage: %w", err)
+	}
+	if err := q.IncreaseVoucherUsedCount(ctx, current.Voucher.ID); err != nil {
+		return fmt.Errorf("count reserved voucher: %w", err)
+	}
+	return nil
+}
+
 // SettleQueries is the slice of the generated queries SettleTx needs. Callers
 // pass queries bound to their own transaction so the usage row and the
 // used_count increment commit or roll back with it. *dbgen.Queries and the

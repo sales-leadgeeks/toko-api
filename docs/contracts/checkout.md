@@ -134,7 +134,7 @@ Status values are returned in **lowercase** (e.g. `pending_payment`, not `PENDIN
 
 The cart's voucher is evaluated inside the checkout transaction, on the exact lines being ordered and for the signed-in customer. The cart, the draft, the checkout and the admin preview share one rule (`internal/voucher`, `Evaluate`). A voucher that does not apply refuses the order; the discount is never dropped silently. The per-customer limit is `perUserLimit`: not set means `VOUCHER_PER_USER_LIMIT_DEFAULT`, `0` means unlimited.
 
-A use is recorded when the order is paid. Settlement never refuses a paid order because of a voucher limit.
+A use is recorded when the order is paid. With `VOUCHER_RESERVE_AT_CHECKOUT=true` it is reserved when the order is created, under the voucher's row lock, and given back when the order ends unpaid, so limits also hold for orders that wait for payment. Settlement never refuses a paid order because of a voucher limit.
 
 ### Checkout draft
 

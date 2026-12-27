@@ -88,3 +88,9 @@ SELECT id, category_id, brand_id
 FROM products
 WHERE tenant_id = sqlc.arg(tenant_id)
   AND id = ANY(sqlc.arg(product_ids)::uuid[]);
+
+-- name: ReserveVoucherUsage :exec
+-- Holds one use for an order that waits for payment. The caller holds the voucher
+-- row lock and has checked the limits; IncreaseVoucherUsedCount counts the use.
+INSERT INTO voucher_usages (voucher_id, user_id, order_id, amount, status)
+VALUES ($1, $2, $3, $4, 'RESERVED');
