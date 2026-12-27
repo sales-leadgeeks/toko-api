@@ -286,6 +286,8 @@ type Querier interface {
 	DeleteExpiredRecommendationCache(ctx context.Context) error
 	DeleteNewsletterSubscriptions(ctx context.Context, email string) error
 	DeleteOldAuditLogs(ctx context.Context, arg DeleteOldAuditLogsParams) (int64, error)
+	DeleteOldCustomerViews(ctx context.Context, before pgtype.Timestamptz) (int64, error)
+	DeleteOldGuestViews(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	DeleteOrderedCartItems(ctx context.Context, arg DeleteOrderedCartItemsParams) error
 	DeletePasswordResetsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeletePriceTiers(ctx context.Context, arg DeletePriceTiersParams) error
@@ -298,6 +300,9 @@ type Querier interface {
 	DeleteSessionByToken(ctx context.Context, refreshToken string) error
 	DeleteSessionsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeleteStaleProductSalesForTenant(ctx context.Context, tenantID pgtype.UUID) (int64, error)
+	// Keeps the latest rows of a store. A guest id is whatever the client sends, so
+	// nothing else limits how many guests there are.
+	DeleteSurplusGuestViews(ctx context.Context, arg DeleteSurplusGuestViewsParams) (int64, error)
 	DeleteTwoFactor(ctx context.Context, userID pgtype.UUID) error
 	// Addresses nobody confirmed. Their link stopped working before this time.
 	DeleteUnconfirmedSubscribers(ctx context.Context, before pgtype.Timestamptz) (int64, error)
@@ -322,6 +327,10 @@ type Querier interface {
 	// bucket = number of edges <= price, i.e. 0 for price < edges[1], len(edges) for price >= last edge.
 	FacetPriceBucketsPublic(ctx context.Context, arg FacetPriceBucketsPublicParams) ([]FacetPriceBucketsPublicRow, error)
 	FindCartItemByProductVariant(ctx context.Context, arg FindCartItemByProductVariantParams) (CartItem, error)
+	// Recommendations from what customers bought and looked at
+	// (internal/recommendations, RECOMMENDATIONS_V2_ENABLED).
+	// ref is the id or the slug of a product.
+	FindPublishedProduct(ctx context.Context, arg FindPublishedProductParams) (pgtype.UUID, error)
 	ForgetAuthorOfAnswers(ctx context.Context, answeredBy pgtype.UUID) error
 	// Answers in the tickets of other people. The user's own tickets are deleted.
 	ForgetAuthorOfSupportMessages(ctx context.Context, authorID pgtype.UUID) error
@@ -609,17 +618,26 @@ type Querier interface {
 	// Returns ONLY actionable rows (current effective price below the price at
 	// subscribe time); see ListPendingBackInStockSubscriptions for why.
 	ListPendingPriceDropSubscriptions(ctx context.Context, arg ListPendingPriceDropSubscriptionsParams) ([]ListPendingPriceDropSubscriptionsRow, error)
+	// Published products by units sold (internal/catalog/popularity.go), then the newest.
+	ListPopularProducts(ctx context.Context, arg ListPopularProductsParams) ([]ListPopularProductsRow, error)
 	// Queries that start with like_prefix (an escaped LIKE pattern) and were made by
 	// enough different visitors, most visitors first.
 	ListPopularQueries(ctx context.Context, arg ListPopularQueriesParams) ([]ListPopularQueriesRow, error)
 	ListPriceTiers(ctx context.Context, arg ListPriceTiersParams) ([]ListPriceTiersRow, error)
+	ListProductIDsAfter(ctx context.Context, arg ListProductIDsAfterParams) ([]pgtype.UUID, error)
 	ListProductImages(ctx context.Context, arg ListProductImagesParams) ([]ListProductImagesRow, error)
 	ListProductQuestions(ctx context.Context, arg ListProductQuestionsParams) ([]ListProductQuestionsRow, error)
 	ListProductReviews(ctx context.Context, arg ListProductReviewsParams) ([]ListProductReviewsRow, error)
 	// Category and brand of products, for vouchers limited to either.
 	ListProductScopes(ctx context.Context, arg ListProductScopesParams) ([]ListProductScopesRow, error)
+	// Published products from the same orders as the seeds, most orders first.
+	ListProductsBoughtWith(ctx context.Context, arg ListProductsBoughtWithParams) ([]ListProductsBoughtWithRow, error)
 	ListProductsByTenant(ctx context.Context, arg ListProductsByTenantParams) ([]ListProductsByTenantRow, error)
 	ListProductsPublic(ctx context.Context, arg ListProductsPublicParams) ([]ListProductsPublicRow, error)
+	// Published products looked at by the same visitors as the seeds, most visitors first.
+	ListProductsViewedWith(ctx context.Context, arg ListProductsViewedWithParams) ([]ListProductsViewedWithRow, error)
+	// What the answers show of these products, in the given order.
+	ListRecommendedProducts(ctx context.Context, arg ListRecommendedProductsParams) ([]ListRecommendedProductsRow, error)
 	// Pending referrals with the first order of the new customer that counts: it was
 	// delivered hold_days ago, no return is open, and the goods that were not refunded
 	// are worth at least min_amount. With an id it looks at that referral only.
@@ -754,7 +772,23 @@ type Querier interface {
 	PruneSearchHistory(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	PruneSearchQueries(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	QueryMatchesProduct(ctx context.Context, arg QueryMatchesProductParams) (bool, error)
+	// Counts, for the pairs whose first product is in products, the orders that hold
+	// both. Only orders that count as sales (see product_sales.sql) made since then
+	// count. Very large orders are left out: they say little and hold many pairs.
+	// Rows that are right already are not written, and pairs without an order go.
+	// EXCEPT always compares by hash. A join can turn quadratic when estimates are off.
+	RebuildOrderPairs(ctx context.Context, arg RebuildOrderPairsParams) (RebuildOrderPairsRow, error)
+	// Like RebuildOrderPairs, for the visitors who looked at both products. A pair needs
+	// min_visitors, so it does not show what one person looked at. A customer counts
+	// only with consent.
+	RebuildViewPairs(ctx context.Context, arg RebuildViewPairsParams) (RebuildViewPairsRow, error)
+	// Stores nothing for an unknown product or without consent. The lock on the
+	// preferences makes a customer who switches tracking off wait for this row, which
+	// is then deleted with the others (DeleteUserProductViews).
+	RecordCustomerView(ctx context.Context, arg RecordCustomerViewParams) (int64, error)
 	RecordDomainEventDispatchFailure(ctx context.Context, arg RecordDomainEventDispatchFailureParams) error
+	// Stores nothing for an unknown product.
+	RecordGuestView(ctx context.Context, arg RecordGuestViewParams) (int64, error)
 	// Messages customers did not ask for at that moment: cart reminders and product
 	// alerts by mail. They share a limit per customer, store and week.
 	// No row when the customer had max_per_week messages in the last seven days. Two
@@ -854,11 +888,17 @@ type Querier interface {
 	// Gives a guest cart to the customer it was merged for.
 	TransferCartToUser(ctx context.Context, arg TransferCartToUserParams) error
 	TransitionInventoryReservation(ctx context.Context, arg TransitionInventoryReservationParams) (InventoryReservation, error)
+	// Keeps the latest views of a customer in a store.
+	TrimCustomerViews(ctx context.Context, arg TrimCustomerViewsParams) error
+	// Keeps the latest views of a guest in a store.
+	TrimGuestViews(ctx context.Context, arg TrimGuestViewsParams) error
 	// Keeps the $2 most recently (re)subscribed subscriptions of a user and
 	// deletes the rest. updated_at is bumped by the CreatePushSubscription upsert.
 	TrimPushSubscriptions(ctx context.Context, arg TrimPushSubscriptionsParams) error
 	// Transaction-scoped advisory lock so only one refresher works on a tenant at a time.
 	TryLockProductSalesTenant(ctx context.Context, tenantID pgtype.UUID) (bool, error)
+	// Held until the transaction ends, so one run at a time works on a store.
+	TryLockRecommendationPairs(ctx context.Context, tenantID pgtype.UUID) (bool, error)
 	UnsetDefaultAddresses(ctx context.Context, arg UnsetDefaultAddressesParams) error
 	// An open confirmation link stops working too.
 	UnsubscribeNewsletter(ctx context.Context, arg UnsubscribeNewsletterParams) error

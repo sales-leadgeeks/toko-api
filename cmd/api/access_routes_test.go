@@ -61,6 +61,7 @@ func accessRoutes() []route {
 		{op: "GET /api/v1/recommendations/trending", want: 200},
 		{op: "GET /api/v1/products/{id}/frequently-bought-together", path: id("$product"), want: 200, foreign: 200},
 		{op: "GET /api/v1/products/{id}/also-viewed", path: id("$product"), want: 200, foreign: 200},
+		{op: "POST /api/v1/events/product-view", body: obj{"productId": "$product", "anonId": "$new"}, want: 204, foreign: 204},
 
 		// Search.
 		{op: "GET /api/v1/search/suggestions", query: "q=item", want: 200},

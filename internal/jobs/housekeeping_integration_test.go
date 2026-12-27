@@ -30,6 +30,14 @@ func TestHousekeepingIntegration(t *testing.T) {
 		($1, 'new@example.test', 'PENDING', now() + interval '1 day'), ($1, 'late@example.test', 'PENDING', now() - interval '1 day'),
 		($1, 'forgotten@example.test', 'PENDING', now() - interval '8 days'), ($1, 'reader@example.test', 'SUBSCRIBED', now() - interval '8 days')`, store)
 	require.NoError(t, err)
+	seen, _ := d.Variant(store, 1)
+	again, _ := d.Variant(store, 1)
+	_, err = d.Pool.Exec(ctx, `INSERT INTO guest_product_views(tenant_id, visitor, product_id, viewed_at) VALUES
+		($1, 'g', $2, now() - interval '29 days'), ($1, 'g', $3, now() - interval '31 days')`, store, seen, again)
+	require.NoError(t, err)
+	_, err = d.Pool.Exec(ctx, `INSERT INTO user_product_views(tenant_id, user_id, product_id, last_viewed_at) VALUES
+		($1, $4, $2, now() - interval '179 days'), ($1, $4, $3, now() - interval '181 days')`, store, seen, again, user)
+	require.NoError(t, err)
 	count := func(table, column string) int {
 		return d.Int(`SELECT count(*) FROM `+table+` WHERE `+column+` = $1`, user)
 	}
@@ -38,6 +46,10 @@ func TestHousekeepingIntegration(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "late@example.test new@example.test reader@example.test",
 		d.Str(`SELECT string_agg(email::text, ' ' ORDER BY email) FROM newsletter_subscribers WHERE tenant_id = $1`, store))
+	for _, table := range []string{"guest_product_views", "user_product_views"} {
+		require.Equal(t, 1, d.Int(`SELECT count(*) FROM `+table+` WHERE tenant_id = $1`, store), table)
+		require.Equal(t, 1, d.Int(`SELECT count(*) FROM `+table+` WHERE tenant_id = $1 AND product_id = $2`, store, seen), table)
+	}
 	require.Equal(t, 1, count("sessions", "user_id"))
 	require.Equal(t, 1, count("password_resets", "user_id"))
 	require.Equal(t, 1, count("email_verifications", "user_id"))

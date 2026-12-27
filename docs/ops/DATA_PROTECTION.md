@@ -22,7 +22,9 @@ It is not legal advice: have a lawyer confirm the periods and texts below.
 | Notifications, alerts, push devices | `notifications`, `product_alert_subscriptions`, `push_subscriptions` | service | the account is deleted |
 | Recent and saved searches | `search_history`, `saved_searches` | convenience | the customer clears them, 180 days (history), or the account is deleted |
 | Popular searches | `search_query_visitors` | statistics | 30 days; the visitor is a keyed hash |
-| Product views | `user_product_views` | recommendations | the account is deleted |
+| Products a customer looked at, with consent | `user_product_views` | recommendations | 180 days after the last visit, consent is withdrawn, or the account is deleted; the latest 50 per store |
+| Products a guest looked at | `guest_product_views` | recommendations | 30 days; the visitor is a keyed hash |
+| Products bought or looked at together | `order_product_pairs`, `product_view_pairs` | recommendations | counted again every hour from the rows above; numbers only, no person |
 | Reminders and alert mail: kind and time | `marketing_messages` | the weekly limit of messages | the account is deleted; after a year |
 | Newsletter: address, language, times of confirmation and unsubscribe | `newsletter_subscribers` | marketing; the times are evidence of consent | the account is deleted; an address nobody confirmed: a week after its link expired |
 | Sessions, sign-in tokens | `sessions`, `password_resets`, `email_verifications` | security | expiry (sessions) or a week after expiry; job `housekeeping` |
@@ -42,7 +44,7 @@ in neither the data export nor its list of exceptions.
 | Correct | profile, addresses and preferences endpoints |
 | Delete | `DELETE /users/me`, immediately, once orders and returns are finished |
 | Give and withdraw consent | `PUT /users/me/privacy`; marketing and tracking are off until chosen; every choice is recorded. Newsletter: a confirmation link (`NEWSLETTER_DOUBLE_OPT_IN`) and an unsubscribe link in every mail |
-| Object to being counted | `analyticsTracking`; searches of these customers are not counted |
+| Object to being counted | `analyticsTracking`; searches of these customers are not counted, and the products they look at are not stored |
 
 ## Protection
 

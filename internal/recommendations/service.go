@@ -17,7 +17,8 @@ import (
 // look at.
 type Consent func(ctx context.Context, user pgtype.UUID) (bool, error)
 
-// Service answers the recommendation lists.
+// Service answers the recommendation lists while RECOMMENDATIONS_V2_ENABLED is off.
+// Signals does it while the flag is on.
 type Service struct {
 	queries queryProvider
 	consent Consent
@@ -49,6 +50,8 @@ type ProductListItem struct {
 	Thumbnail *string `json:"thumbnail,omitempty"`
 	Rating    float64 `json:"rating"`
 	InStock   bool    `json:"inStock"`
+	// Reason says why the product is in the list; only Signals sets it.
+	Reason string `json:"reason,omitempty"`
 }
 
 // NewService constructs a Service instance.

@@ -1093,7 +1093,9 @@ paths:
   /api/v1/recommendations/trending:
     get:
       summary: Get trending products
-      description: Returns currently trending/popular products across the platform.
+      description: >
+        Popular products of the store: by rating, or by units sold with
+        `RECOMMENDATIONS_V2_ENABLED`.
       parameters:
         - in: query
           name: limit
@@ -1118,14 +1120,17 @@ paths:
   /api/v1/products/{id}/frequently-bought-together:
     get:
       summary: Get frequently bought together products
-      description: Returns products frequently bought together with the specified product.
+      description: >
+        Products from the same orders as this one, most orders first. An unknown product has an
+        empty list. With `RECOMMENDATIONS_V2_ENABLED` the list is filled with what visitors of
+        the product look at and with popular products, up to 10.
       parameters:
         - in: path
           name: id
+          description: Id or slug of the product
           required: true
           schema:
             type: string
-            format: uuid
       responses:
         '200':
           description: Frequently bought together products
@@ -1147,14 +1152,17 @@ paths:
   /api/v1/products/{id}/also-viewed:
     get:
       summary: Get customers also viewed products
-      description: Returns products other customers viewed after viewing the specified product.
+      description: >
+        Products the visitors of this one look at, most visitors first. An unknown product has an
+        empty list. With `RECOMMENDATIONS_V2_ENABLED` the list is filled with what is bought with
+        the product and with popular products, up to 10.
       parameters:
         - in: path
           name: id
+          description: Id or slug of the product
           required: true
           schema:
             type: string
-            format: uuid
       responses:
         '200':
           description: Also viewed products
@@ -1173,6 +1181,46 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+  /api/v1/events/product-view:
+    post:
+      summary: Record that a visitor looks at a product
+      description: |
+        Send it once per visit to a product page (`RECOMMENDATIONS_V2_ENABLED`). The answer is the
+        same whether the view was stored or not. It is not stored
+
+        - for a signed-in customer, unless the privacy preferences `analyticsTracking` and
+          `dataProcessing` are on. `anonId` is ignored then;
+        - for a guest without an `anonId`, or with an expired token. Send it for a guest only
+          after the visitor accepted analytics. The `anonId` is stored as a keyed hash;
+        - for a product that is unknown or not published.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [productId]
+              properties:
+                productId: { type: string, format: uuid }
+                anonId: { type: string, maxLength: 128, description: The visitor id of a guest }
+      responses:
+        '204':
+          description: Received
+        '400':
+          description: '`INVALID_BODY`, `VALIDATION_ERROR` or `MISSING_TENANT`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '404':
+          description: '`FEATURE_DISABLED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`: more than 60 views in a minute'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/products/{id}/reviews:
     get:
       summary: List product reviews
@@ -9442,6 +9490,12 @@ components:
         thumbnail: { type: string }
         rating: { type: number, format: double }
         inStock: { type: boolean }
+        reason:
+          type: string
+          enum: [co_purchase, browsing, popular]
+          description: >
+            Why the product is in the list: bought together, looked at by the same visitors, or
+            popular in the store. Only with `RECOMMENDATIONS_V2_ENABLED`.
     ProductVariant:
       type: object
       required: [id, price, stock, attributes]

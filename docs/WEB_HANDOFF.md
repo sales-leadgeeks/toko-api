@@ -956,23 +956,44 @@ the feature, keep the current refresh.
 
 ### WEB-42 Better recommendations
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoints:** the four existing recommendation endpoints, and
   `POST /events/product-view`
 - **Role:** public
 - **Flag:** `RECOMMENDATIONS_V2_ENABLED`
 
 Paths and shapes stay the same. Each product gains an optional `reason`:
-`"co_purchase"`, `"browsing"` or `"popular"`. When there is not enough data the
-answer falls back to popular products, so lists are not empty.
+`"co_purchase"` (in the same orders), `"browsing"` (looked at by the same visitors) or
+`"popular"` (sold most). When there is not enough data the answer falls back to popular
+products, so lists are not empty. A list is empty only for an unknown product or a store
+without products.
 
-`POST /events/product-view` with `{"productId", "anonId"?}` answers `204`. For a
-signed-in shopper it is stored only while the privacy preference
-`analyticsTracking` is on. For a guest, send it only after the visitor accepted
-analytics.
+| Endpoint | Reasons, in this order |
+|---|---|
+| `GET /products/{id}/frequently-bought-together` | `co_purchase`, `browsing`, `popular` |
+| `GET /products/{id}/also-viewed` | `browsing`, `co_purchase`, `popular` |
+| `GET /recommendations/personalized` | the same as the first, starting from the 10 products the customer looked at last; guests, and customers without `analyticsTracking`, get `popular` only |
+| `GET /recommendations/trending` | `popular` |
+
+One list can mix reasons. Products that are not in stock come last. A product is in a list
+once, and never in its own list. `co_purchase` and `browsing` are counted again every hour, so
+a new order or view does not show at once.
+
+`POST /events/product-view` with `{"productId", "anonId"?}` answers `204`, also when
+nothing is stored. `productId` is the id, not the slug. For a signed-in shopper the view is
+stored only while the privacy preferences `analyticsTracking` and `dataProcessing` are on,
+and `anonId` is ignored; switching one of them off deletes the stored views. For a guest,
+send it only after the visitor accepted analytics. `anonId` is at most 128 characters, the
+same for every visit of a guest; without it nothing is stored. With an expired token nothing
+is stored either, so refresh the token first.
+
+Errors: `400 VALIDATION_ERROR` (`details.field`), `404 FEATURE_DISABLED`,
+`429 RATE_LIMIT_EXCEEDED` (more than 60 views a minute per customer, or per address of
+guests).
 
 **UI:** send one view event per product page visit when consent allows it, and
-ignore failures. Choose the section title from `reason`.
+ignore failures. Choose the section title from `reason`, for example that of the first
+product.
 
 ### WEB-43 Feature flags and experiments
 

@@ -86,10 +86,16 @@ func TestPreferences(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, allowed)
 
+	product, _ := e.d.Variant(e.tenant, 1)
+	views := func() int { return e.d.Int(`SELECT count(*) FROM user_product_views WHERE user_id = $1`, user) }
+	e.exec(`INSERT INTO user_product_views(tenant_id, user_id, product_id) VALUES ($1, $2, $3)`, e.tenant, user, product)
+	require.Equal(t, http.StatusOK, e.do(user, http.MethodPut, "/privacy", choice).Status)
+	require.Equal(t, 1, views())
 	require.Equal(t, http.StatusOK, e.do(user, http.MethodPut, "/privacy", strings.Replace(choice, `"analyticsTracking":true`, `"analyticsTracking":false`, 1)).Status)
+	require.Zero(t, views(), "views are forgotten with the consent")
 	require.Equal(t, http.StatusBadRequest, e.do(user, http.MethodPut, "/privacy", `{"profileVisibility":"everyone"}`).Status)
 	require.Equal(t, http.StatusBadRequest, e.do(user, http.MethodPut, "/privacy", `[`).Status)
-	require.Equal(t, "true,true,true,false", e.d.Str(
+	require.Equal(t, "true,true,true,true,false", e.d.Str(
 		`SELECT string_agg(preferences->>'analyticsTracking', ',' ORDER BY changed_at) FROM privacy_preference_changes WHERE user_id = $1`, user),
 		"every choice is kept")
 }
@@ -140,7 +146,9 @@ func (e env) fill(user pgtype.UUID) (order fx.Order, returnID string) {
 	e.Cleanup(func() {
 		_, _ = e.d.Pool.Exec(context.Background(), `DELETE FROM audit_logs WHERE actor_user_id = $1`, user)
 	})
-	require.NoError(e, e.svc.Save(context.Background(), user, Defaults()))
+	choice := Defaults()
+	choice.AnalyticsTracking = true // or the viewed products are deleted
+	require.NoError(e, e.svc.Save(context.Background(), user, choice))
 	return order, returnID
 }
 

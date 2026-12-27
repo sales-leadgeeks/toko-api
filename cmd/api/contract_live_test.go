@@ -124,7 +124,9 @@ func (m *mailbox) take(to string) string {
 	return body
 }
 
-func newContract(t *testing.T) *contract {
+// newContract runs the API with its optional features on. overrides are settings as
+// "KEY=value".
+func newContract(t *testing.T, overrides ...string) *contract {
 	t.Helper()
 	db := pgfixture.Open(t) // skips without TEST_DATABASE_URL
 	redisURL := os.Getenv("REDIS_URL")
@@ -177,7 +179,12 @@ func newContract(t *testing.T) *contract {
 		"PAYMENT_BANK_ACCOUNT_NUMBER": "1234567890",
 		"PUSH_VAPID_PUBLIC_KEY":       vapidPublic,
 		"PUSH_VAPID_PRIVATE_KEY":      vapidPrivate,
+		"RECOMMENDATIONS_V2_ENABLED":  "true",
 	} {
+		t.Setenv(k, v)
+	}
+	for _, override := range overrides {
+		k, v, _ := strings.Cut(override, "=")
 		t.Setenv(k, v)
 	}
 	cfg, err := config.Load()

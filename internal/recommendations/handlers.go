@@ -1,6 +1,7 @@
 package recommendations
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 
@@ -8,14 +9,22 @@ import (
 	"github.com/noah-isme/backend-toko/internal/common"
 )
 
+// Recommender answers the recommendation lists. A product is named by its id or slug.
+type Recommender interface {
+	Personalized(ctx context.Context, limit int) ([]ProductListItem, error)
+	Trending(ctx context.Context, limit int) ([]ProductListItem, error)
+	FrequentlyBoughtTogether(ctx context.Context, product string) ([]ProductListItem, error)
+	CustomersAlsoViewed(ctx context.Context, product string) ([]ProductListItem, error)
+}
+
 // Handler exposes recommendation endpoints.
 type Handler struct {
-	service *Service
+	service Recommender
 }
 
 // HandlerConfig configures the Handler dependencies.
 type HandlerConfig struct {
-	Service *Service
+	Service Recommender
 }
 
 // NewHandler constructs a Handler.

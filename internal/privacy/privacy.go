@@ -64,17 +64,26 @@ func (s *Service) AllowsAnalytics(ctx context.Context, user pgtype.UUID) (bool, 
 	return p.AnalyticsTracking && p.DataProcessing, err
 }
 
-// Save stores the preferences and keeps a record of the choice.
+// Save stores the preferences and keeps a record of the choice. Switching analytics
+// off also deletes which products the customer looked at.
 func (s *Service) Save(ctx context.Context, user pgtype.UUID, p Preferences) error {
 	switch p.ProfileVisibility {
 	case "public", "friends", "private":
 	default:
 		return common.NewAppError("BAD_REQUEST", "invalid profile visibility", http.StatusBadRequest, nil)
 	}
-	return s.Q.SavePrivacyPreferences(ctx, dbgen.SavePrivacyPreferencesParams{
-		UserID: user, MarketingEmails: p.MarketingEmails, OrderUpdates: p.OrderUpdates, SecurityAlerts: p.SecurityAlerts,
-		ProfileVisibility: p.ProfileVisibility, DataProcessing: p.DataProcessing, AnalyticsTracking: p.AnalyticsTracking,
-		CartReminders: p.CartReminders,
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := s.Q.WithTx(tx)
+		err := q.SavePrivacyPreferences(ctx, dbgen.SavePrivacyPreferencesParams{
+			UserID: user, MarketingEmails: p.MarketingEmails, OrderUpdates: p.OrderUpdates, SecurityAlerts: p.SecurityAlerts,
+			ProfileVisibility: p.ProfileVisibility, DataProcessing: p.DataProcessing, AnalyticsTracking: p.AnalyticsTracking,
+			CartReminders: p.CartReminders,
+		})
+		if err != nil || (p.AnalyticsTracking && p.DataProcessing) {
+			return err
+		}
+		// After the preferences, which wait for a view that is being stored.
+		return q.DeleteUserProductViews(ctx, user)
 	})
 }
 
@@ -121,10 +130,11 @@ func (s *Service) Delete(ctx context.Context, user pgtype.UUID) error {
 			func() error { return q.ForgetAuthorOfSupportMessages(ctx, user) },
 			func() error { return q.ForgetAuthorOfAnswers(ctx, user) },
 			func() error { return q.DeleteUserCarts(ctx, user) },
-			func() error { return q.DeleteUserProductViews(ctx, user) },
 			func() error { return q.DeleteUserRecommendations(ctx, user) },
 			func() error { return q.DeleteNewsletterSubscriptions(ctx, account.Email) },
 			func() error { return q.DeleteUser(ctx, user) },
+			// Last: the preferences, deleted with the user, wait for a view that is being stored.
+			func() error { return q.DeleteUserProductViews(ctx, user) },
 		} {
 			if err := step(); err != nil {
 				return err
