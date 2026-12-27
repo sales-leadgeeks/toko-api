@@ -370,7 +370,7 @@ in when they press "Helpful".
 
 ### WEB-12 Saved searches
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** signed in
 - **Flag:** none
 
@@ -404,12 +404,15 @@ envelope.
 Errors: `400 VALIDATION_ERROR`, `404 NOT_FOUND`, `409 LIMIT_REACHED`
 (`details: {"limit": 50}`).
 
+The notification's `data` is `{"savedSearchId", "count", "products": [{"id", "slug",
+"title"}]}` with at most 5 products.
+
 **UI:** no path change. Handle `409 LIMIT_REACHED`. Link a `saved_search.match`
 notification to `/products` with the filters of `data.savedSearchId`.
 
 ### WEB-13 Search suggestions and trending
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** public; `recent` needs a sign-in
 - **Flag:** none
 
@@ -418,6 +421,8 @@ notification to `/products` with the filters of `data.savedSearchId`.
 | `GET /search/suggestions?q=sep&limit=10` | array of suggestions |
 | `GET /search/trending?limit=10` | array of suggestions of type `query` |
 | `GET /search/recent?limit=10` | the customer's own recent queries |
+| `DELETE /search/recent` | `204`, forgets them |
+| `POST /search/events` with `{"query"}` | `204`, records a search |
 
 ```json
 [
@@ -434,8 +439,11 @@ notification to `/products` with the filters of `data.savedSearchId`.
 - Only queries made by several different visitors appear in suggestions or
   trending.
 
-**UI:** no path change. For type `query`, search for `value`; for the others, go
-to the product, category or brand.
+**UI:** no path change for reading. For type `query`, search for `value`; for the
+others, go to the product, category or brand. Send `POST /search/events` once from the
+browser for each search a visitor makes (not for page or filter changes), with
+`requiresAuth: true` when signed in, and ignore failures. Suggestions of type `query`,
+trending and recent stay empty until the client sends it.
 
 ### WEB-14 Answers the client already expects
 

@@ -114,6 +114,8 @@ func (c *contract) engagement() {
 	c.call(request{op: "POST /api/v1/push/subscription", as: c.customer, want: 400, body: obj{"endpoint": "https://example.test/x", "keys": obj{"p256dh": "a", "auth": "b"}}})
 	c.call(request{op: "DELETE /api/v1/push/subscription", as: c.customer, want: 200})
 
+	c.searches()
+
 	ticket := c.call(request{op: "POST /api/v1/support/tickets", as: c.customer, want: 201, body: obj{"subject": "Pesanan", "message": "Kapan dikirim?"}}).str("data.id")
 	c.call(request{op: "POST /api/v1/support/tickets", as: c.customer, want: 400, body: obj{"subject": ""}})
 	c.call(request{op: "GET /api/v1/support/tickets", as: c.customer, want: 200})
@@ -278,4 +280,29 @@ func multipartFile(c *contract, field, name, contentType string, content []byte)
 	require.NoError(c.t, err)
 	require.NoError(c.t, w.Close())
 	return buf.Bytes(), w.FormDataContentType()
+}
+
+// searches covers suggestions, trending, recent and saved searches.
+func (c *contract) searches() {
+	item := c.seedCatalog("search")
+	c.exec(`UPDATE products SET title = 'Sepatu Kontrak' WHERE id = $1`, item.id)
+	for i := range 3 {
+		visitor := c.register(fmt.Sprintf("searcher%d", i))
+		c.call(request{op: "POST /api/v1/search/events", as: visitor, want: 204, body: obj{"query": "sepatu kontrak"}})
+	}
+	c.call(request{op: "POST /api/v1/search/events", as: c.customer, want: 204, body: obj{"query": "sepatu kontrak"}})
+	require.Equal(c.t, "query", c.call(request{op: "GET /api/v1/search/suggestions", query: "q=sepatu", want: 200}).str("0.type"))
+	require.Equal(c.t, "sepatu kontrak", c.call(request{op: "GET /api/v1/search/trending", want: 200}).str("0.value"))
+	c.call(request{op: "GET /api/v1/search/recent", as: c.customer, want: 200})
+	c.call(request{op: "DELETE /api/v1/search/recent", as: c.customer, want: 204})
+
+	saved := c.call(request{op: "POST /api/v1/search/saved", as: c.customer, want: 201, body: obj{
+		"name": "Sepatu", "alertEnabled": true, "filters": obj{"query": "sepatu", "priceRange": []int{0, 500000}, "sortBy": "relevance"},
+	}}).str("id")
+	c.call(request{op: "POST /api/v1/search/saved", as: c.customer, want: 400, body: obj{"name": "", "filters": obj{}}})
+	c.call(request{op: "GET /api/v1/search/saved", as: c.customer, want: 200})
+	c.call(request{op: "PATCH /api/v1/search/saved/{id}/alert", path: []string{saved}, as: c.customer, want: 200, body: obj{"alertEnabled": false}})
+	c.call(request{op: "PATCH /api/v1/search/saved/{id}/alert", path: []string{unknownID}, as: c.customer, want: 404, body: obj{"alertEnabled": false}})
+	c.call(request{op: "DELETE /api/v1/search/saved/{id}", path: []string{saved}, as: c.customer, want: 204})
+	c.call(request{op: "DELETE /api/v1/search/saved/{id}", path: []string{saved}, as: c.customer, want: 404})
 }

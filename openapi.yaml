@@ -1143,6 +1143,187 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/search/suggestions:
+    get:
+      summary: Complete a search text
+      description: Popular queries first, then categories, brands and products. Text shorter than 2 characters gives an empty list.
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 10, minimum: 1, maximum: 20 } }
+      responses:
+        '200':
+          description: Suggestions, best first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/SearchSuggestion' }
+  /api/v1/search/trending:
+    get:
+      summary: Most searched queries of the last 30 days
+      description: Only queries that several different visitors made and that match a product.
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 10, minimum: 1, maximum: 20 } }
+      responses:
+        '200':
+          description: Suggestions, best first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/SearchSuggestion' }
+  /api/v1/search/recent:
+    get:
+      summary: The customer's own latest queries
+      description: Newest first; kept for 180 days.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 10, minimum: 1, maximum: 20 } }
+      responses:
+        '200':
+          description: Suggestions, best first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/SearchSuggestion' }
+        '401':
+          description: Unauthorized
+    delete:
+      summary: Forget the customer's recent queries
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Forgotten
+        '401':
+          description: Unauthorized
+  /api/v1/search/events:
+    post:
+      summary: Record a search
+      description: >
+        Sent once per search a visitor makes. With a token the query joins the customer's recent
+        queries. A query that matches a product counts towards suggestions and trending.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: { type: string }
+      responses:
+        '204':
+          description: Recorded, or ignored when the text is shorter than 2 or longer than 100 characters
+        '400':
+          description: '`INVALID_BODY`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/search/saved:
+    get:
+      summary: List the customer's saved searches
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Saved searches, newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/SavedSearch' }
+        '401':
+          description: Unauthorized
+    post:
+      summary: Save a search
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, filters]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                filters: { $ref: '#/components/schemas/SearchFilters' }
+                alertEnabled: { type: boolean, default: false }
+      responses:
+        '201':
+          description: Saved search
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SavedSearch' }
+        '400':
+          description: '`INVALID_BODY` or `VALIDATION_ERROR` (`details.field`)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401':
+          description: Unauthorized
+        '409':
+          description: '`LIMIT_REACHED`: the customer has 50 saved searches (`details.limit`)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/search/saved/{id}:
+    delete:
+      summary: Delete a saved search
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204':
+          description: Deleted
+        '401':
+          description: Unauthorized
+        '404':
+          description: '`NOT_FOUND`: no such saved search of this customer'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/search/saved/{id}/alert:
+    patch:
+      summary: Switch the alert of a saved search
+      description: >
+        With the alert on, products that become visible from now on and match the search give one
+        `saved_search.match` notification a day.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [alertEnabled]
+              properties:
+                alertEnabled: { type: boolean }
+      responses:
+        '200':
+          description: Saved search
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SavedSearch' }
+        '400':
+          description: '`INVALID_BODY` or `VALIDATION_ERROR`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401':
+          description: Unauthorized
+        '404':
+          description: '`NOT_FOUND`: no such saved search of this customer'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/loyalty/profile:
     get:
       summary: Get loyalty profile
@@ -6981,6 +7162,42 @@ components:
         totalOrders: { type: integer, description: Orders of any status }
         paidOrders: { type: integer, description: Orders matching the revenue rule }
         averageOrderValue: { type: integer, format: int64, description: '`totalRevenue / paidOrders`; 0 when there are none' }
+    SearchSuggestion:
+      type: object
+      required: [type, value, label]
+      properties:
+        type: { type: string, enum: [query, product, category, brand] }
+        value: { type: string, description: 'The query text, or the slug of the product, category or brand' }
+        label: { type: string }
+        count: { type: integer, description: 'Searches of a query, or products of a category or brand' }
+        image: { type: string }
+    SearchFilters:
+      type: object
+      description: >
+        The storefront's filter state, stored as sent (at most 4 KB). Alerts match on the listed
+        fields.
+      additionalProperties: true
+      properties:
+        query: { type: string, maxLength: 200 }
+        categories: { type: array, items: { type: string }, description: Category slugs; any of them matches }
+        brands: { type: array, items: { type: string }, description: Brand slugs; any of them matches }
+        priceRange:
+          type: array
+          items: { type: [integer, 'null'] }
+          minItems: 2
+          maxItems: 2
+          description: Lowest and highest price. A highest price of 10000000 or more means no limit.
+        inStockOnly: { type: boolean }
+    SavedSearch:
+      type: object
+      required: [id, name, filters, createdAt, lastUsedAt, alertEnabled]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        filters: { $ref: '#/components/schemas/SearchFilters' }
+        createdAt: { type: string, format: date-time }
+        lastUsedAt: { type: string, format: date-time }
+        alertEnabled: { type: boolean }
     HelpfulVote:
       type: object
       required: [helpfulCount, myVote]

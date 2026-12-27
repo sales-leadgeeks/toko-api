@@ -58,6 +58,8 @@ func Open(t testing.TB) *DB {
 			`DELETE FROM carts WHERE tenant_id = ANY($1::uuid[])`,
 			`DELETE FROM flash_sale_campaigns WHERE tenant_id = ANY($1::uuid[])`,
 			`DELETE FROM products WHERE tenant_id = ANY($1::uuid[])`,
+			`DELETE FROM categories WHERE tenant_id = ANY($1::uuid[])`,
+			`DELETE FROM brands WHERE tenant_id = ANY($1::uuid[])`,
 			`DELETE FROM webhook_endpoints WHERE tenant_id = ANY($1::uuid[])`,
 			`DELETE FROM tenants WHERE id = ANY($1::uuid[])`,
 		} {

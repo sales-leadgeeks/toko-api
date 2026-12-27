@@ -157,6 +157,7 @@ type Querier interface {
 	CheckFavorite(ctx context.Context, arg CheckFavoriteParams) (int32, error)
 	// After checkout: the voucher now belongs to the order.
 	ClearCartVoucher(ctx context.Context, id pgtype.UUID) error
+	ClearSearchHistory(ctx context.Context, arg ClearSearchHistoryParams) error
 	CommitFlashSaleReservations(ctx context.Context, orderID pgtype.UUID) error
 	CountAddressesByUser(ctx context.Context, userID pgtype.UUID) (int64, error)
 	CountAlertSubscriptionsForUser(ctx context.Context, arg CountAlertSubscriptionsForUserParams) (int64, error)
@@ -208,6 +209,8 @@ type Querier interface {
 	// question, so they are only changed after LockQuestion found it.
 	CreateQuestion(ctx context.Context, arg CreateQuestionParams) (ProductQuestion, error)
 	CreateReview(ctx context.Context, arg CreateReviewParams) (Review, error)
+	// No row means the customer is at the limit.
+	CreateSavedSearch(ctx context.Context, arg CreateSavedSearchParams) (SavedSearch, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
 	// The shipment inherits the order's tenant (shipments.tenant_id is NOT NULL).
 	// pgx.ErrNoRows means the order does not exist.
@@ -232,6 +235,7 @@ type Querier interface {
 	DeletePasswordResetsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeletePushSubscription(ctx context.Context, arg DeletePushSubscriptionParams) error
 	DeleteReviewByUser(ctx context.Context, arg DeleteReviewByUserParams) (int64, error)
+	DeleteSavedSearch(ctx context.Context, arg DeleteSavedSearchParams) (int64, error)
 	DeleteSessionByToken(ctx context.Context, refreshToken string) error
 	DeleteSessionsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeleteStaleProductSalesForTenant(ctx context.Context, tenantID pgtype.UUID) (int64, error)
@@ -457,6 +461,9 @@ type Querier interface {
 	// Returns ONLY actionable rows (current effective price below the price at
 	// subscribe time); see ListPendingBackInStockSubscriptions for why.
 	ListPendingPriceDropSubscriptions(ctx context.Context, arg ListPendingPriceDropSubscriptionsParams) ([]ListPendingPriceDropSubscriptionsRow, error)
+	// Queries that start with like_prefix (an escaped LIKE pattern) and were made by
+	// enough different visitors, most visitors first.
+	ListPopularQueries(ctx context.Context, arg ListPopularQueriesParams) ([]ListPopularQueriesRow, error)
 	ListProductQuestions(ctx context.Context, arg ListProductQuestionsParams) ([]ListProductQuestionsRow, error)
 	ListProductReviews(ctx context.Context, arg ListProductReviewsParams) ([]ListProductReviewsRow, error)
 	// Category and brand of products, for vouchers limited to either.
@@ -467,6 +474,9 @@ type Querier interface {
 	// Reserved stock of one order, locked in ascending variant_id. Callers hold
 	// the order row lock (GetOrderByIDForUpdate) first.
 	ListReservedInventoryByOrderForUpdate(ctx context.Context, orderID pgtype.UUID) ([]InventoryReservation, error)
+	ListSavedSearches(ctx context.Context, arg ListSavedSearchesParams) ([]SavedSearch, error)
+	ListSavedSearchesDueForAlert(ctx context.Context, arg ListSavedSearchesDueForAlertParams) ([]pgtype.UUID, error)
+	ListSearchHistory(ctx context.Context, arg ListSearchHistoryParams) ([]string, error)
 	ListSessions(ctx context.Context, userID pgtype.UUID) ([]Session, error)
 	ListShipmentEvents(ctx context.Context, shipmentID pgtype.UUID) ([]ShipmentEvent, error)
 	// Shipments the tracking job should poll now, oldest schedule first.
@@ -507,6 +517,7 @@ type Querier interface {
 	LockPendingOrderForExpiry(ctx context.Context, arg LockPendingOrderForExpiryParams) (LockPendingOrderForExpiryRow, error)
 	LockQuestion(ctx context.Context, arg LockQuestionParams) (pgtype.UUID, error)
 	LockReview(ctx context.Context, arg LockReviewParams) (pgtype.UUID, error)
+	LockSavedSearchForAlert(ctx context.Context, id pgtype.UUID) (SavedSearch, error)
 	// Transaction-scoped advisory lock serializing staff mutations per tenant.
 	LockTenantStaff(ctx context.Context, tenantID pgtype.UUID) error
 	// Locks, in ascending id, the vouchers the orders hold a reservation on. Vouchers
@@ -527,9 +538,13 @@ type Querier interface {
 	MarkFailedWithBackoff(ctx context.Context, arg MarkFailedWithBackoffParams) error
 	MarkNotificationRead(ctx context.Context, arg MarkNotificationReadParams) (pgtype.UUID, error)
 	MarkPasswordResetUsed(ctx context.Context, id pgtype.UUID) error
+	MarkSavedSearchChecked(ctx context.Context, arg MarkSavedSearchCheckedParams) error
 	MarkUserEmailVerified(ctx context.Context, id pgtype.UUID) (MarkUserEmailVerifiedRow, error)
 	// Turns the order's reservation into a use when the order is paid.
 	MarkVoucherUsageUsed(ctx context.Context, arg MarkVoucherUsageUsedParams) (int64, error)
+	// Products that became visible in (since, until] and match a saved search. total
+	// counts all of them, also beyond the limit.
+	MatchNewProducts(ctx context.Context, arg MatchNewProductsParams) ([]MatchNewProductsRow, error)
 	MoveToDLQ(ctx context.Context, arg MoveToDLQParams) error
 	// Next number of the day. No row means the day has no counter yet: call
 	// StartOrderNumbers.
@@ -540,7 +555,12 @@ type Querier interface {
 	// System-level retention job (cross-tenant on purpose): deletes a bounded
 	// batch of events processed before the cutoff.
 	PruneProcessedAlertEvents(ctx context.Context, arg PruneProcessedAlertEventsParams) (int64, error)
+	PruneSearchHistory(ctx context.Context, before pgtype.Timestamptz) (int64, error)
+	PruneSearchQueries(ctx context.Context, before pgtype.Timestamptz) (int64, error)
+	QueryMatchesProduct(ctx context.Context, arg QueryMatchesProductParams) (bool, error)
 	RecordDomainEventDispatchFailure(ctx context.Context, arg RecordDomainEventDispatchFailureParams) error
+	RecordSearchHistory(ctx context.Context, arg RecordSearchHistoryParams) error
+	RecordSearchQuery(ctx context.Context, arg RecordSearchQueryParams) error
 	RecountQuestionVotes(ctx context.Context, id pgtype.UUID) (int32, error)
 	RecountReviewVotes(ctx context.Context, id pgtype.UUID) (int32, error)
 	// Spends the points and writes the ledger row in one statement, so both happen or
@@ -570,12 +590,16 @@ type Querier interface {
 	// Transaction-local (is_local => true, i.e. SET LOCAL) pg_trgm threshold; only call it inside
 	// a transaction so pooled connections never keep the setting.
 	SetLocalWordSimilarityThreshold(ctx context.Context, threshold string) error
+	// Switching an alert on starts looking from now.
+	SetSavedSearchAlert(ctx context.Context, arg SetSavedSearchAlertParams) (SavedSearch, error)
 	// Creates the day's counter after the highest number already used that day. When
 	// another checkout created it first, it takes the next number instead.
 	StartOrderNumbers(ctx context.Context, arg StartOrderNumbersParams) (int64, error)
 	// Stops polling shipments whose last carrier event is older than the max age.
 	StopTrackingStaleShipments(ctx context.Context, arg StopTrackingStaleShipmentsParams) (int64, error)
 	SubscribeNewsletter(ctx context.Context, arg SubscribeNewsletterParams) (NewsletterSubscriber, error)
+	SuggestBrands(ctx context.Context, arg SuggestBrandsParams) ([]SuggestBrandsRow, error)
+	SuggestCategories(ctx context.Context, arg SuggestCategoriesParams) ([]SuggestCategoriesRow, error)
 	// Cold path ("did you mean"): only runs after both FTS and fuzzy found nothing, inside the
 	// fuzzy pass's read-only transaction (statement_timeout applies). The caller first lowers
 	// pg_trgm.word_similarity_threshold to min_score with SetLocalWordSimilarityThreshold so the
@@ -584,6 +608,8 @@ type Querier interface {
 	// When many titles share trigrams with q the planner still picks a scan of the tenant's
 	// titles (~100 ms at 20k products; see RUNBOOK scaling limits).
 	SuggestProductTitles(ctx context.Context, arg SuggestProductTitlesParams) ([]SuggestProductTitlesRow, error)
+	// Titles that start with the text first, then by units sold.
+	SuggestProducts(ctx context.Context, arg SuggestProductsParams) ([]SuggestProductsRow, error)
 	TouchCart(ctx context.Context, arg TouchCartParams) error
 	TransferCartToUser(ctx context.Context, arg TransferCartToUserParams) error
 	TransitionInventoryReservation(ctx context.Context, arg TransitionInventoryReservationParams) (InventoryReservation, error)

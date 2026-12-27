@@ -10,6 +10,7 @@
 
 - [Authentication](auth.md)
 - [Catalog](catalog.md)
+- [Search](search.md)
 - [Cart](cart.md)
 - [Checkout](checkout.md)
 - [Orders](orders.md)

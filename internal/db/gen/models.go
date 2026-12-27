@@ -680,6 +680,7 @@ type Product struct {
 	Status             string             `json:"status"`
 	LowStockThreshold  pgtype.Int4        `json:"low_stock_threshold"`
 	WeightGram         pgtype.Int4        `json:"weight_gram"`
+	FirstPublishedAt   pgtype.Timestamptz `json:"first_published_at"`
 	SearchVectorSimple interface{}        `json:"search_vector_simple"`
 }
 
@@ -858,6 +859,34 @@ type ReviewVote struct {
 	ReviewID  pgtype.UUID        `json:"review_id"`
 	UserID    pgtype.UUID        `json:"user_id"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type SavedSearch struct {
+	ID              pgtype.UUID        `json:"id"`
+	TenantID        pgtype.UUID        `json:"tenant_id"`
+	UserID          pgtype.UUID        `json:"user_id"`
+	Name            string             `json:"name"`
+	Filters         []byte             `json:"filters"`
+	AlertEnabled    bool               `json:"alert_enabled"`
+	AlertCheckedAt  pgtype.Timestamptz `json:"alert_checked_at"`
+	AlertNotifiedAt pgtype.Timestamptz `json:"alert_notified_at"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	LastUsedAt      pgtype.Timestamptz `json:"last_used_at"`
+}
+
+type SearchHistory struct {
+	TenantID   pgtype.UUID        `json:"tenant_id"`
+	UserID     pgtype.UUID        `json:"user_id"`
+	Query      string             `json:"query"`
+	SearchedAt pgtype.Timestamptz `json:"searched_at"`
+}
+
+type SearchQueryVisitor struct {
+	TenantID   pgtype.UUID        `json:"tenant_id"`
+	Query      string             `json:"query"`
+	Visitor    string             `json:"visitor"`
+	Searches   int32              `json:"searches"`
+	SearchedAt pgtype.Timestamptz `json:"searched_at"`
 }
 
 type Session struct {

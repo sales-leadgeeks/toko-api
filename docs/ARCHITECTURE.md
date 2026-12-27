@@ -30,7 +30,7 @@ Toko API is a Go modular monolith backed by PostgreSQL and Redis. The repository
 | Binary | Source | Purpose |
 |--------|--------|---------|
 | `api` | `cmd/api` | HTTP API server — all REST endpoints |
-| `worker` | `cmd/worker` | Background consumers for the `webhook-delivery`, `email-delivery` and `push-delivery` queues, the outbox relay that re-dispatches undispatched domain events, and periodic jobs (checkout expiry, shipment tracking) |
+| `worker` | `cmd/worker` | Background consumers for the `webhook-delivery`, `email-delivery` and `push-delivery` queues, the outbox relay that re-dispatches undispatched domain events, and periodic jobs (checkout expiry, shipment tracking, saved-search alerts) |
 | `migrate` | `cmd/migrate` | Schema migration runner (embeds SQL files) |
 | tools | `cmd/tools/*` | Maintenance CLIs (`tenant_guard`, `backfill_tenant`, `vapid_keygen`) |
 
@@ -76,6 +76,7 @@ internal/
 ├── repo/           # Repository pattern helpers
 ├── resilience/     # Circuit breakers, jittered retry, HTTP client wrapper
 ├── reviews/        # Product reviews with aggregated stats
+├── search/         # Saved searches with alerts, suggestions, trending
 ├── security/       # CORS, CSRF, HSTS, body-size limits
 ├── services/       # Cross-domain service adapters (tenant-scoped repos)
 ├── shipping/       # Shipping cost estimation (RajaOngkir), tracking webhooks and waybill tracker

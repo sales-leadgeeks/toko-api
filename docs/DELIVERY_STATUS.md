@@ -40,8 +40,8 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | M8 | Shipping weight, idempotency key scope | done | migration 000077; `internal/checkout/weight_test.go`, `TestParcelWeight`, `TestIdemKeyScope` |
 | C1 | Product Q&A contract | done | `internal/qa/qa_test.go` |
 | C2 | Review helpful vote | done | migration 000078; `internal/reviews/reviews_test.go` |
-| C3 | Search: saved, suggestions, trending | todo | |
-| C4 | Storefront schemas compared with real responses | doing | refresh, shipment, favorites, promo and loyalty answers aligned; real-API E2E next |
+| C3 | Search: saved, suggestions, trending | done | migration 000081; `internal/search/search_test.go`; worker job `search_alerts` |
+| C4 | Storefront schemas compared with real responses | done | contract check without known mismatch; storefront real-API E2E 13 of 13 at `f336d39` |
 | S1 | Authorization and tenancy tests on every route | todo | |
 | S2 | Session, reset, CSRF, CORS, limits, uploads, webhooks | todo | |
 | S3 | Two-factor sign-in for staff | todo | |
@@ -101,3 +101,6 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   receives no callbacks and keeps ending unpaid orders without it.
 - 2026-12-27: An order shows its captured payment first, else the latest one, because
   an older invoice can settle it.
+- 2026-12-27: Searches are recorded by an explicit `POST /search/events` from the
+  browser. The storefront renders product lists on its server, so recording
+  `GET /products` would see one visitor for all of them.

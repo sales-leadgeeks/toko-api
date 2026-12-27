@@ -58,6 +58,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/recommendations"
 	"github.com/noah-isme/backend-toko/internal/resilience"
 	"github.com/noah-isme/backend-toko/internal/reviews"
+	"github.com/noah-isme/backend-toko/internal/search"
 	"github.com/noah-isme/backend-toko/internal/security"
 	"github.com/noah-isme/backend-toko/internal/shipping"
 	"github.com/noah-isme/backend-toko/internal/tenant"
@@ -676,6 +677,8 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	qaSvc := &qa.Service{Q: queries, Pool: pool}
 	qaHandler := &qa.Handler{Svc: qaSvc}
 
+	searchHandler := &search.Handler{Svc: &search.Service{Q: queries, VisitorKey: []byte("search-visitor:" + cfg.JWTSecret)}}
+
 	loyaltySvc := &loyalty.Service{Q: queries}
 	loyaltyHandler := &loyalty.Handler{Svc: loyaltySvc}
 
@@ -946,6 +949,14 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		v.With(authMiddleware.RequireAuth, tenantMembership, voteLimiter).Post("/products/{id}/questions/{questionId}/vote", qaHandler.Vote)
 
 		// Loyalty
+		v.Route("/search", func(s chi.Router) {
+			searchHandler.MountPublic(s, authMiddleware.Authenticate)
+			s.Group(func(c chi.Router) {
+				c.Use(authMiddleware.RequireAuth, tenantMembership)
+				searchHandler.MountCustomer(c)
+			})
+		})
+
 		v.Route("/loyalty", func(l chi.Router) {
 			l.Use(authMiddleware.RequireAuth)
 			l.Use(tenantMembership)

@@ -1,0 +1,69 @@
+package search
+
+import (
+	"encoding/json"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/noah-isme/backend-toko/internal/common"
+)
+
+const (
+	maxNameLen     = 100
+	maxFilterBytes = 4096
+	maxQueryLen    = 200
+	// openPriceMax is the top of the storefront's price slider: a range that ends
+	// there has no upper bound.
+	openPriceMax = 10_000_000
+)
+
+// Filters are the fields of the storefront's SearchFilters that alerts match on.
+// Everything else is stored and returned untouched.
+type Filters struct {
+	Query       string     `json:"query"`
+	Categories  []string   `json:"categories"`
+	Brands      []string   `json:"brands"`
+	PriceRange  *[2]*int64 `json:"priceRange"`
+	InStockOnly bool       `json:"inStockOnly"`
+}
+
+// parseFilters checks that raw is a filter object of a sane size.
+func parseFilters(raw json.RawMessage) (Filters, error) {
+	var f Filters
+	trimmed := strings.TrimSpace(string(raw))
+	if !strings.HasPrefix(trimmed, "{") || len(trimmed) > maxFilterBytes || json.Unmarshal(raw, &f) != nil {
+		return f, common.ErrValidation("filters", "filters must be a search filter object")
+	}
+	if utf8.RuneCountInString(f.Query) > maxQueryLen {
+		return f, common.ErrValidation("filters", "the search text is too long")
+	}
+	return f, nil
+}
+
+func (f Filters) prices() (minPrice, maxPrice *int64) {
+	if f.PriceRange == nil {
+		return nil, nil
+	}
+	if low := f.PriceRange[0]; low != nil && *low > 0 {
+		minPrice = low
+	}
+	if high := f.PriceRange[1]; high != nil && *high < openPriceMax {
+		maxPrice = high
+	}
+	return minPrice, maxPrice
+}
+
+// normaliseQuery makes the same search text equal: lower case, single spaces. It
+// is empty for text that is too short or too long to be a useful query.
+func normaliseQuery(query string) string {
+	q := strings.ToLower(strings.Join(strings.Fields(query), " "))
+	if n := utf8.RuneCountInString(q); n < minQueryLen || n > 100 {
+		return ""
+	}
+	return q
+}
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// escapeLike makes text literal inside a LIKE pattern.
+func escapeLike(text string) string { return likeEscaper.Replace(text) }

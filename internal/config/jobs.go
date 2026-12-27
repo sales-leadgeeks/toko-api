@@ -19,6 +19,9 @@ type JobsConfig struct {
 	JobBatchSize int
 
 	JobCheckoutExpiryInterval time.Duration
+	// JobSearchAlertsInterval is how often saved searches are matched with new
+	// products.
+	JobSearchAlertsInterval time.Duration
 	// JobCheckoutExpiryGrace keeps an order payable after its payment
 	// deadline to absorb late provider notifications.
 	JobCheckoutExpiryGrace time.Duration
@@ -53,6 +56,7 @@ func loadJobsConfig(k *koanf.Koanf) JobsConfig {
 		JobLockTTL:                   sec("JOB_LOCK_TTL_SEC", 300),
 		JobBatchSize:                 parsePositiveIntAllowZero(k.String("JOB_BATCH_SIZE"), 100),
 		JobCheckoutExpiryInterval:    sec("JOB_CHECKOUT_EXPIRY_INTERVAL_SEC", 60),
+		JobSearchAlertsInterval:      sec("JOB_SEARCH_ALERTS_INTERVAL_SEC", 900),
 		JobCheckoutExpiryGrace:       sec("JOB_CHECKOUT_EXPIRY_GRACE_SEC", 600),
 		JobCheckoutExpirySilentAfter: hours("JOB_CHECKOUT_EXPIRY_SILENT_AFTER_HOURS", 24),
 		JobCheckoutProofHold:         hours("JOB_CHECKOUT_PROOF_HOLD_HOURS", 72),
@@ -72,6 +76,9 @@ func loadJobsConfig(k *koanf.Koanf) JobsConfig {
 	}
 	if c.JobCheckoutExpiryInterval < minJobInterval {
 		c.JobCheckoutExpiryInterval = minJobInterval
+	}
+	if c.JobSearchAlertsInterval < minJobInterval {
+		c.JobSearchAlertsInterval = minJobInterval
 	}
 	if c.JobShipmentTrackingInterval < minJobInterval {
 		c.JobShipmentTrackingInterval = minJobInterval
