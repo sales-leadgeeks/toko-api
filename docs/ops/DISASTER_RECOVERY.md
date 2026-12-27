@@ -1,0 +1,212 @@
+# Disaster recovery
+
+What to back up, how to restore it, and what is lost in between. The scripts are
+in `scripts/ops/`; `scripts/ops/backup_test.go` runs both against a populated
+database on every change.
+
+## Targets
+
+| Case | RPO (data lost at most) | RTO (time to serve again) |
+|---|---|---|
+| Bad release | nothing | 2 minutes, automatic (`deploy/release.sh`) |
+| Redis lost | see "Redis" below | 15 minutes |
+| Database damaged or deleted, nightly dumps only | 24 hours | 1 hour |
+| Database damaged or deleted, with WAL archiving | 5 minutes | 2 hours |
+| Host lost | as for the database | 4 hours |
+
+A day of lost orders is a day of payments without an order. The dump alone is the
+minimum; WAL archiving is what a shop with daily sales needs.
+
+The times are targets. Replace them with measured ones after each restore drill.
+
+## What to keep
+
+| What | Where it lives | How it is kept |
+|---|---|---|
+| PostgreSQL | database host | nightly dump and WAL archive, below |
+| Configuration and secrets | `/opt/toko-api/.env` | a password manager or secret store, not next to the dumps |
+| systemd units, reverse proxy, sudo rules | the host | a private infrastructure repository |
+| Code, migrations | GitHub | any commit can be built and deployed again |
+| Redis | the host | not backed up; it can be lost |
+
+Secrets that cannot be recreated without consequences:
+
+- `JWT_SECRET`: a new value signs everybody out. Nothing else is lost.
+- `PUSH_VAPID_PUBLIC_KEY` and `PUSH_VAPID_PRIVATE_KEY`: a new pair makes every browser
+  subscription useless; customers have to subscribe again.
+- `SHIPPING_WEBHOOK_SECRET` and `XENDIT_CALLBACK_TOKEN`: change them here and at the
+  courier or provider at the same time.
+- Payment, SMTP and courier keys: create new ones in the provider's dashboard.
+- `DEPLOY_SSH_KEY` (GitHub): create a new pair and install the public key.
+
+## Backup
+
+```sh
+BACKUP_DIR=/var/backups/toko scripts/ops/backup.sh
+```
+
+`backup.sh` reads `DATABASE_URL`, or takes it from `/opt/toko-api/.env`. It writes
+three files per backup:
+
+- `toko-<UTC time>.dump`: `pg_dump` custom format, one consistent snapshot. The shop
+  can stay open.
+- `toko-<UTC time>.rows`: rows per table, counted in the same snapshot.
+- `toko-<UTC time>.sha256`: checksums. It is written last; a set without it is
+  incomplete.
+
+It reads the dump back before it reports success, and keeps the newest
+`BACKUP_KEEP` (14) sets. Use client tools of the server's major version or newer.
+
+Run it every night with a systemd timer (or cron), as a user that owns only the
+backup directory:
+
+```ini
+# /etc/systemd/system/toko-backup.service
+[Service]
+Type=oneshot
+User=toko-backup
+Environment=BACKUP_DIR=/var/backups/toko
+ExecStart=/opt/toko-api/scripts/ops/backup.sh
+ExecStartPost=/usr/local/bin/toko-backup-offsite
+
+# /etc/systemd/system/toko-backup.timer
+[Timer]
+OnCalendar=*-*-* 19:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+`toko-backup-offsite` is yours to write: it copies the newest set to storage in
+another account and region. The dump holds names, addresses and orders, so
+encrypt it before it leaves the host, for example:
+
+```sh
+#!/bin/sh
+set -eu
+set=$(ls -1 /var/backups/toko/toko-*.sha256 | tail -n 1)
+for file in "${set%.sha256}.dump" "${set%.sha256}.rows" "$set"; do
+  age -r "$BACKUP_PUBLIC_KEY" "$file" | rclone rcat "offsite:toko/$(basename "$file").age"
+done
+```
+
+Keep the private key where the secrets are. Give the storage a retention rule (for
+example 14 daily and 12 monthly sets) and write access without the right to delete.
+Watch the age of the newest file: a backup that stopped is noticed otherwise on the
+day it is needed.
+
+### WAL archiving
+
+A dump goes back to last night. To go back to any minute, archive the write-ahead
+log as well. Use a tool made for it, such as pgBackRest or WAL-G; a managed
+database has the same as "point-in-time recovery", which only needs to be switched
+on. The settings that matter:
+
+- `archive_mode = on`, `archive_command` of the tool, `archive_timeout = 300`: at most
+  five minutes are lost.
+- A full base backup every week and an incremental one every day.
+- An alert when `pg_stat_archiver.last_archived_time` is older than 15 minutes or
+  `failed_count` grows.
+
+Keep the nightly dump too. It is independent of the server's version and files,
+and a single table can be read from it.
+
+## Restore
+
+Into a new, empty database:
+
+```sh
+createdb toko_restored
+TARGET_DATABASE_URL=postgres://.../toko_restored scripts/ops/restore.sh toko-<time>.dump
+```
+
+`restore.sh` checks the checksum, refuses a database that has tables, restores in
+one transaction, compares the rows of every table with the backup, and prints them
+together with the schema version. An error leaves the target as it was.
+
+To replace a damaged database in place, name it:
+
+```sh
+sudo systemctl stop toko-api toko-worker
+scripts/ops/backup.sh                       # keep what is there, damaged or not
+TARGET_DATABASE_URL=postgres://.../toko scripts/ops/restore.sh --replace=toko toko-<time>.dump
+```
+
+`--replace` drops the schema `public`. The better way, when there is room, is a new
+database and a changed `DATABASE_URL`: the damaged one stays for the investigation.
+
+For a database of many gigabytes one transaction is slow. Then use
+`pg_restore --no-owner --no-privileges --jobs=4 -d <empty database> <file>.dump` after
+`sha256sum -c <file>.sha256`, and compare the counts with the `.rows` file.
+
+### After a restore
+
+Do these in order. Step 3 is about money.
+
+1. Run the migrations of the release you start: `./bin/migrate up`. A dump can be
+   older than the binaries.
+2. Set `WORKER_JOBS_ENABLED=false` and start the API only. With the jobs on, orders
+   whose payment is missing in the restored data would be expired and their stock
+   sold again.
+3. Find the payments made after the time of the backup in the provider's dashboard
+   (Midtrans: Transactions, Xendit: Invoices). For each one:
+   - the order exists here: send the notification again from the dashboard, or
+     confirm it with `POST /api/v1/admin/orders/{id}/confirm-payment`;
+   - the order does not exist here: contact the customer, then create the order again
+     or refund the payment at the provider.
+4. Compare stock with reality for products sold after the backup.
+5. Empty the caches: `redis-cli --scan --pattern 'cache:*' | xargs -r redis-cli del`.
+   Leave the queue; tasks of events that no longer exist are dropped with a log line.
+6. Switch the jobs and the worker on again.
+7. Refresh tokens issued after the backup are unknown: those customers sign in again.
+
+## Redis
+
+Redis holds nothing that must be restored. When its data is lost:
+
+| Data | Effect |
+|---|---|
+| Queue (`q:*`) | Emails, pushes and webhook deliveries that were queued are gone. The outbox relay queues again what was not dispatched. For events that were dispatched but not delivered: `UPDATE domain_events SET dispatched_at = NULL, dispatch_attempts = 0 WHERE topic LIKE 'order.%' AND occurred_at > '<time of the loss minus an hour>';` within `OUTBOX_RELAY_MAX_AGE_SEC` (24 h). Customers may get such an email twice. Webhook deliveries that stay `PENDING` or `FAILED` can be sent with `POST /api/v1/admin/webhook-deliveries/{id}/replay`. |
+| Dead letters | Kept: they are in PostgreSQL (`queue_dlq`). |
+| Idempotency keys, replay markers | A request or callback repeated within 10 minutes is handled again. Checkout is not affected: it keeps its key on the order. Payment callbacks are safe to repeat. |
+| Rate limits, caches, locks | Rebuilt by themselves. |
+
+Persistence is still worth having, because it saves the queue: `appendonly yes` and
+`appendfsync everysec`. Set `maxmemory-policy noeviction`: any other policy may evict
+queued tasks.
+
+What the API does while Redis is away is in the [runbook](RUNBOOK.md#redis-outage).
+
+## Host lost
+
+1. Create a host with PostgreSQL 16 client tools, Redis 7, the units and the proxy.
+2. Create `/opt/toko-api/bin` and `/opt/toko-api/.env` (from the secret store) for the
+   deploy user.
+3. Restore the database (above), or point `DATABASE_URL` to the one that survived.
+4. Set `DEPLOY_HOST`, `DEPLOY_USER` and `DEPLOY_PORT` (and `DEPLOY_KNOWN_HOSTS`, when it is
+   used) in the GitHub environment `production` and run "Deploy Production" again.
+5. Move the DNS records. Payment providers and couriers call the public name, so
+   nothing changes for them.
+6. Continue with "After a restore".
+
+## Restore drill
+
+Every three months, and after a change of the PostgreSQL major version. It touches
+nothing in production.
+
+1. Fetch the newest set from the off-site storage and decrypt it on a machine that is
+   not the production host.
+2. `createdb toko_drill`, then run `restore.sh` into it. It must end with
+   `restored N tables`.
+3. Start the API of the same release against it, with its own Redis and test keys
+   only (`PAYMENT_PROVIDER=stub`, `NOTIFY_EMAIL_ENABLED=false`, no `SMTP_HOST`):
+   `/health/ready` answers 200, a product page and an old order can be read.
+4. With WAL archiving: recover to a time you choose, and check that the last order
+   before it is there.
+5. Drop the database and delete the files: they hold customer data.
+6. Write down the date, the size and the times, and correct the targets above.
+
+| Date | Backup | Size | Restore took | Result |
+|---|---|---|---|---|
+| | | | | no drill on production data yet |
