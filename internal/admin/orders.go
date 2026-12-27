@@ -83,12 +83,12 @@ func (h *OrdersHandler) ListOrders(w http.ResponseWriter, r *http.Request) {
 	}
 	startAt, err := queryTime(r, "startDate")
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read date filter")
 		return
 	}
 	endAt, err := queryTime(r, "endDate")
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read date filter")
 		return
 	}
 	search := queryText(r, "search")
@@ -103,7 +103,7 @@ func (h *OrdersHandler) ListOrders(w http.ResponseWriter, r *http.Request) {
 		EndAt:    endAt,
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to count orders", nil)
+		common.WriteError(w, r, err, "count orders")
 		return
 	}
 	rows, err := h.Q.AdminListOrders(ctx, dbgen.AdminListOrdersParams{
@@ -116,7 +116,7 @@ func (h *OrdersHandler) ListOrders(w http.ResponseWriter, r *http.Request) {
 		LimitValue:  int32(limit),
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to list orders", nil)
+		common.WriteError(w, r, err, "list orders")
 		return
 	}
 	items := make([]orderSummaryDTO, 0, len(rows))
@@ -164,12 +164,12 @@ func (h *OrdersHandler) GetOrder(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "order not found", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load order", nil)
+		common.WriteError(w, r, err, "load order")
 		return
 	}
 	orderItems, err := h.Q.ListOrderItemsByOrder(ctx, id)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load order items", nil)
+		common.WriteError(w, r, err, "load order items")
 		return
 	}
 	detail := orderDetailDTO{
@@ -238,17 +238,17 @@ func (h *OrdersHandler) OrderStats(w http.ResponseWriter, r *http.Request) {
 	}
 	startAt, err := queryTime(r, "startDate")
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read date filter")
 		return
 	}
 	endAt, err := queryTime(r, "endDate")
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read date filter")
 		return
 	}
 	stats, err := h.Q.AdminOrderStats(r.Context(), dbgen.AdminOrderStatsParams{TenantID: tenantIDFromContext(r.Context()), StartAt: startAt, EndAt: endAt})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load order stats", nil)
+		common.WriteError(w, r, err, "load order stats")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": orderStatsDTO{
@@ -304,7 +304,7 @@ func (h *OrdersHandler) ListVouchers(w http.ResponseWriter, r *http.Request) {
 	tenantID := tenantIDFromContext(ctx)
 	total, err := h.Q.AdminCountVouchers(ctx, dbgen.AdminCountVouchersParams{TenantID: tenantID, Search: search, Kind: kind})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to count vouchers", nil)
+		common.WriteError(w, r, err, "count vouchers")
 		return
 	}
 	rows, err := h.Q.AdminListVouchers(ctx, dbgen.AdminListVouchersParams{
@@ -315,7 +315,7 @@ func (h *OrdersHandler) ListVouchers(w http.ResponseWriter, r *http.Request) {
 		LimitValue:  int32(limit),
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to list vouchers", nil)
+		common.WriteError(w, r, err, "list vouchers")
 		return
 	}
 	items := make([]voucherDTO, 0, len(rows))
@@ -358,7 +358,7 @@ func (h *OrdersHandler) VoucherStats(w http.ResponseWriter, r *http.Request) {
 	}
 	stats, err := h.Q.AdminVoucherStats(r.Context(), tenantIDFromContext(r.Context()))
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load voucher stats", nil)
+		common.WriteError(w, r, err, "load voucher stats")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": voucherStatsDTO{
@@ -385,7 +385,7 @@ func (h *OrdersHandler) DeleteVoucher(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusConflict, "CONFLICT", "voucher has been used and cannot be deleted", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to delete voucher", nil)
+		common.WriteError(w, r, err, "delete voucher")
 		return
 	}
 	if affected == 0 {

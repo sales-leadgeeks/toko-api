@@ -1,8 +1,6 @@
 package catalog
 
 import (
-	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
 
@@ -34,7 +32,7 @@ func (h *Handler) Brands(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := h.service.ListBrands(r.Context())
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "list brands")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": rows})
@@ -48,7 +46,7 @@ func (h *Handler) Categories(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := h.service.ListCategories(r.Context())
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "list categories")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": rows})
@@ -62,12 +60,12 @@ func (h *Handler) Products(w http.ResponseWriter, r *http.Request) {
 	}
 	params, err := h.service.ParseListParams(r.URL.Query())
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "read product filters")
 		return
 	}
 	result, err := h.service.ListProducts(r.Context(), params)
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "list products")
 		return
 	}
 	w.Header().Set("X-Total-Count", strconv.FormatInt(result.Total, 10))
@@ -99,7 +97,7 @@ func (h *Handler) ProductDetail(w http.ResponseWriter, r *http.Request) {
 	slug := chi.URLParam(r, "slug")
 	detail, err := h.service.GetProductDetail(r.Context(), slug)
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "load product")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": detail})
@@ -114,39 +112,8 @@ func (h *Handler) Related(w http.ResponseWriter, r *http.Request) {
 	slug := chi.URLParam(r, "slug")
 	items, err := h.service.ListRelatedProducts(r.Context(), slug)
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "list related products")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": items})
-}
-
-func (h *Handler) writeError(w http.ResponseWriter, err error) {
-	var appErr *common.AppError
-	if errors.As(err, &appErr) {
-		status := appErr.HTTPStatus
-		if status == 0 {
-			status = http.StatusInternalServerError
-		}
-		code := appErr.Code
-		if code == "" {
-			code = "INTERNAL"
-		}
-		message := appErr.Message
-		if message == "" {
-			message = "internal error"
-		}
-		var details any
-		if appErr.Details != nil {
-			details = appErr.Details
-		}
-		if appErr.Err != nil {
-			var syntaxErr *json.SyntaxError
-			if errors.As(appErr.Err, &syntaxErr) {
-				details = map[string]any{"offset": syntaxErr.Offset}
-			}
-		}
-		common.JSONError(w, status, code, message, details)
-		return
-	}
-	common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "internal error", nil)
 }

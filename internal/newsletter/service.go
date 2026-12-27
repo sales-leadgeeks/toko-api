@@ -2,8 +2,8 @@ package newsletter
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"net/http"
 	"net/mail"
 	"strings"
 	"time"
@@ -40,19 +40,23 @@ func NewService(q dbgen.Querier, mailer common.EmailSender, baseURL string, log 
 	}
 }
 
+func invalidEmail(message string) error {
+	return common.NewAppError("VALIDATION_ERROR", message, http.StatusBadRequest, nil)
+}
+
 func (s *Service) Subscribe(ctx context.Context, tenantIDStr, rawEmail string) (*Subscriber, error) {
 	cleanEmail := strings.ToLower(strings.TrimSpace(rawEmail))
 	if cleanEmail == "" {
-		return nil, errors.New("email is required")
+		return nil, invalidEmail("email is required")
 	}
 	addr, err := mail.ParseAddress(cleanEmail)
 	if err != nil {
-		return nil, fmt.Errorf("invalid email address: %w", err)
+		return nil, invalidEmail("invalid email address")
 	}
 
 	tenantUUID, err := toUUID(tenantIDStr)
 	if err != nil {
-		return nil, fmt.Errorf("invalid tenant id: %w", err)
+		return nil, common.ErrMissingTenant()
 	}
 
 	sub, err := s.Q.SubscribeNewsletter(ctx, dbgen.SubscribeNewsletterParams{

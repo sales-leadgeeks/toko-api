@@ -901,10 +901,12 @@ At least one of `ids` or `kind` is required. When `ids` is provided, `kind` is i
 {
   "replayed": ["dlq-uuid-1"],
   "failed": {
-    "dlq-uuid-2": "invalid payload"
+    "dlq-uuid-2": "not found"
   }
 }
 ```
+
+A reason in `failed` is `invalid uuid`, `not found` or `could not be replayed` (the cause is in the server log).
 
 Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `INTERNAL`.
 

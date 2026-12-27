@@ -74,7 +74,7 @@ func RequireMembership(store RoleStore) func(http.Handler) http.Handler {
 					common.JSONError(w, http.StatusForbidden, "TENANT_FORBIDDEN", "user is not a member of this tenant", nil)
 					return
 				}
-				common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to validate tenant membership", nil)
+				common.WriteError(w, r, err, "validate tenant membership")
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(WithRole(r.Context(), RoleFromDB(role))))
@@ -121,7 +121,7 @@ func RequirePlatformAdmin(store UserStore) func(http.Handler) http.Handler {
 					forbidden(w, "insufficient permissions", RequiredPlatformAdmin)
 					return
 				}
-				common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load user roles", nil)
+				common.WriteError(w, r, err, "load user roles")
 				return
 			}
 			if !slices.Contains(user.Roles, "admin") {

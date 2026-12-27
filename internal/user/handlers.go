@@ -2,7 +2,6 @@ package user
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 
@@ -43,7 +42,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	page, limit := common.ParsePagination(r, 20)
 	addresses, total, err := h.Service.List(r.Context(), userID, page, limit)
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "list addresses")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{
@@ -70,7 +69,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	address, err := h.Service.Create(r.Context(), userID, toInput(req))
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "create address")
 		return
 	}
 	common.JSON(w, http.StatusCreated, map[string]any{"data": address})
@@ -101,7 +100,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	address, err := h.Service.Update(r.Context(), userID, addressID, patch)
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "update address")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": address})
@@ -124,31 +123,10 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.Service.Delete(r.Context(), userID, addressID); err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "delete address")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (h *Handler) writeError(w http.ResponseWriter, err error) {
-	var appErr *common.AppError
-	if errors.As(err, &appErr) {
-		status := appErr.HTTPStatus
-		if status == 0 {
-			status = http.StatusInternalServerError
-		}
-		code := appErr.Code
-		if code == "" {
-			code = "INTERNAL"
-		}
-		message := appErr.Message
-		if message == "" {
-			message = "internal error"
-		}
-		common.JSONError(w, status, code, message, appErr.Details)
-		return
-	}
-	common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "internal error", nil)
 }
 
 func toInput(req addressRequest) AddressInput {

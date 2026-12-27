@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 
+	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 )
 
@@ -63,7 +64,7 @@ func (s *Service) Preview(ctx context.Context, tenantID pgtype.UUID, code string
 	var user pgtype.UUID
 	if userID != nil && *userID != "" {
 		if user, err = parseUUID(*userID); err != nil {
-			return PreviewResult{}, fmt.Errorf("invalid user id: %w", err)
+			return PreviewResult{}, common.ErrBadRequest("userId must be a UUID")
 		}
 	}
 	rule := RuleFromModel(voucher)

@@ -222,7 +222,7 @@ func queryTime(r *http.Request, key string) (pgtype.Timestamptz, error) {
 			return pgtype.Timestamptz{Time: parsed, Valid: true}, nil
 		}
 	}
-	return pgtype.Timestamptz{}, errors.New("invalid date: " + key)
+	return pgtype.Timestamptz{}, common.ErrBadRequest("invalid date: " + key)
 }
 
 func writePaginated(w http.ResponseWriter, data any, page, limit int, total int64) {

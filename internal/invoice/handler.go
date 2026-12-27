@@ -80,7 +80,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, tenantID, orderI
 		common.JSONError(w, http.StatusConflict, "INVOICE_NOT_AVAILABLE", "invoice is available once the order is paid", nil)
 		return
 	default:
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to generate invoice", nil)
+		common.WriteError(w, r, err, "generate invoice")
 		return
 	}
 	hdr := w.Header()
