@@ -677,10 +677,7 @@ func (h Webhook) announce(ctx context.Context, providerLabel string, res settlem
 const PaymentReversedType = "payment.reversed"
 
 func notifyOfReversal(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment, second bool) error {
-	body := "Penyedia pembayaran membatalkan pembayaran pesanan " + order.OrderNumber.String + ". Uangnya tidak ada lagi pada toko: jangan kirim barang dan jangan transfer apa pun kepada pelanggan. Batalkan pesanan, lalu cukup tandai pembayarannya sebagai sudah dikembalikan."
-	if second {
-		body = "Penyedia pembayaran membatalkan pembayaran kedua untuk pesanan " + order.OrderNumber.String + ". Pesanan tetap lunas."
-	}
+	body := reversalText(order, second)
 	data, err := json.Marshal(map[string]any{rbac.StaffOrderKey: cart.UUIDString(order.ID), "paymentId": cart.UUIDString(payment.ID), "orderNumber": order.OrderNumber.String})
 	if err != nil {
 		return err
@@ -692,6 +689,26 @@ func notifyOfReversal(ctx context.Context, q *dbgen.Queries, order dbgen.Order, 
 		return fmt.Errorf("notify staff: %w", err)
 	}
 	return nil
+}
+
+// reversalText tells staff what is left to do. The page with the refunds asks them to pay
+// the customer, which would be wrong here.
+func reversalText(order dbgen.Order, second bool) string {
+	number := order.OrderNumber.String
+	if second {
+		return "Penyedia pembayaran menarik kembali pembayaran kedua untuk pesanan " + number + ". Pesanan tetap lunas. " +
+			"Jangan transfer apa pun kepada pelanggan: cukup tandai pembayaran kedua itu sebagai sudah dikembalikan."
+	}
+	text := "Penyedia pembayaran menarik kembali pembayaran pesanan " + number + ", jadi uangnya tidak ada lagi pada toko. Jangan transfer apa pun kepada pelanggan. "
+	switch order.Status {
+	case dbgen.OrderStatusPACKED:
+		return text + "Jangan kirim paketnya. Pesanan yang sudah dikemas dibatalkan oleh pengelola sistem."
+	case dbgen.OrderStatusSHIPPED, dbgen.OrderStatusOUTFORDELIVERY, dbgen.OrderStatusDELIVERED:
+		return text + "Paket sudah dikirim dan pesanan tidak dapat dibatalkan lagi: catat kerugiannya di pembukuan."
+	case dbgen.OrderStatusCANCELLED, dbgen.OrderStatusEXPIRED:
+		return text + "Pesanan sudah berakhir: cukup tandai pembayarannya sebagai sudah dikembalikan."
+	}
+	return text + "Jangan kirim barang: batalkan pesanan, lalu cukup tandai pembayarannya sebagai sudah dikembalikan."
 }
 
 // reviewHold is how long an order waits for the provider's decision about a card.

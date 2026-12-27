@@ -493,7 +493,7 @@ After the release, run `pnpm api:sync` and `pnpm api:generate`. Four generated t
 change, so five checks in `conformance.ts` need an update: `CartItem` has the required
 `baseUnitPrice`, `CheckoutRequest` the optional `expectedTotal`, `Address` may lack
 `country`, `province`, `city` and `postalCode`, and `orderStatus` of
-`AdminRefundNeededPayment` has more values. `GET /payments/{orderId}/status` can answer
+`AdminRefundNeededPayment` has more values; it also has the required `reversed`. `GET /payments/{orderId}/status` can answer
 `PARTIALLY_REFUNDED`, which `src/entities/payment/schemas.ts` does not know yet.
 
 ---
@@ -513,7 +513,7 @@ exactly as today.
 |---|---|---|
 | `GET /auth/2fa` | | `{"data": {"enabled": false, "available": true, "recoveryCodesRemaining": 0}}` |
 | `POST /auth/2fa/setup` | `{"password"}` | `{"data": {"secret": "JBSW...", "otpauthUrl": "otpauth://totp/...", "expiresAt": "..."}}` |
-| `POST /auth/2fa/enable` | `{"code": "123456"}` | `{"data": {"enabled": true, "recoveryCodes": ["abcd-efgh", "..."]}}` |
+| `POST /auth/2fa/enable` | `{"code": "123456"}` | `{"data": {"enabled": true, "recoveryCodes": ["3xgt-jj53-u24d-uk6u", "..."]}}` |
 | `POST /auth/2fa/recovery-codes` | `{"code": "123456"}` | `{"data": {"recoveryCodes": ["..."]}}` |
 | `POST /auth/2fa/disable` | `{"password", "code"}` | `204` |
 | `POST /auth/2fa/verify` | `{"challengeToken", "code"}` | the same answer and cookie as `POST /auth/login` |
@@ -1403,6 +1403,7 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
   `429` while eight others from the same address are under way. Answers of more than 256 KB count, too.
 - The messages of a support ticket are its last 200, or fewer when they are very long. The reason and
   the notes of a return have at most 2000 characters each.
+- A stock is at most 1,000,000,000 (`400`, in bulk changes `422 OUT_OF_RANGE`).
 - A cart has at most 100 lines: `409 CART_FULL` from `POST /carts/{id}/items` and `/bundles`, and from the
   checkout for an older cart. `POST /checkout` answers `409 TOO_MANY_ORDERS` after 20 orders in 24 hours.
   **UI:** show both messages.

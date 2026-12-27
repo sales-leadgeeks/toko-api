@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -570,8 +569,8 @@ func (h *CatalogHandler) BulkStock(w http.ResponseWriter, r *http.Request) {
 			switch next := int64(v.Stock) + int64(*t.delta); {
 			case next < 0:
 				errs.add(t.index, "delta", codeNegativeResult, fmt.Sprintf("stock %d %+d would be negative", v.Stock, *t.delta))
-			case next > math.MaxInt32:
-				errs.add(t.index, "delta", codeOutOfRange, fmt.Sprintf("stock %d %+d exceeds %d", v.Stock, *t.delta, math.MaxInt32))
+			case next > common.MaxStock:
+				errs.add(t.index, "delta", codeOutOfRange, fmt.Sprintf("stock %d %+d exceeds %d", v.Stock, *t.delta, common.MaxStock))
 			}
 		}
 	}

@@ -211,7 +211,7 @@ GET /api/v1/admin/reports/conversion
 {
   "data": {
     "from": "...", "to": "...", "timezone": "Asia/Jakarta",
-    "cartsCreated": 3, "checkoutsStarted": 7, "paidOrders": 4, "pendingOrders": 1, "cancelledOrders": 1, "refundedOrders": 1,
+    "cartsCreated": 3, "checkoutsStarted": 7, "paidOrders": 4, "pendingOrders": 1, "cancelledOrders": 1, "expiredOrders": 1, "refundedOrders": 1,
     "paidRevenue": 485000, "refundedAmount": 1014000,
     "checkoutRate": 2.3333, "paymentRate": 0.5714, "conversionRate": 1.3333
   }

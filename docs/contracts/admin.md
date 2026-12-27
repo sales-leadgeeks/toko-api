@@ -190,19 +190,7 @@ Creates a new flash sale campaign with product items.
 **Response:** `201 Created`
 
 ```json
-{
-  "data": {
-    "id": "campaign-uuid",
-    "name": "Summer Flash Sale",
-    "slug": "summer-flash-sale",
-    "status": "DRAFT",
-    "startsAt": "2025-12-01T00:00:00Z",
-    "endsAt": "2025-12-05T23:59:59Z",
-    "createdAt": "2025-12-01T00:00:00Z",
-    "updatedAt": "2025-12-01T00:00:00Z",
-    "items": [...]
-  }
-}
+{ "data": { "id": "campaign-uuid" } }
 ```
 
 Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `CONFLICT` (duplicate slug), `INTERNAL`.
@@ -1064,7 +1052,7 @@ POST /api/v1/admin/products/bulk/stock
 { "items": [ { "variantId": "v-uuid-1", "stock": 40 }, { "variantId": "v-uuid-2", "delta": -3 } ] }
 ```
 
-Each item sends exactly one of `stock` (absolute, ≥ 0) or `delta`. Deltas apply against the **live** stock after the row is locked, so concurrent checkouts are respected (stock 10, a checkout reserves 3, `delta +5` → 12). A result below zero rejects the row (`NEGATIVE_RESULT`); nothing is clamped. A result above 2147483647 is `OUT_OF_RANGE`. Products are locked before their variants (the same order as bulk price and import), so concurrent catalog writers do not deadlock; see the lock rules below for how this interacts with checkout. `inStock` of each touched product is recomputed.
+Each item sends exactly one of `stock` (absolute, ≥ 0) or `delta`. Deltas apply against the **live** stock after the row is locked, so concurrent checkouts are respected (stock 10, a checkout reserves 3, `delta +5` → 12). A result below zero rejects the row (`NEGATIVE_RESULT`); nothing is clamped. A result above 1000000000, or such a `stock`, is `OUT_OF_RANGE`. Products are locked before their variants (the same order as bulk price and import), so concurrent catalog writers do not deadlock; see the lock rules below for how this interacts with checkout. `inStock` of each touched product is recomputed.
 
 **Response:** `200 OK`: `{"data": {"updated": 2, "items": [{"variantId", "productId", "sku", "stock", "inStock"}]}}` (`stock` after the update; `inStock` is `null` for products that did not change).
 

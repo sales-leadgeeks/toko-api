@@ -358,7 +358,7 @@ func TestSecondPaymentTakenBack(t *testing.T) {
 	for _, step := range []string{"settlement", "cancel"} {
 		c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(order, step)})
 	}
-	require.Contains(t, c.db.Str(`SELECT body FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2`, c.owner.id, order), "tetap lunas")
+	require.Contains(t, c.db.Str(`SELECT body FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2`, c.owner.id, order), "Jangan transfer")
 	status.body, status.want = obj{"status": "CANCELLED"}, 409
 	c.call(status)
 }
@@ -380,6 +380,13 @@ func TestEndlessStock(t *testing.T) {
 	c.call(save)
 	stock := request{op: "PATCH /api/v1/admin/inventory/{variantId}", path: []string{item.variant}, as: c.owner, want: 400, body: obj{"stock": 1_000_000_001}}
 	c.call(stock)
+	for _, r := range []request{stock, {op: "PATCH /api/v1/admin/products/{id}/stock", path: []string{item.id}, as: c.owner, want: 400}} {
+		r.body = obj{"stock": 8991234567890} // the barcode of a product
+		require.Contains(t, c.call(r).str("error.message"), "8991234567890 is too large")
+	}
+	save.body = obj{"variants": list{obj{"id": item.variant, "stock": 8991234567890}}}
+	require.Contains(t, c.call(save).str("error.message"), "8991234567890 is too large")
+	c.call(request{op: "POST /api/v1/admin/products/bulk/stock", as: c.owner, want: 422, body: obj{"items": list{obj{"variantId": item.variant, "delta": 1_000_000_000}}}})
 	stock.want, stock.body = 200, obj{"delta": 2_000_000_000}
 	require.EqualValues(t, 1_000_000_000, c.call(stock).at("data.stock"))
 }

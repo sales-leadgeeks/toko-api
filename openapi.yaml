@@ -8,7 +8,7 @@ info:
     **Every request** (details in `docs/contracts/README.md`)
     - `X-Tenant-ID` names the store. Without it the default store of the server is used. A value that is not a UUID
       is `400 MISSING_TENANT` or, on an endpoint for signed-in users, `401 UNAUTHORIZED`.
-    - A write without a bearer token needs the cookie `X-CSRF-Token`, which every `GET` sets, repeated in the
+    - A write without a bearer token needs the cookie `X-CSRF-Token`, which a `GET` such as `/categories` sets, repeated in the
       header `X-CSRF-Token`; otherwise the answer is `403 CSRF_FAILED`.
     - Any endpoint can answer `429 RATE_LIMIT_EXCEEDED` with `Retry-After`, `413 PAYLOAD_TOO_LARGE` for a body over
       1 MiB, and `500 INTERNAL`.
@@ -4973,8 +4973,9 @@ paths:
         retries and duplicates (Midtrans capture + settlement) are idempotent. A Xendit
         callback changes the payment of its invoice (`id`); a Midtrans callback changes the
         payment whose id at Midtrans is `order_id`: that of the order for its first payment link, with a
-        suffix for further ones. `cancel`, `deny` or `chargeback` for a captured payment is recorded only,
-        and staff are notified. Midtrans `settlement` and `capture` are PAID only when
+        suffix for further ones. `cancel` or `chargeback` for a captured payment is recorded only,
+        and staff are notified; `deny` does the same when staff had confirmed the payment. What happens to an earlier
+        try, a `deny` or another `transaction_id`, is ignored. Midtrans `settlement` and `capture` are PAID only when
         `fraud_status` is absent or `accept`, otherwise the payment stays PENDING. A PAID
         callback must report exactly the payment's amount (`400 AMOUNT_MISMATCH`). A PAID
         callback for an order that is no longer PENDING_PAYMENT (EXPIRED, CANCELLED, or a
@@ -4985,7 +4986,7 @@ paths:
         only for the order's latest payment and when no other payment of the order is
         PENDING or paid, and without a transfer proof. Refund notifications, and any
         notification for a payment already (partially) refunded, are recorded as payment
-        events only and change nothing else (`REFUNDED` is terminal; it is set by the admin
+        events only and change nothing else, except that staff are told when it is taken back (`REFUNDED` is terminal; it is set by the admin
         refund flow or `POST /api/v1/admin/payments/{id}/mark-refunded`). The voucher is
         settled in the same transaction. The replay key is kept only for successful (2xx)
         requests.
@@ -5306,7 +5307,7 @@ paths:
         against the live stock after locking the row, so concurrent checkout
         reservations are respected; a result below zero rejects the row
         (`NEGATIVE_RESULT`, nothing is clamped) and a result above
-        2147483647 is `OUT_OF_RANGE`. `products.in_stock` is
+        1000000000 is `OUT_OF_RANGE`. `products.in_stock` is
         recomputed for every touched product. Emits `product.stock_changed`
         per changed variant and writes one `catalog.bulk.stock` audit row.
       security: [{ bearerAuth: [] }]
@@ -5811,7 +5812,7 @@ paths:
               type: object
               description: At least one of stock or inStock is required.
               properties:
-                stock: { type: integer, minimum: 0 }
+                stock: { type: integer, minimum: 0, maximum: 1000000000 }
                 inStock: { type: boolean }
       responses:
         '503': { description: '`UNAVAILABLE`: other changes of products are still running; nothing has changed, send it again' }
@@ -6729,6 +6730,7 @@ paths:
   /api/v1/support/tickets/{ticketId}/messages:
     get:
       summary: List messages for a customer support ticket
+      description: The last 200, in the order they were written, or fewer when they have more than 200,000 characters together.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: ticketId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -6896,7 +6898,7 @@ paths:
             schema:
               type: object
               properties:
-                stock: { type: integer, minimum: 0 }
+                stock: { type: integer, minimum: 0, maximum: 1000000000 }
                 delta: { type: integer }
       responses:
         '200':
@@ -7324,6 +7326,7 @@ paths:
     get:
       x-permission: support:read
       summary: List messages for a tenant support ticket
+      description: The last 200, in the order they were written, or fewer when they have more than 200,000 characters together.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: ticketId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -8049,7 +8052,7 @@ components:
                 additionalProperties: false
                 properties:
                   variantId: { type: string, format: uuid }
-                  stock: { type: integer, minimum: 0 }
+                  stock: { type: integer, minimum: 0, maximum: 1000000000 }
               - type: object
                 required: [variantId, delta]
                 additionalProperties: false
@@ -8560,7 +8563,7 @@ components:
         id: { type: string, format: uuid }
         sku: { type: [string, "null"] }
         price: { type: integer, minimum: 0, description: A new variant without a price costs what the product does }
-        stock: { type: integer, minimum: 0 }
+        stock: { type: integer, minimum: 0, maximum: 1000000000 }
         stockBaseline:
           type: integer
           description: >-

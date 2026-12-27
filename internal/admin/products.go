@@ -420,7 +420,7 @@ func (h *CatalogHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 	}
 	payload, err := decodeProductPayload(r)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid payload", nil)
+		common.WriteError(w, r, common.BodyError(err, "invalid payload"), "read product")
 		return
 	}
 	title := strings.TrimSpace(derefString(payload.Title))
@@ -538,7 +538,7 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 	}
 	payload, err := decodeProductPayload(r)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid payload", nil)
+		common.WriteError(w, r, common.BodyError(err, "invalid payload"), "read product")
 		return
 	}
 	brandID, err := optionalUUID(payload.BrandID)
@@ -745,7 +745,7 @@ func (h *CatalogHandler) UpdateProductStock(w http.ResponseWriter, r *http.Reque
 	}
 	var payload stockPayload
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid payload", nil)
+		common.WriteError(w, r, common.BodyError(err, "invalid payload"), "read stock")
 		return
 	}
 	if payload.Stock == nil && payload.InStock == nil {

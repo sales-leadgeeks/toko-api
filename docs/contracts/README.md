@@ -64,7 +64,8 @@ need a token answer `401 UNAUTHORIZED`.
 ### CSRF token
 
 A `POST`, `PUT`, `PATCH` or `DELETE` without a bearer token needs a CSRF token. This includes login,
-register, refresh and the cart of a guest. Every `GET` sets the cookie `X-CSRF-Token` when the browser has none; send its
+register, refresh and the cart of a guest. A `GET` such as `/categories` sets the cookie `X-CSRF-Token` when the browser has none (not `/storefront/config` and
+`/loyalty/program`, whose answers are cached for everybody); send its
 value back in the header `X-CSRF-Token`. Otherwise the answer is `403 CSRF_FAILED`: do a `GET`, then send
 the request again. The cookie lives for one day. Webhooks and `POST /newsletter/unsubscribe` need no token.
 

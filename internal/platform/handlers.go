@@ -301,7 +301,11 @@ func (h *Handler) InventoryUpdate(w http.ResponseWriter, r *http.Request) {
 		Stock *int32 `json:"stock"`
 		Delta *int32 `json:"delta"`
 	}
-	if json.NewDecoder(r.Body).Decode(&input) != nil || (input.Stock == nil && input.Delta == nil) {
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		common.WriteError(w, r, common.BodyError(err, "stock or delta is required"), "read stock")
+		return
+	}
+	if input.Stock == nil && input.Delta == nil {
 		common.JSONError(w, 400, "BAD_REQUEST", "stock or delta is required", nil)
 		return
 	}

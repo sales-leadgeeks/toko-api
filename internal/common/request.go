@@ -130,6 +130,16 @@ func ClientFault(err error) *AppError {
 	return nil
 }
 
+// BodyError explains a body that could not be read: a number that does not fit, such as a
+// barcode in the field of the stock, or message.
+func BodyError(err error, message string) *AppError {
+	var wrong *json.UnmarshalTypeError
+	if errors.As(err, &wrong) && strings.HasPrefix(wrong.Value, "number ") {
+		return ErrValidation(wrong.Field, "the number "+strings.TrimPrefix(wrong.Value, "number ")+" is too large or not a whole number")
+	}
+	return ErrBadRequest(message)
+}
+
 // WriteError answers an AppError as it is. Any other error is logged with action
 // and answered with a general 500 INTERNAL, so its text never reaches the client.
 func WriteError(w http.ResponseWriter, r *http.Request, err error, action string) {

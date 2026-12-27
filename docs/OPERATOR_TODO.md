@@ -624,6 +624,7 @@ The entries follow in the order of their numbers. Remove an entry when it is don
   staff GET "orders/<id>/payment-proofs/<proofId>" -o proof              # the file
   staff POST "orders/<id>/confirm-payment" -d '{"note": "<reference of the bank>"}'
   staff POST "returns/<returnId>/refund" -d '{"method": "manual"}'       # after the money was sent back
+  staff PATCH "orders/<id>/status" -d '{"status": "CANCELLED"}'          # a packed order whose payment was taken back or refunded
   ```
 - **Verify:** the order is `PAID` in the admin area.
 - **Roll back:** nothing to roll back. A payment confirmed by mistake is refunded with the last command, or

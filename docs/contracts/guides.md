@@ -31,7 +31,7 @@ const code = error.response?.data?.error?.code;
 if (error.response?.status === 401) {
   await refreshToken(); // then send the request again, once
 } else if (code === 'CSRF_FAILED') {
-  await fetchCsrfCookie(); // any GET, then send the request again
+  await fetchCsrfCookie(); // GET /categories, then send the request again
 } else if (code === 'OUT_OF_STOCK') {
   showError('Product is out of stock');
 } else {
