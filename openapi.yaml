@@ -11,6 +11,7 @@ info:
 
     **Observability**
     - Prometheus metrics at `/metrics` (namespace `toko`).
+    - Every response carries `X-Request-Id`; a `5xx` body repeats it as `details.requestId`.
     - Alert rules defined in `deploy/prometheus/alerts.yml`.
     - Grafana dashboards located in `deploy/grafana/dashboards/`.
 
@@ -47,20 +48,20 @@ paths:
                 type: object
                 required: [db, redis]
                 properties:
-                  db: { type: string, description: '`ok`, or why the check failed' }
-                  redis: { type: string, description: '`ok`, or why the check failed' }
+                  db: { type: string, const: ok }
+                  redis: { type: string, const: ok }
         '503':
-          description: Dependencies unavailable (JSON), or the process is starting or shutting down (plain text)
+          description: A dependency is unavailable, or the process is starting or shutting down (error body `UNAVAILABLE`)
           content:
             application/json:
               schema:
-                type: object
-                required: [db, redis]
-                properties:
-                  db: { type: string, description: '`ok`, or why the check failed' }
-                  redis: { type: string, description: '`ok`, or why the check failed' }
-            text/plain:
-              schema: { type: string }
+                oneOf:
+                  - type: object
+                    required: [db, redis]
+                    properties:
+                      db: { type: string, enum: [ok, unavailable] }
+                      redis: { type: string, enum: [ok, unavailable] }
+                  - $ref: '#/components/schemas/ApiError'
   /metrics:
     get:
       summary: Prometheus metrics
@@ -232,6 +233,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/auth/password/forgot:
     post:
       summary: Send a password reset email
@@ -350,12 +352,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+        '403': { $ref: '#/components/responses/TenantForbidden' }
     delete:
       summary: Delete the authenticated account and anonymize retained orders
       security: [{ bearerAuth: [] }]
       responses:
         '204': { description: Account deleted }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/users/me/privacy:
     get:
       summary: Get privacy preferences
@@ -371,6 +375,7 @@ paths:
                 properties:
                   data: { $ref: '#/components/schemas/PrivacyPreferences' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
     put:
       summary: Save privacy preferences
       security: [{ bearerAuth: [] }]
@@ -401,6 +406,7 @@ paths:
                   data: { $ref: '#/components/schemas/PrivacyPreferences' }
         '400': { description: Malformed body or unknown profileVisibility }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/users/me/data-export:
     get:
       summary: Export the authenticated user's data
@@ -416,6 +422,7 @@ paths:
                 properties:
                   data: { $ref: '#/components/schemas/DataExport' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: User not found }
   /api/v1/users/me/addresses:
     get:
@@ -437,6 +444,7 @@ paths:
                   pagination:
                     $ref: '#/components/schemas/Pagination'
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
     post:
       summary: Create an address
       security:
@@ -464,6 +472,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/users/me/addresses/{addressID}:
     parameters:
       - in: path
@@ -510,6 +519,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Address not found
           content:
@@ -524,6 +534,7 @@ paths:
         '204':
           description: Deleted
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Address not found
           content:
@@ -718,6 +729,7 @@ paths:
                     items:
                       $ref: '#/components/schemas/ProductListItem'
 
+        '404': { description: Product not found }
   /api/v1/recommendations/personalized:
     get:
       summary: Get personalized product recommendations
@@ -899,6 +911,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: '`NOT_FOUND`: no published product with this id or slug'
           content:
@@ -930,6 +943,7 @@ paths:
           description: Invalid product ID
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Review not found
         '500':
@@ -1055,6 +1069,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: '`NOT_FOUND`: no published product with this id or slug'
           content:
@@ -1133,6 +1148,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: '`NOT_FOUND`: no such question for this product in this store'
           content:
@@ -1157,6 +1173,7 @@ paths:
                 $ref: '#/components/schemas/LoyaltyProfile'
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Profile not found
   /api/v1/loyalty/transactions:
@@ -1195,6 +1212,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/loyalty/redeem:
     post:
       summary: Redeem a loyalty reward
@@ -1249,6 +1267,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: '`NOT_FOUND`: the customer has no loyalty profile'
           content:
@@ -1283,6 +1302,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '503':
           description: Web push is not configured on this server (`PUSH_DISABLED`).
           content:
@@ -1320,6 +1340,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: The user has no stored subscription (`NO_SUBSCRIPTION`); subscribe first.
           content:
@@ -1426,6 +1447,7 @@ paths:
                 $ref: '#/components/schemas/ApiError'
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '500':
           description: Storing the subscription failed (`SUBSCRIBE_FAILED`).
           content:
@@ -1456,6 +1478,7 @@ paths:
                     type: string
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/push/preferences:
     get:
       summary: Get push notification preferences
@@ -1470,6 +1493,7 @@ paths:
                 $ref: '#/components/schemas/PushPreferences'
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
     patch:
       summary: Update push notification preferences
       security:
@@ -1501,6 +1525,7 @@ paths:
                 $ref: '#/components/schemas/PushPreferencesUpdated'
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/favorites:
     get:
       summary: List user favorites
@@ -1517,6 +1542,7 @@ paths:
                   $ref: '#/components/schemas/Favorite'
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '500':
           description: Server error
     post:
@@ -1540,6 +1566,8 @@ paths:
           description: Invalid request
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+        '404': { description: No published product of this store has this id }
         '500':
           description: Server error
   /api/v1/favorites/{id}:
@@ -1566,6 +1594,7 @@ paths:
           description: Invalid product ID
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '500':
           description: Server error
   /api/v1/alerts:
@@ -1591,6 +1620,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '500': { description: Server error }
     post:
       summary: Subscribe to (or re-arm) a product alert
@@ -1625,6 +1655,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Product not in tenant or variant not of product (NOT_FOUND)
           content:
@@ -1650,6 +1681,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Not found for this user in this tenant (NOT_FOUND)
           content:
@@ -1722,6 +1754,7 @@ paths:
                 properties:
                   data:
                     $ref: '#/components/schemas/Cart'
+        '400': { description: Invalid id }
         '404':
           description: Cart not found
           content:
@@ -1747,6 +1780,8 @@ paths:
             schema:
               $ref: '#/components/schemas/AddCartItemRequest'
       responses:
+        '401': { $ref: '#/components/responses/CartOwnerRequired' }
+        '404': { description: 'Cart, product or variant not found' }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
         '200':
@@ -1789,6 +1824,9 @@ paths:
             schema:
               $ref: '#/components/schemas/UpdateCartItemRequest'
       responses:
+        '400': { description: Invalid id, quantity or stock }
+        '401': { $ref: '#/components/responses/CartOwnerRequired' }
+        '404': { description: 'Cart or cart item not found, or its product is gone' }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
         '200':
@@ -1805,6 +1843,8 @@ paths:
         - $ref: '#/components/parameters/IdempotencyKey'
       summary: Remove an item from the cart
       responses:
+        '400': { description: Invalid id }
+        '401': { $ref: '#/components/responses/CartOwnerRequired' }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
         '200':
@@ -1817,7 +1857,7 @@ paths:
                   data:
                     $ref: '#/components/schemas/Cart'
         '404':
-          description: Item not found
+          description: Cart not found
           content:
             application/json:
               schema:
@@ -1911,6 +1951,7 @@ paths:
                     properties:
                       voucher: { type: 'null' }
                   valid: { type: boolean, const: false }
+        '400': { description: Invalid id }
         '404': { description: Cart not found }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
@@ -1961,6 +2002,7 @@ paths:
                     items: { $ref: '#/components/schemas/ShippingRate' }
         '400':
           description: Missing destination, unsupported or empty courier, invalid cart id
+        '401': { $ref: '#/components/responses/CartOwnerRequired' }
         '404':
           description: Cart not found
         '409':
@@ -1990,6 +2032,8 @@ paths:
                     properties:
                       tax: { type: integer, format: int64 }
         '400': { description: Invalid cart id }
+        '401': { $ref: '#/components/responses/CartOwnerRequired' }
+        '404': { description: Cart not found }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
   /api/v1/carts/merge:
@@ -2023,6 +2067,7 @@ paths:
                       cartId: { type: string, format: uuid }
         '400': { description: Missing or invalid cartId }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Cart not found }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
@@ -2086,7 +2131,11 @@ paths:
                     $ref: '#/components/schemas/CheckoutResponse'
         '400':
           description: |
-            Invalid request (missing fields, invalid paymentMethod).
+            `BAD_REQUEST`: a missing or invalid field, an empty cart, or a cart
+            or shipping address that does not exist or is not the customer's.
+
+            `OUT_OF_STOCK`: a line has more units than there are left. Nothing
+            is ordered. `details: {productId, slug}`.
 
             `SHIPPING_SERVICE_INVALID`: `shippingService` has no courier prefix
             or names an unknown courier or service. `details: {shippingService}`.
@@ -2106,6 +2155,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Authentication required
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '409':
           description: |
             `PRODUCT_UNAVAILABLE`: a cart line's product was set to draft or
@@ -2144,7 +2194,10 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '500':
-          description: Address not found, cart empty, or tenant missing
+          description: "`INTERNAL`: an unexpected failure, nothing was ordered. `details: {requestId}`."
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '502':
           description: |
             `SHIPPING_UNAVAILABLE`: the shipping provider failed. There is no
@@ -2180,6 +2233,7 @@ paths:
             schema:
               $ref: '#/components/schemas/CheckoutRequest'
       responses:
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
         '201':
@@ -2192,7 +2246,7 @@ paths:
                 properties:
                   data:
                     $ref: '#/components/schemas/CheckoutDraft'
-        '400': { description: "Invalid checkout draft: missing fields, `SHIPPING_SERVICE_INVALID`, or an address with an empty city (`BAD_REQUEST`)" }
+        '400': { description: "`SHIPPING_SERVICE_INVALID`, or `BAD_REQUEST`: missing fields, an empty cart, an address with an empty city, or a cart or address that does not exist or is not the customer's" }
         '401': { description: Authentication required }
         '502': { description: "`SHIPPING_UNAVAILABLE`: the shipping provider failed (retryable)" }
         '503': { description: "`UNAVAILABLE`: no shipping provider is configured" }
@@ -2230,6 +2284,7 @@ paths:
                     $ref: '#/components/schemas/Pagination'
         '401':
           description: Authentication required
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/orders/{orderId}:
     get:
       summary: Get order detail
@@ -2255,6 +2310,7 @@ paths:
                     $ref: '#/components/schemas/OrderDetail'
         '401':
           description: Authentication required
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Order not found
   /api/v1/orders/{orderId}/cancel:
@@ -2287,6 +2343,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: '`NOT_FOUND`: no order with this id for the current user.'
           content:
@@ -2318,6 +2375,7 @@ paths:
                   data: { $ref: '#/components/schemas/OrderShipment' }
         '400': { description: Invalid order id }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Order not found, or not shipped yet }
         '500': { description: Server error }
   /api/v1/orders/{orderId}/invoice:
@@ -2350,6 +2408,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Order not found, not owned by caller, or other tenant (NOT_FOUND)
           content:
@@ -3442,6 +3501,7 @@ paths:
           description: Invalid request or order not eligible
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Order not found
         '409':
@@ -3472,6 +3532,7 @@ paths:
                   data: { $ref: '#/components/schemas/PaymentInstructions' }
         '400': { description: Invalid order id }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Order not found }
   /api/v1/payments/{orderId}/proof:
     post:
@@ -3509,6 +3570,7 @@ paths:
                       filename: { type: string }
         '400': { description: Missing file or file larger than 5 MB }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Order not found }
         '409':
           description: INVALID_STATE - payment proof can only be uploaded for pending orders
@@ -3581,6 +3643,7 @@ paths:
                     $ref: '#/components/schemas/PaymentStatus'
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Order not found
         '500':
@@ -3682,6 +3745,7 @@ paths:
                 $ref: '#/components/schemas/NotificationListResponse'
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '500':
           description: Server error
   /api/v1/notifications/unread-count:
@@ -3699,6 +3763,7 @@ paths:
                 $ref: '#/components/schemas/NotificationUnreadCountResponse'
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '500':
           description: Server error
   /api/v1/notifications/read-all:
@@ -3712,6 +3777,7 @@ paths:
           description: All notifications marked as read
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '500':
           description: Server error
   /api/v1/notifications/{id}/read:
@@ -3739,6 +3805,7 @@ paths:
           description: Invalid notification ID
         '401':
           description: Unauthorized
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '500':
           description: Server error
   /api/v1/admin/products:
@@ -5000,6 +5067,7 @@ paths:
                 properties:
                   data: { $ref: '#/components/schemas/Tenant' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Tenant not found }
   /api/v1/onboarding:
     post:
@@ -5034,6 +5102,7 @@ paths:
                       role: { type: string, enum: [OWNER] }
         '400': { description: Missing name or invalid slug }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '409': { description: Tenant slug already exists }
   /api/v1/orders/{orderId}/returns:
     post:
@@ -5067,6 +5136,7 @@ paths:
                       createdAt: { type: string, format: date-time }
         '400': { description: Missing reason or invalid order id }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Order not found }
         '409':
           description: >
@@ -5092,6 +5162,7 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/CustomerReturn' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
   /api/v1/returns/{returnId}:
     get:
       summary: Get a return request
@@ -5108,6 +5179,7 @@ paths:
                 properties:
                   data: { $ref: '#/components/schemas/ReturnDetail' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Return not found }
   /api/v1/support/tickets:
     get:
@@ -5126,6 +5198,7 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/SupportTicket' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
     post:
       summary: Open a support ticket
       security: [{ bearerAuth: [] }]
@@ -5152,6 +5225,7 @@ paths:
                       status: { $ref: '#/components/schemas/SupportTicketStatus' }
         '400': { description: Missing subject or message, or invalid orderId }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Order not found }
   /api/v1/support/tickets/{ticketId}/messages:
     get:
@@ -5171,6 +5245,8 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/SupportMessage' }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+        '404': { description: Ticket not found }
     post:
       summary: Add a message to a support ticket
       security: [{ bearerAuth: [] }]
@@ -5193,6 +5269,7 @@ paths:
                   data: { $ref: '#/components/schemas/SupportMessageCreated' }
         '400': { description: Missing message or invalid ticket id }
         '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Ticket not found }
   /api/v1/admin/customers:
     get:
@@ -5424,8 +5501,8 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '502':
           description: >
-            `REFUND_FAILED`: the gateway rejected the refund or did not answer; `message` carries the
-            gateway error. Details `{refundId, retryable}`. `retryable: false` means the gateway
+            `REFUND_FAILED`: the gateway rejected the refund or did not answer; `message` says which,
+            with the gateway's error code. Details `{refundId, retryable}`. `retryable: false` means the gateway
             definitively rejected it (e.g. Midtrans `412`, Xendit `INSUFFICIENT_BALANCE`): fix the cause,
             then retry (a new gateway key is used). `retryable: true` means the outcome is unknown
             (timeout, 5xx, duplicate/in-progress answer): retry as is; the same gateway key is checked and
@@ -5482,6 +5559,7 @@ paths:
         '400': { description: Invalid ticket id or unknown status }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
+        '404': { description: Ticket not found }
   /api/v1/admin/support/tickets/{ticketId}/messages:
     get:
       x-permission: support:read
@@ -5502,6 +5580,7 @@ paths:
                     items: { $ref: '#/components/schemas/SupportMessage' }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
+        '404': { description: Ticket not found }
     post:
       x-permission: support:write
       summary: Add an agent message to a ticket
@@ -5843,6 +5922,18 @@ components:
       scheme: bearer
       bearerFormat: JWT
   responses:
+    TenantForbidden:
+      description: "`TENANT_FORBIDDEN`: the signed-in user is not a member of the store the request names"
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    CartOwnerRequired:
+      description: >-
+        `UNAUTHORIZED`: the cart belongs to a customer, and the request has no
+        valid token. Sign in (or refresh the token) and send it again.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
     IdempotentReplay:
       description: '`IDEMPOTENT_REPLAY`: a request with the same `Idempotency-Key` is still in flight or already succeeded.'
       content:
@@ -7934,7 +8025,9 @@ components:
             message:
               type: string
             details:
-              description: Free-form additional context.
+              description: >-
+                Free-form additional context. A `5xx` answer has `requestId`, the
+                same id as the `X-Request-Id` header every response carries.
     Role:
       type: string
       description: Tenant staff role slug.
