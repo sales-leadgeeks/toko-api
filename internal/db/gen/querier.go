@@ -124,6 +124,7 @@ type Querier interface {
 	// Every variant with its stock status (catalog.StockStatus). Without a limit it
 	// lists all of them, as clients from before the paging expect.
 	AdminListInventory(ctx context.Context, arg AdminListInventoryParams) ([]AdminListInventoryRow, error)
+	// The page is picked first, so that the parts of the orders before it are not read.
 	AdminListOrders(ctx context.Context, arg AdminListOrdersParams) ([]AdminListOrdersRow, error)
 	AdminListProducts(ctx context.Context, arg AdminListProductsParams) ([]AdminListProductsRow, error)
 	// amount is what is still to be returned.

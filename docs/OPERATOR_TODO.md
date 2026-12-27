@@ -68,6 +68,8 @@ The entries follow in the order of their numbers. Remove an entry when it is don
   1. Build one index before, while the shop is open. Without it the order list of the running
      release holds tables for seconds and can stop the migrations:
      `psql "$DATABASE_URL" -c 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_shipments_order ON shipments (order_id)'`
+     Afterwards `SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;` must return nothing. If it names
+     the index, drop it (`DROP INDEX CONCURRENTLY idx_shipments_order`) and build it again.
   2. A subdomain now selects the store with that slug. This must return nothing; give such a store
      another slug first:
      `SELECT id, slug, name FROM tenants WHERE slug IN ('admin','api','app','assets','cdn','mail','media','smtp','static','www');`

@@ -16,6 +16,22 @@ WHERE o.tenant_id = sqlc.arg(tenant_id)
   AND (sqlc.narg(end_at)::timestamptz IS NULL OR o.created_at < sqlc.arg(end_at)::timestamptz);
 
 -- name: AdminListOrders :many
+-- The page is picked first, so that the parts of the orders before it are not read.
+WITH page AS (
+  SELECT o.id
+  FROM orders o
+  LEFT JOIN users u ON u.id = o.user_id
+  WHERE o.tenant_id = sqlc.arg(tenant_id)
+    AND (sqlc.narg(status)::order_status IS NULL OR o.status = sqlc.arg(status)::order_status)
+    AND (sqlc.narg(search)::text IS NULL
+         OR o.order_number ILIKE '%' || sqlc.arg(search)::text || '%'
+         OR u.email ILIKE '%' || sqlc.arg(search)::text || '%'
+         OR u.name ILIKE '%' || sqlc.arg(search)::text || '%')
+    AND (sqlc.narg(start_at)::timestamptz IS NULL OR o.created_at >= sqlc.arg(start_at)::timestamptz)
+    AND (sqlc.narg(end_at)::timestamptz IS NULL OR o.created_at < sqlc.arg(end_at)::timestamptz)
+  ORDER BY o.created_at DESC, o.id
+  LIMIT sqlc.arg(limit_value) OFFSET sqlc.arg(offset_value)
+)
 SELECT o.id,
        o.order_number,
        o.user_id,
@@ -35,18 +51,10 @@ SELECT o.id,
        COALESCE((SELECT status::text FROM payments WHERE order_id = o.id AND tenant_id = o.tenant_id ORDER BY CASE status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END, created_at DESC LIMIT 1), '')::text AS payment_status,
        (SELECT courier FROM shipments WHERE order_id = o.id AND tenant_id = o.tenant_id LIMIT 1) AS courier,
        (SELECT tracking_number FROM shipments WHERE order_id = o.id AND tenant_id = o.tenant_id LIMIT 1) AS tracking_number
-FROM orders o
+FROM page
+JOIN orders o ON o.id = page.id
 LEFT JOIN users u ON u.id = o.user_id
-WHERE o.tenant_id = sqlc.arg(tenant_id)
-  AND (sqlc.narg(status)::order_status IS NULL OR o.status = sqlc.arg(status)::order_status)
-  AND (sqlc.narg(search)::text IS NULL
-       OR o.order_number ILIKE '%' || sqlc.arg(search)::text || '%'
-       OR u.email ILIKE '%' || sqlc.arg(search)::text || '%'
-       OR u.name ILIKE '%' || sqlc.arg(search)::text || '%')
-  AND (sqlc.narg(start_at)::timestamptz IS NULL OR o.created_at >= sqlc.arg(start_at)::timestamptz)
-  AND (sqlc.narg(end_at)::timestamptz IS NULL OR o.created_at < sqlc.arg(end_at)::timestamptz)
-ORDER BY o.created_at DESC, o.id
-LIMIT sqlc.arg(limit_value) OFFSET sqlc.arg(offset_value);
+ORDER BY o.created_at DESC, o.id;
 
 -- name: AdminGetOrder :one
 SELECT o.id,

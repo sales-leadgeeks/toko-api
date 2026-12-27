@@ -317,6 +317,21 @@ func (q *Queries) AdminListCustomers(ctx context.Context, arg AdminListCustomers
 }
 
 const adminListOrders = `-- name: AdminListOrders :many
+WITH page AS (
+  SELECT o.id
+  FROM orders o
+  LEFT JOIN users u ON u.id = o.user_id
+  WHERE o.tenant_id = $1
+    AND ($2::order_status IS NULL OR o.status = $2::order_status)
+    AND ($3::text IS NULL
+         OR o.order_number ILIKE '%' || $3::text || '%'
+         OR u.email ILIKE '%' || $3::text || '%'
+         OR u.name ILIKE '%' || $3::text || '%')
+    AND ($4::timestamptz IS NULL OR o.created_at >= $4::timestamptz)
+    AND ($5::timestamptz IS NULL OR o.created_at < $5::timestamptz)
+  ORDER BY o.created_at DESC, o.id
+  LIMIT $7 OFFSET $6
+)
 SELECT o.id,
        o.order_number,
        o.user_id,
@@ -336,18 +351,10 @@ SELECT o.id,
        COALESCE((SELECT status::text FROM payments WHERE order_id = o.id AND tenant_id = o.tenant_id ORDER BY CASE status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END, created_at DESC LIMIT 1), '')::text AS payment_status,
        (SELECT courier FROM shipments WHERE order_id = o.id AND tenant_id = o.tenant_id LIMIT 1) AS courier,
        (SELECT tracking_number FROM shipments WHERE order_id = o.id AND tenant_id = o.tenant_id LIMIT 1) AS tracking_number
-FROM orders o
+FROM page
+JOIN orders o ON o.id = page.id
 LEFT JOIN users u ON u.id = o.user_id
-WHERE o.tenant_id = $1
-  AND ($2::order_status IS NULL OR o.status = $2::order_status)
-  AND ($3::text IS NULL
-       OR o.order_number ILIKE '%' || $3::text || '%'
-       OR u.email ILIKE '%' || $3::text || '%'
-       OR u.name ILIKE '%' || $3::text || '%')
-  AND ($4::timestamptz IS NULL OR o.created_at >= $4::timestamptz)
-  AND ($5::timestamptz IS NULL OR o.created_at < $5::timestamptz)
 ORDER BY o.created_at DESC, o.id
-LIMIT $7 OFFSET $6
 `
 
 type AdminListOrdersParams struct {
@@ -382,6 +389,7 @@ type AdminListOrdersRow struct {
 	TrackingNumber     pgtype.Text        `json:"tracking_number"`
 }
 
+// The page is picked first, so that the parts of the orders before it are not read.
 func (q *Queries) AdminListOrders(ctx context.Context, arg AdminListOrdersParams) ([]AdminListOrdersRow, error) {
 	rows, err := q.db.Query(ctx, adminListOrders,
 		arg.TenantID,

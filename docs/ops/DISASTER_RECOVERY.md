@@ -95,8 +95,8 @@ another account and region. The dump holds names, addresses and orders, so
 encrypt it before it leaves the host, for example:
 
 ```sh
-#!/bin/sh
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 set=$(ls -1 /var/backups/toko/toko-*.sha256 | tail -n 1)
 for file in "${set%.sha256}.dump" "${set%.sha256}.rows" "$set"; do
   age -r "$BACKUP_PUBLIC_KEY" "$file" | rclone rcat "offsite:toko/$(basename "$file").age"

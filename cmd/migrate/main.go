@@ -49,31 +49,16 @@ func run(args []string) error {
 		return errors.New("DATABASE_URL is required")
 	}
 
-	source, err := iofs.New(toko.Migrations, "migrations")
-	if err != nil {
-		return fmt.Errorf("open embedded migrations: %w", err)
+	if command == "up" {
+		return up(databaseURL)
 	}
-
-	migrator, err := migrate.NewWithSourceInstance("iofs", source, databaseURL)
+	migrator, err := open(databaseURL)
 	if err != nil {
-		return fmt.Errorf("connect: %w", err)
+		return err
 	}
-	defer func() {
-		// Both errors are reported, but neither should mask a migration failure.
-		if sourceErr, dbErr := migrator.Close(); sourceErr != nil || dbErr != nil {
-			fmt.Fprintf(os.Stderr, "migrate: close: source=%v db=%v\n", sourceErr, dbErr)
-		}
-	}()
+	defer closeMigrator(migrator)
 
 	switch command {
-	case "up":
-		if newer, err := schemaIsNewer(migrator); err != nil || newer {
-			return err
-		}
-		if err := up(migrator); err != nil && !errors.Is(err, migrate.ErrNoChange) {
-			return fmt.Errorf("up: %w", err)
-		}
-		return reportVersion(migrator, "migrations applied")
 	case "down":
 		if err := migrator.Steps(-1); err != nil && !errors.Is(err, migrate.ErrNoChange) {
 			return fmt.Errorf("down: %w", err)
@@ -98,6 +83,25 @@ func run(args []string) error {
 	}
 }
 
+func open(databaseURL string) (*migrate.Migrate, error) {
+	source, err := iofs.New(toko.Migrations, "migrations")
+	if err != nil {
+		return nil, fmt.Errorf("open embedded migrations: %w", err)
+	}
+	migrator, err := migrate.NewWithSourceInstance("iofs", source, databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("connect: %w", err)
+	}
+	return migrator, nil
+}
+
+// closeMigrator reports what goes wrong, but does not mask a migration failure.
+func closeMigrator(migrator *migrate.Migrate) {
+	if sourceErr, dbErr := migrator.Close(); sourceErr != nil || dbErr != nil {
+		fmt.Fprintf(os.Stderr, "migrate: close: source=%v db=%v\n", sourceErr, dbErr)
+	}
+}
+
 const upAttempts = 6
 
 var upPause = 10 * time.Second // shorter in the test
@@ -105,25 +109,54 @@ var upPause = 10 * time.Second // shorter in the test
 // up applies the pending migrations. A migration gives up when a query of the running
 // release holds a table for longer than its lock_timeout. Every file that sets one can run
 // again, so up waits and repeats it.
-func up(migrator *migrate.Migrate) error {
+func up(databaseURL string) error {
 	for attempt := 1; ; attempt++ {
-		err := migrator.Up()
-		var failed database.Error
-		var cause *pq.Error
-		if attempt == upAttempts || !errors.As(err, &failed) || !errors.As(failed.OrigErr, &cause) || cause.Code != "55P03" {
+		waited, err := upOnce(databaseURL)
+		if !waited || attempt == upAttempts {
 			return err
 		}
-		version, _, versionErr := migrator.Version()
-		if versionErr != nil {
-			return errors.Join(err, versionErr)
-		}
-		// The failed version is marked as half done; go back to the one before.
-		if forceErr := migrator.Force(int(version) - 1); forceErr != nil {
+		// On a new connection: a file with transactions of its own leaves the old one in a
+		// failed transaction. The failed version is marked as half done; go back to the one
+		// before.
+		version, forceErr := stepBack(databaseURL)
+		if forceErr != nil {
 			return errors.Join(err, forceErr)
 		}
 		fmt.Printf("migration %d waited too long for a table; trying again in %s\n", version, upPause)
 		time.Sleep(upPause)
 	}
+}
+
+// upOnce reports in waited that a migration could not get a lock in time.
+func upOnce(databaseURL string) (waited bool, err error) {
+	migrator, err := open(databaseURL)
+	if err != nil {
+		return false, err
+	}
+	defer closeMigrator(migrator)
+	if newer, err := schemaIsNewer(migrator); err != nil || newer {
+		return false, err
+	}
+	if err := migrator.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+		var failed database.Error
+		var cause *pq.Error
+		waited = errors.As(err, &failed) && errors.As(failed.OrigErr, &cause) && cause.Code == "55P03"
+		return waited, fmt.Errorf("up: %w", err)
+	}
+	return false, reportVersion(migrator, "migrations applied")
+}
+
+func stepBack(databaseURL string) (version uint, err error) {
+	migrator, err := open(databaseURL)
+	if err != nil {
+		return 0, err
+	}
+	defer closeMigrator(migrator)
+	version, dirty, err := migrator.Version()
+	if err != nil || !dirty {
+		return version, errors.Join(err, fmt.Errorf("version %d is not marked as failed", version))
+	}
+	return version, migrator.Force(int(version) - 1)
 }
 
 // schemaIsNewer reports a schema that a later release has migrated already. Migrations
@@ -165,7 +198,7 @@ func reportVersion(migrator *migrate.Migrate, label string) error {
 	// A dirty schema means a previous run failed partway. Exiting non-zero stops
 	// a rollout from proceeding against a half-migrated database.
 	if dirty {
-		return fmt.Errorf("schema is dirty at version %d: resolve manually, then run 'migrate force <version>'", version)
+		return fmt.Errorf("migration %d failed half way: resolve it (RUNBOOK, \"When a migration fails\"), then run 'migrate force %d' and 'migrate up'", version, version-1)
 	}
 	fmt.Printf("%s: version %d\n", label, version)
 	return nil

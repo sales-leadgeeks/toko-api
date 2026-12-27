@@ -62,8 +62,8 @@ Alerts: `HighErrorRateWarning`, `HighErrorRateCritical`, `HighLatencyP95Warning`
    at the breakers. `POST /checkout` and `POST /payments/intent` include the answer of the
    payment provider. For a slow query see [QUERY_TUNING.md](QUERY_TUNING.md).
 
-**Customers get `429`.** They reached a request limit. All requests together may be 1200 per
-minute (`RATE_LIMIT_GLOBAL_MAX`), one address 240 and one user 120. If all shoppers seem to
+**Customers get `429`.** They reached a request limit. One address may send 240 requests per
+minute, one user or guest address 120, and all guests together 12000 (`RATE_LIMIT_GLOBAL_MAX`). If all shoppers seem to
 share one address, `TRUSTED_PROXIES` is wrong (OP-10 in [OPERATOR_TODO.md](../OPERATOR_TODO.md)).
 If the traffic is real, raise the limits (OP-28).
 
@@ -243,7 +243,8 @@ go test ./... && git commit && git push
 After a rollback to the release that ended with migration 000070, links in password reset and confirmation mails of the newer release stop
 working: customers ask for a new mail. A payment through the second or a later Midtrans link of an order is refused by the
 older release (`400 INVALID_ORDER_ID` in the provider's dashboard): confirm it by hand. When the first link of such an order expires, the older release ends the order; then the payment can only be
-returned. Order numbers go on in the older, lower range of the day.
+returned. The older release cannot refund such a payment at Midtrans either: refund it in the dashboard and record it with
+`POST /api/v1/admin/payments/{id}/mark-refunded`. Order numbers go on in the older, lower range of the day.
 
 **Settings** (GitHub environment `production`): `DEPLOY_HEALTH_PORT` when the API's port is not `PORT` of `/opt/toko-api/.env` (default 8080); `DEPLOY_KNOWN_HOSTS` with the host's public keys (`ssh-keyscan -p <port> <host>`, compared with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host). The deploy user needs `sudo systemctl restart` and `is-active` for both services, and `curl` or `wget` on the host.
 

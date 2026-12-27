@@ -59,18 +59,19 @@ SELECT
 -- name: ForgetUserInEvents :exec
 -- Events carry the address the mail went to. Those of older releases have no userId,
 -- but belong to an order or an alert.
+WITH subjects AS MATERIALIZED (
+  SELECT o.id FROM orders o WHERE o.user_id = sqlc.arg(user_id)
+  UNION ALL
+  SELECT s.id FROM shipments s JOIN orders o ON o.id = s.order_id WHERE o.user_id = sqlc.arg(user_id)
+  UNION ALL
+  SELECT a.id FROM product_alert_subscriptions a WHERE a.user_id = sqlc.arg(user_id)
+)
 UPDATE domain_events e
 SET payload = e.payload - 'email'
 WHERE e.id IN (
     SELECT x.id FROM domain_events x WHERE x.payload ? 'email' AND x.payload->>'userId' = sqlc.arg(user_id)::uuid::text
     UNION ALL
-    SELECT x.id FROM domain_events x
-    WHERE x.payload ? 'email' AND x.aggregate_id IN (
-        SELECT o.id FROM orders o WHERE o.user_id = sqlc.arg(user_id)
-        UNION ALL
-        SELECT s.id FROM shipments s JOIN orders o ON o.id = s.order_id WHERE o.user_id = sqlc.arg(user_id)
-        UNION ALL
-        SELECT a.id FROM product_alert_subscriptions a WHERE a.user_id = sqlc.arg(user_id)));
+    SELECT x.id FROM subjects JOIN domain_events x ON x.aggregate_id = subjects.id WHERE x.payload ? 'email');
 
 -- name: ForgetUserInOrders :exec
 UPDATE orders

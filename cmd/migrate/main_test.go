@@ -43,29 +43,32 @@ func TestUpWaitsForATableInUse(t *testing.T) {
 	t.Setenv("DATABASE_URL", target)
 	upPause = 100 * time.Millisecond
 	require.NoError(t, run([]string{"up"}))
-	var latest int
 	ctx := context.Background()
-	require.NoError(t, conn.QueryRow(ctx, "SELECT version FROM schema_migrations").Scan(&latest))
-	for latest > 104 { // the last migration that takes a table is 000104
-		require.NoError(t, run([]string{"down"}))
-		latest--
-	}
-	require.NoError(t, run([]string{"down"}))
-
-	tx, err := conn.Begin(ctx) // a long query of the running release
-	require.NoError(t, err)
-	_, err = tx.Exec(ctx, "SELECT count(*) FROM payments")
-	require.NoError(t, err)
-	time.AfterFunc(6*time.Second, func() { _ = tx.Rollback(ctx) })
-	require.NoError(t, run([]string{"up"}))
-	var version int
+	var latest, version int
 	var dirty bool
-	require.NoError(t, conn.QueryRow(ctx, "SELECT version, dirty FROM schema_migrations").Scan(&version, &dirty))
-	require.GreaterOrEqual(t, version, 104)
-	require.False(t, dirty)
+	require.NoError(t, conn.QueryRow(ctx, "SELECT version FROM schema_migrations").Scan(&latest))
+	// 000104 is one transaction, 000101 has transactions of its own.
+	for _, tc := range []struct {
+		before int
+		table  string
+	}{{103, "payments"}, {100, "reviews"}} {
+		for version = latest; version > tc.before; version-- {
+			require.NoError(t, run([]string{"down"}))
+		}
+		tx, err := conn.Begin(ctx) // a long transaction of the running release
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, "LOCK TABLE "+tc.table+" IN ROW EXCLUSIVE MODE")
+		require.NoError(t, err)
+		released := time.AfterFunc(6*time.Second, func() { _ = tx.Rollback(ctx) })
+		require.NoError(t, run([]string{"up"}), tc.table)
+		require.False(t, released.Stop(), "it had to wait")
+		require.NoError(t, conn.QueryRow(ctx, "SELECT version, dirty FROM schema_migrations").Scan(&version, &dirty))
+		require.Equal(t, latest, version)
+		require.False(t, dirty)
+	}
 
 	// An older release finds a schema it does not know, and has nothing to do.
-	_, err = conn.Exec(ctx, "UPDATE schema_migrations SET version = 9999")
+	_, err := conn.Exec(ctx, "UPDATE schema_migrations SET version = 9999")
 	require.NoError(t, err)
 	require.NoError(t, run([]string{"up"}))
 	_, err = conn.Exec(ctx, "UPDATE schema_migrations SET dirty = true")
