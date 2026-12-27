@@ -66,6 +66,7 @@ release, so its state stays `planned`.
 | [WEB-36](#web-36-newsletter-confirmation-and-unsubscribe) | Newsletter confirmation and unsubscribe | planned | 4 |
 | [WEB-37](#web-37-language-preference) | Language preference | planned | 4 |
 | [WEB-38](#web-38-scheduled-promotions) | Scheduled promotions | planned | 4 |
+| [WEB-39](#web-39-review-photos) | Review photos | planned | 4 |
 | [WEB-40](#web-40-live-order-status) | Live order status | planned | 5 |
 | [WEB-41](#web-41-live-support-chat) | Live support chat | planned | 5 |
 | [WEB-42](#web-42-better-recommendations) | Better recommendations | planned | 5 |
@@ -593,7 +594,7 @@ print, so that support can look it up.
 
 ### WEB-30 Product images
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** `catalog:read` to list, `catalog:write` to change
 - **Flag:** `MEDIA_STORAGE_ENABLED`
 
@@ -620,8 +621,8 @@ print, so that support can look it up.
 }
 ```
 
-JPEG, PNG or WebP, at most 5 MB and 6000 pixels per side, at most 10 images per
-product. The image at position 0 becomes the product thumbnail.
+JPEG, PNG, WebP or GIF (first frame), at most 5 MB and 6000 pixels per side, at most
+10 images per product. A picture with transparency is stored as PNG, any other as JPEG. The image at position 0 becomes the product thumbnail.
 
 `GET /products/{slug}` keeps `images` as an array of URLs and gains
 `imageDetails` with the `ProductImage` shape. External image URLs have
@@ -633,6 +634,24 @@ Errors: `400 VALIDATION_ERROR`, `409 LIMIT_REACHED`, `413 PAYLOAD_TOO_LARGE`,
 **UI:** add an upload area with drag to reorder and an alt text field. Prefer
 `imageDetails` for `srcset` and `alt`, and fall back to `images`. Allow the CDN
 host in `next.config.mjs`.
+
+### WEB-39 Review photos
+
+- **State:** planned. **Built**, waits for its release.
+- **Endpoints:** `POST /products/{id}/reviews`, `GET /products/{id}/reviews`
+- **Role:** signed in to write, public to read
+- **Flag:** `MEDIA_STORAGE_ENABLED`
+
+The review form already sends `multipart/form-data` with `rating`, `comment` and
+`photos`. This now works: up to 5 photos of at most 5 MB each. Every review has
+`photos`, an array of URLs that is empty when there are none.
+
+Errors: `400 VALIDATION_ERROR` (`details.field`), `413 PAYLOAD_TOO_LARGE`, `415
+UNSUPPORTED_MEDIA_TYPE`, `503 STORAGE_UNAVAILABLE` (photos cannot be stored; the same
+review without photos is accepted).
+
+**UI:** on `STORAGE_UNAVAILABLE`, keep the text and offer to send the review without
+photos. Allow the CDN host in `next.config.mjs`.
 
 ### WEB-31 Search facets and corrections
 

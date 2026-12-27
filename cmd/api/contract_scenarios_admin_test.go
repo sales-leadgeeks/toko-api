@@ -4,6 +4,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/noah-isme/backend-toko/internal/testutil/mediafixture"
 )
 
 // staffOrders covers the staff's reads of the orders shopping left behind.
@@ -31,9 +33,27 @@ func (c *contract) staffOrders(order string) {
 	c.call(request{op: "GET /api/v1/analytics/top-products", as: c.owner, want: 200})
 }
 
+// productImages covers the upload of product images and how the shop shows them.
+func (c *contract) productImages(item catalogItem) {
+	list, one := "/api/v1/admin/products/{id}/images", "/api/v1/admin/products/{id}/images/{imageId}"
+	file, fileType := multipartFile(c, "file", "a.jpg", "image/jpeg", mediafixture.JPEG(900, 600), "altText", "Tampak depan", "position", "0")
+	image := c.call(request{op: "POST " + list, path: []string{item.id}, as: c.owner, raw: file, contentType: fileType, want: 201}).str("data.id")
+	c.call(request{op: "POST " + list, path: []string{unknownID}, as: c.owner, raw: file, contentType: fileType, want: 404})
+	c.call(request{op: "POST " + list, path: []string{item.id}, as: c.owner, want: 400})
+	file, fileType = multipartFile(c, "file", "a.svg", "image/svg+xml", []byte("<svg/>"))
+	c.call(request{op: "POST " + list, path: []string{item.id}, as: c.owner, raw: file, contentType: fileType, want: 415})
+	c.call(request{op: "GET " + list, path: []string{item.id}, as: c.owner, want: 200})
+	c.call(request{op: "PATCH " + one, path: []string{item.id, image}, as: c.owner, want: 200, body: obj{"altText": "Tampak samping", "position": 0}})
+	c.call(request{op: "PATCH " + one, path: []string{item.id, image}, as: c.owner, want: 400, body: obj{"position": -1}})
+	c.call(request{op: "GET /api/v1/products/{slug}", path: []string{item.slug}, want: 200})
+	c.call(request{op: "DELETE " + one, path: []string{item.id, image}, as: c.owner, want: 204})
+	c.call(request{op: "DELETE " + one, path: []string{item.id, image}, as: c.owner, want: 404})
+}
+
 // staffCatalog covers catalog, stock and promotion management.
 func (c *contract) staffCatalog() {
 	item := c.seedCatalog("hat")
+	c.productImages(item)
 	c.call(request{op: "GET /api/v1/admin/products", as: c.owner, want: 200})
 	c.call(request{op: "GET /api/v1/admin/products", query: "status=x", as: c.owner, want: 400})
 	c.call(request{op: "POST /api/v1/admin/products", as: c.owner, want: 400, body: obj{"title": ""}})

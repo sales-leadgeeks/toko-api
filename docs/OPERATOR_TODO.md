@@ -193,3 +193,23 @@ to verify and how to roll back.
   that need people are in [DATA_PROTECTION.md](ops/DATA_PROTECTION.md).
 - **Verify:** the worker logs `job run` for `housekeeping` with `audit_logs_deleted`.
 - **Roll back:** set it to `0`. Deleted entries come back only from a backup.
+
+## OP-14 Switch on image uploads
+
+- **What:** create a bucket and set the `MEDIA_*` variables for `toko-api` and
+  `toko-worker`.
+- **Why:** staff can then upload product images and customers can add photos to
+  reviews. Without it these uploads answer `503 STORAGE_UNAVAILABLE`.
+- **How:**
+  1. Create a bucket (Cloudflare R2, AWS S3 or MinIO) that is readable by everybody
+     through a domain of your own, and an access key that may only read, write and
+     delete objects of this bucket.
+  2. Set `MEDIA_S3_ENDPOINT` (for R2 `https://<account>.r2.cloudflarestorage.com`),
+     `MEDIA_S3_REGION` (`auto` for R2), `MEDIA_S3_BUCKET`, `MEDIA_S3_ACCESS_KEY_ID`,
+     `MEDIA_S3_SECRET_ACCESS_KEY`, `MEDIA_PUBLIC_BASE_URL` (the domain) and
+     `MEDIA_STORAGE_ENABLED=true`. The API does not start when one is missing.
+  3. Restart both services. The worker deletes the files of deleted images, so it
+     needs the same variables and OP-02.
+  4. Allow the domain in the storefront's `next.config.mjs` (WEB-30).
+- **Verify:** upload an image to a product; its `url` opens in a browser.
+- **Roll back:** set `MEDIA_STORAGE_ENABLED=false`. Stored images stay visible.

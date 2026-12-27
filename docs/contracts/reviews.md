@@ -1,6 +1,6 @@
 # Reviews Endpoints
 
-> **Last Updated:** 2026-08-07
+> **Last Updated:** 2026-12-27
 
 All review routes are scoped to a product. The `{id}` path parameter is the product UUID or slug. An unknown or unpublished product is `404 NOT_FOUND`.
 
@@ -28,6 +28,7 @@ Public endpoint. Returns reviews for the product ordered by newest first.
     "user_id": "user-uuid",
     "rating": 5,
     "comment": "Great product!",
+    "photos": ["https://cdn.example.com/reviews/5b1c.../large.jpg"],
     "helpful_count": 3,
     "my_vote": null,
     "created_at": "2025-12-07T10:00:00Z",
@@ -89,6 +90,12 @@ Requires authentication. Creates a review for the specified product on behalf of
 - `rating` — integer, required, 1–5
 - `comment` — string, optional, at most 2000 characters. A review without text has an empty `comment`.
 
+**With photos:** send `multipart/form-data` with `rating`, `comment` and up to five
+`photos` (JPEG, PNG, WebP or GIF, at most 5 MB each). They are stored without their
+metadata, such as the place they were taken. `413 PAYLOAD_TOO_LARGE` and `415
+UNSUPPORTED_MEDIA_TYPE` refuse a file; `503 STORAGE_UNAVAILABLE` means that photos cannot
+be stored now (`MEDIA_STORAGE_ENABLED`), and the review works without them.
+
 Each customer can review a product once; a second review is `409 REVIEW_EXISTS`. Invalid input is `400 VALIDATION_ERROR`.
 
 **Response:** `201 Created`
@@ -100,6 +107,7 @@ Each customer can review a product once; a second review is `409 REVIEW_EXISTS`.
   "user_id": "user-uuid",
   "rating": 5,
   "comment": "Great product!",
+  "photos": [],
   "helpful_count": 0,
   "my_vote": null,
   "created_at": "2025-12-07T10:00:00Z",

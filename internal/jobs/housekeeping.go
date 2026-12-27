@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/media"
 )
 
 // HousekeepingJobName is the job's name and lock suffix.
@@ -27,6 +28,8 @@ type HousekeepingJob struct {
 	Q *dbgen.Queries
 	// AuditRetention keeps audit logs this long; zero keeps them.
 	AuditRetention time.Duration
+	// Media, when set, loses the files of deleted images.
+	Media *media.Service
 }
 
 // Name implements Job.
@@ -53,6 +56,13 @@ func (j *HousekeepingJob) Run(ctx context.Context) (Result, error) {
 		res.Add("audit_logs_deleted", int(deleted))
 		if deleted < auditBatchSize {
 			break
+		}
+	}
+	if j.Media != nil {
+		deleted, err := j.Media.DeleteLeftovers(ctx)
+		res.Add("media_files_deleted", deleted)
+		if err != nil {
+			return res, fmt.Errorf("housekeeping: %w", err)
 		}
 	}
 	return res, nil

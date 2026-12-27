@@ -212,6 +212,13 @@ GET /api/v1/products/{slug}
       "https://cdn.toko.com/products/s24-1.jpg",
       "https://cdn.toko.com/products/s24-2.jpg"
     ],
+    "imageDetails": [
+      {
+        "id": "uuid", "url": "https://cdn.toko.com/products/s24-1.jpg", "altText": "Tampak depan", "position": 0,
+        "width": 1600, "height": 1200,
+        "variants": { "thumb": { "url": "https://cdn.toko.com/products/s24-1-thumb.jpg", "width": 320, "height": 240 } }
+      }
+    ],
     "specs": [
       { "key": "Display", "value": "6.2 inch Dynamic AMOLED 2X" },
       { "key": "Processor", "value": "Exynos 2400" }

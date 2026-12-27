@@ -50,7 +50,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | S6 | `govulncheck` and secret scanning in CI | todo | |
 | S7 | Shutdown, timeouts, retries, Redis loss, job metrics | todo | |
 | S8 | Deploy health check and rollback, backup and restore | todo | |
-| P1 | Product images | todo | |
+| P1 | Product images, review photos | done | `MEDIA_STORAGE_ENABLED` (off); migration 000085; `internal/media`, `internal/admin/images_integration_test.go`, `TestReviewPhotos`; adapter also run against a real S3 gateway; OP-14 |
 | P2 | Search quality | todo | |
 | P3 | Admin operations | todo | |
 | P4 | Transactional email templates | todo | |
@@ -115,3 +115,8 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   refunds without the person, and waits until open orders and returns are finished.
 - 2026-12-27: Marketing mail and analytics are off until a customer agrees. Customers
   who saved a choice before keep it.
+- 2026-12-27: Images are uploaded through the API, not with signed upload links. The
+  API can then check them, turn them upright, remove the place a photo was taken and
+  make the sizes, and the storefront needs one request.
+- 2026-12-27: Files of deleted images are listed by a database trigger and deleted by
+  the worker, so deleting a product or an account leaves nothing behind.

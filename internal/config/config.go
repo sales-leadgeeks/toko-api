@@ -42,6 +42,15 @@ type Config struct {
 	// TrustedProxies are the addresses that may name the client in
 	// X-Forwarded-For (TRUSTED_PROXIES, comma-separated IPs or CIDRs).
 	TrustedProxies []netip.Prefix
+	// MediaStorageEnabled lets staff and customers upload images
+	// (MEDIA_STORAGE_ENABLED); it needs the bucket below.
+	MediaStorageEnabled bool
+	MediaS3Endpoint     string // MEDIA_S3_ENDPOINT
+	MediaS3Region       string // MEDIA_S3_REGION, default "auto"
+	MediaS3Bucket       string // MEDIA_S3_BUCKET
+	MediaS3AccessKeyID  string // MEDIA_S3_ACCESS_KEY_ID
+	MediaS3SecretKey    string // MEDIA_S3_SECRET_ACCESS_KEY
+	MediaPublicBaseURL  string // MEDIA_PUBLIC_BASE_URL, where browsers load the images
 	// MetricsToken protects GET /metrics (METRICS_TOKEN); empty leaves it open.
 	MetricsToken string
 	// StaffTwoFactorEnabled lets staff protect their account with an
@@ -232,6 +241,13 @@ func Load() (*Config, error) {
 		JWTAudience:              strings.TrimSpace(valueOrDefault(k.String("JWT_AUDIENCE"), "toko-frontend")),
 		JWTClockSkew:             time.Duration(parsePositiveIntAllowZero(k.String("JWT_CLOCK_SKEW_SEC"), 60)) * time.Second,
 		CORSAllowedOrigins:       splitAndTrim(k.String("CORS_ALLOWED_ORIGINS")),
+		MediaStorageEnabled:      parseBool(k.String("MEDIA_STORAGE_ENABLED")),
+		MediaS3Endpoint:          strings.TrimSpace(k.String("MEDIA_S3_ENDPOINT")),
+		MediaS3Region:            strings.TrimSpace(valueOrDefault(k.String("MEDIA_S3_REGION"), "auto")),
+		MediaS3Bucket:            strings.TrimSpace(k.String("MEDIA_S3_BUCKET")),
+		MediaS3AccessKeyID:       strings.TrimSpace(k.String("MEDIA_S3_ACCESS_KEY_ID")),
+		MediaS3SecretKey:         strings.TrimSpace(k.String("MEDIA_S3_SECRET_ACCESS_KEY")),
+		MediaPublicBaseURL:       strings.TrimSpace(k.String("MEDIA_PUBLIC_BASE_URL")),
 		MetricsToken:             strings.TrimSpace(k.String("METRICS_TOKEN")),
 		StaffTwoFactorEnabled:    parseBool(k.String("STAFF_2FA_ENABLED")),
 		TwoFactorEncryptionKey:   strings.TrimSpace(k.String("TWO_FACTOR_ENCRYPTION_KEY")),
@@ -554,6 +570,9 @@ func Load() (*Config, error) {
 	if cfg.JWTSecret == "" {
 		return nil, errors.New("JWT_SECRET is required")
 	}
+	if err := validateMedia(cfg); err != nil {
+		return nil, err
+	}
 	if err := validateProduction(cfg); err != nil {
 		return nil, err
 	}
@@ -700,6 +719,32 @@ func resolveShippingProvider(appEnv, provider, apiKey string) string {
 		return "rajaongkir-mock"
 	}
 	return provider
+}
+
+func validateMedia(cfg *Config) error {
+	if !cfg.MediaStorageEnabled {
+		return nil
+	}
+	for _, setting := range []struct {
+		name string
+		ok   bool
+	}{
+		{"MEDIA_S3_ENDPOINT", isHTTPURL(cfg.MediaS3Endpoint)},
+		{"MEDIA_S3_BUCKET", cfg.MediaS3Bucket != ""},
+		{"MEDIA_S3_ACCESS_KEY_ID", cfg.MediaS3AccessKeyID != ""},
+		{"MEDIA_S3_SECRET_ACCESS_KEY", cfg.MediaS3SecretKey != ""},
+		{"MEDIA_PUBLIC_BASE_URL", isHTTPURL(cfg.MediaPublicBaseURL)},
+	} {
+		if !setting.ok {
+			return fmt.Errorf("MEDIA_STORAGE_ENABLED=true needs a valid %s (docs/OPERATOR_TODO.md OP-14)", setting.name)
+		}
+	}
+	return nil
+}
+
+func isHTTPURL(value string) bool {
+	parsed, err := url.Parse(value)
+	return err == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") && parsed.Hostname() != ""
 }
 
 func validateProduction(cfg *Config) error {

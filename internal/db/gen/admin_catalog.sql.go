@@ -635,23 +635,31 @@ func (q *Queries) AdminGetProductIDBySlug(ctx context.Context, arg AdminGetProdu
 }
 
 const adminInsertProductImage = `-- name: AdminInsertProductImage :exec
+WITH product AS (
+  SELECT p.id FROM products p WHERE p.id = $3 AND p.tenant_id = $4
+), moved AS (
+  UPDATE product_images i SET sort_order = $2
+  FROM product WHERE i.product_id = product.id AND i.url = $1
+  RETURNING i.id
+)
 INSERT INTO product_images (product_id, url, sort_order)
-SELECT $1, $2, $3
-WHERE EXISTS (SELECT 1 FROM products WHERE products.id = $1 AND products.tenant_id = $4)
+SELECT product.id, $1, $2 FROM product
+WHERE NOT EXISTS (SELECT 1 FROM moved)
 `
 
 type AdminInsertProductImageParams struct {
-	ProductID pgtype.UUID `json:"product_id"`
 	Url       string      `json:"url"`
 	SortOrder int32       `json:"sort_order"`
+	ProductID pgtype.UUID `json:"product_id"`
 	TenantID  pgtype.UUID `json:"tenant_id"`
 }
 
+// Puts an address at a position, using the row it already has.
 func (q *Queries) AdminInsertProductImage(ctx context.Context, arg AdminInsertProductImageParams) error {
 	_, err := q.db.Exec(ctx, adminInsertProductImage,
-		arg.ProductID,
 		arg.Url,
 		arg.SortOrder,
+		arg.ProductID,
 		arg.TenantID,
 	)
 	return err
@@ -970,16 +978,20 @@ func (q *Queries) AdminListProducts(ctx context.Context, arg AdminListProductsPa
 
 const adminReplaceProductImages = `-- name: AdminReplaceProductImages :exec
 DELETE FROM product_images WHERE product_id = $1
-  AND EXISTS (SELECT 1 FROM products WHERE products.id = $1 AND products.tenant_id = $2)
+  AND url <> ALL($2::text[])
+  AND EXISTS (SELECT 1 FROM products WHERE products.id = $1 AND products.tenant_id = $3)
 `
 
 type AdminReplaceProductImagesParams struct {
 	ProductID pgtype.UUID `json:"product_id"`
+	Urls      []string    `json:"urls"`
 	TenantID  pgtype.UUID `json:"tenant_id"`
 }
 
+// Deletes the images whose address is not in the new list. An uploaded image that
+// is still in the list keeps its row, and with it its files.
 func (q *Queries) AdminReplaceProductImages(ctx context.Context, arg AdminReplaceProductImagesParams) error {
-	_, err := q.db.Exec(ctx, adminReplaceProductImages, arg.ProductID, arg.TenantID)
+	_, err := q.db.Exec(ctx, adminReplaceProductImages, arg.ProductID, arg.Urls, arg.TenantID)
 	return err
 }
 

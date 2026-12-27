@@ -527,7 +527,7 @@ Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `MISSING_TENANT`
 
 ---
 
-## 6.8b Payment Proofs
+## 6.37 Payment Proofs
 
 | Endpoint | Answer |
 |---|---|
@@ -1021,7 +1021,8 @@ Each route is guarded as below (see also [Permissions per endpoint](#permissions
 |---|---|
 | `POST /admin/products/bulk/price`, `POST /admin/products/bulk/status` | `catalog:write` |
 | `POST /admin/products/bulk/stock` | `inventory:write` |
-| `GET /admin/products/export` | `catalog:read` |
+| `GET /admin/products/export`, `GET /admin/products/{id}/images` | `catalog:read` |
+| `POST /admin/products/{id}/images`, `PATCH/DELETE /admin/products/{id}/images/{imageId}` | `catalog:write` |
 | `POST /admin/products/import` | `catalog:write` **and** `inventory:write` |
 | `GET /admin/orders/export` | `orders:read` **and** `customers:read` (the file has customer name/email) |
 | `GET /admin/inventory` (new filters), `GET /admin/analytics/overview` (new counts) | unchanged (`inventory:read`, `analytics:read`) |
@@ -1490,6 +1491,29 @@ The refund-needed payments are the late payments of the payment webhook (`paymen
 
 ---
 
+## 6.38 Product Images
+
+| Endpoint | Request | Answer |
+|---|---|---|
+| `GET /api/v1/admin/products/{id}/images` | | `{"data": [ProductImage]}` in display order |
+| `POST /api/v1/admin/products/{id}/images` | multipart: `file`, `altText`?, `position`? | `201 {"data": ProductImage}` |
+| `PATCH /api/v1/admin/products/{id}/images/{imageId}` | `{"altText"?, "position"?}` | `200 {"data": ProductImage}` |
+| `DELETE /api/v1/admin/products/{id}/images/{imageId}` | | `204` |
+
+`ProductImage` is `{"id", "url", "altText", "position", "width"?, "height"?, "variants": {"thumb", "medium", "large"}}`,
+each variant `{"url", "width", "height"}` with a longest side of 320, 800 and 1600 pixels.
+An image is never enlarged. Images that were only linked have empty `variants`.
+
+A JPEG, PNG, WebP or GIF of at most 5 MB and 6000 pixels per side; at most 10 images per
+product. Positions have no gaps; a position past the end means the end. The image at
+position 0 becomes the thumbnail. `PATCH /admin/products/{id}` with `images` (a list of
+addresses) still works and keeps uploaded images whose address is in the list.
+
+Errors: `400 VALIDATION_ERROR`, `404 NOT_FOUND`, `409 LIMIT_REACHED`, `413
+PAYLOAD_TOO_LARGE`, `415 UNSUPPORTED_MEDIA_TYPE`, `503 STORAGE_UNAVAILABLE`.
+
+---
+
 ## Permissions per endpoint
 
 `owner` and `admin` hold every tenant permission. Rows marked
@@ -1506,7 +1530,7 @@ The refund-needed payments are the late payments of the payment webhook (`paymen
 | `POST /admin/products/import` | `catalog:write` **and** `inventory:write` |
 | `GET /admin/inventory` | `inventory:read` |
 | `PATCH /admin/products/{id}/stock`, `PATCH /admin/inventory/{variantId}`, `POST /admin/products/bulk/stock` | `inventory:write` |
-| `GET /admin/orders`, `GET /admin/orders/stats`, `GET /admin/orders/{id}`, `GET /admin/orders/{id}/invoice` | `orders:read` |
+| `GET /admin/orders`, `GET /admin/orders/stats`, `GET /admin/orders/{id}`, `GET /admin/orders/{id}/invoice`, `GET /admin/orders/{id}/payment-proofs`, `GET /admin/orders/{id}/payment-proofs/{proofId}` | `orders:read` |
 | `GET /admin/orders/export` | `orders:read` **and** `customers:read` |
 | `PATCH /admin/orders/{id}/status`, `POST /admin/orders/{id}/shipment` | `orders:write` |
 | `GET /admin/returns` | `returns:read` |

@@ -134,7 +134,7 @@ type fakeCatalogQueries struct {
 	productsBySlug map[string]dbgen.GetProductBySlugRow
 	productList    []dbgen.ListProductsPublicRow
 	variants       map[string][]dbgen.ProductVariant
-	images         map[string][]dbgen.ProductImage
+	images         map[string][]dbgen.ListImagesByProductRow
 	specs          map[string][]dbgen.ProductSpec
 	related        map[string][]dbgen.ListRelatedByCategoryRow
 
@@ -239,7 +239,7 @@ func newFakeCatalogQueries(t *testing.T) *fakeCatalogQueries {
 				Attributes: []byte(`{"size":"S"}`),
 			}},
 		},
-		images: map[string][]dbgen.ProductImage{
+		images: map[string][]dbgen.ListImagesByProductRow{
 			uuidString(productID): {{
 				ID:        mustUUID(t, "66666666-6666-6666-6666-666666666666"),
 				ProductID: productID,
@@ -340,10 +340,10 @@ func (f *fakeCatalogQueries) ListVariantsByProduct(ctx context.Context, productI
 	return append([]dbgen.ProductVariant(nil), rows...), nil
 }
 
-func (f *fakeCatalogQueries) ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]dbgen.ProductImage, error) {
+func (f *fakeCatalogQueries) ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]dbgen.ListImagesByProductRow, error) {
 	key := uuidString(productID)
 	rows := f.images[key]
-	return append([]dbgen.ProductImage(nil), rows...), nil
+	return append([]dbgen.ListImagesByProductRow(nil), rows...), nil
 }
 
 func (f *fakeCatalogQueries) ListSpecsByProduct(ctx context.Context, productID pgtype.UUID) ([]dbgen.ProductSpec, error) {

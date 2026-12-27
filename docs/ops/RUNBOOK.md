@@ -236,7 +236,7 @@ Their stock stays reserved until the window closes (at most 24 h after the deplo
 - `toko_checkout_replayed_total` counts repeated attempts. A sudden rise means that clients time out before checkout answers: check checkout latency and the payment provider.
 - Order numbers come from `order_number_counters`, one row per UTC day. Numbers may have gaps.
 
-## Migrations 000071-000084 (vouchers, checkout attempts, loyalty, weight, review votes, payment indexes, search, sign-in, account data)
+## Migrations 000071-000085 (vouchers, checkout attempts, loyalty, weight, review votes, payment indexes, search, sign-in, account data, images)
 
 All of them only add to the schema and are compatible with the previous binaries.
 
@@ -250,6 +250,7 @@ All of them only add to the schema and are compatible with the previous binaries
 | 000081 | tables for saved searches and search activity, `products.first_published_at` with a trigger | ACCESS EXCLUSIVE on `products`, milliseconds |
 | 000082 | nullable `sessions.last_used_at`, new tables `session_used_tokens`, `user_two_factor`, `user_recovery_codes` | ACCESS EXCLUSIVE on `sessions`, milliseconds |
 | 000083 | user columns of `returns`, `payment_proofs` and `support_messages` become nullable, new table `privacy_preference_changes` | ACCESS EXCLUSIVE on the three tables, milliseconds |
+| 000085 | columns with constant defaults and a trigger on `product_images`, new tables `review_photos` and `media_deletions` | ACCESS EXCLUSIVE on `product_images`, milliseconds |
 | 000072, 000074, 000076, 000079, 000080, 000084 | indexes on `voucher_usages`, `orders`, `loyalty_transactions`, `payments`, `refunds` and `domain_events` | built `CONCURRENTLY`; writes continue |
 
 `lock_timeout` is 5 seconds. On a timeout nothing changes and the version is dirty: run `migrate force <previous version>`, then deploy again. An interrupted index build leaves an INVALID index: the comment in the file has the exact commands.

@@ -3,7 +3,9 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,11 +34,43 @@ type Response struct {
 	Body   any
 }
 
-// Do sends one request with the caller on its context, as the tenant, auth and
-// membership middlewares would leave it.
+// Do sends a request with a JSON body.
 func Do(t testing.TB, h http.Handler, c Caller, method, path, body string) Response {
 	t.Helper()
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	return Send(t, h, c, httptest.NewRequest(method, path, strings.NewReader(body)))
+}
+
+// File is one file of a form.
+type File struct {
+	Field, Name string
+	Content     []byte
+}
+
+// Upload sends a multipart form.
+func Upload(t testing.TB, h http.Handler, c Caller, path string, fields map[string]string, files ...File) Response {
+	t.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	for name, value := range fields {
+		_ = form.WriteField(name, value)
+	}
+	for _, file := range files {
+		part, err := form.CreateFormFile(file.Field, file.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = part.Write(file.Content)
+	}
+	_ = form.Close()
+	req := httptest.NewRequest(http.MethodPost, path, &body)
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	return Send(t, h, c, req)
+}
+
+// Send sends one request with the caller on its context, as the tenant, auth and
+// membership middlewares would leave it.
+func Send(t testing.TB, h http.Handler, c Caller, req *http.Request) Response {
+	t.Helper()
 	ctx := tenant.WithTenant(req.Context(), pgfixture.UUIDString(c.Tenant))
 	if c.User.Valid {
 		ctx = common.WithUserID(ctx, pgfixture.UUIDString(c.User))
@@ -47,7 +81,7 @@ func Do(t testing.TB, h http.Handler, c Caller, method, path, body string) Respo
 	out := Response{Status: rec.Code, Header: rec.Header(), Raw: rec.Body.String()}
 	if out.Raw != "" {
 		if err := json.Unmarshal(rec.Body.Bytes(), &out.Body); err != nil {
-			t.Fatalf("%s %s: decode %q: %v", method, path, out.Raw, err)
+			t.Fatalf("%s %s: decode %q: %v", req.Method, req.URL.Path, out.Raw, err)
 		}
 	}
 	return out

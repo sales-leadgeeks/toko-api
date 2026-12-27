@@ -215,7 +215,11 @@ ORDER BY sku NULLS LAST, id;
 SELECT id,
        product_id,
        url,
-       sort_order
+       sort_order,
+       alt_text,
+       width,
+       height,
+       variants
 FROM product_images
 WHERE product_id = $1
 ORDER BY sort_order ASC, id;

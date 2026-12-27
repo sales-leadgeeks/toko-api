@@ -131,6 +131,8 @@ func newContract(t *testing.T) *contract {
 		t.Skip("REDIS_URL not set; skipping the contract test")
 	}
 	run := pgfixture.RandSuffix()
+	bucket := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})) // takes every file
+	t.Cleanup(bucket.Close)
 	vapidPrivate, vapidPublic, err := webpush.GenerateVAPIDKeys()
 	require.NoError(t, err)
 	for k, v := range map[string]string{
@@ -146,6 +148,12 @@ func newContract(t *testing.T) *contract {
 		"RATE_LIMIT_USER_MAX":         "100000",
 		"RATE_LIMIT_LOGIN_MAX":        "100000",
 		"STAFF_2FA_ENABLED":           "true",
+		"MEDIA_STORAGE_ENABLED":       "true",
+		"MEDIA_S3_ENDPOINT":           bucket.URL,
+		"MEDIA_S3_BUCKET":             "media",
+		"MEDIA_S3_ACCESS_KEY_ID":      "contract",
+		"MEDIA_S3_SECRET_ACCESS_KEY":  "contract",
+		"MEDIA_PUBLIC_BASE_URL":       "https://cdn.example.test",
 		"TWO_FACTOR_ENCRYPTION_KEY":   base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("k"), 32)),
 		"RATE_LIMIT_PUSH_TEST_MAX":    "100000",
 		"SHIPPING_PROVIDER":           "rajaongkir-mock",

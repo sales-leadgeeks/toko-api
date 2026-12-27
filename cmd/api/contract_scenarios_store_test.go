@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/noah-isme/backend-toko/internal/testutil/mediafixture"
 )
 
 // catalogItem is a published product with one variant in stock.
@@ -63,6 +65,13 @@ func (c *contract) storefront() {
 	c.call(request{op: "GET /api/v1/products/{id}/reviews/stats", path: []string{item.id}, want: 200})
 	c.call(request{op: "GET /api/v1/products/{id}/reviews/stats", path: []string{"unknown"}, want: 404})
 	review := c.db.Str(`SELECT id::text FROM reviews WHERE product_id = $1`, item.id)
+	photo, photoType := multipartFile(c, "photos", "foto.jpg", "image/jpeg", mediafixture.JPEG(40, 30))
+	c.call(request{op: "POST /api/v1/products/{id}/reviews", path: []string{item.id}, as: c.owner, raw: photo, contentType: photoType, want: 400}) // no rating
+	photo, photoType = multipartFile(c, "photos", "foto.jpg", "image/jpeg", []byte("<html>"), "rating", "5")
+	c.call(request{op: "POST /api/v1/products/{id}/reviews", path: []string{item.id}, as: c.owner, raw: photo, contentType: photoType, want: 415})
+	photo, photoType = multipartFile(c, "photos", "foto.jpg", "image/jpeg", mediafixture.JPEG(40, 30), "rating", "4", "comment", "Sesuai foto")
+	c.call(request{op: "POST /api/v1/products/{id}/reviews", path: []string{item.id}, as: c.owner, raw: photo, contentType: photoType, want: 201})
+	c.call(request{op: "GET /api/v1/products/{id}/reviews", path: []string{item.id}, want: 200})
 	c.call(request{op: "POST /api/v1/reviews/{id}/vote", path: []string{review}, as: c.owner, want: 200, body: obj{"dir": "up"}})
 	c.call(request{op: "POST /api/v1/reviews/{id}/vote", path: []string{review}, as: c.customer, want: 403, body: obj{"dir": "up"}})
 	c.call(request{op: "GET /api/v1/products/{id}/reviews", path: []string{item.id}, as: c.owner, want: 200})
@@ -276,7 +285,7 @@ func (c *contract) midtransCallback(order, status string) obj {
 	return obj{"order_id": order, "status_code": "200", "gross_amount": amount, "transaction_status": status, "signature_key": hex.EncodeToString(sum[:])}
 }
 
-func multipartFile(c *contract, field, name, contentType string, content []byte) ([]byte, string) {
+func multipartFile(c *contract, field, name, contentType string, content []byte, fields ...string) ([]byte, string) {
 	c.t.Helper()
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
@@ -287,6 +296,9 @@ func multipartFile(c *contract, field, name, contentType string, content []byte)
 	require.NoError(c.t, err)
 	_, err = part.Write(content)
 	require.NoError(c.t, err)
+	for i := 0; i < len(fields); i += 2 {
+		require.NoError(c.t, w.WriteField(fields[i], fields[i+1]))
+	}
 	require.NoError(c.t, w.Close())
 	return buf.Bytes(), w.FormDataContentType()
 }

@@ -522,6 +522,11 @@ type LoyaltyTransaction struct {
 	IdempotencyFingerprint pgtype.Text        `json:"idempotency_fingerprint"`
 }
 
+type MediaDeletion struct {
+	ObjectKey   string             `json:"object_key"`
+	DeleteAfter pgtype.Timestamptz `json:"delete_after"`
+}
+
 type NewsletterSubscriber struct {
 	ID        pgtype.UUID        `json:"id"`
 	TenantID  pgtype.UUID        `json:"tenant_id"`
@@ -727,10 +732,15 @@ type ProductAlertSubscription struct {
 }
 
 type ProductImage struct {
-	ID        pgtype.UUID `json:"id"`
-	ProductID pgtype.UUID `json:"product_id"`
-	Url       string      `json:"url"`
-	SortOrder int32       `json:"sort_order"`
+	ID           pgtype.UUID `json:"id"`
+	ProductID    pgtype.UUID `json:"product_id"`
+	Url          string      `json:"url"`
+	SortOrder    int32       `json:"sort_order"`
+	AltText      string      `json:"alt_text"`
+	Width        pgtype.Int4 `json:"width"`
+	Height       pgtype.Int4 `json:"height"`
+	Variants     []byte      `json:"variants"`
+	StorageFiles []string    `json:"storage_files"`
 }
 
 type ProductQuestion struct {
@@ -860,6 +870,18 @@ type Review struct {
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 	TenantID     pgtype.UUID        `json:"tenant_id"`
 	HelpfulCount int32              `json:"helpful_count"`
+}
+
+type ReviewPhoto struct {
+	ID           pgtype.UUID        `json:"id"`
+	ReviewID     pgtype.UUID        `json:"review_id"`
+	Position     int32              `json:"position"`
+	Url          string             `json:"url"`
+	Width        int32              `json:"width"`
+	Height       int32              `json:"height"`
+	Variants     []byte             `json:"variants"`
+	StorageFiles []string           `json:"storage_files"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
 type ReviewVote struct {

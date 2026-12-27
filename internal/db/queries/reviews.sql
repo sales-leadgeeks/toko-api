@@ -8,7 +8,8 @@ SELECT r.*,
        EXISTS (
          SELECT 1 FROM review_votes v
          WHERE v.review_id = r.id AND v.user_id = sqlc.narg(viewer_id)::uuid
-       ) AS voted
+       ) AS voted,
+       (SELECT COALESCE(array_agg(p.url ORDER BY p.position), '{}')::text[] FROM review_photos p WHERE p.review_id = r.id) AS photos
 FROM reviews r
 WHERE r.product_id = sqlc.arg(product_id)
   AND r.tenant_id = sqlc.arg(tenant_id)

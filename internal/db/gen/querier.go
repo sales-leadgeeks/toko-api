@@ -16,6 +16,9 @@ type Querier interface {
 	// Used by staff assignment: grants the role and reactivates a SUSPENDED membership.
 	ActivateTenantMembershipRole(ctx context.Context, arg ActivateTenantMembershipRoleParams) (TenantMembership, error)
 	AddFavorite(ctx context.Context, arg AddFavoriteParams) error
+	AddProductImage(ctx context.Context, arg AddProductImageParams) (pgtype.UUID, error)
+	// The review was created in the same transaction.
+	AddReviewPhoto(ctx context.Context, arg AddReviewPhotoParams) error
 	// Applies a delta against the live stock. No row means the variant is missing
 	// or the result would be negative (the caller has already locked the row, so
 	// it distinguishes the two).
@@ -87,6 +90,7 @@ type Querier interface {
 	// user_product_views), so checkout and add-to-cart neither block on
 	// nor deadlock with a running import or bulk request.
 	AdminGetProductsByIDsForUpdate(ctx context.Context, arg AdminGetProductsByIDsForUpdateParams) ([]AdminGetProductsByIDsForUpdateRow, error)
+	// Puts an address at a position, using the row it already has.
 	AdminInsertProductImage(ctx context.Context, arg AdminInsertProductImageParams) error
 	AdminInsertProductSpec(ctx context.Context, arg AdminInsertProductSpecParams) error
 	AdminInsertProductVariant(ctx context.Context, arg AdminInsertProductVariantParams) (pgtype.UUID, error)
@@ -124,7 +128,10 @@ type Querier interface {
 	// non-FAILED refunds over revenue orders; average_order_value =
 	// total_revenue / revenue_orders. Status counters count every order.
 	AdminOrderStats(ctx context.Context, arg AdminOrderStatsParams) (AdminOrderStatsRow, error)
+	AdminProductExists(ctx context.Context, arg AdminProductExistsParams) (bool, error)
 	AdminRecomputeProductStockFlag(ctx context.Context, arg AdminRecomputeProductStockFlagParams) (bool, error)
+	// Deletes the images whose address is not in the new list. An uploaded image that
+	// is still in the list keeps its row, and with it its files.
 	AdminReplaceProductImages(ctx context.Context, arg AdminReplaceProductImagesParams) error
 	// Aggregate without GROUP BY: always exactly one row, zeros for an empty range.
 	AdminReportConversion(ctx context.Context, arg AdminReportConversionParams) (AdminReportConversionRow, error)
@@ -250,6 +257,7 @@ type Querier interface {
 	DeleteOldAuditLogs(ctx context.Context, arg DeleteOldAuditLogsParams) (int64, error)
 	DeleteOrderedCartItems(ctx context.Context, arg DeleteOrderedCartItemsParams) error
 	DeletePasswordResetsByUser(ctx context.Context, userID pgtype.UUID) error
+	DeleteProductImage(ctx context.Context, arg DeleteProductImageParams) error
 	DeletePushSubscription(ctx context.Context, arg DeletePushSubscriptionParams) error
 	DeleteRecoveryCodes(ctx context.Context, userID pgtype.UUID) error
 	DeleteReviewByUser(ctx context.Context, arg DeleteReviewByUserParams) (int64, error)
@@ -419,6 +427,7 @@ type Querier interface {
 	InsertShipmentEvent(ctx context.Context, arg InsertShipmentEventParams) (ShipmentEvent, error)
 	InsertVoucherUsage(ctx context.Context, arg InsertVoucherUsageParams) error
 	InsertWebhookDlq(ctx context.Context, arg InsertWebhookDlqParams) (WebhookDlq, error)
+	KeepMediaObjects(ctx context.Context, objectKeys []string) (int64, error)
 	// System-level mailer (cross-tenant on purpose; each row carries tenant_id
 	// and follow-up writes filter by it). Leases a bounded batch of due rows by
 	// pushing next_attempt_at to lease_until, so a crashed or slow sender's rows
@@ -445,6 +454,7 @@ type Querier interface {
 	// Like every query here, it lists all domain_events columns in table order so
 	// sqlc maps rows onto dbgen.DomainEvent.
 	ListDomainEventsByTopic(ctx context.Context, arg ListDomainEventsByTopicParams) ([]DomainEvent, error)
+	ListDueMediaDeletions(ctx context.Context, batch int32) ([]string, error)
 	// Orders that ended unpaid but still hold a voucher reservation.
 	ListEndedOrdersWithReservedVoucher(ctx context.Context, arg ListEndedOrdersWithReservedVoucherParams) ([]pgtype.UUID, error)
 	// Phase B candidates (no locks; each order is re-checked under its row lock).
@@ -462,7 +472,7 @@ type Querier interface {
 	// Stock a paid order holds, locked in ascending variant_id. Callers hold the
 	// order row lock first.
 	ListHeldInventoryByOrderForUpdate(ctx context.Context, arg ListHeldInventoryByOrderForUpdateParams) ([]InventoryReservation, error)
-	ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]ProductImage, error)
+	ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]ListImagesByProductRow, error)
 	ListInventoryReservationsByOrder(ctx context.Context, orderID pgtype.UUID) ([]InventoryReservation, error)
 	ListInvoiceItems(ctx context.Context, arg ListInvoiceItemsParams) ([]ListInvoiceItemsRow, error)
 	ListNewsletterSubscribers(ctx context.Context, arg ListNewsletterSubscribersParams) ([]NewsletterSubscriber, error)
@@ -504,6 +514,7 @@ type Querier interface {
 	// Queries that start with like_prefix (an escaped LIKE pattern) and were made by
 	// enough different visitors, most visitors first.
 	ListPopularQueries(ctx context.Context, arg ListPopularQueriesParams) ([]ListPopularQueriesRow, error)
+	ListProductImages(ctx context.Context, arg ListProductImagesParams) ([]ListProductImagesRow, error)
 	ListProductQuestions(ctx context.Context, arg ListProductQuestionsParams) ([]ListProductQuestionsRow, error)
 	ListProductReviews(ctx context.Context, arg ListProductReviewsParams) ([]ListProductReviewsRow, error)
 	// Category and brand of products, for vouchers limited to either.
@@ -557,6 +568,8 @@ type Querier interface {
 	// uses the same rule as ListExpiredUnpaidOrderCandidates (NULL without
 	// payments).
 	LockPendingOrderForExpiry(ctx context.Context, arg LockPendingOrderForExpiryParams) (LockPendingOrderForExpiryRow, error)
+	// Every change of the images of a product takes this lock first.
+	LockProductForImages(ctx context.Context, arg LockProductForImagesParams) (LockProductForImagesRow, error)
 	LockQuestion(ctx context.Context, arg LockQuestionParams) (pgtype.UUID, error)
 	LockReview(ctx context.Context, arg LockReviewParams) (pgtype.UUID, error)
 	LockSavedSearchForAlert(ctx context.Context, id pgtype.UUID) (SavedSearch, error)
@@ -627,6 +640,9 @@ type Querier interface {
 	// Reserve flash-sale quota at checkout. sold_count includes active order
 	// reservations; the update predicate is the concurrency guard.
 	ReserveFlashSaleItem(ctx context.Context, arg ReserveFlashSaleItemParams) (FlashSaleOrderItem, error)
+	// Lists objects for deletion before they are uploaded. KeepMediaObjects takes them
+	// off when the row that uses them is saved.
+	ReserveMediaObjects(ctx context.Context, arg ReserveMediaObjectsParams) error
 	// Reserve stock at order creation. The predicate makes concurrent checkouts
 	// fail instead of silently overselling the last units.
 	ReserveVariantStock(ctx context.Context, arg ReserveVariantStockParams) (pgtype.UUID, error)
@@ -642,6 +658,9 @@ type Querier interface {
 	// Transaction-local (is_local => true, i.e. SET LOCAL) pg_trgm threshold; only call it inside
 	// a transaction so pooled connections never keep the setting.
 	SetLocalWordSimilarityThreshold(ctx context.Context, threshold string) error
+	SetProductImageOrder(ctx context.Context, arg SetProductImageOrderParams) error
+	SetProductImageText(ctx context.Context, arg SetProductImageTextParams) error
+	SetProductThumbnail(ctx context.Context, arg SetProductThumbnailParams) error
 	// Switching an alert on starts looking from now.
 	SetSavedSearchAlert(ctx context.Context, arg SetSavedSearchAlertParams) (SavedSearch, error)
 	// Creates the day's counter after the highest number already used that day. When

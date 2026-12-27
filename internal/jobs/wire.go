@@ -11,6 +11,7 @@ import (
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/lock"
+	"github.com/noah-isme/backend-toko/internal/media"
 	"github.com/noah-isme/backend-toko/internal/resilience"
 	"github.com/noah-isme/backend-toko/internal/search"
 	"github.com/noah-isme/backend-toko/internal/shipping"
@@ -100,7 +101,7 @@ func New(d Deps) (*Runner, error) {
 			{Job: expiry, Interval: cfg.JobCheckoutExpiryInterval},
 			{Job: tracking, Interval: cfg.JobShipmentTrackingInterval},
 			{Job: searchAlerts, Interval: cfg.JobSearchAlertsInterval},
-			{Job: &HousekeepingJob{Q: d.Queries, AuditRetention: cfg.AuditLogRetention}, Interval: cfg.JobHousekeepingInterval},
+			{Job: &HousekeepingJob{Q: d.Queries, AuditRetention: cfg.AuditLogRetention, Media: media.New(cfg, d.Pool, d.Queries)}, Interval: cfg.JobHousekeepingInterval},
 		},
 	}, nil
 }

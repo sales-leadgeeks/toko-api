@@ -18,6 +18,7 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/media"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
@@ -31,7 +32,7 @@ type QueryProvider interface {
 	ListProductsPublic(ctx context.Context, arg dbgen.ListProductsPublicParams) ([]dbgen.ListProductsPublicRow, error)
 	GetProductBySlug(ctx context.Context, arg dbgen.GetProductBySlugParams) (dbgen.GetProductBySlugRow, error)
 	ListVariantsByProduct(ctx context.Context, productID pgtype.UUID) ([]dbgen.ProductVariant, error)
-	ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]dbgen.ProductImage, error)
+	ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]dbgen.ListImagesByProductRow, error)
 	ListSpecsByProduct(ctx context.Context, productID pgtype.UUID) ([]dbgen.ProductSpec, error)
 	ListRelatedByCategory(ctx context.Context, arg dbgen.ListRelatedByCategoryParams) ([]dbgen.ListRelatedByCategoryRow, error)
 	FacetCategoriesPublic(ctx context.Context, arg dbgen.FacetCategoriesPublicParams) ([]dbgen.FacetCategoriesPublicRow, error)
@@ -127,21 +128,23 @@ type ProductListItem struct {
 
 // ProductDetail aggregates the full detail payload.
 type ProductDetail struct {
-	ID           string    `json:"id"`
-	Title        string    `json:"title"`
-	Slug         string    `json:"slug"`
-	Description  string    `json:"description"`
-	Price        int64     `json:"price"`
-	CompareAt    *int64    `json:"compareAt,omitempty"`
-	InStock      bool      `json:"inStock"`
-	Stock        int       `json:"stock"`
-	Thumbnail    *string   `json:"thumbnail,omitempty"`
-	Badges       []string  `json:"badges"`
-	Variants     []Variant `json:"variants"`
-	Images       []string  `json:"images"`
-	Specs        []Spec    `json:"specs"`
-	Brand        *Mini     `json:"brand,omitempty"`
-	CategoryPath []string  `json:"categoryPath,omitempty"`
+	ID          string    `json:"id"`
+	Title       string    `json:"title"`
+	Slug        string    `json:"slug"`
+	Description string    `json:"description"`
+	Price       int64     `json:"price"`
+	CompareAt   *int64    `json:"compareAt,omitempty"`
+	InStock     bool      `json:"inStock"`
+	Stock       int       `json:"stock"`
+	Thumbnail   *string   `json:"thumbnail,omitempty"`
+	Badges      []string  `json:"badges"`
+	Variants    []Variant `json:"variants"`
+	Images      []string  `json:"images"`
+	// ImageDetails are the same images with sizes and alternative text.
+	ImageDetails []media.Image `json:"imageDetails"`
+	Specs        []Spec        `json:"specs"`
+	Brand        *Mini         `json:"brand,omitempty"`
+	CategoryPath []string      `json:"categoryPath,omitempty"`
 }
 
 // Variant describes a product variant.
@@ -790,8 +793,10 @@ func (s *Service) GetProductDetail(ctx context.Context, slug string) (ProductDet
 		return ProductDetail{}, fmt.Errorf("list images: %w", err)
 	}
 	detail.Images = make([]string, 0, len(images))
-	for _, row := range images {
+	detail.ImageDetails = make([]media.Image, 0, len(images))
+	for i, row := range images {
 		detail.Images = append(detail.Images, row.Url)
+		detail.ImageDetails = append(detail.ImageDetails, media.FromRow(row.ID, row.Url, row.AltText, i, row.Width, row.Height, row.Variants))
 	}
 	specs, err := s.queries.ListSpecsByProduct(ctx, product.ID)
 	if err != nil {

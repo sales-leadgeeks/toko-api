@@ -43,6 +43,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/invoice"
 	"github.com/noah-isme/backend-toko/internal/lock"
 	"github.com/noah-isme/backend-toko/internal/loyalty"
+	"github.com/noah-isme/backend-toko/internal/media"
 	"github.com/noah-isme/backend-toko/internal/newsletter"
 	"github.com/noah-isme/backend-toko/internal/notifications"
 	"github.com/noah-isme/backend-toko/internal/notify"
@@ -682,7 +683,9 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	adminReports := &admin.ReportsHandler{Q: queries}
 	staffHandler := &rbac.StaffHandler{Pool: pool, Q: queries}
 
-	reviewsSvc := &reviews.Service{Q: queries, Pool: pool}
+	mediaSvc := media.New(cfg, pool, queries)
+	imageHandler := &admin.ImageHandler{Pool: pool, Q: queries, Media: mediaSvc, Cache: catalogCache}
+	reviewsSvc := &reviews.Service{Q: queries, Pool: pool, Media: mediaSvc}
 	reviewsHandler := &reviews.Handler{Svc: reviewsSvc}
 
 	qaSvc := &qa.Service{Q: queries, Pool: pool}
@@ -910,7 +913,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		r.Use(security.AllowCORS(corsOrigins))
 	}
 	// File uploads have a limit of their own; every other route keeps bodyLimitBytes.
-	bodyLimits := append(admin.BodyLimitOverrides(), payment.ProofBodyLimit())
+	bodyLimits := append(admin.BodyLimitOverrides(), payment.ProofBodyLimit(), admin.ImageBodyLimit(), reviews.BodyLimit())
 	r.Use(security.BodyLimit{Max: int64(bodyLimitBytes), Overrides: bodyLimits}.Middleware)
 	if csrfEnabled {
 		r.Use(security.CSRF{
@@ -1141,6 +1144,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 			Invoices:       invoiceHandler,
 			Payments:       webhookHandler,
 			Proofs:         proofHandler,
+			Images:         imageHandler,
 			Newsletter:     newsletterHandler,
 			Analytics:      analyticsHandler,
 			Staff:          staffHandler,

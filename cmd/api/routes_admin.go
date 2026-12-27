@@ -53,6 +53,7 @@ type adminDeps struct {
 	Invoices       *invoice.Handler
 	Payments       payment.Webhook
 	Proofs         *payment.ProofHandler
+	Images         *admin.ImageHandler
 	Newsletter     *newsletter.Handler
 	Analytics      *analytics.Handler
 	Staff          *rbac.StaffHandler
@@ -164,6 +165,10 @@ func registerAdminRoutes(a chi.Router, d adminDeps) {
 	a.Method(get, "/products/{id}", rbac.Require(rbac.PermCatalogRead, d.Catalog.GetProduct))
 	a.Method(patch, "/products/{id}", rbac.Require(rbac.PermCatalogWrite, d.Catalog.UpdateProduct))
 	a.Method(del, "/products/{id}", rbac.Require(rbac.PermCatalogWrite, d.Catalog.DeleteProduct))
+	a.Method(get, "/products/{id}/images", rbac.Require(rbac.PermCatalogRead, d.Images.List))
+	a.Method(post, "/products/{id}/images", rbac.Require(rbac.PermCatalogWrite, d.Images.Create))
+	a.Method(patch, "/products/{id}/images/{imageId}", rbac.Require(rbac.PermCatalogWrite, d.Images.Update))
+	a.Method(del, "/products/{id}/images/{imageId}", rbac.Require(rbac.PermCatalogWrite, d.Images.Delete))
 	a.Method(patch, "/products/{id}/stock", rbac.Require(rbac.PermInventoryWrite, d.Catalog.UpdateProductStock))
 
 	a.Method(get, "/categories", rbac.Require(rbac.PermCatalogRead, d.Catalog.ListCategories))

@@ -508,26 +508,45 @@ const listImagesByProduct = `-- name: ListImagesByProduct :many
 SELECT id,
        product_id,
        url,
-       sort_order
+       sort_order,
+       alt_text,
+       width,
+       height,
+       variants
 FROM product_images
 WHERE product_id = $1
 ORDER BY sort_order ASC, id
 `
 
-func (q *Queries) ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]ProductImage, error) {
+type ListImagesByProductRow struct {
+	ID        pgtype.UUID `json:"id"`
+	ProductID pgtype.UUID `json:"product_id"`
+	Url       string      `json:"url"`
+	SortOrder int32       `json:"sort_order"`
+	AltText   string      `json:"alt_text"`
+	Width     pgtype.Int4 `json:"width"`
+	Height    pgtype.Int4 `json:"height"`
+	Variants  []byte      `json:"variants"`
+}
+
+func (q *Queries) ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]ListImagesByProductRow, error) {
 	rows, err := q.db.Query(ctx, listImagesByProduct, productID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ProductImage
+	var items []ListImagesByProductRow
 	for rows.Next() {
-		var i ProductImage
+		var i ListImagesByProductRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ProductID,
 			&i.Url,
 			&i.SortOrder,
+			&i.AltText,
+			&i.Width,
+			&i.Height,
+			&i.Variants,
 		); err != nil {
 			return nil, err
 		}

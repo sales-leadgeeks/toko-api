@@ -115,7 +115,8 @@ SELECT r.id, r.product_id, r.user_id, r.rating, r.comment, r.created_at, r.updat
        EXISTS (
          SELECT 1 FROM review_votes v
          WHERE v.review_id = r.id AND v.user_id = $1::uuid
-       ) AS voted
+       ) AS voted,
+       (SELECT COALESCE(array_agg(p.url ORDER BY p.position), '{}')::text[] FROM review_photos p WHERE p.review_id = r.id) AS photos
 FROM reviews r
 WHERE r.product_id = $2
   AND r.tenant_id = $3
@@ -145,6 +146,7 @@ type ListProductReviewsRow struct {
 	TenantID     pgtype.UUID        `json:"tenant_id"`
 	HelpfulCount int32              `json:"helpful_count"`
 	Voted        bool               `json:"voted"`
+	Photos       []string           `json:"photos"`
 }
 
 func (q *Queries) ListProductReviews(ctx context.Context, arg ListProductReviewsParams) ([]ListProductReviewsRow, error) {
@@ -174,6 +176,7 @@ func (q *Queries) ListProductReviews(ctx context.Context, arg ListProductReviews
 			&i.TenantID,
 			&i.HelpfulCount,
 			&i.Voted,
+			&i.Photos,
 		); err != nil {
 			return nil, err
 		}

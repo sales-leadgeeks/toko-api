@@ -786,14 +786,16 @@ func (h *CatalogHandler) resolveProductID(ctx context.Context, raw string) (pgty
 func (h *CatalogHandler) writeChildRows(ctx context.Context, id pgtype.UUID, payload productPayload, isCreate bool) error {
 	tenantID := tenantIDFromContext(ctx)
 	if payload.has("images") || (isCreate && len(payload.Images) > 0) {
-		if err := h.Q.AdminReplaceProductImages(ctx, dbgen.AdminReplaceProductImagesParams{ProductID: id, TenantID: tenantID}); err != nil {
+		urls := make([]string, 0, len(payload.Images))
+		for _, url := range payload.Images {
+			if trimmed := strings.TrimSpace(url); trimmed != "" {
+				urls = append(urls, trimmed)
+			}
+		}
+		if err := h.Q.AdminReplaceProductImages(ctx, dbgen.AdminReplaceProductImagesParams{ProductID: id, TenantID: tenantID, Urls: urls}); err != nil {
 			return err
 		}
-		for i, url := range payload.Images {
-			trimmed := strings.TrimSpace(url)
-			if trimmed == "" {
-				continue
-			}
+		for i, trimmed := range urls {
 			if err := h.Q.AdminInsertProductImage(ctx, dbgen.AdminInsertProductImageParams{
 				ProductID: id,
 				Url:       trimmed,
