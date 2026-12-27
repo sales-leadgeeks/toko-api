@@ -18,6 +18,10 @@ import (
 var errNotImplemented = errors.New("not implemented")
 
 type fakeQueries struct {
+	// Any query without a fake below panics on this nil interface, so a new query
+	// does not need a stub here.
+	dbgen.Querier
+
 	mu              sync.Mutex
 	usersByEmail    map[string]dbgen.User
 	usersByID       map[string]dbgen.User
@@ -844,10 +848,6 @@ func (f *fakeQueries) ListProductsByTenant(ctx context.Context, arg dbgen.ListPr
 
 func (f *fakeQueries) RemoveFavorite(ctx context.Context, arg dbgen.RemoveFavoriteParams) error {
 	return errNotImplemented
-}
-
-func (f *fakeQueries) CountOrdersForDay(ctx context.Context, arg dbgen.CountOrdersForDayParams) (int64, error) {
-	return 0, errNotImplemented
 }
 
 func (f *fakeQueries) CountNotifications(ctx context.Context, arg dbgen.CountNotificationsParams) (int64, error) {
