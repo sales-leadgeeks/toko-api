@@ -67,8 +67,8 @@ value of the client.
 ### Order Number Format
 
 `orderNumber` follows the pattern `ORD-YYYYMMDD-NNN`:
-- `YYYYMMDD` — the UTC date of order creation
-- `NNN` — a zero-padded sequence number starting at `001`, incremented per order within the same UTC day. Numbers are unique but may have gaps: a checkout that fails late uses up its number
+- `YYYYMMDD`: the UTC date of order creation
+- `NNN`: a zero-padded sequence number starting at `001`, incremented per order within the same UTC day. Numbers are unique but may have gaps: a checkout that fails late uses up its number
 
 Example: the first order on 2025-12-07 is `ORD-20251207-001`, the second is `ORD-20251207-002`.
 

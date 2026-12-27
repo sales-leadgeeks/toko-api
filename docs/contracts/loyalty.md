@@ -66,9 +66,9 @@ The points of the customer, newest first.
 
 **Query parameters:**
 
-- `page` — page number (default: 1)
-- `limit` — page size (default: 10, maximum: 100)
-- `type` — filter by transaction type: `earned`, `redeemed`, `expired`, `adjusted`, `bonus`
+- `page`: page number (default: 1)
+- `limit`: page size (default: 10, maximum: 100)
+- `type`: filter by transaction type: `earned`, `redeemed`, `expired`, `adjusted`, `bonus`
 
 **Response:** `200 OK`
 
@@ -131,7 +131,7 @@ reward out itself.
 }
 ```
 
-- `reward_id` — required: the `id` or the `name` of a reward in `GET /loyalty/program`. All stores of the server have the
+- `reward_id`: required: the `id` or the `name` of a reward in `GET /loyalty/program`. All stores of the server have the
   same rewards.
 
 **Response:** `200 OK`

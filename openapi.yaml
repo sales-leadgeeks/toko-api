@@ -6,8 +6,8 @@ info:
     Backend for catalogue, checkout, and webhook flows.
 
     **Every request** (details in `docs/contracts/README.md`)
-    - `X-Tenant-ID` names the store. Without it the default store of the server is used; a value that is not the id
-      of a store is `400 MISSING_TENANT`.
+    - `X-Tenant-ID` names the store. Without it the default store of the server is used. A value that is not a UUID
+      is `400 MISSING_TENANT` or, on an endpoint for signed-in users, `401 UNAUTHORIZED`.
     - A write without a bearer token needs the cookie `X-CSRF-Token`, which every `GET` sets, repeated in the
       header `X-CSRF-Token`; otherwise the answer is `403 CSRF_FAILED`.
     - Any endpoint can answer `429 RATE_LIMIT_EXCEEDED` with `Retry-After`, `413 PAYLOAD_TOO_LARGE` for a body over

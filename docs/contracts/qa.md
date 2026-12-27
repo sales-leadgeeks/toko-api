@@ -15,9 +15,9 @@ Public.
 
 **Query parameters:**
 
-- `page` — page number (default: 1)
-- `limit` — page size (default: 10, maximum: 50)
-- `sort` — `recent` (default, newest first), `popular` (most helpful first), `unanswered` (unanswered first); any other value
+- `page`: page number (default: 1)
+- `limit`: page size (default: 10, maximum: 50)
+- `sort`: `recent` (default, newest first), `popular` (most helpful first), `unanswered` (unanswered first); any other value
   counts as `recent`
 
 With a valid token, `my_vote` is `"up"` or `null` for the caller. Guests always get `null`.
@@ -74,7 +74,7 @@ Any signed-in customer of the store can ask.
 }
 ```
 
-- `question` — string, required, 10–500 characters
+- `question`: string, required, 10–500 characters
 
 **Response:** `201 Created`
 
@@ -116,7 +116,7 @@ Requires a staff role with `support:write` or `catalog:write` in the store; othe
 }
 ```
 
-- `answer` — string, required, 10–1000 characters
+- `answer`: string, required, 10–1000 characters
 
 **Response:** `200 OK`
 
@@ -140,7 +140,7 @@ Authorization: Bearer <token>
 }
 ```
 
-- `direction` — `"up"` to upvote, `"clear"` to remove the vote. The older name `dir` is also accepted.
+- `direction`: `"up"` to upvote, `"clear"` to remove the vote. The older name `dir` is also accepted.
 
 One vote per customer and question; repeating a vote changes nothing. Limited to 30 votes per minute and customer (`RATE_LIMIT_VOTE_MAX`).
 

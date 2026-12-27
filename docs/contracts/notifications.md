@@ -86,7 +86,7 @@ sees the notifications of their own account in the store of the request.
 | `cart.reminder`            | A cart was left (only for customers who switched reminders on); `data: {cartId, topic}`, link to `/cart`. |
 | `back_in_stock`            | A product/variant the user subscribed to is sellable again (see [Product Alerts](alerts.md)). |
 | `saved_search.match`       | New products match a saved search with its alert on (see [Search](search.md#alerts)). |
-| `inventory.low_stock`      | For staff with `inventory:read`: a variant reached its low-stock threshold. `data` has `variantId`, or `count` when more than 10 did at once. |
+| `inventory.low_stock`      | For staff with `inventory:read`: a variant reached its low-stock threshold ([Admin](admin.md#641-low-stock-alerts)). `data` has `variantId`, or `count` when more than 10 did at once. |
 | `loyalty_points_earned`    | A delivered order gave points. `data`: `{orderId, points}` (see [Loyalty](loyalty.md)). |
 | `loyalty_referral_reward`  | A referral was rewarded. `data`: `{points}`. |
 | `price_drop`               | A subscribed product/variant price fell below the price at subscribe time (see [Product Alerts](alerts.md)). |

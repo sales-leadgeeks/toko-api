@@ -211,11 +211,11 @@ POST /api/v1/webhooks/shipping/jne?orderId=order-uuid&tracking=JP1234567890&stat
 
 **Fields:**
 
-- `orderId` — required, the id of the order (a UUID, not the order number)
-- `externalStatus` (in the query: `status`) — required, see below
-- `trackingNumber` (in the query: `tracking`) — accepted, but not compared with the shipment
-- `description`, `location` — optional texts for the customer
-- `occurredAt` — optional, RFC 3339; without it, the time of the callback
+- `orderId`: required, the id of the order (a UUID, not the order number)
+- `externalStatus` (in the query: `status`): required, see below
+- `trackingNumber` (in the query: `tracking`): accepted, but not compared with the shipment
+- `description`, `location`: optional texts for the customer
+- `occurredAt`: optional, RFC 3339; without it, the time of the callback
 
 A body that is not valid JSON counts as empty.
 

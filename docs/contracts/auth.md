@@ -179,13 +179,13 @@ on a `5xx`.
 }
 ```
 
-- `locale` — the language of the user's mail, `id` or `en`.
-- `role` — the caller's role in the resolved tenant: one of `owner`, `admin`,
+- `locale`: the language of the user's mail, `id` or `en`.
+- `role`: the caller's role in the resolved tenant: one of `owner`, `admin`,
   `manager`, `catalog`, `fulfillment`, `support`, `analyst`, or `customer` for
   non-staff. Present on this endpoint only (login/register responses omit it).
-- `permissions` — the sorted permissions of `role` (`[]` for `customer`). Gate
+- `permissions`: the sorted permissions of `role` (`[]` for `customer`). Gate
   every tenant-scoped admin UI on this list, not on `role` (see 1.12).
-- `roles` — global roles of the account (`users.roles`). Use them for one thing only: the platform-admin
+- `roles`: global roles of the account (`users.roles`). Use them for one thing only: the platform-admin
   areas (webhooks, webhook deliveries, job queue, audit logs) are for users whose `roles`
   contain `"admin"`.
 - `phone` is left out when the user has none.
@@ -268,7 +268,7 @@ Content-Type: application/json
 }
 ```
 
-**Errors:** `400 INVALID_TOKEN` — token unknown, already used, or expired. Tokens
+**Errors:** `400 INVALID_TOKEN`: token unknown, already used, or expired. Tokens
 are single-use and valid for 72 hours.
 
 ---
@@ -375,12 +375,12 @@ also be staff of the store in the request (step 3 below).
 
 **Order of the checks on `/api/v1/admin/*` and `/api/v1/analytics/*`:**
 
-1. `401 UNAUTHORIZED` — no or invalid token.
-2. `403 TENANT_FORBIDDEN` — no ACTIVE membership in the tenant.
-3. `403 FORBIDDEN`, `details.required = "staff"` — member whose role is `customer`.
-4. `403 FORBIDDEN`, `details.required = "platform-admin"` — platform-admin routes only.
-5. `403 FORBIDDEN`, `details.required = "<permission>"` — role lacks the route's permission.
-6. `404 FEATURE_DISABLED` — the feature of the endpoint is off.
+1. `401 UNAUTHORIZED`: no or invalid token.
+2. `403 TENANT_FORBIDDEN`: no ACTIVE membership in the tenant.
+3. `403 FORBIDDEN`, `details.required = "staff"`: member whose role is `customer`.
+4. `403 FORBIDDEN`, `details.required = "platform-admin"`: platform-admin routes only.
+5. `403 FORBIDDEN`, `details.required = "<permission>"`: role lacks the route's permission.
+6. `404 FEATURE_DISABLED`: the feature of the endpoint is off.
 7. The handler. A resource of another tenant is `404`, never `403`. Voucher codes,
    product and category slugs, brand names and slugs, and variant SKUs are unique per
    tenant, so another tenant's values never cause a `409 CONFLICT`

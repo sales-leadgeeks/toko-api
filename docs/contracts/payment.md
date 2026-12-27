@@ -87,14 +87,14 @@ Authorization: Bearer <token>
 
 **Status values:**
 
-- `PENDING` — no successful payment yet
-- `PAID` — payment settled and the order is `paid` (or later in fulfilment)
-- `REFUND_PENDING` — the payment is paid, but the order is expired or cancelled (a late payment, or a paid order that staff cancelled). The money was received and must be refunded manually; see `payment.late` in [webhooks](webhooks.md). Admins list these payments with `GET /api/v1/admin/payments/refund-needed` ([admin 6.35](admin.md)); after the refund is made at the provider, `POST /api/v1/admin/payments/{id}/mark-refunded` ([admin 6.36](admin.md)) records it and the consolidated status becomes `REFUNDED`
-- `FAILED` — the payment failed, or the order was cancelled before it had a payment. An order that the customer cancelled
+- `PENDING`: no successful payment yet
+- `PAID`: payment settled and the order is `paid` (or later in fulfilment)
+- `REFUND_PENDING`: the payment is paid, but the order is expired or cancelled (a late payment, or a paid order that staff cancelled). The money was received and must be refunded manually; see `payment.late` in [webhooks](webhooks.md). Admins list these payments with `GET /api/v1/admin/payments/refund-needed` ([admin 6.35](admin.md)); after the refund is made at the provider, `POST /api/v1/admin/payments/{id}/mark-refunded` ([admin 6.36](admin.md)) records it and the consolidated status becomes `REFUNDED`
+- `FAILED`: the payment failed, or the order was cancelled before it had a payment. An order that the customer cancelled
   while a payment was open can stay `PENDING` here, so look at the status of the order too
-- `EXPIRED` — payment intent expired, or the order expired (order status `EXPIRED`)
-- `PARTIALLY_REFUNDED` — part of the paid amount was refunded
-- `REFUNDED` — the whole paid amount was refunded
+- `EXPIRED`: payment intent expired, or the order expired (order status `EXPIRED`)
+- `PARTIALLY_REFUNDED`: part of the paid amount was refunded
+- `REFUNDED`: the whole paid amount was refunded
 
 An order can have several payments (a new one is created after an intent expired). The status is that
 of the captured payment if there is one, else of the latest payment, so an order paid through an

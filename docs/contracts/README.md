@@ -44,8 +44,9 @@ explain what it cannot show: rules, limits and the order of steps. Where the two
 ### The store
 
 `X-Tenant-ID: <id of the store>` names the store. Send it with every request. Without it the request
-goes to the default store of the server. `GET /storefront/config` answers with the id and the name of
-the store in use.
+goes to the default store of the server. A value that is not a UUID is `400 MISSING_TENANT` on most public
+endpoints and `401 UNAUTHORIZED` on those for signed-in users. `GET /storefront/config` answers with the id and
+the name of the store in use, or `404` for a store that does not exist.
 
 ### Access token
 
@@ -148,8 +149,8 @@ same in every store. The data export holds the data of every store.
 | 400 | `BAD_REQUEST` | The request is malformed or a value is wrong |
 | 400 | `INVALID_BODY` | The body is not valid JSON (some endpoints answer `BAD_REQUEST`) |
 | 400 | `VALIDATION_ERROR` | A field is wrong; `details.field` often names it |
-| 400 | `MISSING_TENANT` | `X-Tenant-ID` is not the id of a store. Some reports answer `TENANT_REQUIRED` |
-| 401 | `UNAUTHORIZED` | The token is missing, wrong or expired: refresh it |
+| 400 | `MISSING_TENANT` | `X-Tenant-ID` is not a UUID. Reports answer `TENANT_REQUIRED` |
+| 401 | `UNAUTHORIZED` | The token is missing, wrong or expired: refresh it. Also when `X-Tenant-ID` is not a UUID |
 | 403 | `TENANT_FORBIDDEN` | The user is not a member of the store |
 | 403 | `FORBIDDEN` | The role lacks a permission (`details.required`) |
 | 403 | `CSRF_FAILED` | The CSRF token is missing or wrong |

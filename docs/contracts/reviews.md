@@ -17,9 +17,9 @@ Public. With a valid token, `my_vote` is `"up"` for a review the caller voted fo
 
 **Query parameters:**
 
-- `page` — page number (default: 1)
-- `limit` — page size (default: 10, maximum: 100)
-- `sort` — `recent` (default, newest first), `rating` (highest first), `helpful` (most helpful first); any other value
+- `page`: page number (default: 1)
+- `limit`: page size (default: 10, maximum: 100)
+- `sort`: `recent` (default, newest first), `rating` (highest first), `helpful` (most helpful first); any other value
   counts as `recent`
 
 **Response:** `200 OK`
@@ -89,8 +89,8 @@ A customer can review any published product; a purchase is not needed.
 }
 ```
 
-- `rating` — integer, required, 1–5
-- `comment` — string, optional, at most 2000 characters. A review without text has an empty `comment`.
+- `rating`: integer, required, 1–5
+- `comment`: string, optional, at most 2000 characters. A review without text has an empty `comment`.
 
 **With photos:** send `multipart/form-data` with `rating`, `comment` and up to five
 `photos` (JPEG, PNG, WebP or GIF, at most 5 MB each). They are stored without their

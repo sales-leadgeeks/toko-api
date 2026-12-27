@@ -45,8 +45,8 @@ Daily sales for `[from, to)`, one row per tenant-local day that has orders (days
 
 **Query parameters:**
 
-- `from`, `to` — RFC3339. Used only when **both** are given; one alone is ignored.
-- `days` — number of whole tenant-local days ending at the next local midnight, used when `from`/`to` are omitted. Default: `ANALYTICS_DEFAULT_RANGE_DAYS` (30).
+- `from`, `to`: RFC3339. Used only when **both** are given; one alone is ignored.
+- `days`: number of whole tenant-local days ending at the next local midnight, used when `from`/`to` are omitted. Default: `ANALYTICS_DEFAULT_RANGE_DAYS` (30).
 
 **Response:** `200 OK`
 
@@ -58,10 +58,10 @@ Daily sales for `[from, to)`, one row per tenant-local day that has orders (days
 }
 ```
 
-- `day` — tenant-local midnight with offset
-- `paid_orders` — revenue orders
-- `all_orders` — every order created that day
-- `revenue` — net revenue (IDR) of the revenue orders
+- `day`: tenant-local midnight with offset
+- `paid_orders`: revenue orders
+- `all_orders`: every order created that day
+- `revenue`: net revenue (IDR) of the revenue orders
 
 The answers of 9.1 to 9.3 are kept for 120 seconds (`REDIS_CACHE_TTL_ANALYTICS_SEC`). Payment callbacks and changes of vouchers clear them.
 
@@ -77,9 +77,9 @@ The tenant's top-selling products ordered by quantity sold (ties by product id).
 
 **Query parameters:**
 
-- `limit` — default `10`, clamped to `1..100`
-- `offset` — default `0`
-- `from`, `to` — optional RFC3339 bounds on order `created_at` (`[from, to)`); each may be given alone; without them the result is all-time. `from >= to` is `400`.
+- `limit`: default `10`, clamped to `1..100`
+- `offset`: default `0`
+- `from`, `to`: optional RFC3339 bounds on order `created_at` (`[from, to)`); each may be given alone; without them the result is all-time. `from >= to` is `400`.
 
 **Response:** `200 OK`
 
@@ -87,8 +87,8 @@ The tenant's top-selling products ordered by quantity sold (ties by product id).
 { "data": [ { "product_id": "uuid", "qty_sold": 150, "gross": 15000000 } ] }
 ```
 
-- `qty_sold` — units in revenue orders
-- `gross` — item-level gross (`order_items.subtotal`) in IDR
+- `qty_sold`: units in revenue orders
+- `gross`: item-level gross (`order_items.subtotal`) in IDR
 
 ---
 
@@ -143,10 +143,10 @@ GET /api/v1/admin/reports/{report}?from=2026-10-01&to=2026-11-01[&format=csv|pdf
 
 Common query parameters:
 
-- `from` — inclusive start: RFC3339, or `YYYY-MM-DD` = midnight in the tenant timezone. Default: 30 days before `to`.
-- `to` — exclusive end, same formats. Default: the next tenant-local midnight (so the default range is the last 30 whole local days including today).
+- `from`: inclusive start: RFC3339, or `YYYY-MM-DD` = midnight in the tenant timezone. Default: 30 days before `to`.
+- `to`: exclusive end, same formats. Default: the next tenant-local midnight (so the default range is the last 30 whole local days including today).
 - `from < to` and `to - from <= 366 days`, otherwise `400 BAD_REQUEST`.
-- `format` — `json` (default), `csv` or `pdf`; anything else is `400`.
+- `format`: `json` (default), `csv` or `pdf`; anything else is `400`.
 
 Every JSON report echoes the resolved `from` / `to` (RFC3339 in the tenant offset) and `timezone`. Money is integer IDR; rates are fractions rounded to 4 decimals. Empty ranges return `200` with zeros and empty arrays.
 
@@ -184,7 +184,7 @@ GET /api/v1/admin/reports/sales-by-product?page=1&limit=20&categoryId=<uuid>
 ```
 
 - `page` (default 1), `limit` (default 20, max 100)
-- `categoryId` — optional; only products in that category (drill-down from 9.5). Not a UUID → `400 BAD_REQUEST`.
+- `categoryId`: optional; only products in that category (drill-down from 9.5). Not a UUID → `400 BAD_REQUEST`.
 
 ```json
 {
@@ -220,15 +220,15 @@ GET /api/v1/admin/reports/conversion
 
 Definitions:
 
-- `cartsCreated` — carts (signed-in and anonymous) created in range
-- `checkoutsStarted` — orders created in range (every `POST /checkout` creates one `PENDING_PAYMENT` order)
-- `paidOrders` — revenue orders (includes partially refunded ones)
-- `pendingOrders` — `PENDING_PAYMENT`; `cancelledOrders` — `CANCELLED`
-- `refundedOrders` — revenue-status orders that are **fully** refunded
+- `cartsCreated`: carts (signed-in and anonymous) created in range
+- `checkoutsStarted`: orders created in range (every `POST /checkout` creates one `PENDING_PAYMENT` order)
+- `paidOrders`: revenue orders (includes partially refunded ones)
+- `pendingOrders`: `PENDING_PAYMENT`; `cancelledOrders`: `CANCELLED`
+- `refundedOrders`: revenue-status orders that are **fully** refunded
 - Expired orders count in `checkoutsStarted` and have no counter of their own:
   `checkoutsStarted - paidOrders - pendingOrders - cancelledOrders - refundedOrders`
-- `paidRevenue` — net revenue of `paidOrders`
-- `refundedAmount` — `PENDING` + `SUCCEEDED` refunds recorded against orders created in range
+- `paidRevenue`: net revenue of `paidOrders`
+- `refundedAmount`: `PENDING` + `SUCCEEDED` refunds recorded against orders created in range
 - `checkoutRate = checkoutsStarted / cartsCreated`, `paymentRate = paidOrders / checkoutsStarted`, `conversionRate = paidOrders / cartsCreated`; `0` when the denominator is `0`
 
 This is an approximation: a cart can be checked out several times (rates above 1 are possible), and carts that were abandoned before checkout are included.
@@ -255,7 +255,7 @@ GET /api/v1/admin/reports/customers
 
 - A **customer** is a signed-in user with at least one revenue order in range. Their first order is their earliest revenue order **at this tenant** (orders at other tenants never count).
 - **Summary:** a customer is `new` iff their first order is at or after `from`, otherwise `returning`; each user is counted once. `totalCustomers = new + returning`, `repeatRate = returningCustomers / totalCustomers`. `ordersFrom*` / `revenueFrom*` are their revenue orders / net revenue in range.
-- `guestOrders` / `guestRevenue` — revenue orders without a user in range. `revenueFromNew + revenueFromReturning + guestRevenue` equals the range's net revenue (`paidRevenue` of 9.7).
+- `guestOrders` / `guestRevenue`: revenue orders without a user in range. `revenueFromNew + revenueFromReturning + guestRevenue` equals the range's net revenue (`paidRevenue` of 9.7).
 - **daily** (tenant-local days, customer orders only, no guests): `newCustomers` = users whose first order falls on that day, `returningCustomers` = users ordering that day whose first order was on an earlier day. A user who is "new" in the summary can be "returning" on a later day of the same range, so daily rows do not sum to the summary.
 
 CSV = the `daily` series only: `day,new_customers,returning_customers,orders,revenue`.
