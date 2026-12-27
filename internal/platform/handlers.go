@@ -161,7 +161,14 @@ func (h *Handler) ReturnCreate(w http.ResponseWriter, r *http.Request) {
 	var id pgtype.UUID
 	var status string
 	var created time.Time
-	err = h.Pool.QueryRow(r.Context(), `INSERT INTO returns(tenant_id,order_id,user_id,reason,notes) VALUES($1,$2,$3,$4,NULLIF($5,'')) RETURNING id,status,created_at`, tenantID, orderID, userID, strings.TrimSpace(input.Reason), strings.TrimSpace(input.Notes)).Scan(&id, &status, &created)
+	var requested dbgen.DomainEvent
+	err = pgx.BeginFunc(r.Context(), h.Pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(r.Context(), `INSERT INTO returns(tenant_id,order_id,user_id,reason,notes) VALUES($1,$2,$3,$4,NULLIF($5,'')) RETURNING id,status,created_at`, tenantID, orderID, userID, strings.TrimSpace(input.Reason), strings.TrimSpace(input.Notes)).Scan(&id, &status, &created); err != nil {
+			return err
+		}
+		requested, err = h.recordReturn(r.Context(), tx, tenantID, id, events.TopicReturnRequested, status, nil)
+		return err
+	})
 	if err != nil {
 		if strings.Contains(err.Error(), "idx_returns_one_open_per_order") {
 			common.JSONError(w, 409, "RETURN_EXISTS", "an active return already exists for this order", nil)
@@ -170,7 +177,7 @@ func (h *Handler) ReturnCreate(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "create return")
 		return
 	}
-	h.emitReturn(r.Context(), tenantID, id, events.TopicReturnRequested, status, nil)
+	h.Events.DispatchLogged(r.Context(), requested)
 	common.JSON(w, http.StatusCreated, map[string]any{"data": map[string]any{"id": cart.UUIDString(id), "orderId": cart.UUIDString(orderID), "status": status, "reason": input.Reason, "createdAt": created}})
 }
 

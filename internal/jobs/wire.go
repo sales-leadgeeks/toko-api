@@ -62,15 +62,9 @@ func New(d Deps) (*Runner, error) {
 		WithLogger(*logger)
 	shipSvc := &shipping.Service{
 		Q:        d.Queries,
+		Pool:     d.Pool,
 		Provider: provider,
-		// Mail stays nil: shipment emails come only from the event path
-		// (EmailNotifier -> email-delivery queue), as in cmd/api. Setting it
-		// would send each one twice.
-		Mail:                   nil,
-		NotifyOnShipped:        cfg.NotifyOnShipped,
-		NotifyOnOutForDelivery: cfg.NotifyOnOutForDelivery,
-		NotifyOnDelivered:      cfg.NotifyOnDelivered,
-		Events:                 d.Events,
+		Events:   d.Events,
 	}
 	expiry := &CheckoutExpiryJob{
 		Pool:        d.Pool,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -255,7 +256,7 @@ func (h *CatalogHandler) GetProduct(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id, err := h.resolveProductID(ctx, chi.URLParam(r, "id"))
 	if err != nil {
-		common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "product not found", nil)
+		common.WriteError(w, r, err, "find product")
 		return
 	}
 	row, err := h.Q.AdminGetProduct(ctx, dbgen.AdminGetProductParams{ID: id, TenantID: tenantIDFromContext(ctx)})
@@ -449,7 +450,7 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 	tenantID := tenantIDFromContext(ctx)
 	id, err := h.resolveProductID(ctx, chi.URLParam(r, "id"))
 	if err != nil {
-		common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "product not found", nil)
+		common.WriteError(w, r, err, "find product")
 		return
 	}
 	existing, err := h.Q.AdminGetProduct(ctx, dbgen.AdminGetProductParams{ID: id, TenantID: tenantID})
@@ -546,7 +547,7 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 		SetWeightGram:        payload.WeightGram.set,
 		WeightGram:           payload.WeightGram.value,
 	}
-	var oldVariants []dbgen.ProductVariant
+	var oldVariants, newVariants []dbgen.ProductVariant
 	if len(payload.Variants) > 0 {
 		if oldVariants, err = h.Q.ListVariantsByProduct(ctx, id); err != nil {
 			common.WriteError(w, r, err, "load variants")
@@ -557,7 +558,11 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 		if _, err := q.AdminUpdateProduct(ctx, params); err != nil {
 			return productWriteError(err)
 		}
-		return writeChildRows(ctx, q, id, payload, false)
+		if err := writeChildRows(ctx, q, id, payload, false); err != nil || len(oldVariants) == 0 {
+			return err
+		}
+		newVariants, err = q.ListVariantsByProduct(ctx, id)
+		return err
 	})
 	if err != nil {
 		common.WriteError(w, r, err, "update product")
@@ -568,12 +573,7 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 		newSlug = slug.String
 	}
 	changes := productUpdateChanges(existing, params, newSlug)
-	if len(oldVariants) > 0 {
-		newVariants, err := h.Q.ListVariantsByProduct(ctx, id)
-		if err == nil {
-			changes = append(changes, variantChanges(id, newSlug, oldVariants, newVariants)...)
-		}
-	}
+	changes = append(changes, variantChanges(id, newSlug, oldVariants, newVariants)...)
 	h.afterProductChanges(ctx, catalog.ChangeSourceSingle, changes, existing.Slug, newSlug)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -588,7 +588,7 @@ func (h *CatalogHandler) DeleteProduct(w http.ResponseWriter, r *http.Request) {
 	tenantID := tenantIDFromContext(ctx)
 	id, err := h.resolveProductID(ctx, chi.URLParam(r, "id"))
 	if err != nil {
-		common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "product not found", nil)
+		common.WriteError(w, r, err, "find product")
 		return
 	}
 	existing, err := h.Q.AdminGetProduct(ctx, dbgen.AdminGetProductParams{ID: id, TenantID: tenantID})
@@ -630,7 +630,7 @@ func (h *CatalogHandler) UpdateProductStock(w http.ResponseWriter, r *http.Reque
 	tenantID := tenantIDFromContext(ctx)
 	id, err := h.resolveProductID(ctx, chi.URLParam(r, "id"))
 	if err != nil {
-		common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "product not found", nil)
+		common.WriteError(w, r, err, "find product")
 		return
 	}
 	product, err := h.Q.AdminGetProduct(ctx, dbgen.AdminGetProductParams{ID: id, TenantID: tenantID})
@@ -651,50 +651,10 @@ func (h *CatalogHandler) UpdateProductStock(w http.ResponseWriter, r *http.Reque
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "stock or inStock is required", nil)
 		return
 	}
-	var changes []catalog.ProductChange
-	if payload.Stock != nil {
-		if *payload.Stock < 0 {
-			common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "stock cannot be negative", nil)
-			return
-		}
-		variant, err := h.Q.AdminGetPrimaryVariant(ctx, dbgen.AdminGetPrimaryVariantParams{ProductID: id, TenantID: tenantID})
-		switch {
-		case err == nil:
-			changes = append(changes, catalog.ProductChange{
-				ProductID: id, VariantID: variant.ID, Slug: product.Slug, SKU: variant.Sku.String,
-				Field: catalog.FieldStock, Old: variant.Stock, New: *payload.Stock,
-			})
-			if _, err := h.Q.AdminUpdateProductVariant(ctx, dbgen.AdminUpdateProductVariantParams{
-				Stock:     pgtype.Int4{Int32: *payload.Stock, Valid: true},
-				ID:        variant.ID,
-				ProductID: id,
-				TenantID:  tenantID,
-			}); err != nil {
-				common.WriteError(w, r, err, "update stock")
-				return
-			}
-		case errors.Is(err, pgx.ErrNoRows):
-			variantID, err := h.Q.AdminInsertProductVariant(ctx, dbgen.AdminInsertProductVariantParams{
-				ProductID:  id,
-				Price:      product.Price,
-				Stock:      *payload.Stock,
-				Attributes: []byte(`{}`),
-				TenantID:   tenantID,
-			})
-			if err != nil {
-				common.WriteError(w, r, err, "create variant for stock")
-				return
-			}
-			changes = append(changes, catalog.ProductChange{
-				ProductID: id, VariantID: variantID, Slug: product.Slug,
-				Field: catalog.FieldStock, Old: int32(0), New: *payload.Stock,
-			})
-		default:
-			common.WriteError(w, r, err, "load variant")
-			return
-		}
+	if payload.Stock != nil && *payload.Stock < 0 {
+		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "stock cannot be negative", nil)
+		return
 	}
-
 	inStock := product.InStock
 	switch {
 	case payload.InStock != nil:
@@ -702,8 +662,23 @@ func (h *CatalogHandler) UpdateProductStock(w http.ResponseWriter, r *http.Reque
 	case payload.Stock != nil:
 		inStock = *payload.Stock > 0
 	}
-	if err := h.Q.AdminSetProductStockFlag(ctx, dbgen.AdminSetProductStockFlagParams{InStock: inStock, ID: id, TenantID: tenantID}); err != nil {
-		common.WriteError(w, r, err, "update stock flag")
+	var changes []catalog.ProductChange
+	err = h.inTx(ctx, func(q dbgen.Querier) error {
+		changes = nil
+		if payload.Stock != nil {
+			change, err := setPrimaryStock(ctx, q, product, tenantID, *payload.Stock)
+			if err != nil {
+				return err
+			}
+			changes = append(changes, change)
+		}
+		if err := q.AdminSetProductStockFlag(ctx, dbgen.AdminSetProductStockFlagParams{InStock: inStock, ID: id, TenantID: tenantID}); err != nil {
+			return fmt.Errorf("update stock flag: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		common.WriteError(w, r, err, "update stock")
 		return
 	}
 	h.afterProductChanges(ctx, catalog.ChangeSourceSingle, changes, product.Slug)
@@ -712,6 +687,28 @@ func (h *CatalogHandler) UpdateProductStock(w http.ResponseWriter, r *http.Reque
 		"inStock": inStock,
 		"stock":   payload.Stock,
 	}})
+}
+
+// setPrimaryStock sets the stock of a product's first variant, and creates one for a
+// product without variants.
+func setPrimaryStock(ctx context.Context, q dbgen.Querier, product dbgen.AdminGetProductRow, tenantID pgtype.UUID, stock int32) (catalog.ProductChange, error) {
+	change := catalog.ProductChange{ProductID: product.ID, Slug: product.Slug, Field: catalog.FieldStock, Old: int32(0), New: stock}
+	variant, err := q.AdminGetPrimaryVariant(ctx, dbgen.AdminGetPrimaryVariantParams{ProductID: product.ID, TenantID: tenantID})
+	switch {
+	case err == nil:
+		change.VariantID, change.SKU, change.Old = variant.ID, variant.Sku.String, variant.Stock
+		_, err = q.AdminUpdateProductVariant(ctx, dbgen.AdminUpdateProductVariantParams{
+			Stock: pgtype.Int4{Int32: stock, Valid: true}, ID: variant.ID, ProductID: product.ID, TenantID: tenantID,
+		})
+	case errors.Is(err, pgx.ErrNoRows):
+		change.VariantID, err = q.AdminInsertProductVariant(ctx, dbgen.AdminInsertProductVariantParams{
+			ProductID: product.ID, Price: product.Price, Stock: stock, Attributes: []byte(`{}`), TenantID: tenantID,
+		})
+	}
+	if err != nil {
+		return change, fmt.Errorf("set stock: %w", err)
+	}
+	return change, nil
 }
 
 // catalogRefsOwned rejects a brand or category id that does not belong to the
@@ -748,12 +745,16 @@ func (h *CatalogHandler) catalogRefsOwned(w http.ResponseWriter, r *http.Request
 func (h *CatalogHandler) resolveProductID(ctx context.Context, raw string) (pgtype.UUID, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return pgtype.UUID{}, errors.New("missing product identifier")
+		return pgtype.UUID{}, common.ErrNotFound("product not found")
 	}
 	if id, err := parsePGUUID(trimmed); err == nil {
 		return id, nil
 	}
-	return h.Q.AdminGetProductIDBySlug(ctx, dbgen.AdminGetProductIDBySlugParams{Slug: trimmed, TenantID: tenantIDFromContext(ctx)})
+	id, err := h.Q.AdminGetProductIDBySlug(ctx, dbgen.AdminGetProductIDBySlugParams{Slug: trimmed, TenantID: tenantIDFromContext(ctx)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return id, common.ErrNotFound("product not found")
+	}
+	return id, err
 }
 
 // writeChildRows replaces images/specs and upserts variants when the payload

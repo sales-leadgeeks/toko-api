@@ -100,3 +100,10 @@ FOR UPDATE;
 DELETE FROM cart_items
 WHERE cart_id = sqlc.arg(cart_id)
   AND id = ANY(sqlc.arg(item_ids)::uuid[]);
+
+-- name: GetRunningFlashSaleItem :one
+SELECT i.sale_price, i.stock_limit, i.sold_count
+FROM flash_sale_items i
+JOIN flash_sale_campaigns c ON c.id = i.campaign_id
+WHERE i.campaign_id = sqlc.arg(campaign_id) AND i.product_id = sqlc.arg(product_id) AND c.tenant_id = sqlc.arg(tenant_id)
+  AND c.status IN ('SCHEDULED', 'ACTIVE') AND c.starts_at <= now() AND c.ends_at > now();

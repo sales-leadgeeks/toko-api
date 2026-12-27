@@ -169,17 +169,20 @@ func (p Program) standing(lifetime int32) standing {
 	}
 }
 
+// errUnreadable is a saved program that no longer passes the checks.
+var errUnreadable = errors.New("saved loyalty program is not valid")
+
 // parseProgram reads a saved program. The checks run again: a rule edited by hand
 // must not divide by zero.
 func parseProgram(enabled bool, config []byte, updatedAt pgtype.Timestamptz) (Program, error) {
 	p := defaultProgram()
 	p.Tiers = nil
 	if err := json.Unmarshal(config, &p); err != nil {
-		return Program{}, fmt.Errorf("read loyalty program: %w", err)
+		return Program{}, fmt.Errorf("%w: %v", errUnreadable, err)
 	}
 	if err := p.validate(); err != nil {
 		// Not wrapped: this is no mistake of whoever reads the program.
-		return Program{}, fmt.Errorf("saved loyalty program is not valid: %v", err)
+		return Program{}, fmt.Errorf("%w: %v", errUnreadable, err)
 	}
 	p.Enabled = enabled
 	if p.EnabledAt.IsZero() {

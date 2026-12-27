@@ -1,10 +1,12 @@
 package cart
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/db/txretry"
 	"github.com/noah-isme/backend-toko/internal/shipping"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 	"github.com/noah-isme/backend-toko/internal/voucher"
@@ -103,10 +106,48 @@ func (s *Service) cartFor(ctx context.Context, cartID string, who access) (dbgen
 	}
 }
 
-// touch restarts the cart's expiry. A cart that could not be touched only expires
-// earlier, so an error is not returned.
-func (s *Service) touch(ctx context.Context, cart dbgen.Cart) {
-	_ = s.Q.TouchCart(ctx, dbgen.TouchCartParams{ID: cart.ID, TenantID: cart.TenantID, ExpiresAt: s.expiry()})
+// InTx runs f with a service whose queries are one transaction: all of f happens or
+// nothing. A deadlock runs f again.
+func (s *Service) InTx(ctx context.Context, f func(*Service) error) error {
+	if s == nil || s.Q == nil {
+		return errors.New("cart service not configured")
+	}
+	if s.inTx || s.Pool == nil {
+		return f(s)
+	}
+	return txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
+		return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+			in := *s
+			in.Q, in.inTx = s.Q.WithTx(tx), true
+			return f(&in)
+		})
+	})
+}
+
+// edit changes a cart under its lock, which comes first in the lock order. Two
+// requests for one cart run one after the other, so a product never gets two lines
+// and quantities add up. The change restarts the cart's expiry.
+func (s *Service) edit(ctx context.Context, cartID string, who access, f func(*Service, dbgen.Cart) error) error {
+	return s.InTx(ctx, func(s *Service) error {
+		cart, err := s.cartFor(ctx, cartID, who)
+		if err != nil {
+			return err
+		}
+		cart, err = s.Q.GetCartByIDForUpdate(ctx, dbgen.GetCartByIDForUpdateParams{ID: cart.ID, TenantID: cart.TenantID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notFound("cart not found")
+		}
+		if err != nil {
+			return fmt.Errorf("lock cart: %w", err)
+		}
+		if err := f(s, cart); err != nil {
+			return err
+		}
+		if err := s.Q.TouchCart(ctx, dbgen.TouchCartParams{ID: cart.ID, TenantID: cart.TenantID, ExpiresAt: s.expiry()}); err != nil {
+			return fmt.Errorf("touch cart: %w", err)
+		}
+		return nil
+	})
 }
 
 func (s *Service) expiry() pgtype.Timestamptz {
@@ -122,6 +163,7 @@ type Service struct {
 	DefaultTenantID            pgtype.UUID
 	Pool                       *pgxpool.Pool
 	Pricer                     Pricer
+	inTx                       bool
 }
 
 // resolveTenant is the request's tenant, or the default one for a call without a
@@ -179,7 +221,10 @@ func (s *Service) EnsureCart(ctx context.Context, userID *string, anonID *string
 	if err != nil {
 		return dbgen.Cart{}, fmt.Errorf("load active cart: %w", err)
 	}
-	s.touch(ctx, cart)
+	// Looking at a cart keeps it, but does not count as a change.
+	if err := s.Q.ExtendCart(ctx, dbgen.ExtendCartParams{ID: cart.ID, TenantID: tenantID, ExpiresAt: created.ExpiresAt}); err != nil {
+		return dbgen.Cart{}, fmt.Errorf("extend cart: %w", err)
+	}
 	return cart, nil
 }
 
@@ -213,11 +258,12 @@ func (s *Service) addItem(ctx context.Context, cartID string, productID string, 
 			return invalidInput("invalid variant id")
 		}
 	}
-	cart, err := s.cartFor(ctx, cartID, ownerOnly)
-	if err != nil {
-		return err
-	}
+	return s.edit(ctx, cartID, ownerOnly, func(s *Service, cart dbgen.Cart) error {
+		return s.addLine(ctx, cart, pID, vID, qty, campaignID)
+	})
+}
 
+func (s *Service) addLine(ctx context.Context, cart dbgen.Cart, pID, vID pgtype.UUID, qty int, campaignID pgtype.UUID) error {
 	item, err := s.Q.FindCartItemByProductVariant(ctx, dbgen.FindCartItemByProductVariantParams{
 		CartID:     cart.ID,
 		ProductID:  pID,
@@ -283,7 +329,6 @@ func (s *Service) addItem(ctx context.Context, cartID string, productID string, 
 	if err != nil {
 		return fmt.Errorf("create cart item: %w", err)
 	}
-	s.touch(ctx, cart)
 	return s.Pricer.afterEdit(ctx, s.Q, cart.ID, created.ID)
 }
 
@@ -322,7 +367,6 @@ func (s *Service) setQty(ctx context.Context, cart dbgen.Cart, item dbgen.CartIt
 		}
 		return fmt.Errorf("update cart item: %w", err)
 	}
-	s.touch(ctx, cart)
 	return s.Pricer.afterEdit(ctx, s.Q, cart.ID, item.ID)
 }
 
@@ -349,23 +393,17 @@ func (s *Service) variant(ctx context.Context, id pgtype.UUID) (dbgen.GetVariant
 }
 
 func (s *Service) flashSalePrice(ctx context.Context, campaignID, productID pgtype.UUID, qty int) (int64, error) {
-	if s.Pool == nil {
-		return 0, errors.New("flash-sale pricing is not configured")
-	}
-	var salePrice int64
-	var stockLimit pgtype.Int4
-	var soldCount int32
-	err := s.Pool.QueryRow(ctx, `SELECT i.sale_price,i.stock_limit,i.sold_count FROM flash_sale_items i JOIN flash_sale_campaigns c ON c.id=i.campaign_id WHERE i.campaign_id=$1 AND i.product_id=$2 AND c.tenant_id=$3 AND c.status IN ('SCHEDULED','ACTIVE') AND c.starts_at <= now() AND c.ends_at > now()`, campaignID, productID, s.resolveTenant(ctx)).Scan(&salePrice, &stockLimit, &soldCount)
+	sale, err := s.Q.GetRunningFlashSaleItem(ctx, dbgen.GetRunningFlashSaleItemParams{CampaignID: campaignID, ProductID: productID, TenantID: s.resolveTenant(ctx)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, invalidInput("flash sale is no longer active")
 	}
 	if err != nil {
 		return 0, fmt.Errorf("load flash-sale price: %w", err)
 	}
-	if stockLimit.Valid && soldCount+int32(qty) > stockLimit.Int32 {
+	if sale.StockLimit.Valid && sale.SoldCount+int32(qty) > sale.StockLimit.Int32 {
 		return 0, invalidInput("flash sale stock is unavailable")
 	}
-	return salePrice, nil
+	return sale.SalePrice, nil
 }
 
 // UpdateQty updates the quantity for a line of the cart.
@@ -377,18 +415,16 @@ func (s *Service) UpdateQty(ctx context.Context, cartID, itemID string, qty int)
 	if err != nil {
 		return invalidInput("invalid item id")
 	}
-	cart, err := s.cartFor(ctx, cartID, ownerOnly)
-	if err != nil {
-		return err
-	}
-	item, err := s.Q.GetCartItem(ctx, dbgen.GetCartItemParams{ID: id, CartID: cart.ID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return notFound("cart item not found")
-	}
-	if err != nil {
-		return fmt.Errorf("load cart item: %w", err)
-	}
-	return s.setQty(ctx, cart, item, int32(qty))
+	return s.edit(ctx, cartID, ownerOnly, func(s *Service, cart dbgen.Cart) error {
+		item, err := s.Q.GetCartItem(ctx, dbgen.GetCartItemParams{ID: id, CartID: cart.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notFound("cart item not found")
+		}
+		if err != nil {
+			return fmt.Errorf("load cart item: %w", err)
+		}
+		return s.setQty(ctx, cart, item, int32(qty))
+	})
 }
 
 // RemoveItem deletes a line of the cart. Removing a line that is already gone is
@@ -398,15 +434,12 @@ func (s *Service) RemoveItem(ctx context.Context, cartID string, itemID string) 
 	if err != nil {
 		return invalidInput("invalid item id")
 	}
-	cart, err := s.cartFor(ctx, cartID, ownerOnly)
-	if err != nil {
-		return err
-	}
-	if err := s.Q.DeleteCartItem(ctx, dbgen.DeleteCartItemParams{ID: id, CartID: cart.ID}); err != nil {
-		return fmt.Errorf("delete cart item: %w", err)
-	}
-	s.touch(ctx, cart)
-	return s.Pricer.afterEdit(ctx, s.Q, cart.ID, pgtype.UUID{})
+	return s.edit(ctx, cartID, ownerOnly, func(s *Service, cart dbgen.Cart) error {
+		if err := s.Q.DeleteCartItem(ctx, dbgen.DeleteCartItemParams{ID: id, CartID: cart.ID}); err != nil {
+			return fmt.Errorf("delete cart item: %w", err)
+		}
+		return s.Pricer.afterEdit(ctx, s.Q, cart.ID, pgtype.UUID{})
+	})
 }
 
 // AppliedVoucher is a voucher that applies to the cart's current lines.
@@ -422,32 +455,22 @@ func (s *Service) ApplyVoucher(ctx context.Context, cartID string, code string) 
 	if code == "" {
 		return AppliedVoucher{}, invalidInput("voucher code required")
 	}
-	cart, err := s.cartFor(ctx, cartID, ownerOrNoToken)
-	if err != nil {
-		return AppliedVoucher{}, err
-	}
-	applied, err := s.evaluateVoucher(ctx, cart, code)
-	if err != nil {
-		return AppliedVoucher{}, err
-	}
-	if err := s.setVoucher(ctx, cart, pgtype.Text{String: applied.Voucher.Code, Valid: true}); err != nil {
-		return AppliedVoucher{}, err
-	}
-	s.touch(ctx, cart)
-	return applied, nil
+	var applied AppliedVoucher
+	err := s.edit(ctx, cartID, ownerOrNoToken, func(s *Service, cart dbgen.Cart) error {
+		var err error
+		if applied, err = s.evaluateVoucher(ctx, cart, code); err != nil {
+			return err
+		}
+		return s.setVoucher(ctx, cart, pgtype.Text{String: applied.Voucher.Code, Valid: true})
+	})
+	return applied, err
 }
 
 // RemoveVoucher clears an applied voucher.
 func (s *Service) RemoveVoucher(ctx context.Context, cartID string) error {
-	cart, err := s.cartFor(ctx, cartID, ownerOrNoToken)
-	if err != nil {
-		return err
-	}
-	if err := s.setVoucher(ctx, cart, pgtype.Text{}); err != nil {
-		return err
-	}
-	s.touch(ctx, cart)
-	return nil
+	return s.edit(ctx, cartID, ownerOrNoToken, func(s *Service, cart dbgen.Cart) error {
+		return s.setVoucher(ctx, cart, pgtype.Text{})
+	})
 }
 
 func (s *Service) setVoucher(ctx context.Context, cart dbgen.Cart, code pgtype.Text) error {
@@ -465,64 +488,77 @@ func (s *Service) Merge(ctx context.Context, guestCartID string, userID string) 
 		return "", common.ErrUnauthorized()
 	}
 	ctx = common.WithUserID(ctx, userID)
-	guestCart, err := s.cartFor(ctx, guestCartID, ownerOnly)
-	if err != nil {
-		return "", err
-	}
-	userCart, err := s.EnsureCart(ctx, &userID, nil)
-	if err != nil {
-		return "", err
-	}
-	if guestCart.ID == userCart.ID {
-		return uuidString(userCart.ID), nil
+	var merged string
+	err = s.InTx(ctx, func(s *Service) error {
+		guestCart, err := s.cartFor(ctx, guestCartID, ownerOnly)
+		if err != nil {
+			return err
+		}
+		userCart, err := s.EnsureCart(ctx, &userID, nil)
+		if err != nil {
+			return err
+		}
+		merged = uuidString(userCart.ID)
+		if guestCart.ID == userCart.ID {
+			return nil
+		}
+		return s.merge(ctx, guestCart, userCart, uID)
+	})
+	return merged, err
+}
+
+func (s *Service) merge(ctx context.Context, guestCart, userCart dbgen.Cart, userID pgtype.UUID) error {
+	carts := []dbgen.Cart{guestCart, userCart}
+	slices.SortFunc(carts, func(a, b dbgen.Cart) int { return bytes.Compare(a.ID.Bytes[:], b.ID.Bytes[:]) })
+	for _, cart := range carts { // always in the same order, so two merges never wait for each other
+		if _, err := s.Q.GetCartByIDForUpdate(ctx, dbgen.GetCartByIDForUpdateParams{ID: cart.ID, TenantID: cart.TenantID}); err != nil {
+			return fmt.Errorf("lock cart: %w", err)
+		}
 	}
 	guestItems, err := s.Q.ListCartItems(ctx, guestCart.ID)
 	if err != nil {
-		return "", err
+		return fmt.Errorf("list guest cart: %w", err)
 	}
 	for _, item := range guestItems {
-		existing, err := s.Q.FindCartItemByProductVariant(ctx, dbgen.FindCartItemByProductVariantParams{
-			CartID:     userCart.ID,
-			ProductID:  item.ProductID,
-			VariantID:  item.VariantID,
-			CampaignID: item.CampaignID,
-		})
-		if err == nil {
-			if existing.Qty < item.Qty {
-				_, err = s.Q.UpdateCartItemQty(ctx, dbgen.UpdateCartItemQtyParams{ID: existing.ID, CartID: userCart.ID, Qty: item.Qty, Subtotal: int64(item.Qty) * existing.UnitPrice})
-				if err != nil {
-					return "", err
-				}
-			}
-			continue
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return "", err
-		}
-		if _, err := s.Q.CreateCartItem(ctx, dbgen.CreateCartItemParams{
-			CartID:     userCart.ID,
-			ProductID:  item.ProductID,
-			VariantID:  item.VariantID,
-			CampaignID: item.CampaignID,
-			Title:      item.Title,
-			Slug:       item.Slug,
-			Qty:        item.Qty,
-			UnitPrice:  item.UnitPrice,
-			Subtotal:   item.Subtotal,
-		}); err != nil {
-			return "", err
+		if err := s.mergeLine(ctx, userCart.ID, item); err != nil {
+			return err
 		}
 	}
 	if s.Pricer.Bundles {
 		if err := s.Q.MoveCartBundles(ctx, dbgen.MoveCartBundlesParams{ToCart: userCart.ID, FromCart: guestCart.ID}); err != nil {
-			return "", fmt.Errorf("move bundles: %w", err)
+			return fmt.Errorf("move bundles: %w", err)
 		}
 	}
-	s.touch(ctx, userCart)
-	_ = s.Q.TouchCart(ctx, dbgen.TouchCartParams{ID: guestCart.ID, TenantID: guestCart.TenantID, ExpiresAt: pgtype.Timestamptz{Time: s.now(), Valid: true}})
-	_ = s.setVoucher(ctx, guestCart, pgtype.Text{})
-	_ = s.Q.TransferCartToUser(ctx, dbgen.TransferCartToUserParams{ID: guestCart.ID, TenantID: guestCart.TenantID, UserID: uID})
-	return uuidString(userCart.ID), nil
+	if err := s.Q.TouchCart(ctx, dbgen.TouchCartParams{ID: userCart.ID, TenantID: userCart.TenantID, ExpiresAt: s.expiry()}); err != nil {
+		return fmt.Errorf("touch cart: %w", err)
+	}
+	if err := s.Q.EndMergedCart(ctx, dbgen.EndMergedCartParams{
+		ID: guestCart.ID, TenantID: guestCart.TenantID, UserID: userID, EndedAt: pgtype.Timestamptz{Time: s.now(), Valid: true},
+	}); err != nil {
+		return fmt.Errorf("end guest cart: %w", err)
+	}
+	return nil
+}
+
+// mergeLine brings one line into the cart. When both have the product, the larger
+// quantity stays.
+func (s *Service) mergeLine(ctx context.Context, cartID pgtype.UUID, item dbgen.ListCartItemsRow) error {
+	existing, err := s.Q.FindCartItemByProductVariant(ctx, dbgen.FindCartItemByProductVariantParams{
+		CartID: cartID, ProductID: item.ProductID, VariantID: item.VariantID, CampaignID: item.CampaignID,
+	})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		_, err = s.Q.CreateCartItem(ctx, dbgen.CreateCartItemParams{
+			CartID: cartID, ProductID: item.ProductID, VariantID: item.VariantID, CampaignID: item.CampaignID,
+			Title: item.Title, Slug: item.Slug, Qty: item.Qty, UnitPrice: item.UnitPrice, Subtotal: item.Subtotal,
+		})
+	case err == nil && existing.Qty < item.Qty:
+		_, err = s.Q.UpdateCartItemQty(ctx, dbgen.UpdateCartItemQtyParams{ID: existing.ID, CartID: cartID, Qty: item.Qty, Subtotal: int64(item.Qty) * existing.UnitPrice})
+	}
+	if err != nil {
+		return fmt.Errorf("merge cart line: %w", err)
+	}
+	return nil
 }
 
 // voucherError maps a voucher rejection to the cart contract: always 400, with

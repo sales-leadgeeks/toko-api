@@ -247,17 +247,8 @@ func (s *Service) AddBundle(ctx context.Context, cartID, bundleID string, qty in
 	if err != nil {
 		return invalidInput("invalid bundle id")
 	}
-	cart, err := s.cartFor(ctx, cartID, ownerOnly)
-	if err != nil {
-		return err
-	}
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		q := s.Q.WithTx(tx)
-		// Carts come first in the lock order. Two requests for one cart add up.
-		if _, err := q.GetCartByIDForUpdate(ctx, dbgen.GetCartByIDForUpdateParams{ID: cart.ID, TenantID: cart.TenantID}); err != nil {
-			return fmt.Errorf("lock cart: %w", err)
-		}
-		items, err := q.GetBundleForSale(ctx, dbgen.GetBundleForSaleParams{ID: id, TenantID: cart.TenantID})
+	return s.edit(ctx, cartID, ownerOnly, func(s *Service, cart dbgen.Cart) error {
+		items, err := s.Q.GetBundleForSale(ctx, dbgen.GetBundleForSaleParams{ID: id, TenantID: cart.TenantID})
 		if err != nil {
 			return fmt.Errorf("load bundle: %w", err)
 		}
@@ -268,22 +259,19 @@ func (s *Service) AddBundle(ctx context.Context, cartID, bundleID string, qty in
 			if !item.Buyable {
 				return errBundle("this bundle is not available any more")
 			}
-			if err := s.addBundleItem(ctx, q, cart.ID, item, qty); err != nil {
+			if err := s.addBundleItem(ctx, cart.ID, item, qty); err != nil {
 				return err
 			}
 		}
-		if err := q.AddCartBundle(ctx, dbgen.AddCartBundleParams{CartID: cart.ID, BundleID: id, Qty: int32(qty), MaxQty: maxQty}); err != nil {
+		if err := s.Q.AddCartBundle(ctx, dbgen.AddCartBundleParams{CartID: cart.ID, BundleID: id, Qty: int32(qty), MaxQty: maxQty}); err != nil {
 			return fmt.Errorf("add bundle: %w", err)
 		}
-		if err := q.TouchCart(ctx, dbgen.TouchCartParams{ID: cart.ID, TenantID: cart.TenantID, ExpiresAt: s.expiry()}); err != nil {
-			return fmt.Errorf("touch cart: %w", err)
-		}
-		return s.Pricer.afterEdit(ctx, q, cart.ID, pgtype.UUID{})
+		return s.Pricer.afterEdit(ctx, s.Q, cart.ID, pgtype.UUID{})
 	})
 }
 
-func (s *Service) addBundleItem(ctx context.Context, q *dbgen.Queries, cartID pgtype.UUID, item dbgen.GetBundleForSaleRow, sets int) error {
-	line, err := q.FindCartItemByProductVariant(ctx, dbgen.FindCartItemByProductVariantParams{CartID: cartID, ProductID: item.ProductID, VariantID: item.VariantID})
+func (s *Service) addBundleItem(ctx context.Context, cartID pgtype.UUID, item dbgen.GetBundleForSaleRow, sets int) error {
+	line, err := s.Q.FindCartItemByProductVariant(ctx, dbgen.FindCartItemByProductVariantParams{CartID: cartID, ProductID: item.ProductID, VariantID: item.VariantID})
 	isNew := errors.Is(err, pgx.ErrNoRows)
 	if err != nil && !isNew {
 		return fmt.Errorf("find cart item: %w", err)
@@ -297,18 +285,18 @@ func (s *Service) addBundleItem(ctx context.Context, q *dbgen.Queries, cartID pg
 	}
 	itemID := line.ID
 	if isNew {
-		created, err := q.CreateCartItem(ctx, dbgen.CreateCartItemParams{
+		created, err := s.Q.CreateCartItem(ctx, dbgen.CreateCartItemParams{
 			CartID: cartID, ProductID: item.ProductID, VariantID: item.VariantID, Title: item.Title, Slug: item.Slug, Qty: int32(total),
 		})
 		if err != nil {
 			return fmt.Errorf("create cart item: %w", err)
 		}
 		itemID = created.ID
-	} else if _, err := q.UpdateCartItemQty(ctx, dbgen.UpdateCartItemQtyParams{ID: line.ID, CartID: cartID, Qty: int32(total), Subtotal: total * line.UnitPrice}); err != nil {
+	} else if _, err := s.Q.UpdateCartItemQty(ctx, dbgen.UpdateCartItemQtyParams{ID: line.ID, CartID: cartID, Qty: int32(total), Subtotal: total * line.UnitPrice}); err != nil {
 		return fmt.Errorf("update cart item: %w", err)
 	}
 	// The one query that knows prices fills in the new line's.
-	if _, err := q.RefreshCartPrices(ctx, dbgen.RefreshCartPricesParams{CartID: cartID, ItemID: itemID, WithTiers: s.Pricer.QuantityPricing}); err != nil {
+	if _, err := s.Q.RefreshCartPrices(ctx, dbgen.RefreshCartPricesParams{CartID: cartID, ItemID: itemID, WithTiers: s.Pricer.QuantityPricing}); err != nil {
 		return fmt.Errorf("price cart line: %w", err)
 	}
 	return nil

@@ -9,11 +9,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
-	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
 var (
@@ -39,13 +38,12 @@ type queryProvider interface {
 
 // Service coordinates shipment creation, tracking updates and notifications.
 type Service struct {
-	Q                      queryProvider
-	Provider               Provider
-	Mail                   common.EmailSender
-	NotifyOnShipped        bool
-	NotifyOnOutForDelivery bool
-	NotifyOnDelivered      bool
-	Events                 *events.Bus
+	Q queryProvider
+	// Pool, when set, makes every change of a shipment and its order one transaction.
+	Pool     *pgxpool.Pool
+	Provider Provider
+	// Events announce the shipment; customers get their mail from them.
+	Events *events.Bus
 }
 
 // Create initialises a shipment for the provided order and records courier
@@ -58,21 +56,39 @@ func (s *Service) Create(ctx context.Context, tenantID, orderID pgtype.UUID, cou
 	if !tenantID.Valid {
 		return dbgen.Shipment{}, errors.New("tenant is required")
 	}
+	if s.Pool == nil {
+		return create(ctx, s.Q, tenantID, orderID, courier, tracking)
+	}
+	var shipment dbgen.Shipment
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		// Two requests for one order would both find it without a shipment.
+		if _, err := q.GetOrderByIDForUpdate(ctx, orderID); err != nil {
+			return fmt.Errorf("lock order: %w", err)
+		}
+		var err error
+		shipment, err = create(ctx, q, tenantID, orderID, courier, tracking)
+		return err
+	})
+	return shipment, err
+}
+
+func create(ctx context.Context, q queryProvider, tenantID, orderID pgtype.UUID, courier, tracking string) (dbgen.Shipment, error) {
 	// Ensure the order exists in this tenant and is in a state that can
 	// transition to PACKED.
-	order, err := s.Q.GetOrderByTenant(ctx, dbgen.GetOrderByTenantParams{TenantID: tenantID, ID: orderID})
+	order, err := q.GetOrderByTenant(ctx, dbgen.GetOrderByTenantParams{TenantID: tenantID, ID: orderID})
 	if err != nil {
 		return dbgen.Shipment{}, fmt.Errorf("load order: %w", err)
 	}
 	if order.Status != dbgen.OrderStatusPAID && order.Status != dbgen.OrderStatusPACKED {
 		return dbgen.Shipment{}, ErrOrderNotEligible
 	}
-	if _, err := s.Q.GetShipmentByOrder(ctx, orderID); err == nil {
+	if _, err := q.GetShipmentByOrder(ctx, orderID); err == nil {
 		return dbgen.Shipment{}, ErrShipmentAlreadyExists
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return dbgen.Shipment{}, err
 	}
-	row, err := s.Q.CreateShipment(ctx, dbgen.CreateShipmentParams{
+	row, err := q.CreateShipment(ctx, dbgen.CreateShipmentParams{
 		OrderID:        orderID,
 		Courier:        optionalText(courier),
 		TrackingNumber: optionalText(tracking),
@@ -91,7 +107,7 @@ func (s *Service) Create(ctx context.Context, tenantID, orderID pgtype.UUID, cou
 		LastEventAt:    row.LastEventAt,
 	}
 	// Transition order into PACKED when shipment is created.
-	_, updateErr := s.Q.UpdateOrderStatusIfAllowed(ctx, dbgen.UpdateOrderStatusIfAllowedParams{
+	_, updateErr := q.UpdateOrderStatusIfAllowed(ctx, dbgen.UpdateOrderStatusIfAllowedParams{
 		ID:     orderID,
 		Status: dbgen.OrderStatusPACKED,
 	})
@@ -104,7 +120,7 @@ func (s *Service) Create(ctx context.Context, tenantID, orderID pgtype.UUID, cou
 // AppendOptions tunes AppendEventOpts.
 type AppendOptions struct {
 	// Silent records the event, the shipment status and the order status but
-	// sends no customer email and emits no domain event. The tracking job uses
+	// emits no domain event, so the customer gets no mail. The tracking job uses
 	// it for carrier events that are already old (historical backlog).
 	Silent bool
 	// RequireForward rejects a status equal to the shipment's current one
@@ -118,12 +134,55 @@ func (s *Service) AppendEvent(ctx context.Context, orderID pgtype.UUID, status d
 	return s.AppendEventOpts(ctx, orderID, status, description, location, occurredAt, payload, AppendOptions{})
 }
 
-// AppendEventOpts is AppendEvent with options.
+// AppendEventOpts is AppendEvent with options. The event, the shipment, the order and
+// the domain event change together or not at all.
 func (s *Service) AppendEventOpts(ctx context.Context, orderID pgtype.UUID, status dbgen.ShipmentStatus, description, location *string, occurredAt *time.Time, payload []byte, opts AppendOptions) (dbgen.ShipmentEvent, dbgen.Shipment, error) {
 	if s.Q == nil {
 		return dbgen.ShipmentEvent{}, dbgen.Shipment{}, errors.New("shipment queries not configured")
 	}
-	row, err := s.Q.GetShipmentByOrder(ctx, orderID)
+	arg := dbgen.InsertShipmentEventParams{
+		Status:      status,
+		Description: optionalNullableText(description),
+		Location:    optionalNullableText(location),
+		OccurredAt:  optionalTime(occurredAt),
+		RawPayload:  payload,
+	}
+	var event dbgen.ShipmentEvent
+	var shipment dbgen.Shipment
+	var announced dbgen.DomainEvent
+	run := func(q queryProvider, store events.Inserter) error {
+		var err error
+		if event, shipment, err = s.appendEvent(ctx, q, orderID, arg, opts); err != nil || opts.Silent {
+			return err
+		}
+		announced, err = s.record(ctx, q, store, orderID, shipment.ID, status, payload)
+		return err
+	}
+	var err error
+	if s.Pool == nil {
+		var store events.Inserter
+		if s.Events != nil {
+			store = s.Events.Store
+		}
+		err = run(s.Q, store)
+	} else {
+		err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+			q := dbgen.New(tx)
+			if _, err := q.GetOrderByIDForUpdate(ctx, orderID); err != nil {
+				return fmt.Errorf("lock order: %w", err)
+			}
+			return run(q, q)
+		})
+	}
+	if err != nil {
+		return dbgen.ShipmentEvent{}, dbgen.Shipment{}, err
+	}
+	s.Events.DispatchLogged(ctx, announced)
+	return event, shipment, nil
+}
+
+func (s *Service) appendEvent(ctx context.Context, q queryProvider, orderID pgtype.UUID, arg dbgen.InsertShipmentEventParams, opts AppendOptions) (dbgen.ShipmentEvent, dbgen.Shipment, error) {
+	row, err := q.GetShipmentByOrder(ctx, orderID)
 	if err != nil {
 		return dbgen.ShipmentEvent{}, dbgen.Shipment{}, err
 	}
@@ -141,46 +200,32 @@ func (s *Service) AppendEventOpts(ctx context.Context, orderID pgtype.UUID, stat
 	if shipment.LastStatus.Valid {
 		current = shipment.LastStatus.ShipmentStatus
 	}
-	if !allowedShipmentTransition(current, status) || (opts.RequireForward && current == status) {
+	if !allowedShipmentTransition(current, arg.Status) || (opts.RequireForward && current == arg.Status) {
 		return dbgen.ShipmentEvent{}, dbgen.Shipment{}, ErrInvalidShipmentTransition
 	}
-	event, err := s.Q.InsertShipmentEvent(ctx, dbgen.InsertShipmentEventParams{
-		ShipmentID:  shipment.ID,
-		Status:      status,
-		Description: optionalNullableText(description),
-		Location:    optionalNullableText(location),
-		OccurredAt:  optionalTime(occurredAt),
-		RawPayload:  payload,
-	})
+	arg.ShipmentID = shipment.ID
+	event, err := q.InsertShipmentEvent(ctx, arg)
 	if err != nil {
-		return dbgen.ShipmentEvent{}, dbgen.Shipment{}, err
+		return event, shipment, fmt.Errorf("insert shipment event: %w", err)
 	}
-	if _, err := s.Q.UpdateShipmentStatus(ctx, dbgen.UpdateShipmentStatusParams{ID: shipment.ID, Status: status}); err != nil {
-		return event, shipment, err
+	if _, err := q.UpdateShipmentStatus(ctx, dbgen.UpdateShipmentStatusParams{ID: shipment.ID, Status: arg.Status}); err != nil {
+		return event, shipment, fmt.Errorf("update shipment: %w", err)
 	}
-	shipment.Status = status
-	shipment.LastStatus = dbgen.NullShipmentStatus{ShipmentStatus: status, Valid: true}
-	if occurredAt != nil {
-		shipment.LastEventAt = pgtype.Timestamptz{Time: *occurredAt, Valid: true}
-	} else {
-		shipment.LastEventAt = event.OccurredAt
+	shipment.Status = arg.Status
+	shipment.LastStatus = dbgen.NullShipmentStatus{ShipmentStatus: arg.Status, Valid: true}
+	shipment.LastEventAt = event.OccurredAt
+	if arg.OccurredAt.Valid {
+		shipment.LastEventAt = arg.OccurredAt
 	}
-	if err := s.syncOrderStatus(ctx, orderID, status); err != nil {
-		return event, shipment, err
-	}
-	if !opts.Silent {
-		s.notify(ctx, orderID, status)
-		s.emit(ctx, orderID, shipment.ID, status, payload)
-	}
-	return event, shipment, nil
+	return event, shipment, syncOrderStatus(ctx, q, orderID, arg.Status)
 }
 
-func (s *Service) syncOrderStatus(ctx context.Context, orderID pgtype.UUID, status dbgen.ShipmentStatus) error {
+func syncOrderStatus(ctx context.Context, q queryProvider, orderID pgtype.UUID, status dbgen.ShipmentStatus) error {
 	target, ok := shipmentToOrderStatus(status)
 	if !ok {
 		return nil
 	}
-	current, err := s.Q.GetOrderStatus(ctx, orderID)
+	current, err := q.GetOrderStatus(ctx, orderID)
 	if err != nil {
 		return err
 	}
@@ -201,7 +246,7 @@ func (s *Service) syncOrderStatus(ctx context.Context, orderID pgtype.UUID, stat
 		if !ok {
 			return nil
 		}
-		if _, err := s.Q.UpdateOrderStatusIfAllowed(ctx, dbgen.UpdateOrderStatusIfAllowedParams{ID: orderID, Status: next}); err != nil {
+		if _, err := q.UpdateOrderStatusIfAllowed(ctx, dbgen.UpdateOrderStatusIfAllowedParams{ID: orderID, Status: next}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
 			}
@@ -226,69 +271,30 @@ func nextFulfilmentStatus(status dbgen.OrderStatus) (dbgen.OrderStatus, bool) {
 	return "", false
 }
 
-func (s *Service) notify(ctx context.Context, orderID pgtype.UUID, status dbgen.ShipmentStatus) {
-	if s.Mail == nil {
-		return
-	}
-	switch status {
-	case dbgen.ShipmentStatusSHIPPED:
-		if !s.NotifyOnShipped {
-			return
-		}
-	case dbgen.ShipmentStatusOUTFORDELIVERY:
-		if !s.NotifyOnOutForDelivery {
-			return
-		}
-	case dbgen.ShipmentStatusDELIVERED:
-		if !s.NotifyOnDelivered {
-			return
-		}
-	default:
-		return
-	}
-	order, err := s.Q.GetOrderByID(ctx, orderID)
-	if err != nil {
-		return
-	}
-	user, err := s.Q.GetUserByID(ctx, order.UserID)
-	if err != nil {
-		return
-	}
-	subject, body := notificationContent(status)
-	_ = s.Mail.Send(user.Email, subject, body)
-}
-
-func (s *Service) emit(ctx context.Context, orderID, shipmentID pgtype.UUID, status dbgen.ShipmentStatus, raw []byte) {
-	if s.Events == nil {
-		return
-	}
+// record stores the domain event of a new shipment status under the order's tenant.
+// Carrier callbacks and the tracking job do not run under it.
+func (s *Service) record(ctx context.Context, q queryProvider, store events.Inserter, orderID, shipmentID pgtype.UUID, status dbgen.ShipmentStatus, raw []byte) (dbgen.DomainEvent, error) {
 	topic, ok := shipmentTopic(status)
-	if !ok {
-		return
+	if s.Events == nil || !ok {
+		return dbgen.DomainEvent{}, nil
 	}
 	data := map[string]any{
 		"orderId":    uuidString(orderID),
 		"shipmentId": uuidString(shipmentID),
 		"status":     string(status),
 	}
-	if len(raw) > 0 {
-		var parsed any
-		if err := json.Unmarshal(raw, &parsed); err == nil {
-			data["payload"] = parsed
-		}
+	var parsed any
+	if len(raw) > 0 && json.Unmarshal(raw, &parsed) == nil {
+		data["payload"] = parsed
 	}
-	if order, err := s.Q.GetOrderByID(ctx, orderID); err == nil {
-		// Outbound webhooks are routed by the tenant in ctx. Carrier callbacks
-		// and the tracking job do not run under the order's tenant, so set it
-		// from the order itself.
-		if order.TenantID.Valid {
-			ctx = tenant.WithTenant(ctx, uuidString(order.TenantID))
-		}
-		if user, err := s.Q.GetUserByID(ctx, order.UserID); err == nil && user.Email != "" {
-			data["email"] = user.Email
-		}
+	order, err := q.GetOrderByID(ctx, orderID)
+	if err != nil {
+		return dbgen.DomainEvent{}, fmt.Errorf("load order: %w", err)
 	}
-	s.Events.EmitLogged(ctx, topic, shipmentID, data)
+	if err := events.AddCustomer(ctx, q, data, order.UserID); err != nil {
+		return dbgen.DomainEvent{}, err
+	}
+	return s.Events.Record(ctx, store, order.TenantID, topic, shipmentID, data)
 }
 
 func shipmentTopic(status dbgen.ShipmentStatus) (string, bool) {
@@ -352,19 +358,6 @@ func orderStatusRank(status dbgen.OrderStatus) int {
 		return -1
 	default:
 		return -2
-	}
-}
-
-func notificationContent(status dbgen.ShipmentStatus) (string, string) {
-	switch status {
-	case dbgen.ShipmentStatusSHIPPED:
-		return "Pesanan dikirim", "Pesanan Anda telah dikirim."
-	case dbgen.ShipmentStatusOUTFORDELIVERY:
-		return "Sedang dikirim", "Pesanan Anda sedang dalam perjalanan."
-	case dbgen.ShipmentStatusDELIVERED:
-		return "Terkirim", "Pesanan Anda telah diterima."
-	default:
-		return "", ""
 	}
 }
 

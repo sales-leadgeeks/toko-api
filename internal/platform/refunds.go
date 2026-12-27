@@ -36,6 +36,7 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/cart"
 	"github.com/noah-isme/backend-toko/internal/common"
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/payment"
 )
@@ -98,6 +99,7 @@ type refundOutcome struct {
 	paymentStatus    string
 	refundedAmount   int64
 	refundableAmount int64
+	event            dbgen.DomainEvent
 }
 
 var errRefundAlreadySettled = errors.New("refund already settled by a concurrent request")
@@ -213,9 +215,7 @@ func (h *Handler) AdminRefund(w http.ResponseWriter, r *http.Request) {
 			map[string]any{"refundId": cart.UUIDString(att.refundID), "providerRef": att.providerRef})
 		return
 	}
-	h.emitReturn(r.Context(), att.tenantID, att.returnID, events.TopicReturnRefunded, "REFUNDED", map[string]any{
-		"refundId": cart.UUIDString(att.refundID), "refundAmount": att.amount, "refundStatus": att.status,
-	})
+	h.Events.DispatchLogged(r.Context(), outcome.event)
 	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{
 		"id":               cart.UUIDString(att.refundID),
 		"returnId":         cart.UUIDString(att.returnID),
@@ -627,6 +627,11 @@ func (h *Handler) finalizeRefund(r *http.Request, att refundAttempt) (refundOutc
 	if _, err := tx.Exec(ctx, `INSERT INTO payment_events(payment_id,status,payload) VALUES($1,$2::payment_status,$3)`, att.paymentID, out.paymentStatus, payload); err != nil {
 		return out, fmt.Errorf("insert payment event: %w", err)
 	}
+	if out.event, err = h.recordReturn(ctx, tx, att.tenantID, att.returnID, events.TopicReturnRefunded, "REFUNDED", map[string]any{
+		"refundId": cart.UUIDString(att.refundID), "refundAmount": att.amount, "refundStatus": att.status,
+	}); err != nil {
+		return out, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return out, fmt.Errorf("commit finalise: %w", err)
 	}
@@ -698,13 +703,18 @@ func (h *Handler) AdminReturnStatus(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "update return")
 		return
 	}
+	var changed dbgen.DomainEvent
+	if status != current {
+		if changed, err = h.recordReturn(ctx, tx, tenantID, id, topic, status, nil); err != nil {
+			common.WriteError(w, r, err, "update return")
+			return
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		common.WriteError(w, r, err, "update return")
 		return
 	}
-	if status != current {
-		h.emitReturn(ctx, tenantID, id, topic, status, nil)
-	}
+	h.Events.DispatchLogged(ctx, changed)
 	common.JSON(w, 200, map[string]any{"data": map[string]any{"id": cart.UUIDString(id), "status": status, "updatedAt": updated}})
 }
 

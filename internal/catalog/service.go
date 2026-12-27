@@ -823,12 +823,18 @@ func (s *Service) productDetail(ctx context.Context, slug string) (ProductDetail
 	}
 	if product.BrandID.Valid {
 		brand, err := s.queries.GetBrandByID(ctx, dbgen.GetBrandByIDParams{ID: product.BrandID, TenantID: tenantIDFromContext(ctx)})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return ProductDetail{}, fmt.Errorf("get brand: %w", err) // or it would be cached without
+		}
 		if err == nil {
 			detail.Brand = &Mini{ID: uuidString(brand.ID), Name: brand.Name, Slug: brand.Slug}
 		}
 	}
 	if product.CategoryID.Valid {
 		path, err := s.categoryPath(ctx, product.CategoryID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return ProductDetail{}, fmt.Errorf("get category path: %w", err)
+		}
 		if err == nil {
 			detail.CategoryPath = path
 		}

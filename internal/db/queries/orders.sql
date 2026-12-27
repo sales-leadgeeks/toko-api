@@ -66,11 +66,19 @@ LIMIT 1
 FOR NO KEY UPDATE;
 
 -- name: ListOrdersForUser :many
-SELECT *
-FROM orders
-WHERE user_id = sqlc.arg(user_id)
-  AND tenant_id = sqlc.arg(tenant_id)
-ORDER BY created_at DESC
+-- With the number of lines, the first picture and the channel of the current payment.
+SELECT o.id, o.order_number, o.status, o.pricing_total, o.currency, o.created_at, o.updated_at,
+       (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count,
+       COALESCE((SELECT pi.url FROM order_items oi JOIN product_images pi ON pi.product_id = oi.product_id
+                 WHERE oi.order_id = o.id ORDER BY pi.sort_order LIMIT 1), '')::text AS thumbnail_url,
+       COALESCE((SELECT p.channel FROM payments p WHERE p.order_id = o.id
+                 -- The current payment, as in GetCurrentPaymentByOrder.
+                 ORDER BY CASE p.status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END, p.created_at DESC, p.id DESC
+                 LIMIT 1), '')::text AS payment_channel
+FROM orders o
+WHERE o.user_id = sqlc.arg(user_id)
+  AND o.tenant_id = sqlc.arg(tenant_id)
+ORDER BY o.created_at DESC, o.id
 LIMIT sqlc.arg(limit_value) OFFSET sqlc.arg(offset_value);
 
 -- name: CountOrdersForUser :one
@@ -86,23 +94,11 @@ SET status = $2,
 WHERE id = $1;
 
 -- name: ListOrderItemsByOrder :many
-SELECT id, order_id, product_id, variant_id, title, slug, qty, unit_price, subtotal
-FROM order_items
-WHERE order_id = $1
-ORDER BY title ASC, id;
-
--- name: CountOrderItems :one
-SELECT COUNT(*)
-FROM order_items
-WHERE order_id = $1;
-
--- name: GetOrderThumbnail :one
-SELECT pi.url
+SELECT oi.id, oi.order_id, oi.product_id, oi.variant_id, oi.title, oi.slug, oi.qty, oi.unit_price, oi.subtotal,
+       COALESCE((SELECT pi.url FROM product_images pi WHERE pi.product_id = oi.product_id ORDER BY pi.sort_order, pi.id LIMIT 1), '')::text AS image_url
 FROM order_items oi
-JOIN product_images pi ON pi.product_id = oi.product_id
 WHERE oi.order_id = $1
-ORDER BY pi.sort_order ASC
-LIMIT 1;
+ORDER BY oi.title ASC, oi.id;
 
 -- name: OrderStates :many
 -- What the event streams watch. The streams checked whose orders these are.

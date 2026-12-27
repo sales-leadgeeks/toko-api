@@ -171,18 +171,6 @@ func (t *fakeTracker) TrackWithSummary(context.Context, shipping.TrackReq) (ship
 	return t.result, t.err
 }
 
-type countingSender struct {
-	mu   sync.Mutex
-	sent int
-}
-
-func (c *countingSender) Send(string, string, string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.sent++
-	return nil
-}
-
 type recordingEventStore struct {
 	mu     sync.Mutex
 	topics []string
@@ -208,7 +196,6 @@ type trackingEnv struct {
 	q       *fakeTrackingQueries
 	ship    *fakeShipQueries
 	tracker *fakeTracker
-	mail    *countingSender
 	store   *recordingEventStore
 	now     time.Time
 	tenant  pgtype.UUID
@@ -217,19 +204,18 @@ type trackingEnv struct {
 func newTrackingEnv() *trackingEnv {
 	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	ship := newFakeShipQueries()
-	mail := &countingSender{}
 	store := &recordingEventStore{}
 	tracker := &fakeTracker{}
 	tenantID := newUUID()
 	q := &fakeTrackingQueries{tenants: []pgtype.UUID{tenantID}, due: map[pgtype.UUID][]dbgen.ListShipmentsDueForTrackingRow{}}
-	svc := &shipping.Service{Q: ship, Mail: mail, NotifyOnShipped: true, NotifyOnOutForDelivery: true, NotifyOnDelivered: true, Events: &events.Bus{Store: store}}
+	svc := &shipping.Service{Q: ship, Events: &events.Bus{Store: store}}
 	job := &ShipmentTrackingJob{
 		Q: q, Svc: svc, Provider: tracker,
 		BatchSize: 100, MaxCallsPerTick: 50, MaxAttempts: 200, MaxAgeDays: 30,
 		BackoffBase: 15 * time.Minute, BackoffMax: 6 * time.Hour, SilentAfter: 48 * time.Hour, Jitter: 0.2,
 		Now: func() time.Time { return now },
 	}
-	return &trackingEnv{job: job, q: q, ship: ship, tracker: tracker, mail: mail, store: store, now: now, tenant: tenantID}
+	return &trackingEnv{job: job, q: q, ship: ship, tracker: tracker, store: store, now: now, tenant: tenantID}
 }
 
 // addShipment registers a due shipment in the given state for the env tenant.
@@ -296,8 +282,8 @@ func TestShipmentTrackingAppliesForwardEventsInOrder(t *testing.T) {
 	if res["events_applied"] != 2 || res["stopped_delivered"] != 1 {
 		t.Fatalf("counters %v", res)
 	}
-	if e.mail.sent != 2 || len(e.store.topics) != 2 {
-		t.Fatalf("recent events must notify: mail=%d topics=%v", e.mail.sent, e.store.topics)
+	if len(e.store.topics) != 2 {
+		t.Fatalf("recent events must notify: topics=%v", e.store.topics)
 	}
 }
 
@@ -322,8 +308,8 @@ func TestShipmentTrackingSilentForOldEvents(t *testing.T) {
 	if res["events_applied"] != 1 || res["events_applied_silent"] != 1 {
 		t.Fatalf("counters %v", res)
 	}
-	if e.mail.sent != 0 || len(e.store.topics) != 0 {
-		t.Fatalf("silent event must not notify: mail=%d topics=%v", e.mail.sent, e.store.topics)
+	if len(e.store.topics) != 0 {
+		t.Fatalf("silent event must not notify: topics=%v", e.store.topics)
 	}
 	if len(e.ship.orderUpdates) != 1 || e.ship.orderUpdates[0] != dbgen.OrderStatusOUTFORDELIVERY {
 		t.Fatalf("order must still sync, updates=%v", e.ship.orderUpdates)

@@ -11,19 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const countOrderItems = `-- name: CountOrderItems :one
-SELECT COUNT(*)
-FROM order_items
-WHERE order_id = $1
-`
-
-func (q *Queries) CountOrderItems(ctx context.Context, orderID pgtype.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countOrderItems, orderID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countOrdersForUser = `-- name: CountOrdersForUser :one
 SELECT COUNT(*)
 FROM orders
@@ -310,38 +297,36 @@ func (q *Queries) GetOrderByIdempotencyKey(ctx context.Context, arg GetOrderById
 	return i, err
 }
 
-const getOrderThumbnail = `-- name: GetOrderThumbnail :one
-SELECT pi.url
+const listOrderItemsByOrder = `-- name: ListOrderItemsByOrder :many
+SELECT oi.id, oi.order_id, oi.product_id, oi.variant_id, oi.title, oi.slug, oi.qty, oi.unit_price, oi.subtotal,
+       COALESCE((SELECT pi.url FROM product_images pi WHERE pi.product_id = oi.product_id ORDER BY pi.sort_order, pi.id LIMIT 1), '')::text AS image_url
 FROM order_items oi
-JOIN product_images pi ON pi.product_id = oi.product_id
 WHERE oi.order_id = $1
-ORDER BY pi.sort_order ASC
-LIMIT 1
+ORDER BY oi.title ASC, oi.id
 `
 
-func (q *Queries) GetOrderThumbnail(ctx context.Context, orderID pgtype.UUID) (string, error) {
-	row := q.db.QueryRow(ctx, getOrderThumbnail, orderID)
-	var url string
-	err := row.Scan(&url)
-	return url, err
+type ListOrderItemsByOrderRow struct {
+	ID        pgtype.UUID `json:"id"`
+	OrderID   pgtype.UUID `json:"order_id"`
+	ProductID pgtype.UUID `json:"product_id"`
+	VariantID pgtype.UUID `json:"variant_id"`
+	Title     string      `json:"title"`
+	Slug      string      `json:"slug"`
+	Qty       int32       `json:"qty"`
+	UnitPrice int64       `json:"unit_price"`
+	Subtotal  int64       `json:"subtotal"`
+	ImageUrl  string      `json:"image_url"`
 }
 
-const listOrderItemsByOrder = `-- name: ListOrderItemsByOrder :many
-SELECT id, order_id, product_id, variant_id, title, slug, qty, unit_price, subtotal
-FROM order_items
-WHERE order_id = $1
-ORDER BY title ASC, id
-`
-
-func (q *Queries) ListOrderItemsByOrder(ctx context.Context, orderID pgtype.UUID) ([]OrderItem, error) {
+func (q *Queries) ListOrderItemsByOrder(ctx context.Context, orderID pgtype.UUID) ([]ListOrderItemsByOrderRow, error) {
 	rows, err := q.db.Query(ctx, listOrderItemsByOrder, orderID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []OrderItem
+	var items []ListOrderItemsByOrderRow
 	for rows.Next() {
-		var i OrderItem
+		var i ListOrderItemsByOrderRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.OrderID,
@@ -352,6 +337,7 @@ func (q *Queries) ListOrderItemsByOrder(ctx context.Context, orderID pgtype.UUID
 			&i.Qty,
 			&i.UnitPrice,
 			&i.Subtotal,
+			&i.ImageUrl,
 		); err != nil {
 			return nil, err
 		}
@@ -364,11 +350,18 @@ func (q *Queries) ListOrderItemsByOrder(ctx context.Context, orderID pgtype.UUID
 }
 
 const listOrdersForUser = `-- name: ListOrdersForUser :many
-SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint
-FROM orders
-WHERE user_id = $1
-  AND tenant_id = $2
-ORDER BY created_at DESC
+SELECT o.id, o.order_number, o.status, o.pricing_total, o.currency, o.created_at, o.updated_at,
+       (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count,
+       COALESCE((SELECT pi.url FROM order_items oi JOIN product_images pi ON pi.product_id = oi.product_id
+                 WHERE oi.order_id = o.id ORDER BY pi.sort_order LIMIT 1), '')::text AS thumbnail_url,
+       COALESCE((SELECT p.channel FROM payments p WHERE p.order_id = o.id
+                 -- The current payment, as in GetCurrentPaymentByOrder.
+                 ORDER BY CASE p.status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END, p.created_at DESC, p.id DESC
+                 LIMIT 1), '')::text AS payment_channel
+FROM orders o
+WHERE o.user_id = $1
+  AND o.tenant_id = $2
+ORDER BY o.created_at DESC, o.id
 LIMIT $4 OFFSET $3
 `
 
@@ -379,7 +372,21 @@ type ListOrdersForUserParams struct {
 	LimitValue  int32       `json:"limit_value"`
 }
 
-func (q *Queries) ListOrdersForUser(ctx context.Context, arg ListOrdersForUserParams) ([]Order, error) {
+type ListOrdersForUserRow struct {
+	ID             pgtype.UUID        `json:"id"`
+	OrderNumber    pgtype.Text        `json:"order_number"`
+	Status         OrderStatus        `json:"status"`
+	PricingTotal   int64              `json:"pricing_total"`
+	Currency       string             `json:"currency"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	ItemCount      int64              `json:"item_count"`
+	ThumbnailUrl   string             `json:"thumbnail_url"`
+	PaymentChannel string             `json:"payment_channel"`
+}
+
+// With the number of lines, the first picture and the channel of the current payment.
+func (q *Queries) ListOrdersForUser(ctx context.Context, arg ListOrdersForUserParams) ([]ListOrdersForUserRow, error) {
 	rows, err := q.db.Query(ctx, listOrdersForUser,
 		arg.UserID,
 		arg.TenantID,
@@ -390,30 +397,20 @@ func (q *Queries) ListOrdersForUser(ctx context.Context, arg ListOrdersForUserPa
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Order
+	var items []ListOrdersForUserRow
 	for rows.Next() {
-		var i Order
+		var i ListOrdersForUserRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.UserID,
-			&i.CartID,
+			&i.OrderNumber,
 			&i.Status,
-			&i.Currency,
-			&i.PricingSubtotal,
-			&i.PricingDiscount,
-			&i.PricingTax,
-			&i.PricingShipping,
 			&i.PricingTotal,
-			&i.ShippingAddress,
-			&i.ShippingOption,
-			&i.Notes,
+			&i.Currency,
 			&i.CreatedAt,
 			&i.UpdatedAt,
-			&i.AppliedVoucherCode,
-			&i.TenantID,
-			&i.OrderNumber,
-			&i.IdempotencyKey,
-			&i.IdempotencyFingerprint,
+			&i.ItemCount,
+			&i.ThumbnailUrl,
+			&i.PaymentChannel,
 		); err != nil {
 			return nil, err
 		}

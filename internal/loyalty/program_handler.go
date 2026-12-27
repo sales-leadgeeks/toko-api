@@ -2,6 +2,7 @@ package loyalty
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -115,8 +116,11 @@ func (h *Handler) replaceProgram(r *http.Request) (map[string]any, error) {
 		return nil, common.ErrValidation("enabled", "enabled is required")
 	}
 	before, _, err := h.Svc.program(ctx, tenantID)
+	if errors.Is(err, errUnreadable) {
+		before, err = defaultProgram(), nil // they can still be replaced
+	}
 	if err != nil {
-		before = defaultProgram() // rules that cannot be read can still be replaced
+		return nil, err
 	}
 	p := Program{Enabled: *req.Enabled, Earning: req.Earning, Tiers: req.Tiers, Referral: before.Referral}
 	if req.Referral != nil {

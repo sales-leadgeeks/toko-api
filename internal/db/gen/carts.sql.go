@@ -59,6 +59,51 @@ func (q *Queries) CreateCart(ctx context.Context, arg CreateCartParams) (Cart, e
 	return i, err
 }
 
+const endMergedCart = `-- name: EndMergedCart :exec
+UPDATE carts
+SET user_id = $1, anon_id = NULL, applied_voucher_code = NULL,
+    expires_at = $2, updated_at = now()
+WHERE id = $3 AND tenant_id = $4
+  AND (user_id IS NULL OR user_id = $1)
+`
+
+type EndMergedCartParams struct {
+	UserID   pgtype.UUID        `json:"user_id"`
+	EndedAt  pgtype.Timestamptz `json:"ended_at"`
+	ID       pgtype.UUID        `json:"id"`
+	TenantID pgtype.UUID        `json:"tenant_id"`
+}
+
+// A guest cart whose lines moved to the customer's cart: it ends now, belongs to the
+// customer and no longer holds a voucher.
+func (q *Queries) EndMergedCart(ctx context.Context, arg EndMergedCartParams) error {
+	_, err := q.db.Exec(ctx, endMergedCart,
+		arg.UserID,
+		arg.EndedAt,
+		arg.ID,
+		arg.TenantID,
+	)
+	return err
+}
+
+const extendCart = `-- name: ExtendCart :exec
+UPDATE carts SET expires_at = $1
+WHERE id = $2 AND tenant_id = $3
+`
+
+type ExtendCartParams struct {
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+	ID        pgtype.UUID        `json:"id"`
+	TenantID  pgtype.UUID        `json:"tenant_id"`
+}
+
+// The shopper looked at the cart. updated_at and reminded_at stay: they tell when it
+// last changed.
+func (q *Queries) ExtendCart(ctx context.Context, arg ExtendCartParams) error {
+	_, err := q.db.Exec(ctx, extendCart, arg.ExpiresAt, arg.ID, arg.TenantID)
+	return err
+}
+
 const getActiveCartByAnon = `-- name: GetActiveCartByAnon :one
 SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 FROM carts
@@ -202,28 +247,6 @@ type TouchCartParams struct {
 
 func (q *Queries) TouchCart(ctx context.Context, arg TouchCartParams) error {
 	_, err := q.db.Exec(ctx, touchCart, arg.ExpiresAt, arg.ID, arg.TenantID)
-	return err
-}
-
-const transferCartToUser = `-- name: TransferCartToUser :exec
-UPDATE carts
-SET user_id = $1,
-    anon_id = NULL,
-    updated_at = now()
-WHERE id = $2
-  AND tenant_id = $3
-  AND (user_id IS NULL OR user_id = $1)
-`
-
-type TransferCartToUserParams struct {
-	UserID   pgtype.UUID `json:"user_id"`
-	ID       pgtype.UUID `json:"id"`
-	TenantID pgtype.UUID `json:"tenant_id"`
-}
-
-// Gives a guest cart to the customer it was merged for.
-func (q *Queries) TransferCartToUser(ctx context.Context, arg TransferCartToUserParams) error {
-	_, err := q.db.Exec(ctx, transferCartToUser, arg.UserID, arg.ID, arg.TenantID)
 	return err
 }
 

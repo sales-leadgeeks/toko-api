@@ -543,15 +543,9 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	}
 	shipSvc := &shipping.Service{
 		Q:        queries,
+		Pool:     pool,
 		Provider: shipProvider,
-		// Mail stays nil: shipment emails come only from the event path
-		// (EmailNotifier -> email-delivery queue), gated by NOTIFY_ON_* via
-		// MergeShipmentToggles above. Setting it would send each one twice.
-		Mail:                   nil,
-		NotifyOnShipped:        cfg.NotifyOnShipped,
-		NotifyOnOutForDelivery: cfg.NotifyOnOutForDelivery,
-		NotifyOnDelivered:      cfg.NotifyOnDelivered,
-		Events:                 bus,
+		Events:   bus,
 	}
 	shipHandler := &shipping.Handler{Svc: shipSvc, Q: queries}
 	shipWebhook := shipping.Webhook{

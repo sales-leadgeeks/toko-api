@@ -43,14 +43,19 @@ SET updated_at = now(),
 WHERE id = sqlc.arg(id)
   AND tenant_id = sqlc.arg(tenant_id);
 
--- name: TransferCartToUser :exec
--- Gives a guest cart to the customer it was merged for.
+-- name: ExtendCart :exec
+-- The shopper looked at the cart. updated_at and reminded_at stay: they tell when it
+-- last changed.
+UPDATE carts SET expires_at = sqlc.arg(expires_at)
+WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id);
+
+-- name: EndMergedCart :exec
+-- A guest cart whose lines moved to the customer's cart: it ends now, belongs to the
+-- customer and no longer holds a voucher.
 UPDATE carts
-SET user_id = sqlc.arg(user_id),
-    anon_id = NULL,
-    updated_at = now()
-WHERE id = sqlc.arg(id)
-  AND tenant_id = sqlc.arg(tenant_id)
+SET user_id = sqlc.arg(user_id), anon_id = NULL, applied_voucher_code = NULL,
+    expires_at = sqlc.arg(ended_at), updated_at = now()
+WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id)
   AND (user_id IS NULL OR user_id = sqlc.arg(user_id));
 
 -- name: GetCartByIDForUpdate :one

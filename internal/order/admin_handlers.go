@@ -38,21 +38,8 @@ type AdminHandler struct {
 	// transaction. Nil falls back to the plain status transition (unit
 	// tests only).
 	Pool *pgxpool.Pool
-	// Events receives order.canceled after an admin cancellation commits.
-	// Optional: nil skips the event.
-	Events EventEmitter
-}
-
-// EventEmitter is the slice of *events.Bus the admin handler uses.
-type EventEmitter interface {
-	Emit(ctx context.Context, topic string, aggregateID pgtype.UUID, payload any) (dbgen.DomainEvent, error)
-}
-
-// canceledEventLookup is the optional read surface used to address the
-// order.canceled event; *dbgen.Queries satisfies it.
-type canceledEventLookup interface {
-	GetOrderByTenant(ctx context.Context, arg dbgen.GetOrderByTenantParams) (dbgen.GetOrderByTenantRow, error)
-	GetUserByID(ctx context.Context, id pgtype.UUID) (dbgen.GetUserByIDRow, error)
+	// Events announces a cancellation. Optional: nil skips the event.
+	Events *events.Bus
 }
 
 var errOrderStatusChanged = errors.New("order status changed concurrently")
@@ -133,9 +120,6 @@ func (h *AdminHandler) changeStatus(ctx context.Context, tenantID, orderID pgtyp
 		}
 		return fmt.Errorf("update order status: %w", err)
 	}
-	if target == dbgen.OrderStatusCANCELLED {
-		h.emitCanceled(ctx, tenantID, orderID)
-	}
 	return nil
 }
 
@@ -146,7 +130,8 @@ func (h *AdminHandler) changeStatus(ctx context.Context, tenantID, orderID pgtyp
 // returns errOrderStatusChanged when the order left PENDING_PAYMENT before its
 // row was locked, and errOrderNotFound when it is not this tenant's order.
 func (h *AdminHandler) cancelPending(ctx context.Context, tenantID, orderID pgtype.UUID) error {
-	return txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
+	var canceled dbgen.DomainEvent
+	err := txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
 		tx, err := h.Pool.BeginTx(ctx, pgx.TxOptions{})
 		if err != nil {
 			return err
@@ -178,8 +163,16 @@ func (h *AdminHandler) cancelPending(ctx context.Context, tenantID, orderID pgty
 		if _, err := reservation.ReleaseOrder(ctx, qtx, orderID, dbgen.InventoryReservationStatusRELEASED); err != nil {
 			return err
 		}
+		if canceled, err = recordCanceled(ctx, h.Events, qtx, ord, "admin"); err != nil {
+			return err
+		}
 		return tx.Commit(ctx)
 	})
+	if err != nil {
+		return err
+	}
+	h.Events.DispatchLogged(ctx, canceled)
+	return nil
 }
 
 // cancelPaid cancels a PAID order of tenantID and returns its stock and
@@ -189,6 +182,7 @@ func (h *AdminHandler) cancelPending(ctx context.Context, tenantID, orderID pgty
 // staff have refunded it by hand. Intents that are still open are expired.
 func (h *AdminHandler) cancelPaid(ctx context.Context, tenantID, orderID pgtype.UUID) error {
 	var captured []dbgen.Payment
+	var canceled dbgen.DomainEvent
 	err := txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
 		captured = nil
 		tx, err := h.Pool.BeginTx(ctx, pgx.TxOptions{})
@@ -231,6 +225,9 @@ func (h *AdminHandler) cancelPaid(ctx context.Context, tenantID, orderID pgtype.
 		if _, err := reservation.ReleasePaidOrder(ctx, qtx, tenantID, orderID); err != nil {
 			return err
 		}
+		if canceled, err = recordCanceled(ctx, h.Events, qtx, ord, "admin"); err != nil {
+			return err
+		}
 		return tx.Commit(ctx)
 	})
 	if err != nil {
@@ -244,6 +241,7 @@ func (h *AdminHandler) cancelPaid(ctx context.Context, tenantID, orderID pgtype.
 		}
 		obs.IncPaymentRefundNeeded(provider, obs.RefundReasonOrderCancelled)
 	}
+	h.Events.DispatchLogged(ctx, canceled)
 	return nil
 }
 
@@ -261,29 +259,6 @@ func expirePendingPayments(ctx context.Context, qtx *dbgen.Queries, orderID pgty
 		}
 	}
 	return nil
-}
-
-// emitCanceled announces order.canceled (source admin) after the cancellation
-// is durable. The user and email are added when the store can look them up.
-func (h *AdminHandler) emitCanceled(ctx context.Context, tenantID, orderID pgtype.UUID) {
-	if h.Events == nil {
-		return
-	}
-	payload := map[string]any{
-		"orderId":  cart.UUIDString(orderID),
-		"tenantId": cart.UUIDString(tenantID),
-		"status":   string(dbgen.OrderStatusCANCELLED),
-		"source":   "admin",
-	}
-	if lookup, ok := h.Q.(canceledEventLookup); ok {
-		if ord, err := lookup.GetOrderByTenant(ctx, dbgen.GetOrderByTenantParams{TenantID: tenantID, ID: orderID}); err == nil && ord.UserID.Valid {
-			payload["userId"] = cart.UUIDString(ord.UserID)
-			if user, err := lookup.GetUserByID(ctx, ord.UserID); err == nil && user.Email != "" {
-				payload["email"] = user.Email
-			}
-		}
-	}
-	_, _ = h.Events.Emit(ctx, events.TopicOrderCanceled, orderID, payload)
 }
 
 // isAllowedAdminTarget lists the statuses an admin may set with PATCH status.

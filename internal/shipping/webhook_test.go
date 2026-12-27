@@ -53,11 +53,7 @@ func TestWebhookReplayProtection(t *testing.T) {
 	queries.addOrder(dbgen.Order{ID: toPGUUID(orderID), UserID: toPGUUID(userID), Status: dbgen.OrderStatusPAID}, "buyer@example.com")
 
 	svc := &shipping.Service{
-		Q:                      queries,
-		Mail:                   &recordingMailer{},
-		NotifyOnShipped:        true,
-		NotifyOnOutForDelivery: true,
-		NotifyOnDelivered:      true,
+		Q: queries,
 	}
 
 	_, err := svc.Create(ctx, testTenantID, toPGUUID(orderID), "jne", "TRACK123")

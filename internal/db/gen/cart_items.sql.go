@@ -159,6 +159,33 @@ func (q *Queries) GetCartItem(ctx context.Context, arg GetCartItemParams) (CartI
 	return i, err
 }
 
+const getRunningFlashSaleItem = `-- name: GetRunningFlashSaleItem :one
+SELECT i.sale_price, i.stock_limit, i.sold_count
+FROM flash_sale_items i
+JOIN flash_sale_campaigns c ON c.id = i.campaign_id
+WHERE i.campaign_id = $1 AND i.product_id = $2 AND c.tenant_id = $3
+  AND c.status IN ('SCHEDULED', 'ACTIVE') AND c.starts_at <= now() AND c.ends_at > now()
+`
+
+type GetRunningFlashSaleItemParams struct {
+	CampaignID pgtype.UUID `json:"campaign_id"`
+	ProductID  pgtype.UUID `json:"product_id"`
+	TenantID   pgtype.UUID `json:"tenant_id"`
+}
+
+type GetRunningFlashSaleItemRow struct {
+	SalePrice  int64       `json:"sale_price"`
+	StockLimit pgtype.Int4 `json:"stock_limit"`
+	SoldCount  int32       `json:"sold_count"`
+}
+
+func (q *Queries) GetRunningFlashSaleItem(ctx context.Context, arg GetRunningFlashSaleItemParams) (GetRunningFlashSaleItemRow, error) {
+	row := q.db.QueryRow(ctx, getRunningFlashSaleItem, arg.CampaignID, arg.ProductID, arg.TenantID)
+	var i GetRunningFlashSaleItemRow
+	err := row.Scan(&i.SalePrice, &i.StockLimit, &i.SoldCount)
+	return i, err
+}
+
 const listCartItems = `-- name: ListCartItems :many
 SELECT ci.id, ci.cart_id, ci.product_id, ci.variant_id, ci.campaign_id, ci.title, ci.slug,
        ci.qty, ci.unit_price, ci.subtotal,

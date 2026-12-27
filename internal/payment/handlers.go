@@ -148,7 +148,11 @@ func (h *Handler) Instructions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var channel, provider string
-	_ = h.Pool.QueryRow(r.Context(), `SELECT COALESCE(channel,''),COALESCE(provider,'') FROM payments WHERE order_id=$1 AND tenant_id=$2 ORDER BY created_at DESC LIMIT 1`, order.ID, order.TenantID).Scan(&channel, &provider)
+	err := h.Pool.QueryRow(r.Context(), `SELECT COALESCE(channel,''),COALESCE(provider,'') FROM payments WHERE order_id=$1 AND tenant_id=$2 ORDER BY created_at DESC LIMIT 1`, order.ID, order.TenantID).Scan(&channel, &provider)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		common.WriteError(w, r, err, "load payment")
+		return
+	}
 	steps := []string{"Gunakan detail pembayaran di bawah ini dan bayar tepat sesuai total pesanan.", "Simpan bukti pembayaran setelah transaksi berhasil.", "Unggah bukti pembayaran di halaman ini agar tim kami dapat memverifikasinya."}
 	if channel == "snap" {
 		steps = []string{"Klik tombol Lanjut ke Pembayaran untuk memilih bank, e-wallet, atau kartu.", "Selesaikan pembayaran di halaman penyedia pembayaran.", "Jika membayar di luar halaman gateway, unggah bukti pembayaran di bawah ini."}

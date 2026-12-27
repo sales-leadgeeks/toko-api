@@ -337,8 +337,12 @@ func (s *Service) Me(ctx context.Context, userID string) (User, error) {
 		return User{}, common.NewAppError("UNAUTHORIZED", "unauthorized", httpStatusUnauthorized, nil)
 	}
 	dbUser, err := s.queries.GetUserByID(ctx, id)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, common.NewAppError("UNAUTHORIZED", "unauthorized", httpStatusUnauthorized, nil)
+	}
+	if err != nil {
+		// Not a 401: the storefront would sign the customer out.
+		return User{}, fmt.Errorf("load user: %w", err)
 	}
 	return convertUserFromGet(dbUser), nil
 }
@@ -393,8 +397,11 @@ func (s *Service) SendEmailVerification(ctx context.Context, email string) error
 	}
 
 	user, err := s.queries.GetUserByEmail(ctx, normalizedEmail)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("load user: %w", err)
 	}
 	if user.EmailVerifiedAt.Valid {
 		// Already verified — nothing to send, and saying so would leak state.
@@ -451,9 +458,11 @@ func (s *Service) Forgot(ctx context.Context, email string) error {
 	}
 
 	user, err := s.queries.GetUserByEmail(ctx, normalizedEmail)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // do not disclose whether the email exists
+	}
 	if err != nil {
-		// Avoid disclosing whether the email exists.
-		return nil
+		return fmt.Errorf("load user: %w", err)
 	}
 
 	token, err := generateToken(32)

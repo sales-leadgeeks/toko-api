@@ -217,7 +217,6 @@ type Querier interface {
 	CountExposures(ctx context.Context, arg CountExposuresParams) ([]CountExposuresRow, error)
 	CountNewsletterSubscribers(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountNotifications(ctx context.Context, arg CountNotificationsParams) (int64, error)
-	CountOrderItems(ctx context.Context, orderID pgtype.UUID) (int64, error)
 	CountOrdersForUser(ctx context.Context, arg CountOrdersForUserParams) (int64, error)
 	// Run it after LockOrderForProof, as a statement of its own: only then does it
 	// see the proofs of the request the lock waited for.
@@ -330,6 +329,9 @@ type Querier interface {
 	DeleteUserRecommendations(ctx context.Context, userID pgtype.UUID) error
 	DeleteWebhookEndpoint(ctx context.Context, arg DeleteWebhookEndpointParams) (int64, error)
 	DequeueDueDeliveries(ctx context.Context, limit int32) ([]WebhookDelivery, error)
+	// A guest cart whose lines moved to the customer's cart: it ends now, belongs to the
+	// customer and no longer holds a voucher.
+	EndMergedCart(ctx context.Context, arg EndMergedCartParams) error
 	// Used by Subscribe when the target became sellable (or cheaper) between the
 	// subscription check and its commit, so the drainer re-evaluates it.
 	EnqueueAlertEvent(ctx context.Context, arg EnqueueAlertEventParams) error
@@ -338,6 +340,9 @@ type Querier interface {
 	// Expires every still-pending intent of an order (superseded intents
 	// included). Callers hold the order row lock.
 	ExpirePendingPaymentsByOrder(ctx context.Context, orderID pgtype.UUID) ([]pgtype.UUID, error)
+	// The shopper looked at the cart. updated_at and reminded_at stay: they tell when it
+	// last changed.
+	ExtendCart(ctx context.Context, arg ExtendCartParams) error
 	FacetBrandsPublic(ctx context.Context, arg FacetBrandsPublicParams) ([]FacetBrandsPublicRow, error)
 	// Facets: each query applies the search predicate and every filter except its own dimension.
 	FacetCategoriesPublic(ctx context.Context, arg FacetCategoriesPublicParams) ([]FacetCategoriesPublicRow, error)
@@ -435,7 +440,6 @@ type Querier interface {
 	// share lock, so a concurrent cancel (an UPDATE of the row) either commits
 	// first and is seen here, or waits until the invoice row is committed.
 	GetOrderStatusForInvoice(ctx context.Context, arg GetOrderStatusForInvoiceParams) (OrderStatus, error)
-	GetOrderThumbnail(ctx context.Context, orderID pgtype.UUID) (string, error)
 	GetPaymentProof(ctx context.Context, arg GetPaymentProofParams) (GetPaymentProofRow, error)
 	GetPersonalizedRecommendations(ctx context.Context, arg GetPersonalizedRecommendationsParams) ([]GetPersonalizedRecommendationsRow, error)
 	// Data of one account. An account can shop in several stores, so these queries
@@ -455,6 +459,7 @@ type Querier interface {
 	GetReturnForMail(ctx context.Context, arg GetReturnForMailParams) (GetReturnForMailRow, error)
 	GetReviewStats(ctx context.Context, arg GetReviewStatsParams) (GetReviewStatsRow, error)
 	GetRunningExperiment(ctx context.Context, arg GetRunningExperimentParams) ([]byte, error)
+	GetRunningFlashSaleItem(ctx context.Context, arg GetRunningFlashSaleItemParams) (GetRunningFlashSaleItemRow, error)
 	// Revenue rule (docs/contracts/analytics.md "Revenue rule"), shared by every
 	// analytics/admin revenue query:
 	//   refunded = non-FAILED refunds (PENDING and SUCCEEDED) summed per order;
@@ -609,10 +614,11 @@ type Querier interface {
 	ListLoyaltyPrograms(ctx context.Context) ([]LoyaltyProgram, error)
 	ListNewsletterSubscribers(ctx context.Context, arg ListNewsletterSubscribersParams) ([]ListNewsletterSubscribersRow, error)
 	ListNotifications(ctx context.Context, arg ListNotificationsParams) ([]Notification, error)
-	ListOrderItemsByOrder(ctx context.Context, orderID pgtype.UUID) ([]OrderItem, error)
+	ListOrderItemsByOrder(ctx context.Context, orderID pgtype.UUID) ([]ListOrderItemsByOrderRow, error)
 	ListOrderItemsForStock(ctx context.Context, orderID pgtype.UUID) ([]ListOrderItemsForStockRow, error)
 	ListOrdersByTenant(ctx context.Context, arg ListOrdersByTenantParams) ([]ListOrdersByTenantRow, error)
-	ListOrdersForUser(ctx context.Context, arg ListOrdersForUserParams) ([]Order, error)
+	// With the number of lines, the first picture and the channel of the current payment.
+	ListOrdersForUser(ctx context.Context, arg ListOrdersForUserParams) ([]ListOrdersForUserRow, error)
 	// Phase A of the checkout-expiry job: expired reservations left on orders that
 	// are already terminal (CANCELLED/EXPIRED). Reservations of payable orders are
 	// released only when the order itself expires. Ordered by variant so stock
@@ -917,8 +923,6 @@ type Querier interface {
 	// What the event streams watch. The streams checked who may read these tickets.
 	SupportTicketStates(ctx context.Context, ids []pgtype.UUID) ([]SupportTicketStatesRow, error)
 	TouchCart(ctx context.Context, arg TouchCartParams) error
-	// Gives a guest cart to the customer it was merged for.
-	TransferCartToUser(ctx context.Context, arg TransferCartToUserParams) error
 	TransitionInventoryReservation(ctx context.Context, arg TransitionInventoryReservationParams) (InventoryReservation, error)
 	// Keeps the latest views of a customer in a store.
 	TrimCustomerViews(ctx context.Context, arg TrimCustomerViewsParams) error

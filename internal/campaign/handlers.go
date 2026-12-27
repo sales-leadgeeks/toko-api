@@ -68,7 +68,8 @@ func (h *Handler) Public(w http.ResponseWriter, r *http.Request) {
 		SELECT c.id,c.name,c.slug,c.status,c.starts_at,c.ends_at,
 		       i.id,i.product_id,p.title,p.slug,p.price,i.sale_price,
 		       i.stock_limit,i.sold_count,p.thumbnail,
-		       CASE WHEN p.price > 0 THEN ((p.price-i.sale_price)*10000/p.price)::int ELSE 0 END
+		       CASE WHEN p.price > 0 THEN ((p.price-i.sale_price)*10000/p.price)::int ELSE 0 END,
+		       `+itemStock+`
 		FROM flash_sale_campaigns c
 		JOIN flash_sale_items i ON i.campaign_id=c.id
 		JOIN products p ON p.id=i.product_id AND p.tenant_id=c.tenant_id AND p.status='published'
@@ -91,8 +92,8 @@ func (h *Handler) Public(w http.ResponseWriter, r *http.Request) {
 		var stockLimit pgtype.Int4
 		var sold int32
 		var thumbnail pgtype.Text
-		var discount int32
-		if err := rows.Scan(&campaignID, &name, &slug, &status, &startsAt, &endsAt, &itemID, &productID, &title, &productSlug, &original, &sale, &stockLimit, &sold, &thumbnail, &discount); err != nil {
+		var discount, stock int32
+		if err := rows.Scan(&campaignID, &name, &slug, &status, &startsAt, &endsAt, &itemID, &productID, &title, &productSlug, &original, &sale, &stockLimit, &sold, &thumbnail, &discount, &stock); err != nil {
 			internalError(r.Context(), w, err, "failed to read flash sales")
 			return
 		}
@@ -105,17 +106,7 @@ func (h *Handler) Public(w http.ResponseWriter, r *http.Request) {
 			current = &body
 		}
 		items := (*current)["items"].([]publicItem)
-		stock := 0
-		if stockLimit.Valid {
-			stock = int(stockLimit.Int32 - sold)
-		} else {
-			// The catalog stock is the fallback when the campaign has no quota.
-			_ = h.Pool.QueryRow(r.Context(), `SELECT COALESCE(SUM(stock),0)::int FROM product_variants WHERE product_id=$1`, productID).Scan(&stock)
-		}
-		if stock < 0 {
-			stock = 0
-		}
-		items = append(items, publicItem{ID: cart.UUIDString(itemID), ProductID: cart.UUIDString(productID), Title: title, Slug: productSlug, OriginalPrice: original, SalePrice: sale, DiscountBps: discount, Stock: stock, StockLimit: nullableInt4(stockLimit), SoldCount: sold, Thumbnail: nullableText(thumbnail)})
+		items = append(items, publicItem{ID: cart.UUIDString(itemID), ProductID: cart.UUIDString(productID), Title: title, Slug: productSlug, OriginalPrice: original, SalePrice: sale, DiscountBps: discount, Stock: int(stock), StockLimit: nullableInt4(stockLimit), SoldCount: sold, Thumbnail: nullableText(thumbnail)})
 		(*current)["items"] = items
 	}
 	if err := rows.Err(); err != nil {
@@ -171,6 +162,12 @@ func (h *Handler) AdminGet(w http.ResponseWriter, r *http.Request) {
 	common.JSON(w, http.StatusOK, map[string]any{"data": campaign})
 }
 
+// itemStock is what is left of item i: of its quota, or of the product when the sale
+// has none.
+const itemStock = `GREATEST(CASE WHEN i.stock_limit IS NULL
+		         THEN (SELECT COALESCE(SUM(v.stock),0) FROM product_variants v WHERE v.product_id=i.product_id)
+		         ELSE i.stock_limit-i.sold_count END, 0)::int`
+
 // loadCampaign reads one tenant-scoped campaign with its items in the admin
 // response shape. A campaign without visible items has `items: []`. It returns
 // pgx.ErrNoRows only when no campaign matched.
@@ -179,7 +176,8 @@ func (h *Handler) loadCampaign(ctx context.Context, campaignID, tenantID pgtype.
 		SELECT c.id,c.name,c.slug,c.status,c.starts_at,c.ends_at,c.created_at,c.updated_at,
 		       i.id,i.product_id,p.id,p.title,p.slug,p.price,i.sale_price,
 		       i.stock_limit,i.sold_count,p.thumbnail,
-		       CASE WHEN p.price > 0 THEN ((p.price-i.sale_price)*10000/p.price)::int ELSE 0 END
+		       CASE WHEN p.price > 0 THEN ((p.price-i.sale_price)*10000/p.price)::int ELSE 0 END,
+		       `+itemStock+`
 		FROM flash_sale_campaigns c
 		LEFT JOIN flash_sale_items i ON i.campaign_id=c.id
 		LEFT JOIN products p ON p.id=i.product_id AND p.tenant_id=c.tenant_id
@@ -192,10 +190,6 @@ func (h *Handler) loadCampaign(ctx context.Context, campaignID, tenantID pgtype.
 
 	var campaign map[string]any
 	items := make([]publicItem, 0)
-	// Items without a stock limit fall back to catalog stock; looked up after
-	// the rows are drained so the query does not hold a second connection.
-	var fallback []int
-	var fallbackProducts []pgtype.UUID
 	for rows.Next() {
 		var cID pgtype.UUID
 		var name, slug, status string
@@ -222,10 +216,6 @@ func (h *Handler) loadCampaign(ctx context.Context, campaignID, tenantID pgtype.
 			continue
 		}
 		item := row.item()
-		if !row.StockLimit.Valid {
-			fallback = append(fallback, len(items))
-			fallbackProducts = append(fallbackProducts, row.ProductID)
-		}
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -233,9 +223,6 @@ func (h *Handler) loadCampaign(ctx context.Context, campaignID, tenantID pgtype.
 	}
 	if campaign == nil {
 		return nil, pgx.ErrNoRows
-	}
-	for i, idx := range fallback {
-		items[idx].Stock = h.catalogStock(ctx, fallbackProducts[i], tenantID)
 	}
 	campaign["items"] = items
 	return campaign, nil
@@ -249,43 +236,20 @@ type itemRow struct {
 	StockLimit                         pgtype.Int4
 	Sold                               pgtype.Int4
 	Thumbnail                          pgtype.Text
-	Discount                           pgtype.Int4
+	Discount, Stock                    pgtype.Int4
 }
 
 func (r *itemRow) targets() []any {
-	return []any{&r.ItemID, &r.ProductID, &r.JoinedProductID, &r.Title, &r.ProductSlug, &r.Original, &r.Sale, &r.StockLimit, &r.Sold, &r.Thumbnail, &r.Discount}
+	return []any{&r.ItemID, &r.ProductID, &r.JoinedProductID, &r.Title, &r.ProductSlug, &r.Original, &r.Sale, &r.StockLimit, &r.Sold, &r.Thumbnail, &r.Discount, &r.Stock}
 }
 
 // visible reports whether the row carries an item whose product belongs to the
 // campaign's tenant. Items pointing at another tenant's product stay hidden.
 func (r *itemRow) visible() bool { return r.ItemID.Valid && r.JoinedProductID.Valid }
 
-// item converts the row into a publicItem. Stock is computed from the stock
-// limit; callers fill it from the catalog when there is no limit.
+// item converts the row into a publicItem.
 func (r *itemRow) item() publicItem {
-	stock := 0
-	if r.StockLimit.Valid {
-		stock = int(r.StockLimit.Int32 - r.Sold.Int32)
-		if stock < 0 {
-			stock = 0
-		}
-	}
-	return publicItem{ID: cart.UUIDString(r.ItemID), ProductID: cart.UUIDString(r.ProductID), Title: r.Title.String, Slug: r.ProductSlug.String, OriginalPrice: r.Original.Int64, SalePrice: r.Sale.Int64, DiscountBps: r.Discount.Int32, Stock: stock, StockLimit: nullableInt4(r.StockLimit), SoldCount: r.Sold.Int32, Thumbnail: nullableText(r.Thumbnail)}
-}
-
-// catalogStock sums variant stock for a product of the given tenant. Errors
-// are ignored (stock 0), as before.
-func (h *Handler) catalogStock(ctx context.Context, productID, tenantID pgtype.UUID) int {
-	stock := 0
-	_ = h.Pool.QueryRow(ctx, `
-		SELECT COALESCE(SUM(v.stock),0)::int
-		FROM product_variants v
-		JOIN products p ON p.id=v.product_id
-		WHERE v.product_id=$1 AND p.tenant_id=$2`, productID, tenantID).Scan(&stock)
-	if stock < 0 {
-		stock = 0
-	}
-	return stock
+	return publicItem{ID: cart.UUIDString(r.ItemID), ProductID: cart.UUIDString(r.ProductID), Title: r.Title.String, Slug: r.ProductSlug.String, OriginalPrice: r.Original.Int64, SalePrice: r.Sale.Int64, DiscountBps: r.Discount.Int32, Stock: int(r.Stock.Int32), StockLimit: nullableInt4(r.StockLimit), SoldCount: r.Sold.Int32, Thumbnail: nullableText(r.Thumbnail)}
 }
 
 func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) {
@@ -330,7 +294,8 @@ func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) {
 		SELECT c.id,c.name,c.slug,c.status,c.starts_at,c.ends_at,c.created_at,c.updated_at,
 		       i.id,i.product_id,p.id,p.title,p.slug,p.price,i.sale_price,
 		       i.stock_limit,i.sold_count,p.thumbnail,
-		       CASE WHEN p.price > 0 THEN ((p.price-i.sale_price)*10000/p.price)::int ELSE 0 END
+		       CASE WHEN p.price > 0 THEN ((p.price-i.sale_price)*10000/p.price)::int ELSE 0 END,
+		       `+itemStock+`
 		FROM (SELECT * FROM flash_sale_campaigns WHERE tenant_id=$1 ORDER BY created_at DESC, id LIMIT $2 OFFSET $3) c
 		LEFT JOIN flash_sale_items i ON i.campaign_id=c.id
 		LEFT JOIN products p ON p.id=i.product_id AND p.tenant_id=c.tenant_id
@@ -361,12 +326,8 @@ func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) {
 			current = &body
 		}
 		if row.visible() {
-			item := row.item()
-			if !row.StockLimit.Valid {
-				item.Stock = h.catalogStock(r.Context(), row.ProductID, tenantID)
-			}
 			items := (*current)["items"].([]publicItem)
-			items = append(items, item)
+			items = append(items, row.item())
 			(*current)["items"] = items
 		}
 	}

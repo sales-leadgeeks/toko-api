@@ -83,18 +83,6 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	for _, ord := range orders {
 		status := strings.ToLower(string(ord.Status))
 
-		itemCount, _ := h.Q.CountOrderItems(r.Context(), ord.ID)
-
-		thumbnailUrl := ""
-		if thumb, tErr := h.Q.GetOrderThumbnail(r.Context(), ord.ID); tErr == nil {
-			thumbnailUrl = thumb
-		}
-
-		paymentMethod := ""
-		if pay, pErr := h.Q.GetCurrentPaymentByOrder(r.Context(), ord.ID); pErr == nil && pay.Channel.Valid {
-			paymentMethod = pay.Channel.String
-		}
-
 		response = append(response, map[string]any{
 			"id":            cart.UUIDString(ord.ID),
 			"orderNumber":   nullableText(ord.OrderNumber),
@@ -102,9 +90,9 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 			"statusLabel":   statusLabel(status),
 			"total":         ord.PricingTotal,
 			"currency":      ord.Currency,
-			"itemCount":     itemCount,
-			"thumbnailUrl":  thumbnailUrl,
-			"paymentMethod": paymentMethod,
+			"itemCount":     ord.ItemCount,
+			"thumbnailUrl":  ord.ThumbnailUrl,
+			"paymentMethod": ord.PaymentChannel,
 			"createdAt":     ord.CreatedAt,
 			"updatedAt":     ord.UpdatedAt,
 		})
@@ -156,13 +144,8 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	thumbnailUrl := ""
 	responseItems := make([]map[string]any, 0, len(items))
 	for _, it := range items {
-		itemImages, _ := h.Q.ListImagesByProduct(r.Context(), it.ProductID)
-		imageUrl := ""
-		if len(itemImages) > 0 {
-			imageUrl = itemImages[0].Url
-		}
-		if thumbnailUrl == "" && imageUrl != "" {
-			thumbnailUrl = imageUrl
+		if thumbnailUrl == "" {
+			thumbnailUrl = it.ImageUrl
 		}
 		item := map[string]any{
 			"id":           cart.UUIDString(it.ID),
@@ -172,7 +155,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 			"qty":          it.Qty,
 			"unitPrice":    it.UnitPrice,
 			"subtotal":     it.Subtotal,
-			"imageUrl":     imageUrl,
+			"imageUrl":     it.ImageUrl,
 		}
 		if it.VariantID.Valid {
 			item["variantId"] = cart.UUIDString(it.VariantID)
@@ -186,7 +169,13 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		"methodLabel": "",
 		"status":      "pending",
 	}
-	if pay, pErr := h.Q.GetCurrentPaymentByOrder(r.Context(), ord.ID); pErr == nil {
+	// A failure must not look like an order without a payment or a shipment.
+	pay, err := h.Q.GetCurrentPaymentByOrder(r.Context(), ord.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		common.WriteError(w, r, err, "load payment")
+		return
+	}
+	if err == nil {
 		if pay.Channel.Valid {
 			paymentMethod = pay.Channel.String
 		}
@@ -202,7 +191,12 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	shippingObj := (*map[string]any)(nil)
-	if ship, sErr := h.Q.GetShipmentByOrder(r.Context(), ord.ID); sErr == nil {
+	ship, err := h.Q.GetShipmentByOrder(r.Context(), ord.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		common.WriteError(w, r, err, "load shipment")
+		return
+	}
+	if err == nil {
 		s := map[string]any{
 			"courier":   textOrEmpty(ship.Courier),
 			"service":   "",
@@ -224,12 +218,15 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 
 	var userObj any = nil
 	if ord.UserID.Valid {
-		if user, uErr := h.Q.GetUserByID(r.Context(), ord.UserID); uErr == nil {
-			userObj = map[string]any{
-				"id":    cart.UUIDString(user.ID),
-				"name":  user.Name,
-				"email": user.Email,
-			}
+		user, err := h.Q.GetUserByID(r.Context(), ord.UserID)
+		if err != nil {
+			common.WriteError(w, r, err, "load customer")
+			return
+		}
+		userObj = map[string]any{
+			"id":    cart.UUIDString(user.ID),
+			"name":  user.Name,
+			"email": user.Email,
 		}
 	}
 
@@ -292,6 +289,7 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 	// Lock the order and cancel through the status guard so a cancel racing
 	// the payment webhook or the checkout-expiry job can neither overwrite a
 	// PAID/EXPIRED order nor release its stock twice.
+	var canceled dbgen.DomainEvent
 	err := txretry.Run(r.Context(), txretry.DefaultAttempts, func(ctx context.Context) error {
 		tx, err := h.Pool.BeginTx(ctx, pgx.TxOptions{})
 		if err != nil {
@@ -323,6 +321,9 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 		if _, err := reservation.ReleaseOrder(ctx, qtx, ord.ID, dbgen.InventoryReservationStatusRELEASED); err != nil {
 			return err
 		}
+		if canceled, err = recordCanceled(ctx, h.Events, qtx, ord, "customer"); err != nil {
+			return err
+		}
 		return tx.Commit(ctx)
 	})
 	switch {
@@ -340,26 +341,25 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 		// Released stock may re-arm back-in-stock alerts.
 		h.Alerts.Kick()
 	}
-	h.emitCanceled(r.Context(), tID, uID, oID)
+	h.Events.DispatchLogged(r.Context(), canceled)
 	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{"status": "cancelled"}})
 }
 
-// emitCanceled announces a cancellation by the customer once it is durable.
-func (h *Handler) emitCanceled(ctx context.Context, tenantID, userID, orderID pgtype.UUID) {
-	if h.Events == nil {
-		return
+// recordCanceled stores order.canceled in the transaction that cancels the order.
+func recordCanceled(ctx context.Context, bus *events.Bus, q *dbgen.Queries, ord dbgen.Order, source string) (dbgen.DomainEvent, error) {
+	if bus == nil {
+		return dbgen.DomainEvent{}, nil
 	}
 	payload := map[string]any{
-		"orderId":  cart.UUIDString(orderID),
-		"tenantId": cart.UUIDString(tenantID),
+		"orderId":  cart.UUIDString(ord.ID),
+		"tenantId": cart.UUIDString(ord.TenantID),
 		"status":   string(dbgen.OrderStatusCANCELLED),
-		"source":   "customer",
-		"userId":   cart.UUIDString(userID),
+		"source":   source,
 	}
-	if user, err := h.Q.GetUserByID(ctx, userID); err == nil && user.Email != "" {
-		payload["email"] = user.Email
+	if err := events.AddCustomer(ctx, q, payload, ord.UserID); err != nil {
+		return dbgen.DomainEvent{}, err
 	}
-	h.Events.EmitLogged(ctx, events.TopicOrderCanceled, orderID, payload)
+	return bus.Record(ctx, q, ord.TenantID, events.TopicOrderCanceled, ord.ID, payload)
 }
 
 func buildStatusHistory(ord dbgen.Order, currentStatus string) []map[string]any {

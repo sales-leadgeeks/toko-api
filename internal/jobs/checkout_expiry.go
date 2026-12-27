@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"time"
 
@@ -170,9 +171,6 @@ func (j *CheckoutExpiryJob) expireOrders(ctx context.Context, tenantID pgtype.UU
 	return nil
 }
 
-// emitTimeout bounds writing the events of one expired order.
-const emitTimeout = 15 * time.Second
-
 type expiryOutcome struct {
 	counter              string
 	expired              bool
@@ -187,13 +185,12 @@ type expiryOutcome struct {
 // the ops-only payment.proof_unreviewed when the order had a payment proof.
 func (j *CheckoutExpiryJob) expireOrder(ctx context.Context, tenantID, orderID pgtype.UUID) (expiryOutcome, error) {
 	var (
-		out        expiryOutcome
-		row        dbgen.LockPendingOrderForExpiryRow
-		paymentIDs []pgtype.UUID
+		out expiryOutcome
+		row dbgen.LockPendingOrderForExpiryRow
+		evs []dbgen.DomainEvent
 	)
 	err := txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
-		out = expiryOutcome{}
-		paymentIDs = nil
+		out, evs = expiryOutcome{}, nil
 		tx, err := j.Pool.BeginTx(ctx, pgx.TxOptions{})
 		if err != nil {
 			return err
@@ -236,7 +233,7 @@ func (j *CheckoutExpiryJob) expireOrder(ctx context.Context, tenantID, orderID p
 		// ops are always told, however old the order is.
 		out.proofUnreviewed = row.FirstProofAt.Valid
 		out.silent = !out.proofUnreviewed && j.SilentAfter > 0 && now.Sub(effective) > j.SilentAfter
-		paymentIDs, err = qtx.ExpirePendingPaymentsByOrder(ctx, orderID)
+		paymentIDs, err := qtx.ExpirePendingPaymentsByOrder(ctx, orderID)
 		if err != nil {
 			return fmt.Errorf("expire payments: %w", err)
 		}
@@ -248,6 +245,9 @@ func (j *CheckoutExpiryJob) expireOrder(ctx context.Context, tenantID, orderID p
 		}
 		released, err := reservation.ReleaseOrder(ctx, qtx, orderID, dbgen.InventoryReservationStatusRELEASED)
 		if err != nil {
+			return err
+		}
+		if evs, err = j.recordEvents(ctx, qtx, row, paymentIDs, out); err != nil {
 			return err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -262,82 +262,70 @@ func (j *CheckoutExpiryJob) expireOrder(ctx context.Context, tenantID, orderID p
 	if err != nil {
 		return expiryOutcome{}, err
 	}
-	// The order is committed as expired and will not be looked at again, so its
-	// events are written even when the run is cancelled at this moment.
-	emitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), emitTimeout)
-	defer cancel()
-	if out.expired && !out.silent {
-		j.emitExpired(emitCtx, row, paymentIDs)
-	}
 	if out.expired && out.proofUnreviewed {
-		j.emitProofUnreviewed(emitCtx, row)
+		j.logger().Warn().
+			Str("order_id", cart.UUIDString(row.ID)).
+			Str("tenant_id", cart.UUIDString(row.TenantID)).
+			Int32("proof_count", row.ProofCount).
+			Time("first_proof_at", row.FirstProofAt.Time).
+			Msg("payment.proof_unreviewed: order expired with an unconfirmed transfer proof; review the transfer and refund if received")
 	}
+	j.Events.DispatchLogged(ctx, evs...)
 	return out, nil
 }
 
-func (j *CheckoutExpiryJob) emitExpired(ctx context.Context, row dbgen.LockPendingOrderForExpiryRow, paymentIDs []pgtype.UUID) {
+// recordEvents stores the events of an expired order in the transaction that expires
+// it. payment.proof_unreviewed is the ops signal for an order that expired with a
+// transfer proof nobody confirmed; its payload carries no email, because the topic is
+// customer-silent (events.IsCustomerSilent).
+func (j *CheckoutExpiryJob) recordEvents(ctx context.Context, q *dbgen.Queries, row dbgen.LockPendingOrderForExpiryRow, paymentIDs []pgtype.UUID, out expiryOutcome) ([]dbgen.DomainEvent, error) {
 	if j.Events == nil {
-		return
+		return nil, nil
 	}
-	payload := map[string]any{
+	base := map[string]any{
 		"orderId":  cart.UUIDString(row.ID),
 		"tenantId": cart.UUIDString(row.TenantID),
 		"status":   string(dbgen.OrderStatusEXPIRED),
-		"reason":   "payment_deadline",
 		"source":   "worker",
 	}
 	if row.OrderNumber.Valid {
-		payload["orderNumber"] = row.OrderNumber.String
-	}
-	if row.PaymentID.Valid {
-		payload["paymentId"] = cart.UUIDString(row.PaymentID)
-	} else if len(paymentIDs) > 0 {
-		payload["paymentId"] = cart.UUIDString(paymentIDs[0])
+		base["orderNumber"] = row.OrderNumber.String
 	}
 	if row.UserID.Valid {
-		payload["userId"] = cart.UUIDString(row.UserID)
-		if user, err := j.Q.GetUserByID(ctx, row.UserID); err == nil && user.Email != "" {
-			payload["email"] = user.Email
+		base["userId"] = cart.UUIDString(row.UserID)
+	}
+	var evs []dbgen.DomainEvent
+	record := func(topic string, payload map[string]any) error {
+		ev, err := j.Events.Record(ctx, q, row.TenantID, topic, row.ID, payload)
+		evs = append(evs, ev)
+		return err
+	}
+	if !out.silent {
+		payload := maps.Clone(base)
+		payload["reason"] = "payment_deadline"
+		if row.PaymentID.Valid {
+			payload["paymentId"] = cart.UUIDString(row.PaymentID)
+		} else if len(paymentIDs) > 0 {
+			payload["paymentId"] = cart.UUIDString(paymentIDs[0])
+		}
+		if err := events.AddCustomer(ctx, q, payload, row.UserID); err != nil {
+			return nil, err
+		}
+		for _, topic := range []string{events.TopicPaymentExpired, events.TopicOrderCanceled} {
+			if err := record(topic, payload); err != nil {
+				return nil, err
+			}
 		}
 	}
-	for _, topic := range []string{events.TopicPaymentExpired, events.TopicOrderCanceled} {
-		if _, err := j.Events.Emit(ctx, topic, row.ID, payload); err != nil {
-			j.logger().Warn().Err(err).Str("topic", topic).Str("order_id", cart.UUIDString(row.ID)).Msg("checkout_expiry: emit event failed")
+	if out.proofUnreviewed {
+		payload := maps.Clone(base)
+		payload["firstProofAt"] = row.FirstProofAt.Time.UTC().Format(time.RFC3339)
+		payload["proofCount"] = row.ProofCount
+		if err := record(events.TopicPaymentProofUnreviewed, payload); err != nil {
+			return nil, err
 		}
 	}
-}
-
-// emitProofUnreviewed raises the ops signal for an order that expired with a
-// transfer proof nobody confirmed. The payload carries no email: the topic is
-// customer-silent (events.IsCustomerSilent).
-func (j *CheckoutExpiryJob) emitProofUnreviewed(ctx context.Context, row dbgen.LockPendingOrderForExpiryRow) {
-	orderID := cart.UUIDString(row.ID)
-	j.logger().Warn().
-		Str("order_id", orderID).
-		Str("tenant_id", cart.UUIDString(row.TenantID)).
-		Int32("proof_count", row.ProofCount).
-		Time("first_proof_at", row.FirstProofAt.Time).
-		Msg("payment.proof_unreviewed: order expired with an unconfirmed transfer proof; review the transfer and refund if received")
-	if j.Events == nil {
-		return
-	}
-	payload := map[string]any{
-		"orderId":      orderID,
-		"tenantId":     cart.UUIDString(row.TenantID),
-		"status":       string(dbgen.OrderStatusEXPIRED),
-		"firstProofAt": row.FirstProofAt.Time.UTC().Format(time.RFC3339),
-		"proofCount":   row.ProofCount,
-		"source":       "worker",
-	}
-	if row.OrderNumber.Valid {
-		payload["orderNumber"] = row.OrderNumber.String
-	}
-	if row.UserID.Valid {
-		payload["userId"] = cart.UUIDString(row.UserID)
-	}
-	if _, err := j.Events.Emit(ctx, events.TopicPaymentProofUnreviewed, row.ID, payload); err != nil {
-		j.logger().Warn().Err(err).Str("order_id", orderID).Msg("checkout_expiry: emit payment.proof_unreviewed failed")
-	}
+	return evs, nil
 }
 
 // sweepOrphans is Phase A.

@@ -31,7 +31,6 @@ import (
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/obs"
 	"github.com/noah-isme/backend-toko/internal/reservation"
-	"github.com/noah-isme/backend-toko/internal/tenant"
 	"github.com/noah-isme/backend-toko/internal/voucher"
 )
 
@@ -100,6 +99,8 @@ type settlementResult struct {
 	superseded       bool
 	slugs            []string
 	notCommittedRows int
+	// events are stored with the change and dispatched after the commit.
+	events []dbgen.DomainEvent
 }
 
 // statusRecorder captures the response status so the replay key can be
@@ -264,7 +265,7 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 	if res.settled {
 		h.afterSettlement(ctx, res.slugs)
 	}
-	h.emitCallbackEvents(ctx, providerLabel, res)
+	h.announce(ctx, providerLabel, res)
 	outcome = "success"
 	if res.late {
 		outcome = "late"
@@ -426,6 +427,9 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 			}
 		}
 	}
+	if err := h.recordEvents(ctx, q, &res); err != nil {
+		return res, err
+	}
 	if tx != nil {
 		if err := tx.Commit(ctx); err != nil {
 			return res, fmt.Errorf("commit: %w", err)
@@ -530,13 +534,58 @@ func (h Webhook) afterSettlement(ctx context.Context, slugs []string) {
 	h.clearAnalyticsCache(ctx)
 }
 
-// emitCallbackEvents emits domain events for the state changes of one
-// callback. Outbound webhooks are routed by the order's tenant.
-func (h Webhook) emitCallbackEvents(ctx context.Context, providerLabel string, res settlementResult) {
-	order := res.order
-	if order.TenantID.Valid {
-		ctx = tenant.WithTenant(ctx, cart.UUIDString(order.TenantID))
+// recordEvents stores the domain events for the state changes of one payment, in the
+// transaction of those changes.
+func (h Webhook) recordEvents(ctx context.Context, q *dbgen.Queries, res *settlementResult) error {
+	if h.Events == nil || !res.paymentChanged || res.superseded {
+		return nil
 	}
+	order := res.order
+	payload := map[string]any{
+		"orderId":   cart.UUIDString(order.ID),
+		"paymentId": cart.UUIDString(res.payment.ID),
+		"tenantId":  cart.UUIDString(order.TenantID),
+		"status":    string(res.newStatus),
+	}
+	var topics []string
+	if res.late {
+		// No email or other recipient field: payment.late must never notify
+		// the customer (EmailNotifier sends to any payload "email").
+		topics = append(topics, events.TopicPaymentLate)
+		payload["orderStatus"] = string(order.Status)
+		if order.UserID.Valid {
+			payload["userId"] = cart.UUIDString(order.UserID)
+		}
+	} else {
+		if err := events.AddCustomer(ctx, q, payload, order.UserID); err != nil {
+			return err
+		}
+		switch res.newStatus {
+		case dbgen.PaymentStatusPAID:
+			topics = append(topics, events.TopicOrderPaid)
+		case dbgen.PaymentStatusFAILED:
+			topics = append(topics, events.TopicPaymentFailed)
+		case dbgen.PaymentStatusEXPIRED:
+			topics = append(topics, events.TopicPaymentExpired)
+		}
+		if res.orderCanceled {
+			topics = append(topics, events.TopicOrderCanceled)
+		}
+	}
+	for _, topic := range topics {
+		ev, err := h.Events.Record(ctx, q, order.TenantID, topic, order.ID, payload)
+		if err != nil {
+			return err
+		}
+		res.events = append(res.events, ev)
+	}
+	return nil
+}
+
+// announce reports a committed change: it dispatches its events and counts what
+// staff have to look at.
+func (h Webhook) announce(ctx context.Context, providerLabel string, res settlementResult) {
+	order := res.order
 	logger := h.logger()
 	if res.notCommittedRows > 0 {
 		logger.Warn().Str("order_id", cart.UUIDString(order.ID)).Int("count", res.notCommittedRows).
@@ -557,56 +606,7 @@ func (h Webhook) emitCallbackEvents(ctx context.Context, providerLabel string, r
 			Str("provider", providerLabel).
 			Msg("payment.late: payment captured for an order that is no longer payable; refund required")
 	}
-	if h.Events == nil || !res.paymentChanged || res.superseded {
-		return
-	}
-	if res.late {
-		// No email or other recipient field: payment.late must never notify
-		// the customer (EmailNotifier sends to any payload "email").
-		payload := map[string]any{
-			"orderId":     cart.UUIDString(order.ID),
-			"paymentId":   cart.UUIDString(res.payment.ID),
-			"tenantId":    cart.UUIDString(order.TenantID),
-			"status":      string(dbgen.PaymentStatusPAID),
-			"orderStatus": string(order.Status),
-		}
-		if order.UserID.Valid {
-			payload["userId"] = cart.UUIDString(order.UserID)
-		}
-		h.Events.EmitLogged(ctx, events.TopicPaymentLate, order.ID, payload)
-		return
-	}
-	payload := map[string]any{
-		"orderId":   cart.UUIDString(order.ID),
-		"paymentId": cart.UUIDString(res.payment.ID),
-		"tenantId":  cart.UUIDString(order.TenantID),
-		"status":    string(res.newStatus),
-	}
-	if order.UserID.Valid {
-		payload["userId"] = cart.UUIDString(order.UserID)
-		if user, err := h.Q.GetUserByID(ctx, order.UserID); err == nil && user.Email != "" {
-			payload["email"] = user.Email
-		}
-	}
-	var topics []string
-	switch res.newStatus {
-	case dbgen.PaymentStatusPAID:
-		if res.settled {
-			topics = append(topics, events.TopicOrderPaid)
-		}
-	case dbgen.PaymentStatusFAILED:
-		topics = append(topics, events.TopicPaymentFailed)
-	case dbgen.PaymentStatusEXPIRED:
-		topics = append(topics, events.TopicPaymentExpired)
-	}
-	if res.orderCanceled {
-		topics = append(topics, events.TopicOrderCanceled)
-	}
-	for _, topic := range topics {
-		// EmitLogged runs detached from client cancellation and leaves a failed
-		// fan-out to the outbox relay.
-		h.Events.EmitLogged(ctx, topic, order.ID, payload)
-	}
+	h.Events.DispatchLogged(ctx, res.events...)
 }
 
 // paymentTransitionAllowed decides whether a callback changes the payment.

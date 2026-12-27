@@ -1,6 +1,7 @@
 package cart
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/db/txretry"
 	"github.com/noah-isme/backend-toko/internal/pricing"
 	"github.com/noah-isme/backend-toko/internal/shipping"
 	"github.com/noah-isme/backend-toko/internal/tenant"
@@ -70,20 +72,52 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "cart expired", nil)
 		return
 	}
-	h.writeCart(w, r, cart)
-}
-
-// writeCart answers with the cart at its current prices.
-func (h *Handler) writeCart(w http.ResponseWriter, r *http.Request, cart dbgen.Cart) {
-	pricer := h.Svc.Pricer
-	changes, err := pricer.Refresh(r.Context(), h.Svc.Q, cart.ID)
-	var priced Priced
-	if err == nil {
-		priced, err = pricer.Load(r.Context(), h.Svc.Q, cart.ID)
-	}
+	var view map[string]any
+	// New prices are stored without the cart's lock, so a change made at this moment
+	// can deadlock with them.
+	err = txretry.Run(r.Context(), txretry.DefaultAttempts, func(ctx context.Context) error {
+		view, err = h.view(ctx, h.Svc, cart)
+		return err
+	})
 	if err != nil {
 		common.WriteError(w, r, err, "load cart items")
 		return
+	}
+	common.JSON(w, http.StatusOK, map[string]any{"data": view})
+}
+
+// change runs f and answers with the cart. Both are one transaction: when the answer
+// cannot be put together nothing has changed, so sending the request again is safe.
+func (h *Handler) change(w http.ResponseWriter, r *http.Request, action string, f func(svc *Service, cartID string) error) {
+	cartID := chi.URLParam(r, "id")
+	var view map[string]any
+	err := h.Svc.InTx(r.Context(), func(svc *Service) error {
+		if err := f(svc, cartID); err != nil {
+			return err
+		}
+		cart, err := svc.cartFor(r.Context(), cartID, ownerOnly)
+		if err != nil {
+			return err
+		}
+		view, err = h.view(r.Context(), svc, cart)
+		return err
+	})
+	if err != nil {
+		common.WriteError(w, r, err, action)
+		return
+	}
+	common.JSON(w, http.StatusOK, map[string]any{"data": view})
+}
+
+// view is the cart at its current prices.
+func (h *Handler) view(ctx context.Context, svc *Service, cart dbgen.Cart) (map[string]any, error) {
+	changes, err := svc.Pricer.Refresh(ctx, svc.Q, cart.ID)
+	if err != nil {
+		return nil, err
+	}
+	priced, err := svc.Pricer.Load(ctx, svc.Q, cart.ID)
+	if err != nil {
+		return nil, err
 	}
 	items := make([]map[string]any, 0, len(priced.Items))
 	for _, it := range priced.Items {
@@ -104,31 +138,32 @@ func (h *Handler) writeCart(w http.ResponseWriter, r *http.Request, cart dbgen.C
 	if cart.AppliedVoucherCode.Valid && cart.AppliedVoucherCode.String != "" && len(priced.Items) > 0 {
 		// A voucher that stopped applying gives no discount here; the checkout
 		// draft tells the shopper why.
-		if applied, err := h.Svc.voucherOn(r.Context(), cart, priced, cart.AppliedVoucherCode.String); err == nil {
-			discount = applied.Discount
+		applied, err := svc.voucherOn(ctx, cart, priced, cart.AppliedVoucherCode.String)
+		var rejected *common.AppError
+		if err != nil && !errors.As(err, &rejected) {
+			return nil, err
 		}
+		discount = applied.Discount
 	}
 	summary := priced.Summary(discount, h.TaxBps, 0)
-	common.JSON(w, http.StatusOK, map[string]any{
-		"data": map[string]any{
-			"id":      UUIDString(cart.ID),
-			"anonId":  nullableText(cart.AnonID),
-			"voucher": nullableText(cart.AppliedVoucherCode),
-			"items":   items,
-			"bundles": priced.Bundles,
-			"pricing": map[string]any{
-				"subtotal": summary.Subtotal,
-				"discount": summary.Discount,
-				"tax":      summary.Tax,
-				"shipping": summary.Shipping,
-				"total":    summary.Total,
+	return map[string]any{
+		"id":      UUIDString(cart.ID),
+		"anonId":  nullableText(cart.AnonID),
+		"voucher": nullableText(cart.AppliedVoucherCode),
+		"items":   items,
+		"bundles": priced.Bundles,
+		"pricing": map[string]any{
+			"subtotal": summary.Subtotal,
+			"discount": summary.Discount,
+			"tax":      summary.Tax,
+			"shipping": summary.Shipping,
+			"total":    summary.Total,
 
-				"bundleDiscount": priced.BundleDiscount(),
-			},
-			"currency":     h.Currency,
-			"priceChanges": changes.Lines,
+			"bundleDiscount": priced.BundleDiscount(),
 		},
-	})
+		"currency":     h.Currency,
+		"priceChanges": changes.Lines,
+	}, nil
 }
 
 // GetActive resolves the current active cart for the user or anon ID.
@@ -177,7 +212,6 @@ func (h *Handler) AddItem(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "cart service not configured", nil)
 		return
 	}
-	cartID := chi.URLParam(r, "id")
 	var payload struct {
 		ProductID  string  `json:"productId"`
 		VariantID  *string `json:"variantId"`
@@ -196,17 +230,12 @@ func (h *Handler) AddItem(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "qty must be positive", nil)
 		return
 	}
-	var addErr error
-	if payload.CampaignID != nil && strings.TrimSpace(*payload.CampaignID) != "" {
-		addErr = h.Svc.AddItemWithCampaign(r.Context(), cartID, payload.ProductID, payload.VariantID, payload.Qty, *payload.CampaignID)
-	} else {
-		addErr = h.Svc.AddItem(r.Context(), cartID, payload.ProductID, payload.VariantID, payload.Qty)
-	}
-	if addErr != nil {
-		common.WriteError(w, r, addErr, "add cart item")
-		return
-	}
-	h.Get(w, r)
+	h.change(w, r, "add cart item", func(svc *Service, cartID string) error {
+		if payload.CampaignID != nil && strings.TrimSpace(*payload.CampaignID) != "" {
+			return svc.AddItemWithCampaign(r.Context(), cartID, payload.ProductID, payload.VariantID, payload.Qty, *payload.CampaignID)
+		}
+		return svc.AddItem(r.Context(), cartID, payload.ProductID, payload.VariantID, payload.Qty)
+	})
 }
 
 // UpdateItem updates the quantity for a cart line item.
@@ -215,7 +244,7 @@ func (h *Handler) UpdateItem(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "cart service not configured", nil)
 		return
 	}
-	cartID, itemID := chi.URLParam(r, "id"), chi.URLParam(r, "itemId")
+	itemID := chi.URLParam(r, "itemId")
 	var payload struct {
 		Qty int `json:"qty"`
 	}
@@ -227,11 +256,9 @@ func (h *Handler) UpdateItem(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "qty must be positive", nil)
 		return
 	}
-	if err := h.Svc.UpdateQty(r.Context(), cartID, itemID, payload.Qty); err != nil {
-		common.WriteError(w, r, err, "update cart item")
-		return
-	}
-	h.Get(w, r)
+	h.change(w, r, "update cart item", func(svc *Service, cartID string) error {
+		return svc.UpdateQty(r.Context(), cartID, itemID, payload.Qty)
+	})
 }
 
 // RemoveItem deletes a cart item.
@@ -240,13 +267,9 @@ func (h *Handler) RemoveItem(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "cart service not configured", nil)
 		return
 	}
-	cartID := chi.URLParam(r, "id")
-	itemID := chi.URLParam(r, "itemId")
-	if err := h.Svc.RemoveItem(r.Context(), cartID, itemID); err != nil {
-		common.WriteError(w, r, err, "remove cart item")
-		return
-	}
-	h.Get(w, r)
+	h.change(w, r, "remove cart item", func(svc *Service, cartID string) error {
+		return svc.RemoveItem(r.Context(), cartID, chi.URLParam(r, "itemId"))
+	})
 }
 
 // ApplyVoucher applies a voucher to the cart.
@@ -318,26 +341,17 @@ func (h *Handler) promoResult(applied AppliedVoucher) map[string]any {
 
 // AddBundle handles POST /carts/{id}/bundles and answers with the cart.
 func (h *Handler) AddBundle(w http.ResponseWriter, r *http.Request) {
-	const action = "add bundle"
-	cartID := chi.URLParam(r, "id")
 	in := struct {
 		BundleID string `json:"bundleId"`
 		Qty      int    `json:"qty"`
 	}{Qty: 1}
 	if err := common.DecodeJSON(r, &in); err != nil {
-		common.WriteError(w, r, err, action)
+		common.WriteError(w, r, err, "add bundle")
 		return
 	}
-	if err := h.Svc.AddBundle(r.Context(), cartID, in.BundleID, in.Qty); err != nil {
-		common.WriteError(w, r, err, action)
-		return
-	}
-	cart, err := h.Svc.cartFor(r.Context(), cartID, ownerOnly)
-	if err != nil {
-		common.WriteError(w, r, err, "load cart")
-		return
-	}
-	h.writeCart(w, r, cart)
+	h.change(w, r, "add bundle", func(svc *Service, cartID string) error {
+		return svc.AddBundle(r.Context(), cartID, in.BundleID, in.Qty)
+	})
 }
 
 // QuoteShipping returns shipping rates from the configured provider through

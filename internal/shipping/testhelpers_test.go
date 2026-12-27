@@ -253,25 +253,3 @@ func uuidFromPG(id pgtype.UUID) uuid.UUID {
 func toPGUUID(id uuid.UUID) pgtype.UUID {
 	return pgtype.UUID{Bytes: id, Valid: true}
 }
-
-type recordingMailer struct {
-	mu     sync.Mutex
-	sent   []string
-	bodies []string
-}
-
-func (r *recordingMailer) Send(to, subject, body string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.sent = append(r.sent, subject)
-	r.bodies = append(r.bodies, body)
-	return nil
-}
-
-func (r *recordingMailer) Subjects() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make([]string, len(r.sent))
-	copy(out, r.sent)
-	return out
-}

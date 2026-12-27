@@ -274,7 +274,7 @@ func (s *Service) Create(ctx context.Context, userID *string, in Input) (Output,
 	if err != nil {
 		return Output{}, err
 	}
-	out := s.output(order, in.PaymentMethod)
+	out := s.output(order.Order, in.PaymentMethod)
 
 	// A provider failure leaves the order PENDING_PAYMENT with an empty
 	// paymentUrl, per docs/contracts/checkout.md: the customer retries via
@@ -286,19 +286,8 @@ func (s *Service) Create(ctx context.Context, userID *string, in Input) (Output,
 		attachPaymentIntent(ctx, s.PaymentSvc, s.Logger, &out, out.Total, in.PaymentMethod)
 	}
 
-	if s.Events != nil {
-		user, _ := s.Q.GetUserByID(ctx, uID)
-		payload := map[string]any{
-			"orderId":     out.OrderID,
-			"orderNumber": out.OrderNumber,
-			"userId":      *userID,
-			"total":       out.Total,
-		}
-		if user.Email != "" {
-			payload["email"] = user.Email
-		}
-		s.Events.EmitLogged(ctx, events.TopicOrderCreated, order.ID, payload)
-	}
+	// After the payment intent, so that the mail can link to it.
+	s.Events.DispatchLogged(ctx, order.created)
 	return out, nil
 }
 
@@ -367,37 +356,47 @@ type shippingQuote struct {
 	weightGram int
 }
 
+// placed is a new order with its stored order.created event.
+type placed struct {
+	dbgen.Order
+	created dbgen.DomainEvent
+}
+
 // placeOrder quotes shipping and runs createOrderTx until it commits or fails for
 // good. The transaction is run again when PostgreSQL picks it as a deadlock
 // victim, so a concurrent expiry or settlement never fails the customer's
 // checkout. Everything is run again when the order number is already taken, or
 // when the cart's weight or voucher changed after it was priced.
-func (s *Service) placeOrder(ctx context.Context, att attempt, cartID pgtype.UUID, in Input, city string, shippingAddress []byte) (dbgen.Order, error) {
+func (s *Service) placeOrder(ctx context.Context, att attempt, cartID pgtype.UUID, in Input, city string, shippingAddress []byte) (placed, error) {
 	for try := 1; ; try++ {
 		// Outside the transaction, so that the new prices stay when the order is
 		// refused.
-		changes, err := s.Pricer.Refresh(ctx, s.Q, cartID)
+		var changes cart.Changes
+		err := txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) (err error) {
+			changes, err = s.Pricer.Refresh(ctx, s.Q, cartID)
+			return err
+		})
 		if err != nil {
-			return dbgen.Order{}, err
+			return placed{}, err
 		}
 		if changes.CostMore() {
-			return dbgen.Order{}, errPriceChanged(changes)
+			return placed{}, errPriceChanged(changes)
 		}
 		// The provider is asked outside the transaction: no lock is held while
 		// waiting for it.
 		items, err := s.Q.ListCartItems(ctx, cartID)
 		if err != nil {
-			return dbgen.Order{}, err
+			return placed{}, err
 		}
 		quote, err := s.quoteShipping(ctx, cart.UUIDString(att.tenantID), city, in, items, true)
 		if err != nil {
-			return dbgen.Order{}, err
+			return placed{}, err
 		}
 		number, err := nextOrderNumber(ctx, s.Q, time.Now().UTC())
 		if err != nil {
-			return dbgen.Order{}, err
+			return placed{}, err
 		}
-		var order dbgen.Order
+		var order placed
 		err = txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
 			var txErr error
 			order, txErr = s.createOrderTx(ctx, att, cartID, number, in, quote, shippingAddress)
@@ -412,13 +411,13 @@ func (s *Service) placeOrder(ctx context.Context, att attempt, cartID pgtype.UUI
 			// The key was used at the same moment for another cart.
 			existing, found, findErr := att.find(ctx, s.Q)
 			if findErr != nil {
-				return dbgen.Order{}, findErr
+				return placed{}, findErr
 			}
 			if found {
-				return dbgen.Order{}, errAlreadyOrdered{order: existing}
+				return placed{}, errAlreadyOrdered{order: existing}
 			}
 		}
-		return dbgen.Order{}, err
+		return placed{}, err
 	}
 }
 
@@ -427,12 +426,11 @@ func (s *Service) placeOrder(ctx context.Context, att attempt, cartID pgtype.UUI
 // follow the global order documented in internal/reservation: the cart, then
 // every product_variants row in ascending variant_id, then every flash_sale_items
 // row in ascending id, then the voucher.
-func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUID, orderNumber string, in Input, quote shippingQuote, shippingAddress []byte) (dbgen.Order, error) {
-	var zeroOrder dbgen.Order
+func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUID, orderNumber string, in Input, quote shippingQuote, shippingAddress []byte) (placed, error) {
 	tID, uID := att.tenantID, att.userID
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return zeroOrder, err
+		return placed{}, err
 	}
 	defer func() {
 		_ = tx.Rollback(ctx)
@@ -443,38 +441,38 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 		return qtx.GetCartByIDForUpdate(ctx, dbgen.GetCartByIDForUpdateParams{ID: cID, TenantID: tID})
 	})
 	if err != nil {
-		return zeroOrder, err
+		return placed{}, err
 	}
 	// The same attempt may have committed while this one waited for the cart.
 	if existing, found, err := att.find(ctx, qtx); err != nil {
-		return zeroOrder, err
+		return placed{}, err
 	} else if found {
-		return zeroOrder, errAlreadyOrdered{order: existing}
+		return placed{}, errAlreadyOrdered{order: existing}
 	}
 	if _, err := qtx.LockCartItems(ctx, cID); err != nil {
-		return zeroOrder, err
+		return placed{}, err
 	}
 	if changes, err := s.Pricer.Refresh(ctx, qtx, cID); err != nil {
-		return zeroOrder, err
+		return placed{}, err
 	} else if changes.Any() {
-		return zeroOrder, errCartChanged // since placeOrder looked; it looks again
+		return placed{}, errCartChanged // since placeOrder looked; it looks again
 	}
 	priced, err := s.Pricer.Load(ctx, qtx, cID)
 	if err != nil {
-		return zeroOrder, err
+		return placed{}, err
 	}
 	items := priced.Items
 	if len(items) == 0 {
-		return zeroOrder, common.ErrBadRequest("cart is empty")
+		return placed{}, common.ErrBadRequest("cart is empty")
 	}
 	if s.Shipping.ParcelWeight(cart.WeightLines(items)) != quote.weightGram {
-		return zeroOrder, errCartChanged
+		return placed{}, errCartChanged
 	}
 	for _, it := range items {
 		if !it.VariantID.Valid {
 			err := common.ErrBadRequest(it.Title + " has no variant to order")
 			err.Details = lineDetails(it)
-			return zeroOrder, err
+			return placed{}, err
 		}
 	}
 	// A line may have been added before its product was set to draft or
@@ -483,10 +481,10 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	for _, it := range items {
 		prod, err := qtx.GetProductForCart(ctx, dbgen.GetProductForCartParams{ID: it.ProductID, TenantID: tID})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return zeroOrder, err
+			return placed{}, err
 		}
 		if errors.Is(err, pgx.ErrNoRows) || prod.Status != "published" {
-			return zeroOrder, &common.AppError{
+			return placed{}, &common.AppError{
 				HTTPStatus: http.StatusConflict,
 				Code:       "PRODUCT_UNAVAILABLE",
 				Message:    fmt.Sprintf("%s is no longer available", it.Title),
@@ -497,13 +495,13 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	voucherInput := voucherInputFor(tID, uID, cartRow.AppliedVoucherCode, priced)
 	applied, err := s.evaluateVoucher(ctx, qtx, voucherInput)
 	if err != nil {
-		return zeroOrder, voucherAppError(err)
+		return placed{}, voucherAppError(err)
 	}
 	summary := priced.Summary(applied.Discount, s.TaxBps, quote.Price)
 	// No payment provider accepts an intent for 0, so such an order could
 	// never be paid: refuse it before any row is written.
 	if summary.Total <= 0 {
-		return zeroOrder, errOrderTotalNotPayable(summary.Total)
+		return placed{}, errOrderTotalNotPayable(summary.Total)
 	}
 
 	key, fingerprint := att.columns()
@@ -534,7 +532,7 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 		IdempotencyFingerprint: fingerprint,
 	})
 	if err != nil {
-		return zeroOrder, err
+		return placed{}, err
 	}
 	for _, it := range items {
 		if err := qtx.CreateOrderItem(ctx, dbgen.CreateOrderItemParams{
@@ -547,7 +545,7 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 			UnitPrice: it.UnitPrice,
 			Subtotal:  it.Subtotal,
 		}); err != nil {
-			return zeroOrder, err
+			return placed{}, err
 		}
 	}
 	for _, b := range priced.Bundles {
@@ -555,7 +553,7 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 		if err := qtx.CreateOrderBundle(ctx, dbgen.CreateOrderBundleParams{
 			OrderID: order.ID, BundleID: bundleID, Name: b.Name, Qty: int32(b.Qty), Discount: b.Discount,
 		}); err != nil {
-			return zeroOrder, err
+			return placed{}, err
 		}
 	}
 
@@ -568,9 +566,9 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	for _, it := range byVariant {
 		if _, err := qtx.ReserveVariantStock(ctx, dbgen.ReserveVariantStockParams{ID: it.VariantID, Qty: it.Qty}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return zeroOrder, errOutOfStock("insufficient stock for "+it.Title, it)
+				return placed{}, errOutOfStock("insufficient stock for "+it.Title, it)
 			}
-			return zeroOrder, err
+			return placed{}, err
 		}
 		if _, err := qtx.CreateInventoryReservation(ctx, dbgen.CreateInventoryReservationParams{
 			TenantID:  tID,
@@ -580,7 +578,7 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 			Qty:       it.Qty,
 			ExpiresAt: pgtype.Timestamptz{Time: reservationExpiry, Valid: true},
 		}); err != nil {
-			return zeroOrder, err
+			return placed{}, err
 		}
 	}
 
@@ -596,7 +594,7 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 			CampaignIds: campaignIDs,
 			ProductIds:  productIDs,
 		}); err != nil {
-			return zeroOrder, err
+			return placed{}, err
 		}
 	}
 	for _, it := range byVariant {
@@ -611,28 +609,48 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 			Qty:        it.Qty,
 		}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return zeroOrder, errOutOfStock("flash sale stock unavailable for "+it.Title, it)
+				return placed{}, errOutOfStock("flash sale stock unavailable for "+it.Title, it)
 			}
-			return zeroOrder, err
+			return placed{}, err
 		}
 	}
 	if err := clearOrderedLines(ctx, qtx, cID, items); err != nil {
-		return zeroOrder, err
+		return placed{}, err
 	}
 	if s.ReserveVouchers && voucherInput.Code != "" {
 		// Last: vouchers end the lock order.
 		err := s.Vouchers.ReserveTx(ctx, qtx, voucherInput, applied, order.ID)
 		if errors.Is(err, voucher.ErrChanged) {
-			return zeroOrder, errCartChanged
+			return placed{}, errCartChanged
 		}
 		if err != nil {
-			return zeroOrder, voucherAppError(err)
+			return placed{}, voucherAppError(err)
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return zeroOrder, err
+	created, err := s.recordCreated(ctx, qtx, order)
+	if err != nil {
+		return placed{}, err
 	}
-	return order, nil
+	if err := tx.Commit(ctx); err != nil {
+		return placed{}, err
+	}
+	return placed{Order: order, created: created}, nil
+}
+
+// recordCreated stores order.created in the transaction that creates the order.
+func (s *Service) recordCreated(ctx context.Context, q *dbgen.Queries, order dbgen.Order) (dbgen.DomainEvent, error) {
+	if s.Events == nil {
+		return dbgen.DomainEvent{}, nil
+	}
+	payload := map[string]any{
+		"orderId":     cart.UUIDString(order.ID),
+		"orderNumber": order.OrderNumber.String,
+		"total":       order.PricingTotal,
+	}
+	if err := events.AddCustomer(ctx, q, payload, order.UserID); err != nil {
+		return dbgen.DomainEvent{}, err
+	}
+	return s.Events.Record(ctx, q, order.TenantID, events.TopicOrderCreated, order.ID, payload)
 }
 
 // clearOrderedLines removes exactly the lines that were ordered, the voucher and the

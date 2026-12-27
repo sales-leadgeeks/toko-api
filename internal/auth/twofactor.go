@@ -338,12 +338,15 @@ func (s *Service) confirmPassword(ctx context.Context, userID, password string) 
 		return db.GetUserByEmailRow{}, common.ErrUnauthorized()
 	}
 	profile, err := s.queries.GetUserByID(ctx, id)
-	if err != nil {
+	var user db.GetUserByEmailRow
+	if err == nil {
+		user, err = s.queries.GetUserByEmail(ctx, profile.Email)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
 		return db.GetUserByEmailRow{}, common.ErrUnauthorized()
 	}
-	user, err := s.queries.GetUserByEmail(ctx, profile.Email)
 	if err != nil {
-		return db.GetUserByEmailRow{}, common.ErrUnauthorized()
+		return db.GetUserByEmailRow{}, fmt.Errorf("load user: %w", err)
 	}
 	if len(password) <= maxPasswordLen {
 		if ok, err := argon2id.ComparePasswordAndHash(password, user.PasswordHash); err == nil && ok {

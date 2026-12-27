@@ -161,7 +161,7 @@ func (f *fakeQueries) UpdateUserProfile(ctx context.Context, arg dbgen.UpdateUse
 	key := uuidString(arg.ID)
 	user, ok := f.usersByID[key]
 	if !ok {
-		return dbgen.UpdateUserProfileRow{}, fmt.Errorf("user not found")
+		return dbgen.UpdateUserProfileRow{}, pgx.ErrNoRows
 	}
 	// COALESCE semantics: a NULL argument leaves the existing value in place.
 	if arg.Name.Valid {
@@ -231,7 +231,7 @@ func (f *fakeQueries) GetUserByEmail(ctx context.Context, email string) (dbgen.G
 	defer f.mu.Unlock()
 	user, ok := f.usersByEmail[strings.ToLower(email)]
 	if !ok {
-		return dbgen.GetUserByEmailRow{}, fmt.Errorf("user not found")
+		return dbgen.GetUserByEmailRow{}, pgx.ErrNoRows
 	}
 	return dbgen.GetUserByEmailRow{
 		ID:              user.ID,
@@ -253,7 +253,7 @@ func (f *fakeQueries) GetUserByID(ctx context.Context, id pgtype.UUID) (dbgen.Ge
 	key := uuidString(id)
 	user, ok := f.usersByID[key]
 	if !ok {
-		return dbgen.GetUserByIDRow{}, fmt.Errorf("user not found")
+		return dbgen.GetUserByIDRow{}, pgx.ErrNoRows
 	}
 	return dbgen.GetUserByIDRow{
 		ID:              user.ID,
@@ -274,7 +274,7 @@ func (f *fakeQueries) MarkUserEmailVerified(ctx context.Context, id pgtype.UUID)
 	key := uuidString(id)
 	user, ok := f.usersByID[key]
 	if !ok {
-		return dbgen.MarkUserEmailVerifiedRow{}, fmt.Errorf("user not found")
+		return dbgen.MarkUserEmailVerifiedRow{}, pgx.ErrNoRows
 	}
 	if !user.EmailVerifiedAt.Valid {
 		user.EmailVerifiedAt = pgTimestamp(time.Now())
@@ -310,17 +310,6 @@ func (f *fakeQueries) CreateEmailVerification(ctx context.Context, arg dbgen.Cre
 	return rec, nil
 }
 
-func (f *fakeQueries) DeleteEmailVerificationsByUser(ctx context.Context, userID pgtype.UUID) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for token, rec := range f.verificationsByToken {
-		if uuidString(rec.UserID) == uuidString(userID) {
-			delete(f.verificationsByToken, token)
-		}
-	}
-	return nil
-}
-
 func (f *fakeQueries) GetOrderByID(context.Context, pgtype.UUID) (dbgen.Order, error) {
 	return dbgen.Order{}, errNotImplemented
 }
@@ -339,7 +328,7 @@ func (f *fakeQueries) UpdateUserPassword(ctx context.Context, arg dbgen.UpdateUs
 	key := uuidString(arg.ID)
 	user, ok := f.usersByID[key]
 	if !ok {
-		return dbgen.UpdateUserPasswordRow{}, fmt.Errorf("user not found")
+		return dbgen.UpdateUserPasswordRow{}, pgx.ErrNoRows
 	}
 	user.PasswordHash = arg.PasswordHash
 	user.UpdatedAt = pgTimestamp(time.Now())
@@ -535,10 +524,6 @@ func (f *fakeQueries) GetCartByID(context.Context, dbgen.GetCartByIDParams) (dbg
 	return dbgen.Cart{}, errNotImplemented
 }
 
-func (f *fakeQueries) GetCartItemByID(context.Context, pgtype.UUID) (dbgen.CartItem, error) {
-	return dbgen.CartItem{}, errNotImplemented
-}
-
 func (f *fakeQueries) GetOrderByIDForUser(context.Context, dbgen.GetOrderByIDForUserParams) (dbgen.Order, error) {
 	return dbgen.Order{}, errNotImplemented
 }
@@ -595,7 +580,7 @@ func (f *fakeQueries) TouchCart(context.Context, dbgen.TouchCartParams) error {
 	return errNotImplemented
 }
 
-func (f *fakeQueries) TransferCartToUser(context.Context, dbgen.TransferCartToUserParams) error {
+func (f *fakeQueries) EndMergedCart(context.Context, dbgen.EndMergedCartParams) error {
 	return errNotImplemented
 }
 
@@ -645,10 +630,6 @@ func (f *fakeQueries) InsertDomainEvent(context.Context, dbgen.InsertDomainEvent
 
 func (f *fakeQueries) InsertWebhookDlq(context.Context, dbgen.InsertWebhookDlqParams) (dbgen.WebhookDlq, error) {
 	return dbgen.WebhookDlq{}, errNotImplemented
-}
-
-func (f *fakeQueries) ListActiveEndpointsForTopic(context.Context, string) ([]dbgen.WebhookEndpoint, error) {
-	return nil, errNotImplemented
 }
 
 func (f *fakeQueries) ListDomainEventsByTopic(context.Context, dbgen.ListDomainEventsByTopicParams) ([]dbgen.DomainEvent, error) {
@@ -753,14 +734,6 @@ func (f *fakeQueries) MarkAllNotificationsRead(ctx context.Context, arg dbgen.Ma
 
 func (f *fakeQueries) MarkNotificationRead(ctx context.Context, arg dbgen.MarkNotificationReadParams) (pgtype.UUID, error) {
 	return pgtype.UUID{}, errNotImplemented
-}
-
-func (f *fakeQueries) CountOrderItems(ctx context.Context, orderID pgtype.UUID) (int64, error) {
-	return 0, errNotImplemented
-}
-
-func (f *fakeQueries) GetOrderThumbnail(ctx context.Context, orderID pgtype.UUID) (string, error) {
-	return "", errNotImplemented
 }
 
 func (f *fakeQueries) ListAuditLogsFiltered(ctx context.Context, arg dbgen.ListAuditLogsFilteredParams) ([]dbgen.AuditLog, error) {

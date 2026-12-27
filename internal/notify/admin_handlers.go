@@ -234,7 +234,10 @@ func (h *AdminHandler) ReplayDelivery(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "replay webhook delivery")
 		return
 	}
-	_ = h.Store.DeleteDlqByDelivery(r.Context(), id)
+	if err := h.Store.DeleteDlqByDelivery(r.Context(), id); err != nil {
+		common.WriteError(w, r, err, "remove delivery from the failed list")
+		return
+	}
 	if h.Disp != nil && h.Disp.Replay != nil {
 		_ = h.Disp.Replay.Release(r.Context(), replayKey(delivery.EndpointID, delivery.EventID))
 	}

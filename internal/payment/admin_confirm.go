@@ -99,7 +99,7 @@ func (h Webhook) AdminConfirmPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.afterSettlement(ctx, res.slugs)
-	h.emitCallbackEvents(ctx, "admin", res)
+	h.announce(ctx, "admin", res)
 	common.JSON(w, http.StatusOK, map[string]any{"data": confirmPaymentResponse{
 		OrderID:       cart.UUIDString(res.order.ID),
 		OrderStatus:   string(dbgen.OrderStatusPAID),
@@ -198,6 +198,9 @@ func (h Webhook) confirmManualPayment(ctx context.Context, tenantID, orderID pgt
 	}
 	res.settled, res.slugs, res.notCommittedRows = true, slugs, notCommitted
 	res.order.Status = dbgen.OrderStatusPAID
+	if err := h.recordEvents(ctx, q, &res); err != nil {
+		return res, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return res, fmt.Errorf("commit: %w", err)
 	}
