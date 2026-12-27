@@ -234,7 +234,7 @@ paths:
                 properties:
                   data: { $ref: '#/components/schemas/TwoFactorSetup' }
         '400':
-          description: '`PASSWORD_INVALID`'
+          description: '`PASSWORD_INVALID`; `INVALID_BODY`: the body is not valid JSON'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -289,7 +289,7 @@ paths:
                       enabled: { type: boolean }
                       recoveryCodes: { $ref: '#/components/schemas/RecoveryCodes' }
         '400':
-          description: '`TWO_FACTOR_CODE_INVALID`'
+          description: '`TWO_FACTOR_CODE_INVALID`; `INVALID_BODY`: the body is not valid JSON'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -343,7 +343,7 @@ paths:
                     properties:
                       recoveryCodes: { $ref: '#/components/schemas/RecoveryCodes' }
         '400':
-          description: '`TWO_FACTOR_CODE_INVALID`'
+          description: '`TWO_FACTOR_CODE_INVALID`; `INVALID_BODY`: the body is not valid JSON'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -393,7 +393,7 @@ paths:
         '204':
           description: Switched off
         '400':
-          description: '`PASSWORD_INVALID` or `TWO_FACTOR_CODE_INVALID`'
+          description: '`PASSWORD_INVALID` or `TWO_FACTOR_CODE_INVALID`; `INVALID_BODY`: the body is not valid JSON'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -445,7 +445,7 @@ paths:
                 properties:
                   data: { $ref: '#/components/schemas/LoginResponse' }
         '400':
-          description: '`TWO_FACTOR_CODE_INVALID`'
+          description: '`TWO_FACTOR_CODE_INVALID`; `INVALID_BODY`: the body is not valid JSON'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -2612,8 +2612,8 @@ paths:
                 required: [data]
                 properties:
                   data: { $ref: '#/components/schemas/Cart' }
-        '400': { description: Invalid id or qty }
-        '401': { description: '`UNAUTHORIZED`: the cart belongs to a customer who is not signed in' }
+        '400': { description: '`BAD_REQUEST` (invalid id or qty) or `INVALID_BODY` (the body is not valid JSON)' }
+        '401': { description: '`UNAUTHORIZED`: the cart belongs to a customer and the token is no longer valid' }
         '404': { description: '`NOT_FOUND` (cart or bundle), or `FEATURE_DISABLED` while the feature is off' }
         '409': { description: '`BUNDLE_UNAVAILABLE` (over, or an item is not for sale) | `OUT_OF_STOCK` (`details: {productId, variantId, slug}`) | `IDEMPOTENT_REPLAY`' }
   /api/v1/carts/{id}/apply-voucher:
