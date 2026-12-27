@@ -79,6 +79,9 @@ func (h *Handler) Products(w http.ResponseWriter, r *http.Request) {
 	// clients that send neither q nor include receive exactly the previous shape.
 	if params.Query != "" {
 		meta := map[string]any{"searchMode": result.SearchMode}
+		if result.CorrectedQuery != "" {
+			meta["correctedQuery"] = result.CorrectedQuery
+		}
 		if len(result.Suggestions) > 0 {
 			meta["suggestions"] = result.Suggestions
 		}

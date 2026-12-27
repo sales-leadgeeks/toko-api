@@ -62,6 +62,9 @@ func (r PopularityRefresher) Run(ctx context.Context) error {
 func (r PopularityRefresher) runOnce(ctx context.Context) {
 	started := time.Now()
 	stats, err := r.RefreshAll(ctx)
+	if err == nil {
+		err = RefreshSearchTerms(ctx, dbgen.New(r.Pool))
+	}
 	if r.Logger == nil {
 		return
 	}

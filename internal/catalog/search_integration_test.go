@@ -178,7 +178,7 @@ func TestIntegrationSearchFuzzyFallback(t *testing.T) {
 	require.Empty(t, res.Suggestions)
 
 	// Fuzzy still honours the other filters.
-	res = f.list(catalog.ListParams{Query: "spatu", Category: f.terms["pakaian"]})
+	res = f.list(catalog.ListParams{Query: "spatu", Categories: []string{f.terms["pakaian"]}})
 	require.EqualValues(t, 0, res.Total)
 }
 
@@ -236,7 +236,7 @@ func TestIntegrationSearchLongJunkQuery(t *testing.T) {
 
 func TestIntegrationSearchFacets(t *testing.T) {
 	f := newSearchFixture(t)
-	res := f.list(catalog.ListParams{Category: f.terms["pakaian"], IncludeFacets: true})
+	res := f.list(catalog.ListParams{Categories: []string{f.terms["pakaian"]}, IncludeFacets: true})
 	require.EqualValues(t, 2, res.Total)
 	require.NotNil(t, res.Facets)
 

@@ -191,10 +191,11 @@ type Querier interface {
 	CountProductQuestions(ctx context.Context, arg CountProductQuestionsParams) (int64, error)
 	// Search predicate shared by every public list/facet query below:
 	//   match_mode 'fts'   -> websearch_to_tsquery('simple', q) against the stored
-	//                         products.search_vector_simple column (title weight A, description B),
+	//                         products.search_vector_simple column (title A, names B, description C),
 	//                         kept current by trg_products_search_vector_simple and served by
 	//                         idx_products_search_simple (migration 000049). Ranking reads the same
 	//                         stored column, so neither the filter nor ts_rank rebuilds tsvectors.
+	//                         The vector also holds the brand and category names (migration 000086).
 	//   match_mode 'fuzzy' -> pg_trgm word similarity (q <% title), served by idx_products_title_trgm;
 	//                         the caller sets pg_trgm.word_similarity_threshold with SET LOCAL.
 	// These are public storefront reads: every query in this block plus SuggestProductTitles
@@ -627,6 +628,9 @@ type Querier interface {
 	// Spends the points and writes the ledger row in one statement, so both happen or
 	// neither does. No row means the balance is below the cost.
 	RedeemLoyaltyPoints(ctx context.Context, arg RedeemLoyaltyPointsParams) (RedeemLoyaltyPointsRow, error)
+	// Writes the search text of products saved before migration 000086. The row trigger
+	// computes it and sets search_version.
+	RefreshProductSearchTerms(ctx context.Context, batch int32) (int64, error)
 	// Release quota reserved by an unpaid, expired, or cancelled order.
 	ReleaseFlashSaleReservations(ctx context.Context, orderID pgtype.UUID) error
 	// Returns the flash-sale quota of a paid order. A row leaves RESERVED/COMMITTED

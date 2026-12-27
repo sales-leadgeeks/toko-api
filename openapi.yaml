@@ -885,8 +885,8 @@ paths:
       summary: List products
       description: >-
         Lists products with filters, sorting and pagination. When `q` is set the
-        search uses full-text matching (`simple` config, no stemming) over title
-        and description; if that finds nothing and `q` has 3 to 64 characters,
+        search uses full-text matching (`simple` config, no stemming) over title,
+        brand name, category names and description, in this order of weight; if that finds nothing and `q` has 3 to 64 characters,
         it falls back to typo-tolerant trigram matching on the title
         (`meta.searchMode = fuzzy`). When both find nothing, `meta.suggestions`
         offers up to 5 closest titles. Longer queries (65-200 characters) get
@@ -909,12 +909,22 @@ paths:
             maxLength: 200
         - in: query
           name: category
+          description: Category slugs, separated by commas; a product matches any of them. At most 20.
           schema:
             type: string
         - in: query
           name: brand
+          description: Brand slugs, separated by commas; a product matches any of them. At most 20.
           schema:
             type: string
+        - in: query
+          name: minRating
+          description: Lowest average rating. Products without a review do not match.
+          schema: { type: number, minimum: 1, maximum: 5 }
+        - in: query
+          name: onSale
+          description: With true, only products below their former price (`compareAt`) or in a running flash sale
+          schema: { type: boolean }
         - in: query
           name: minPrice
           schema:
@@ -8303,6 +8313,12 @@ components:
             `fts` = full-text matches (or nothing matched); `fuzzy` = full-text
             found nothing and `data` holds typo-tolerant title matches (show
             "results for similar products").
+        correctedQuery:
+          type: string
+          description: >-
+            The query in the wording of the products that were found, for "showing
+            results for ...". Only with `searchMode` `fuzzy`, and only when a word
+            changed.
         suggestions:
           type: array
           maxItems: 5

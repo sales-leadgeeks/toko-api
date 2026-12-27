@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -307,13 +308,13 @@ func (f *fakeCatalogQueries) CountProductsPublic(ctx context.Context, arg dbgen.
 func (f *fakeCatalogQueries) ListProductsPublic(ctx context.Context, arg dbgen.ListProductsPublicParams) ([]dbgen.ListProductsPublicRow, error) {
 	f.lastList = arg
 	filtered := f.filterProducts(dbgen.CountProductsPublicParams{
-		Q:            arg.Q,
-		MatchMode:    arg.MatchMode,
-		CategorySlug: arg.CategorySlug,
-		BrandSlug:    arg.BrandSlug,
-		MinPrice:     arg.MinPrice,
-		MaxPrice:     arg.MaxPrice,
-		InStock:      arg.InStock,
+		Q:             arg.Q,
+		MatchMode:     arg.MatchMode,
+		CategorySlugs: arg.CategorySlugs,
+		BrandSlugs:    arg.BrandSlugs,
+		MinPrice:      arg.MinPrice,
+		MaxPrice:      arg.MaxPrice,
+		InStock:       arg.InStock,
 	})
 	start := int(arg.OffsetValue)
 	if start > len(filtered) {
@@ -409,10 +410,10 @@ func (f *fakeCatalogQueries) filterProducts(arg dbgen.CountProductsPublicParams)
 		if !matchesString(arg.Q, row.Title) {
 			continue
 		}
-		if !matchesEqual(arg.CategorySlug, f.categorySlugForProduct(row.Slug)) {
+		if !matchesAny(arg.CategorySlugs, f.categorySlugForProduct(row.Slug)) {
 			continue
 		}
-		if !matchesEqual(arg.BrandSlug, f.brandSlugForProduct(row.Slug)) {
+		if !matchesAny(arg.BrandSlugs, f.brandSlugForProduct(row.Slug)) {
 			continue
 		}
 		if !matchesMin(arg.MinPrice, row.Price) || !matchesMax(arg.MaxPrice, row.Price) {
@@ -459,11 +460,8 @@ func matchesString(pattern pgtype.Text, value string) bool {
 	return strings.Contains(strings.ToLower(value), strings.ToLower(pattern.String))
 }
 
-func matchesEqual(pattern pgtype.Text, value string) bool {
-	if !pattern.Valid || pattern.String == "" {
-		return true
-	}
-	return strings.EqualFold(pattern.String, value)
+func matchesAny(slugs []string, value string) bool {
+	return len(slugs) == 0 || slices.Contains(slugs, value)
 }
 
 func matchesMin(pattern pgtype.Int8, price int64) bool {

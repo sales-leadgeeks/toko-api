@@ -456,6 +456,21 @@ func (q *Queries) RecordSearchQuery(ctx context.Context, arg RecordSearchQueryPa
 	return err
 }
 
+const refreshProductSearchTerms = `-- name: RefreshProductSearchTerms :execrows
+UPDATE products SET search_version = 0
+WHERE id IN (SELECT old.id FROM products old WHERE old.search_version IS NULL ORDER BY old.id LIMIT $1 FOR UPDATE SKIP LOCKED)
+`
+
+// Writes the search text of products saved before migration 000086. The row trigger
+// computes it and sets search_version.
+func (q *Queries) RefreshProductSearchTerms(ctx context.Context, batch int32) (int64, error) {
+	result, err := q.db.Exec(ctx, refreshProductSearchTerms, batch)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setSavedSearchAlert = `-- name: SetSavedSearchAlert :one
 UPDATE saved_searches
 SET alert_checked_at = CASE WHEN $1::boolean AND NOT alert_enabled THEN now() ELSE alert_checked_at END,

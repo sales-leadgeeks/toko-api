@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"mime/multipart"
 	"net/textproto"
+	"strings"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -45,8 +46,10 @@ func (c *contract) storefront() {
 	c.call(request{op: "GET /api/v1/categories", want: 200})
 	c.call(request{op: "GET /api/v1/brands", want: 200})
 	c.call(request{op: "GET /api/v1/products", want: 200})
-	c.call(request{op: "GET /api/v1/products", query: "q=product&facets=true&sort=price:asc&page=1&limit=1", want: 200})
-	c.call(request{op: "GET /api/v1/products", query: "q=prodact+shrit&facets=true", want: 200})
+	c.call(request{op: "GET /api/v1/products", query: "q=product&include=facets&sort=price:asc&page=1&limit=1", want: 200})
+	c.call(request{op: "GET /api/v1/products", query: "q=" + strings.Replace(item.slug, "shirt", "shrit", 1) + "&include=facets", want: 200})
+	c.call(request{op: "GET /api/v1/products", query: "category=" + item.category + "," + other.category + "&brand=" + item.brand + "&minRating=1&onSale=true", want: 200})
+	c.call(request{op: "GET /api/v1/products", query: "minRating=9", want: 400})
 	c.call(request{op: "GET /api/v1/products", query: "minPrice=abc", want: 400})
 	c.call(request{op: "GET /api/v1/products/{slug}", path: []string{item.slug}, want: 200})
 	c.call(request{op: "GET /api/v1/products/{slug}", path: []string{"unknown"}, want: 404})

@@ -693,6 +693,7 @@ type Product struct {
 	LowStockThreshold  pgtype.Int4        `json:"low_stock_threshold"`
 	WeightGram         pgtype.Int4        `json:"weight_gram"`
 	FirstPublishedAt   pgtype.Timestamptz `json:"first_published_at"`
+	SearchVersion      pgtype.Int2        `json:"search_version"`
 	SearchVectorSimple interface{}        `json:"search_vector_simple"`
 }
 

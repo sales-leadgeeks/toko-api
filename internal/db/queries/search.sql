@@ -146,3 +146,9 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
   AND p.title ILIKE sqlc.arg(like_pattern)::text
 ORDER BY (p.title ILIKE sqlc.arg(like_prefix)::text) DESC, COALESCE(ps.units_sold, 0) DESC, p.title, p.id
 LIMIT sqlc.arg(limit_value);
+
+-- name: RefreshProductSearchTerms :execrows
+-- Writes the search text of products saved before migration 000086. The row trigger
+-- computes it and sets search_version.
+UPDATE products SET search_version = 0
+WHERE id IN (SELECT old.id FROM products old WHERE old.search_version IS NULL ORDER BY old.id LIMIT sqlc.arg(batch) FOR UPDATE SKIP LOCKED);

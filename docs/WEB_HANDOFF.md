@@ -655,19 +655,20 @@ photos. Allow the CDN host in `next.config.mjs`.
 
 ### WEB-31 Search facets and corrections
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoint:** `GET /products?include=facets`
 - **Role:** public
 - **Flag:** none
 
 `include=facets` already returns `facets` with product counts for categories,
-brands, price buckets and stock. Two additions are planned:
+brands, price buckets and stock. New:
 
 - `category` and `brand` accept a comma-separated list of slugs; a product matches
   any of them.
 - `meta.correctedQuery` appears with `meta.searchMode = "fuzzy"` and holds the
   closest known wording of the query.
-- `minRating` (1 to 5) and `onSale=true` filter the list.
+- `minRating` (1 to 5) and `onSale=true` filter the list and the facets.
+- The search also finds products by the names of their brand and category.
 
 **UI:** replace the two taxonomy calls in `searchApi.getFacets` with
 `include=facets`, show the counts, allow several categories and brands, and show

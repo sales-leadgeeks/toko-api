@@ -224,18 +224,18 @@ func TestCatalogSearchFacets(t *testing.T) {
 
 	// Own-dimension exclusion: each facet carries every filter except its own.
 	require.NotNil(t, queries.lastFacetCat)
-	require.Equal(t, pgtype.Text{String: "acme", Valid: true}, queries.lastFacetCat.BrandSlug)
+	require.Equal(t, []string{"acme"}, queries.lastFacetCat.BrandSlugs)
 	require.Equal(t, pgtype.Bool{Bool: true, Valid: true}, queries.lastFacetCat.InStock)
 	require.Equal(t, pgtype.Int8{Int64: 1000, Valid: true}, queries.lastFacetCat.MinPrice)
 	require.NotNil(t, queries.lastFacetBrand)
-	require.Equal(t, pgtype.Text{String: "fashion", Valid: true}, queries.lastFacetBrand.CategorySlug)
+	require.Equal(t, []string{"fashion"}, queries.lastFacetBrand.CategorySlugs)
 	require.NotNil(t, queries.lastFacetPrice)
-	require.Equal(t, pgtype.Text{String: "fashion", Valid: true}, queries.lastFacetPrice.CategorySlug)
-	require.Equal(t, pgtype.Text{String: "acme", Valid: true}, queries.lastFacetPrice.BrandSlug)
+	require.Equal(t, []string{"fashion"}, queries.lastFacetPrice.CategorySlugs)
+	require.Equal(t, []string{"acme"}, queries.lastFacetPrice.BrandSlugs)
 	require.Equal(t, catalog.DefaultPriceBucketEdges, queries.lastFacetPrice.Edges)
 	require.NotNil(t, queries.lastFacetStock)
 	require.Equal(t, pgtype.Int8{Int64: 1000, Valid: true}, queries.lastFacetStock.MinPrice)
-	require.Equal(t, pgtype.Text{String: "acme", Valid: true}, queries.lastFacetStock.BrandSlug)
+	require.Equal(t, []string{"acme"}, queries.lastFacetStock.BrandSlugs)
 }
 
 func TestCatalogSearchFacetsEmptyAreArrays(t *testing.T) {
