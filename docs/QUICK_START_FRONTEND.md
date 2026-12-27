@@ -1,767 +1,208 @@
-# Quick Start Guide untuk Frontend Developer
+# Quick start for frontend developers
 
-Panduan cepat integrasi API Toko untuk tim frontend.
+How a web shop signs in, shows products, fills a cart and pays. The code needs no library.
 
-## 📦 Setup Awal
+- Every endpoint, field and error: [`openapi.yaml`](../openapi.yaml), and [contracts/README.md](contracts/README.md) with examples.
+- Types used below: [types.ts](types.ts).
+- What changed for the storefront: [WEB_HANDOFF.md](WEB_HANDOFF.md).
 
-### Base URL
-```javascript
-// .env.local
+## 1. What every request needs
+
+```bash
+# .env.local of the web shop
 NEXT_PUBLIC_API_URL=http://localhost:8080/api/v1
-# atau production
-NEXT_PUBLIC_API_URL=https://api.toko.com/api/v1
 ```
 
-The storefront uses this value directly as the API base URL. Do not append
-another `/api/v1` in individual requests. In local mock mode, the storefront
-uses `NEXT_PUBLIC_API_URL=mock` and MSW instead of this backend.
+Paths below start after `/api/v1`. Send:
 
-### Current commerce workflows
+| What | When |
+|---|---|
+| `credentials: 'include'` | Always. The refresh token is an `HttpOnly` cookie. |
+| `Authorization: Bearer <accessToken>` | When somebody is signed in, on cart requests too. |
+| `X-CSRF-Token` with the value of the cookie `X-CSRF-Token` | On `POST`, `PUT`, `PATCH` and `DELETE` without a bearer token: register, sign in, refresh, guest carts. Any `GET` sets the cookie. |
+| `X-Tenant-ID: <store id>` | When the API serves several stores and the shop does not call it on the subdomain of a store. Without it the default store answers. |
 
-The API-backed storefront currently consumes:
+The origin of the shop must be in `CORS_ALLOWED_ORIGINS`. When shop and API run on different
+hosts, set `SECURITY_CSRF_COOKIE_DOMAIN` to the domain they share, otherwise the page cannot read
+the CSRF cookie.
 
-- `GET /api/v1/vouchers` and `GET /api/v1/flash-sales` for public promotion discovery.
-- `GET/PUT /api/v1/users/me/privacy`, `GET /api/v1/users/me/data-export`, and `DELETE /api/v1/users/me` for account privacy controls.
-- `POST /api/v1/orders/{orderId}/returns`, `/api/v1/returns`, and `/api/v1/support/tickets` for customer operations.
-- `GET /api/v1/payments/{orderId}/instructions` and `POST /api/v1/payments/{orderId}/proof` for payment guidance and proof upload.
+## 2. A client
 
-Admin workflows for returns, support, customers, inventory, settings, and
-flash-sale campaigns are listed in the [modular contract index](contracts/README.md).
+```ts
+import type { ApiError, ApiResponse, LoginResponse } from './types';
 
-### API Client Setup (Axios)
+const API = process.env.NEXT_PUBLIC_API_URL;
 
-```typescript
-// lib/api.ts
-import axios from 'axios';
+let accessToken: string | null = null; // in memory: scripts cannot steal it from storage
+let refreshing: Promise<boolean> | null = null;
 
-const api = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_API_URL,
-  timeout: 30000,
-  withCredentials: true, // Important! Untuk cookie refresh_token
-});
+export class ApiFailure extends Error {
+  constructor(readonly status: number, readonly code: string, message: string, readonly details?: unknown) {
+    super(message);
+  }
+}
 
-// Request interceptor - tambah token
-api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('accessToken');
+function csrfToken(): string {
+  const cookie = document.cookie.split('; ').find((c) => c.startsWith('X-CSRF-Token='));
+  return cookie ? cookie.slice('X-CSRF-Token='.length) : '';
+}
+
+async function send(method: string, path: string, body?: unknown, extra?: Record<string, string>, token = accessToken) {
+  const headers: Record<string, string> = { ...extra };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
+    headers.Authorization = `Bearer ${token}`;
+  } else if (method !== 'GET') {
+    if (!csrfToken()) await fetch(`${API}/storefront/config`, { credentials: 'include', cache: 'no-store' });
+    headers['X-CSRF-Token'] = csrfToken();
   }
-  return config;
-});
-
-// Response interceptor - handle refresh token
-api.interceptors.response.use(
-  (response) => response,
-  async (error) => {
-    const originalRequest = error.config;
-    
-    // Jika token expired dan belum retry
-    if (error.response?.status === 401 && !originalRequest._retry) {
-      originalRequest._retry = true;
-      
-      try {
-        // Refresh token (cookie otomatis dikirim)
-        const { data } = await axios.post(
-          `${process.env.NEXT_PUBLIC_API_URL}/auth/refresh`,
-          {},
-          { withCredentials: true }
-        );
-        
-        // Simpan token baru
-        localStorage.setItem('accessToken', data.data.accessToken);
-        
-        // Retry request dengan token baru
-        originalRequest.headers.Authorization = `Bearer ${data.data.accessToken}`;
-        return api(originalRequest);
-      } catch (refreshError) {
-        // Refresh gagal, redirect ke login
-        localStorage.removeItem('accessToken');
-        window.location.href = '/login';
-        return Promise.reject(refreshError);
-      }
-    }
-    
-    return Promise.reject(error);
-  }
-);
-
-export default api;
-```
-
----
-
-## 🔐 Authentication Flow
-
-### 1. Register
-```typescript
-// hooks/useAuth.ts
-export const useAuth = () => {
-  const register = async (name: string, email: string, password: string) => {
-    try {
-      const { data } = await api.post('/api/v1/auth/register', {
-        name,
-        email,
-        password,
-      });
-      
-      // Simpan token
-      localStorage.setItem('accessToken', data.data.accessToken);
-      
-      // Refresh token otomatis tersimpan di cookie
-      return data.data.user;
-    } catch (error) {
-      throw error.response?.data?.error;
-    }
-  };
-  
-  return { register };
-};
-```
-
-### 2. Login
-```typescript
-const login = async (email: string, password: string) => {
-  const { data } = await api.post('/api/v1/auth/login', {
-    email,
-    password,
+  return fetch(API + path, {
+    method,
+    headers,
+    credentials: 'include',
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
-  
-  localStorage.setItem('accessToken', data.data.accessToken);
-  return data.data.user;
-};
-```
-
-### 3. Auto-refresh Token
-```typescript
-// Setup timer untuk auto-refresh sebelum expired
-useEffect(() => {
-  // Refresh setiap 14 menit (token expired 15 menit)
-  const interval = setInterval(async () => {
-    try {
-      const { data } = await api.post('/api/v1/auth/refresh');
-      localStorage.setItem('accessToken', data.data.accessToken);
-    } catch (error) {
-      console.error('Failed to refresh token');
-    }
-  }, 14 * 60 * 1000); // 14 menit
-  
-  return () => clearInterval(interval);
-}, []);
-```
-
-### 4. Logout
-```typescript
-const logout = async () => {
-  await api.post('/api/v1/auth/logout');
-  localStorage.removeItem('accessToken');
-  router.push('/login');
-};
-```
-
----
-
-## 🛒 Cart Management (Guest & User)
-
-### Setup Cart State
-```typescript
-// hooks/useCart.ts
-import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
-
-interface CartStore {
-  cartId: string | null;
-  anonId: string | null;
-  setCartId: (id: string) => void;
-  setAnonId: (id: string) => void;
-  clearCart: () => void;
 }
 
-export const useCartStore = create<CartStore>()(
-  persist(
-    (set) => ({
-      cartId: null,
-      anonId: null,
-      setCartId: (id) => set({ cartId: id }),
-      setAnonId: (id) => set({ anonId: id }),
-      clearCart: () => set({ cartId: null, anonId: null }),
-    }),
-    {
-      name: 'cart-storage',
-    }
-  )
-);
-```
-
-### Flow untuk Guest User
-```typescript
-// 1. Pertama kali buka aplikasi
-const initGuestCart = async () => {
-  const { cartId, anonId } = useCartStore.getState();
-  
-  // Jika belum punya cart, buat baru
-  if (!cartId) {
-    const { data } = await api.post('/api/v1/carts', {});
-    useCartStore.setState({
-      cartId: data.data.cartId,
-      anonId: data.data.anonId,
-    });
-  }
-};
-
-// 2. Add item ke cart
-const addToCart = async (productId: string, qty: number) => {
-  const { cartId } = useCartStore.getState();
-  
-  // Pastikan ada cart dulu
-  if (!cartId) await initGuestCart();
-  
-  const { data } = await api.post(`/api/v1/carts/${cartId}/items`, {
-    productId,
-    qty,
+/** Gets a new access token. Call it once when the page loads: true means signed in. */
+export function refresh(): Promise<boolean> {
+  refreshing ??= (async () => {
+    const res = await send('POST', '/auth/refresh', undefined, undefined, null);
+    accessToken = res.ok ? (await res.json()).data.accessToken : null;
+    return res.ok;
+  })().finally(() => {
+    refreshing = null;
   });
-  
-  return data.data; // Updated cart
-};
-
-// 3. Get cart
-const getCart = async () => {
-  const { cartId } = useCartStore.getState();
-  if (!cartId) return null;
-  
-  const { data } = await api.get(`/api/v1/carts/${cartId}`);
-  return data.data;
-};
-```
-
-### Merge Cart setelah Login
-```typescript
-// Panggil setelah login sukses
-const mergeGuestCart = async () => {
-  const { cartId, anonId } = useCartStore.getState();
-  
-  // Jika punya guest cart, merge ke user cart
-  if (cartId && anonId) {
-    try {
-      const { data } = await api.post('/api/v1/carts/merge', {
-        cartId,
-      });
-      
-      // Update dengan user cart ID
-      useCartStore.setState({
-        cartId: data.data.cartId,
-        anonId: null, // Clear anonId
-      });
-    } catch (error) {
-      console.error('Failed to merge cart:', error);
-    }
-  }
-};
-
-// Usage
-const handleLogin = async (email, password) => {
-  await login(email, password);
-  await mergeGuestCart(); // Merge setelah login
-  router.push('/');
-};
-```
-
----
-
-## 📦 Product Catalog
-
-### List Products dengan Filter
-```typescript
-interface ProductFilters {
-  q?: string;
-  category?: string;
-  brand?: string;
-  minPrice?: number;
-  maxPrice?: number;
-  inStock?: boolean;
-  sort?: 'price:asc' | 'price:desc' | 'title:asc' | 'title:desc' | 'popularity:desc' | 'rating:desc';
-  page?: number;
-  limit?: number;
+  return refreshing;
 }
 
-const fetchProducts = async (filters: ProductFilters) => {
-  const { data } = await api.get('/api/v1/products', { params: filters });
-  return {
-    products: data.data,
-    pagination: data.pagination,
-  };
-};
+export async function api<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
+  const signedIn = accessToken !== null;
+  let res = await send(method, path, body, headers);
+  if (res.status === 401 && signedIn && (await refresh())) res = await send(method, path, body, headers);
+  if (res.status === 204) return undefined as T;
+  const answer = await res.json();
+  if (!res.ok) {
+    const { code, message, details } = (answer as ApiError).error;
+    throw new ApiFailure(res.status, code, message, details);
+  }
+  return answer as T;
+}
 
-// Example usage
-const { products, pagination } = await fetchProducts({
-  category: 'smartphones',
-  minPrice: 5000000,
-  maxPrice: 15000000,
-  sort: 'price:asc',
-  page: 1,
-  limit: 20,
-});
-```
+export async function login(email: string, password: string) {
+  const { data } = await api<ApiResponse<LoginResponse>>('POST', '/auth/login', { email, password });
+  accessToken = data.accessToken;
+  return data.user;
+}
 
-### Search Products
-```typescript
-const searchProducts = async (query: string) => {
-  const { data } = await api.get('/api/v1/products', {
-    params: { q: query, limit: 10 },
-  });
-  return data.data;
-};
-
-// Dengan debounce
-import { debounce } from 'lodash';
-
-const debouncedSearch = debounce(async (query: string) => {
-  if (query.length < 3) return;
-  const results = await searchProducts(query);
-  setSearchResults(results);
-}, 300);
-```
-
----
-
-## 🛍️ Checkout Flow
-
-### Step 1: Validate Cart
-```typescript
-const cart = await getCart();
-if (!cart.items.length) {
-  return showError('Cart is empty');
+export async function logout() {
+  await api<void>('POST', '/auth/logout');
+  accessToken = null;
 }
 ```
 
-### Step 2: Select Shipping Address
-```typescript
-// Fetch user addresses
-const { data } = await api.get('/api/v1/users/me/addresses');
-const addresses = data.data;
+- An access token lasts 15 minutes (`ACCESS_TOKEN_TTL`). The client above gets a new one after a `401`.
+- `POST /auth/register` answers with the user and no token. Call `login` next.
+- An account with two-factor sign-in gets `401 TWO_FACTOR_REQUIRED` from login. Send
+  `details.challengeToken` and the code to `POST /auth/2fa/verify`.
 
-// Or create new address
-const newAddress = await api.post('/api/v1/users/me/addresses', {
-  label: 'Home',
-  receiverName: 'John Doe',
-  phone: '+6281234567890',
-  country: 'Indonesia',
-  province: 'DKI Jakarta',
-  city: 'Jakarta Selatan',
-  postalCode: '12190',
-  addressLine1: 'Jl. Sudirman No. 123',
-  addressLine2: '',
-  isDefault: true,
-});
-```
+## 3. Products
 
-### Step 3: Get Shipping Quote
-```typescript
-const getShippingRates = async (destination: string) => {
-  const { cartId } = useCartStore.getState();
-  const { data } = await api.post(`/api/v1/carts/${cartId}/quote/shipping`, {
-    destination,
-    courier: 'jne',
-    weightGram: 1000, // Calculate from cart items
-  });
-  
-  return data.data; // Array of shipping services
-};
-```
+```ts
+import type { ProductListParams, ProductListResponse } from './types';
 
-### Step 4: Create Order
-```typescript
-const checkout = async (checkoutData: {
-  shippingAddressId: string;
-  shippingService: string;
-  shippingCost: number;
-  paymentMethod: string;
-  notes?: string;
-}) => {
-  const { cartId } = useCartStore.getState();
-  
-  const { data } = await api.post('/api/v1/checkout', {
-    cartId,
-    ...checkoutData,
-  });
-  
-  // Clear cart after checkout
-  useCartStore.setState({ cartId: null });
-  
-  // Redirect ke payment
-  window.location.href = data.data.paymentUrl;
-  
-  return data.data;
-};
-```
-
----
-
-## 📱 Optimistic Updates
-
-### Update Cart Item Quantity
-```typescript
-const updateCartItemQty = async (itemId: string, qty: number) => {
-  const { cartId } = useCartStore.getState();
-  
-  // 1. Optimistic update UI
-  setCartItems((prev) =>
-    prev.map((item) => (item.id === itemId ? { ...item, qty } : item))
-  );
-  
-  try {
-    // 2. API call
-    const { data } = await api.patch(
-      `/api/v1/carts/${cartId}/items/${itemId}`,
-      { qty }
-    );
-    
-    // 3. Update dengan response dari server (recalculated pricing)
-    setCart(data.data);
-  } catch (error) {
-    // 4. Rollback on error
-    await getCart(); // Re-fetch cart
-    showError(error.response?.data?.error?.message);
-  }
-};
-```
-
----
-
-## 🎫 Voucher Management
-
-### Apply Voucher
-```typescript
-const applyVoucher = async (code: string) => {
-  const { cartId } = useCartStore.getState();
-  
-  try {
-    const { data } = await api.post(
-      `/api/v1/carts/${cartId}/apply-voucher`,
-      { code: code.toUpperCase() }
-    );
-    
-    showSuccess(`Voucher applied! Discount: ${formatCurrency(data.data.discount)}`);
-    
-    // Refresh cart untuk update pricing
-    await getCart();
-  } catch (error) {
-    const errorCode = error.response?.data?.error?.code;
-    
-    switch (errorCode) {
-      case 'VOUCHER_INVALID':
-        showError('Voucher tidak valid atau sudah expired');
-        break;
-      case 'VOUCHER_MIN_SPEND':
-        showError('Belum memenuhi minimum pembelian');
-        break;
-      case 'VOUCHER_ALREADY_USED':
-        showError('Anda sudah menggunakan voucher ini');
-        break;
-      default:
-        showError('Gagal menerapkan voucher');
-    }
-  }
-};
-```
-
-### Remove Voucher
-```typescript
-const removeVoucher = async () => {
-  const { cartId } = useCartStore.getState();
-  await api.delete(`/api/v1/carts/${cartId}/voucher`);
-  await getCart(); // Refresh cart
-};
-```
-
----
-
-## 📦 Order Tracking
-
-### List Orders
-```typescript
-const fetchOrders = async (page = 1) => {
-  const { data } = await api.get('/api/v1/orders', {
-    params: { page, limit: 10 },
-  });
-  return {
-    orders: data.data,
-    pagination: data.pagination,
-  };
-};
-```
-
-### Track Shipment
-```typescript
-const trackShipment = async (orderId: string) => {
-  const { data } = await api.get(`/api/v1/orders/${orderId}/shipment`);
-  
-  return {
-    trackingNumber: data.data.trackingNumber,
-    status: data.data.status,
-    tracking: data.data.tracking, // Array of tracking events
-  };
-};
-```
-
----
-
-## 💡 Helper Functions
-
-### Format Currency
-```typescript
-export const formatCurrency = (amount: number) => {
-  return new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    minimumFractionDigits: 0,
-  }).format(amount);
-};
-
-// Usage: formatCurrency(12000000) => "Rp 12.000.000"
-```
-
-### Format Date
-```typescript
-export const formatDate = (date: string) => {
-  return new Intl.DateTimeFormat('id-ID', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  }).format(new Date(date));
-};
-
-// Usage: formatDate("2025-12-07T10:00:00Z") => "7 Desember 2025"
-```
-
-### Order Status Labels
-```typescript
-export const ORDER_STATUS_LABELS = {
-  pending_payment: {
-    label: 'Menunggu Pembayaran',
-    color: 'yellow',
-    icon: 'clock',
-  },
-  paid: {
-    label: 'Dibayar',
-    color: 'blue',
-    icon: 'check',
-  },
-  packed: {
-    label: 'Dikemas',
-    color: 'blue',
-    icon: 'box',
-  },
-  shipped: {
-    label: 'Dikirim',
-    color: 'purple',
-    icon: 'truck',
-  },
-  out_for_delivery: {
-    label: 'Dalam Pengiriman',
-    color: 'purple',
-    icon: 'map-pin',
-  },
-  delivered: {
-    label: 'Selesai',
-    color: 'green',
-    icon: 'check-circle',
-  },
-  cancelled: {
-    label: 'Dibatalkan',
-    color: 'red',
-    icon: 'x-circle',
-  },
-};
-```
-
----
-
-## 🐛 Error Handling Best Practices
-
-### Centralized Error Handler
-```typescript
-export const handleApiError = (error: any) => {
-  const errorData = error.response?.data?.error;
-  
-  if (!errorData) {
-    return 'Terjadi kesalahan, silakan coba lagi';
-  }
-  
-  // Custom messages berdasarkan error code
-  const errorMessages: Record<string, string> = {
-    UNAUTHORIZED: 'Sesi Anda telah berakhir, silakan login kembali',
-    OUT_OF_STOCK: 'Maaf, produk tidak tersedia',
-    CART_EXPIRED: 'Keranjang Anda telah expired, silakan mulai belanja lagi',
-    RATE_LIMIT_EXCEEDED: 'Terlalu banyak percobaan, silakan tunggu sebentar',
-  };
-  
-  return errorMessages[errorData.code] || errorData.message;
-};
-
-// Usage
-try {
-  await addToCart(productId, qty);
-} catch (error) {
-  toast.error(handleApiError(error));
+export function products(params: ProductListParams) {
+  const query = new URLSearchParams(Object.entries(params).map(([key, value]) => [key, String(value)]));
+  return api<ProductListResponse>('GET', `/products?${query}`);
 }
 ```
 
----
+`products({ q: 'sepatu', inStock: true, include: 'facets', sort: 'price:asc' })` also returns
+`facets` for the filters and `meta` about the search: `searchMode: 'fuzzy'` means that only similar
+titles were found, and `suggestions` come when nothing was. One product is `GET /products/{slug}`.
 
-## 🧪 Testing
+## 4. Cart
 
-### Mock API untuk Development
-```typescript
-// lib/mock-api.ts
-export const mockProducts = [
-  {
-    id: 'uuid-1',
-    title: 'Samsung Galaxy S24',
-    slug: 'samsung-galaxy-s24',
-    price: 12000000,
-    imageUrl: '/images/products/s24.jpg',
-    // ... other fields
-  },
-];
+```ts
+import type { AddCartItemRequest, Cart, CreateCartResponse } from './types';
 
-// Gunakan saat development
-const useMockData = process.env.NODE_ENV === 'development' && 
-                    process.env.NEXT_PUBLIC_USE_MOCK === 'true';
+/** The cart of this browser. Keep the id, for example in localStorage. */
+export async function createCart() {
+  return (await api<ApiResponse<CreateCartResponse>>('POST', '/carts', {})).data.cartId;
+}
 
-export const fetchProducts = async (filters: ProductFilters) => {
-  if (useMockData) {
-    return { products: mockProducts, pagination: { ... } };
-  }
-  
-  return api.get('/api/v1/products', { params: filters });
-};
+export async function addToCart(cartId: string, item: AddCartItemRequest) {
+  return (await api<ApiResponse<Cart>>('POST', `/carts/${cartId}/items`, item)).data;
+}
+
+/** After the sign-in. Use the returned id from now on. */
+export async function mergeCart(guestCartId: string) {
+  return (await api<ApiResponse<{ cartId: string }>>('POST', '/carts/merge', { cartId: guestCartId })).data.cartId;
+}
 ```
 
----
+- `GET /carts/{id}` returns the lines with current prices. `priceChanges` lists what changed since the last look.
+- Changing and removing a line answers with the whole cart, so replace your copy with the answer.
+- `POST /carts/{id}/apply-voucher` with `{code}` answers `400` with `VOUCHER_INVALID`, `VOUCHER_MIN_SPEND` or
+  `VOUCHER_ALREADY_USED`. A cart has one voucher.
+- Once a cart belongs to a customer, changes need that customer's token.
 
-## 📊 Performance Optimization
+## 5. Checkout
 
-### React Query Setup
-```typescript
-// lib/react-query.ts
-import { QueryClient } from '@tanstack/react-query';
+```ts
+import type { Address, AddressRequest, CheckoutRequest, CheckoutResponse, ShippingRate } from './types';
 
-export const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 60 * 1000, // 1 minute
-      cacheTime: 5 * 60 * 1000, // 5 minutes
-      retry: 1,
-      refetchOnWindowFocus: false,
-    },
-  },
-});
+export async function saveAddress(address: AddressRequest) {
+  return (await api<ApiResponse<Address>>('POST', '/users/me/addresses', address)).data;
+}
 
-// Usage dengan React Query
-import { useQuery } from '@tanstack/react-query';
+export async function shippingRates(cartId: string, city: string, courier = 'jne') {
+  return (await api<ApiResponse<ShippingRate[]>>('POST', `/carts/${cartId}/quote/shipping`, { destination: city, courier })).data;
+}
 
-export const useProducts = (filters: ProductFilters) => {
-  return useQuery({
-    queryKey: ['products', filters],
-    queryFn: () => fetchProducts(filters),
-  });
-};
-
-export const useCart = () => {
-  const { cartId } = useCartStore();
-  
-  return useQuery({
-    queryKey: ['cart', cartId],
-    queryFn: () => getCart(),
-    enabled: !!cartId,
-    staleTime: 30 * 1000, // 30 seconds
-  });
-};
+export async function placeOrder(order: CheckoutRequest, attempt: string) {
+  return (await api<ApiResponse<CheckoutResponse>>('POST', '/checkout', order, { 'Idempotency-Key': attempt })).data;
+}
 ```
 
-### Infinite Scroll untuk Product List
-```typescript
-import { useInfiniteQuery } from '@tanstack/react-query';
+1. `shippingService` is `<courier>-<service>` of a rate in lower case, for example `jne-reg`. The server
+   sets the price. Send the cost you showed as `shippingCost`: when it is different now, nothing is
+   ordered and the answer is `409 SHIPPING_COST_CHANGED`.
+2. `POST /checkout/draft` takes the same body and returns the totals without ordering anything.
+3. Make one `attempt` key (`crypto.randomUUID()`) per checkout and send it again when you repeat the
+   request. A repeated request returns the order that exists already.
+4. Send the customer to `paymentUrl`. When it is empty, ask again with `POST /payments/intent` and `{orderId}`.
+5. After the payment page, read `GET /payments/{orderId}/status` until it is no longer `PENDING`.
 
-export const useInfiniteProducts = (filters: ProductFilters) => {
-  return useInfiniteQuery({
-    queryKey: ['products', filters],
-    queryFn: ({ pageParam = 1 }) => 
-      fetchProducts({ ...filters, page: pageParam }),
-    getNextPageParam: (lastPage) => {
-      const { page, perPage, totalItems } = lastPage.pagination;
-      const hasMore = page * perPage < totalItems;
-      return hasMore ? page + 1 : undefined;
-    },
-  });
-};
-```
+Show the reason and let the customer decide on `PRICE_CHANGED`, `PRODUCT_UNAVAILABLE`, `OUT_OF_STOCK`,
+`VOUCHER_NOT_APPLICABLE` and `VOUCHER_USAGE_EXCEEDED`: [contracts/checkout.md](contracts/checkout.md).
 
----
+## 6. Orders
 
-## 🔔 Real-time Updates (Optional)
+`GET /orders` and `GET /orders/{id}` have the status in lower case and a `statusLabel` in Indonesian.
+`GET /orders/{id}/shipment` has the tracking events.
 
-Jika backend menambahkan WebSocket untuk real-time order updates:
+Live status is a stream of server-sent events, not a WebSocket. It is off until the server has
+`ORDER_EVENTS_ENABLED=true`: check `features.orderEvents` of `GET /storefront/config`, and load the order
+again every minute when it is false. `EventSource` cannot send the token, so read the stream with `fetch`.
+[contracts/realtime.md](contracts/realtime.md) has the events.
 
-```typescript
-import { useEffect } from 'react';
-import { io } from 'socket.io-client';
+## 7. Errors
 
-export const useOrderUpdates = (orderId: string) => {
-  useEffect(() => {
-    const socket = io(process.env.NEXT_PUBLIC_WS_URL);
-    
-    socket.emit('subscribe', { orderId });
-    
-    socket.on('order:updated', (data) => {
-      // Update order status di UI
-      queryClient.invalidateQueries(['order', orderId]);
-    });
-    
-    return () => {
-      socket.disconnect();
-    };
-  }, [orderId]);
-};
-```
+Every error is `{"error": {"code", "message", "details"}}`. Decide by `code`, never by `message`, and treat a code
+you do not know like its HTTP status.
 
----
+| Code | What to do |
+|---|---|
+| `UNAUTHORIZED` (401) | Refresh once, then show the sign-in |
+| `CSRF_FAILED` (403) | Send any `GET`, read the cookie again and repeat the request |
+| `TENANT_FORBIDDEN` (403) | The account is no member of this store |
+| `FEATURE_DISABLED` (404) | Hide the feature |
+| `RATE_LIMIT_EXCEEDED` (429) | Wait for the seconds in `Retry-After` |
+| any 5xx | Offer a retry, and show `details.requestId` for support |
 
-## 📝 Checklist Integrasi
+## 8. Features that can be off
 
-- [ ] Setup API client dengan interceptors
-- [ ] Implement authentication flow (login, register, logout)
-- [ ] Setup auto-refresh token
-- [ ] Implement guest cart management
-- [ ] Implement cart merge setelah login
-- [ ] Implement product listing dengan filter
-- [ ] Implement product search dengan debounce
-- [ ] Implement add to cart
-- [ ] Implement voucher apply/remove
-- [ ] Implement checkout flow
-- [ ] Implement order list & detail
-- [ ] Implement shipment tracking
-- [ ] Setup error handling
-- [ ] Setup loading states
-- [ ] Setup React Query untuk caching
-- [ ] Testing semua flow (guest → login → checkout)
-
----
-
-## 🚀 Next Steps
-
-1. **Setup project:** Install dependencies dan configure API client
-2. **Test API:** Test semua endpoint dengan Postman/Insomnia
-3. **Build features:** Ikuti checklist di atas
-4. **Testing:** Test guest flow dan authenticated flow
-5. **Optimization:** Setup React Query dan optimistic updates
-
----
-
-## 📞 Need Help?
-
-- **API Documentation:** `/docs/API_CONTRACT.md`
-- **Backend Team:** #backend-support di Slack
-- **Bug Reports:** GitHub Issues
-
-**Happy Coding! 🎉**
+`GET /storefront/config` returns the name, colours and contact of the store, and `features`: which optional
+features are on. All of them are off by default. The [README](../README.md#features-that-are-off-by-default)
+lists the switches.
