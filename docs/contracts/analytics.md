@@ -1,19 +1,17 @@
 # Analytics Endpoints
 
-> **Last Updated:** 2026-10-25
+> **Last Updated:** 2026-12-27
 
 All analytics and report endpoints require a bearer token of a staff member with an ACTIVE membership in the tenant and the `analytics:read` permission (see [admin.md, Permissions per endpoint](admin.md#permissions-per-endpoint)); they are recorded in the audit log.
 
-## Tenant scope
-
-Every endpoint in this document returns data for the **current tenant only** (resolved from `X-Tenant-ID` / subdomain by the tenant middleware). A request without a tenant, or for a tenant that does not exist, gets `400 TENANT_REQUIRED`. The legacy `/api/v1/analytics/*` endpoints used to read global materialized views (every tenant's orders); since migration `000042` they run live tenant-scoped queries.
+Every endpoint answers with the data of the store in `X-Tenant-ID` only.
 
 ## Revenue rule
 
 One rule backs every revenue figure (`/analytics/sales`, `/analytics/top-products`, `/analytics/overview`, `/admin/analytics/overview`, `/admin/orders/stats`, `/admin/reports/*`):
 
-1. **Revenue statuses:** `PAID`, `PACKED`, `SHIPPED`, `OUT_FOR_DELIVERY`, `DELIVERED`. `PENDING_PAYMENT` and `CANCELLED` never count (a failed/expired payment moves the order to `CANCELLED`; there is no order-level `REFUNDED`/`EXPIRED` status).
-2. **Refunds** come from the `refunds` table. `refunded(order)` = sum of `refunds.amount` with status `PENDING` or `SUCCEEDED`. `FAILED` refunds are ignored. `PENDING` refunds **are subtracted**: the refund flow records a `PENDING` row before calling the payment gateway and leaves indeterminate outcomes `PENDING`, so the money is treated as leaving; if the refund later fails, the revenue comes back.
+1. **Revenue statuses:** `PAID`, `PACKED`, `SHIPPED`, `OUT_FOR_DELIVERY`, `DELIVERED`. `PENDING_PAYMENT`, `CANCELLED` and `EXPIRED` never count.
+2. **Refunds** come from the `refunds` table. `refunded(order)` = sum of `refunds.amount` with status `PENDING` or `SUCCEEDED`. A `PENDING` refund is subtracted because the money is probably leaving; if it fails later, the revenue comes back.
 3. An order is a **revenue order** iff it has a revenue status and is **not fully refunded** (`refunded < pricing_total`, or no refund at all). Partially refunded orders stay revenue orders.
 4. **Order-level amounts are net:** `pricing_total - refunded`. Used by `totalRevenue`, daily `revenue`, `averageOrderValue`, conversion `paidRevenue`, and all customer revenue figures. `averageOrderValue = totalRevenue / revenueOrders` (rounded; `0` when there are none).
 5. **Item-level amounts are gross:** `SUM(order_items.subtotal)` of revenue orders, before order-level discount/shipping/tax and **not reduced by partial refunds** (refunds are not allocated to items). Fully refunded orders are excluded. Used by top products, sales by category and sales by product. Item-level totals therefore do **not** have to equal order-level revenue.
@@ -27,8 +25,8 @@ Example: a 1,000,000 IDR delivered order with a 5,000 IDR partial refund contrib
 
 - Day buckets and date-only bounds use the tenant's `tenants.timezone` (IANA name, e.g. `Asia/Jakarta`). An empty or invalid value falls back to `UTC` (logged as a warning); the reports echo the zone actually used in `timezone`.
 - `/admin/reports/*`: `from`/`to` accept RFC3339 (used as-is) or `YYYY-MM-DD` = **midnight in the tenant timezone**. `day` values are `YYYY-MM-DD` tenant-local dates.
-- `/analytics/sales`: `day` is the tenant-local midnight rendered **with the tenant offset**, e.g. `2026-10-01T00:00:00+07:00` (previously always `...T00:00:00Z`). When `from`/`to` are omitted, the `days` window ends at the next tenant-local midnight.
-- `/admin/orders/stats` keeps its existing parsing: a date-only `startDate`/`endDate` is **UTC** midnight. For a WIB tenant `startDate=2026-10-01` therefore starts at 07:00 local time, and the same dates give different totals than `/admin/reports/*`. To get tenant-day totals from it, pass RFC3339 bounds with the offset (`startDate=2026-10-01T00:00:00+07:00`).
+- `/analytics/sales`: `day` is the tenant-local midnight rendered **with the tenant offset**, e.g. `2026-10-01T00:00:00+07:00`. When `from`/`to` are omitted, the `days` window ends at the next tenant-local midnight.
+- `/admin/orders/stats` is different: a date-only `startDate`/`endDate` is **UTC** midnight. For a WIB tenant `startDate=2026-10-01` therefore starts at 07:00 local time, and the same dates give different totals than `/admin/reports/*`. To get tenant-day totals from it, pass RFC3339 bounds with the offset (`startDate=2026-10-01T00:00:00+07:00`).
 - `/admin/analytics/overview` uses rolling windows (`now - N days`), not day boundaries.
 
 ## Common errors
@@ -47,8 +45,8 @@ Daily sales for `[from, to)`, one row per tenant-local day that has orders (days
 
 **Query parameters:**
 
-- `from`, `to` — RFC3339. Used only when **both** are given.
-- `days` — number of whole tenant-local days ending at the next local midnight, used when `from`/`to` are omitted. Defaults to the server's configured analytics range (fallback `30`).
+- `from`, `to` — RFC3339. Used only when **both** are given; one alone is ignored.
+- `days` — number of whole tenant-local days ending at the next local midnight, used when `from`/`to` are omitted. Default: `ANALYTICS_DEFAULT_RANGE_DAYS` (30).
 
 **Response:** `200 OK`
 
@@ -61,11 +59,11 @@ Daily sales for `[from, to)`, one row per tenant-local day that has orders (days
 ```
 
 - `day` — tenant-local midnight with offset
-- `paid_orders` — revenue orders (all revenue statuses, minus fully refunded orders; previously only `PAID`)
+- `paid_orders` — revenue orders
 - `all_orders` — every order created that day
 - `revenue` — net revenue (IDR) of the revenue orders
 
-Responses are cached in Redis per tenant, timezone and exact `from`/`to` instants for the configured TTL; the cache is cleared on payment webhooks and voucher changes.
+The answers of 9.1 to 9.3 are kept for 120 seconds (`REDIS_CACHE_TTL_ANALYTICS_SEC`). Payment callbacks and changes of vouchers clear them.
 
 ---
 
@@ -121,22 +119,19 @@ Sum of the 9.1 rows for the window. Use `days` (default 30, whole tenant-local d
 
 ## 9.4 Admin dashboard overview and order stats
 
-These two existing endpoints keep their paths and keys; their revenue numbers now follow the revenue rule, and both gain `revenueOrders`.
-
 ```http
-GET /api/v1/admin/analytics/overview?range=30d      # 7d | 30d | 90d | all, rolling window
+GET /api/v1/admin/analytics/overview?range=30d
 GET /api/v1/admin/orders/stats?startDate=2026-10-01T00:00:00+07:00&endDate=2026-11-01T00:00:00+07:00
 ```
 
-Changed fields (both responses):
-
-- `totalRevenue` — net revenue of revenue orders. Previously the sum of `pricing_total` over **all** statuses (orders stats) / non-cancelled orders; expect lower numbers when pending, cancelled or refunded orders exist.
-- `revenueOrders` — **new**: number of revenue orders.
-- `averageOrderValue` — `totalRevenue / revenueOrders` (rounded). Previously the average over all orders.
-- `totalOrders` and `pendingOrders`/`paidOrders`/`shippedOrders`/`deliveredOrders`/`cancelledOrders` are unchanged (every order, by status).
-- Overview `topProducts` — item-level gross of revenue orders (previously any non-cancelled order, including pending and refunded).
-
-`/admin/orders/stats` honors both `startDate` (inclusive) and `endDate` (exclusive); see **Timezone** for the UTC-midnight caveat on date-only values.
+- `range` is `all` or a number of days such as `7d`, `30d` (default) or `90d`: a window that ends now. Any other value counts as `30d`.
+- `startDate` is inclusive, `endDate` exclusive; see [Timezone](#timezone) for values without a time. `/admin/orders/stats` needs
+  the permission `orders:read`.
+- `totalRevenue`, `revenueOrders` and `averageOrderValue` (rounded) follow the revenue rule.
+- `totalOrders` counts every order. `pendingOrders`, `paidOrders`, `shippedOrders`, `deliveredOrders`, `cancelledOrders` and
+  `expiredOrders` count the orders that have this one status now. No counter shows packed orders and those out for delivery.
+- `topProducts` of the overview is the item-level gross of revenue orders.
+- `lowStockProducts` and `outOfStockProducts` of the overview describe the stock now, whatever the range.
 
 ---
 
@@ -223,14 +218,15 @@ GET /api/v1/admin/reports/conversion
 }
 ```
 
-Definitions (built from existing data; there is no checkout-session table):
+Definitions:
 
 - `cartsCreated` — carts (signed-in and anonymous) created in range
 - `checkoutsStarted` — orders created in range (every `POST /checkout` creates one `PENDING_PAYMENT` order)
 - `paidOrders` — revenue orders (includes partially refunded ones)
 - `pendingOrders` — `PENDING_PAYMENT`; `cancelledOrders` — `CANCELLED`
 - `refundedOrders` — revenue-status orders that are **fully** refunded
-- `checkoutsStarted = paidOrders + pendingOrders + cancelledOrders + refundedOrders`
+- Expired orders count in `checkoutsStarted` and have no counter of their own:
+  `checkoutsStarted - paidOrders - pendingOrders - cancelledOrders - refundedOrders`
 - `paidRevenue` — net revenue of `paidOrders`
 - `refundedAmount` — `PENDING` + `SUCCEEDED` refunds recorded against orders created in range
 - `checkoutRate = checkoutsStarted / cartsCreated`, `paymentRate = paidOrders / checkoutsStarted`, `conversionRate = paidOrders / cartsCreated`; `0` when the denominator is `0`

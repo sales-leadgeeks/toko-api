@@ -33,13 +33,13 @@ The keys are public: do not name a flag after a secret.
 again changes nothing. Only the variant that `GET /features` answers for this visitor is
 accepted, so nobody can count for another one.
 
-A customer is counted only while the privacy preference `analyticsTracking` is on. Without it
+A customer is counted only while the [privacy preferences](privacy.md#preferences) `analyticsTracking` and `dataProcessing` are on. Without it
 the answer is also `204`, and the customer still gets the variant. For a guest, send exposures only
 after the visitor accepted analytics. Exposures are deleted after a year.
 
 | Error | When |
 |---|---|
-| `400 VALIDATION_ERROR` | no `variant`, or nobody knows who the visitor is |
+| `400 VALIDATION_ERROR` | no `variant`, or nobody knows who the visitor is: a guest without `anonId`, or an expired token |
 | `404 NOT_FOUND` | no running experiment has this key |
 | `409 VARIANT_MISMATCH` | the visitor has another variant, for example since signing in. Load `GET /features` again |
 | `429 RATE_LIMIT_EXCEEDED` | more than `RATE_LIMIT_EXPOSURE_MAX` (60) per `RATE_LIMIT_EXPOSURE_WINDOW_SEC` (60) for a customer, or for one address of guests |

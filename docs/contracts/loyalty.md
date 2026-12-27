@@ -12,7 +12,8 @@ need a signed-in customer and only show that customer's own data.
 | `LOYALTY_PROGRAM_STORES` | Which stores may run a program (tenant ids). Empty means the default store. All stores share the balance of a customer, so the operator names the ones that may add to it |
 | `enabled` of the program | The program of one store. Staff set it (section 5) |
 
-With a switch off, sections 1 to 3 work as they always did and nobody earns points.
+Sections 1 to 3 work without any switch, but then nobody earns points. Their answers have no `data` envelope (the list
+of transactions has one).
 
 ## 1. Get Loyalty Profile
 
@@ -20,8 +21,6 @@ With a switch off, sections 1 to 3 work as they always did and nobody earns poin
 GET /api/v1/loyalty/profile
 Authorization: Bearer <token>
 ```
-
-Returns the authenticated user's loyalty profile including current points, tier, and progress toward the next tier.
 
 **Response:** `200 OK`
 
@@ -38,7 +37,7 @@ Returns the authenticated user's loyalty profile including current points, tier,
 }
 ```
 
-`next_tier_threshold` and `next_tier_name` are left out when there is no higher tier.
+`tier_progress` is a percentage. `next_tier_threshold` and `next_tier_name` are left out when there is no higher tier.
 
 **Tier values:** `bronze` | `silver` | `gold` | `platinum`
 
@@ -63,7 +62,7 @@ GET /api/v1/loyalty/transactions?page=1&limit=20&type=earned
 Authorization: Bearer <token>
 ```
 
-Returns a paginated list of point transactions for the authenticated user.
+The points of the customer, newest first.
 
 **Query parameters:**
 
@@ -121,7 +120,8 @@ Content-Type: application/json
 Authorization: Bearer <token>
 ```
 
-Redeems a reward from the loyalty catalog using the user's points.
+Spends points on a reward. The API only books the points: the answer has no voucher code, and the store hands the
+reward out itself.
 
 **Request:**
 
@@ -131,7 +131,8 @@ Redeems a reward from the loyalty catalog using the user's points.
 }
 ```
 
-- `reward_id` — string, required. ID of the reward from the active catalog.
+- `reward_id` — required: the `id` or the `name` of a reward in `GET /loyalty/program`. All stores of the server have the
+  same rewards.
 
 **Response:** `200 OK`
 
@@ -148,14 +149,12 @@ Redeems a reward from the loyalty catalog using the user's points.
 }
 ```
 
-Checking the balance, deducting the points and writing the ledger row are one database statement, so concurrent redemptions never spend a point twice.
+Two requests at the same moment never spend a point twice.
 
-**Idempotency-Key** (optional header, up to 200 printable ASCII characters, scoped to the customer and this endpoint): repeating the request with the same key spends nothing and returns the first redemption with `Idempotent-Replayed: true`. Using the key for another reward answers `422 IDEMPOTENCY_KEY_REUSED`.
+**Idempotency-Key** (optional header, up to 200 printable ASCII characters, scoped to the customer and this endpoint): repeating the request with the same key spends nothing and returns the first redemption with `Idempotent-Replayed: true`. Using the key for another reward answers `422 IDEMPOTENCY_KEY_REUSED`, and a key that is too long `400 IDEMPOTENCY_KEY_INVALID`.
 
-**Error responses:**
-
-- `400 BAD_REQUEST` with code `INSUFFICIENT_POINTS` — user has fewer points than the reward costs (`details: {required, available}`)
-- `400 BAD_REQUEST` with code `INVALID_REWARD` — reward ID not found or inactive
+**Errors:** `400 INSUFFICIENT_POINTS` (`details: {required, available}`), `400 INVALID_REWARD` (unknown or not active),
+`400 MISSING_REWARD` (no `reward_id`), `404 NOT_FOUND` (the customer has no loyalty profile).
 
 ---
 
@@ -326,11 +325,13 @@ rejections. A new customer who deletes the account stays counted in `rewarded`.
 
 ## Error Codes
 
-| Code                | HTTP Status | Description                      |
-| ------------------- | ----------- | -------------------------------- |
-| `UNAUTHORIZED`      | 401         | Token tidak valid atau expired   |
-| `NOT_FOUND`         | 404         | Profil loyalty tidak ditemukan   |
-| `FEATURE_DISABLED`  | 404         | Fitur tidak aktif                |
-| `VALIDATION_ERROR`  | 400         | Aturan program tidak valid       |
-| `INSUFFICIENT_POINTS`| 400        | Poin tidak cukup untuk redeem    |
-| `INVALID_REWARD`    | 400         | Reward tidak valid atau nonaktif |
+| HTTP | Code | Meaning |
+|---|---|---|
+| 400 | `INVALID_BODY` | The body is not valid JSON |
+| 400 | `VALIDATION_ERROR` | A rule of the program, or the `type` filter, is wrong (`details.field`) |
+| 400 | `INSUFFICIENT_POINTS`, `INVALID_REWARD`, `MISSING_REWARD`, `IDEMPOTENCY_KEY_INVALID` | See section 3 |
+| 401 | `UNAUTHORIZED` | No valid token |
+| 403 | `TENANT_FORBIDDEN` | The caller is not a member of the store |
+| 404 | `NOT_FOUND` | The customer has no loyalty profile |
+| 404 | `FEATURE_DISABLED` | The feature is off on the server or for the store |
+| 422 | `IDEMPOTENCY_KEY_REUSED` | See section 3 |

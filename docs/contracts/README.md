@@ -90,8 +90,8 @@ Cart changes, `POST /checkout/draft`, `POST /payments/intent`, `POST /orders/{or
 - A key counts for one store, customer, method and path.
 - Without Redis the server handles the request as if it had no key.
 
-`POST /checkout` has stronger rules: it keeps the key with the order and repeats the answer
-([checkout.md](checkout.md#idempotency-key)).
+`POST /checkout` and `POST /loyalty/redeem` have stronger rules: they keep the key with what it created and repeat the
+answer ([checkout.md](checkout.md#idempotency-key), [loyalty.md](loyalty.md#3-redeem-reward)).
 
 ### Request size
 
