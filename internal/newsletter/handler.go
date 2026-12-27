@@ -1,62 +1,107 @@
 package newsletter
 
 import (
-	"encoding/json"
 	"net/http"
 	"strconv"
 
 	"github.com/noah-isme/backend-toko/internal/common"
-	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
+// Handler exposes the newsletter over HTTP.
 type Handler struct {
 	Svc *Service
+	// AddressAttempts limits requests per mail address, on top of the limit per
+	// client. It writes the answer and returns false when the limit is reached.
+	AddressAttempts func(w http.ResponseWriter, r *http.Request, email string) bool
 }
 
-func NewHandler(svc *Service) *Handler {
-	return &Handler{Svc: svc}
+type tokenRequest struct {
+	Token string `json:"token"`
 }
 
-type subscribeRequest struct {
-	Email string `json:"email"`
-}
-
+// Subscribe handles POST /newsletter/subscribe.
 func (h *Handler) Subscribe(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	var req subscribeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		common.JSONError(w, http.StatusBadRequest, "INVALID_BODY", "invalid request body", nil)
+	const action = "subscribe to the newsletter"
+	var req struct {
+		Email  string  `json:"email"`
+		Locale *string `json:"locale"`
+	}
+	if err := common.DecodeJSON(r, &req); err != nil {
+		common.WriteError(w, r, err, action)
 		return
 	}
-
-	tenantID, ok := tenant.FromContext(ctx)
+	tenantID, ok := common.TenantUUID(r)
 	if !ok {
-		common.JSONError(w, http.StatusBadRequest, "MISSING_TENANT", "missing tenant context", nil)
+		common.WriteError(w, r, common.ErrMissingTenant(), action)
 		return
 	}
-
-	sub, err := h.Svc.Subscribe(ctx, tenantID, req.Email)
+	if h.AddressAttempts != nil && !h.AddressAttempts(w, r, req.Email) {
+		return
+	}
+	email, status, err := h.Svc.Subscribe(r.Context(), tenantID, req.Email, req.Locale)
 	if err != nil {
-		common.WriteError(w, r, err, "subscribe to the newsletter")
+		common.WriteError(w, r, err, action)
 		return
 	}
-
-	common.JSON(w, http.StatusOK, map[string]any{
-		"data": map[string]any{
-			"message": "Thank you for subscribing to our newsletter!",
-			"email":   sub.Email,
-			"status":  sub.Status,
-		},
-	})
+	message := "Thank you for subscribing to our newsletter!"
+	if status == StatusPending {
+		message = "Please check your inbox to confirm your subscription."
+	}
+	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{"message": message, "email": email, "status": status}})
 }
 
-func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	tenantID, ok := tenant.FromContext(ctx)
+// Confirm handles POST /newsletter/confirm.
+func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
+	const action = "confirm the newsletter subscription"
+	var req tokenRequest
+	if err := common.DecodeJSON(r, &req); err != nil {
+		common.WriteError(w, r, err, action)
+		return
+	}
+	tenantID, ok := common.TenantUUID(r)
 	if !ok {
-		common.JSONError(w, http.StatusBadRequest, "MISSING_TENANT", "missing tenant context", nil)
+		common.WriteError(w, r, common.ErrMissingTenant(), action)
+		return
+	}
+	if req.Token == "" {
+		common.WriteError(w, r, errMissingToken(), action)
+		return
+	}
+	if err := h.Svc.Confirm(r.Context(), tenantID, req.Token); err != nil {
+		common.WriteError(w, r, err, action)
+		return
+	}
+	writeStatus(w, StatusSubscribed)
+}
+
+// Unsubscribe handles POST /newsletter/unsubscribe. The storefront sends the token
+// as JSON. Mail programs post a form to the address in the List-Unsubscribe header
+// (RFC 8058), which has the token in its query.
+func (h *Handler) Unsubscribe(w http.ResponseWriter, r *http.Request) {
+	const action = "unsubscribe from the newsletter"
+	req := tokenRequest{Token: r.URL.Query().Get("token")}
+	if req.Token == "" {
+		if err := common.DecodeJSON(r, &req); err != nil {
+			common.WriteError(w, r, err, action)
+			return
+		}
+	}
+	if req.Token == "" {
+		common.WriteError(w, r, errMissingToken(), action)
+		return
+	}
+	if err := h.Svc.Unsubscribe(r.Context(), req.Token); err != nil {
+		common.WriteError(w, r, err, action)
+		return
+	}
+	writeStatus(w, StatusUnsubscribed)
+}
+
+// AdminList handles GET /admin/newsletter/subscribers.
+func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) {
+	tenantID, ok := common.TenantUUID(r)
+	if !ok {
+		common.WriteError(w, r, common.ErrMissingTenant(), "list newsletter subscribers")
 		return
 	}
 
@@ -73,7 +118,7 @@ func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	items, total, err := h.Svc.List(ctx, tenantID, limit, offset)
+	items, total, err := h.Svc.List(r.Context(), tenantID, limit, offset)
 	if err != nil {
 		common.WriteCodedError(w, r, err, "INTERNAL_ERROR", "list newsletter subscribers")
 		return
@@ -87,4 +132,10 @@ func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) {
 			"offset": offset,
 		},
 	})
+}
+
+func errMissingToken() error { return common.ErrValidation("token", "token is required") }
+
+func writeStatus(w http.ResponseWriter, status string) {
+	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]string{"status": status}})
 }

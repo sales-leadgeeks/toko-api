@@ -780,7 +780,7 @@ Each return gains `refund`, which is `null` until a refund starts:
 
 ### WEB-36 Newsletter confirmation and unsubscribe
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** public
 - **Flag:** `NEWSLETTER_DOUBLE_OPT_IN`
 
@@ -795,8 +795,11 @@ email. The answer is the same whether or not the address is already subscribed.
 The email links to `{PUBLIC_BASE_URL}/newsletter/confirm?token=...`, and every
 newsletter email links to `{PUBLIC_BASE_URL}/newsletter/unsubscribe?token=...`.
 
-Errors: `400 VALIDATION_ERROR`, `400 TOKEN_INVALID` (unknown, used or older than
-7 days).
+Both work whether the flag is on or off. A repeated `confirm` or `unsubscribe` with the
+same token answers `200` again, so a second press of the button needs no special case.
+
+Errors: `400 VALIDATION_ERROR`, `400 TOKEN_INVALID` (unknown, older than 7 days,
+replaced by a newer link, or used before an unsubscribe), `429 RATE_LIMIT_EXCEEDED`.
 
 **UI:** add the pages `/newsletter/confirm` and `/newsletter/unsubscribe`. Each
 reads `token` and calls the endpoint when the visitor presses a button, because

@@ -21,11 +21,11 @@ It is not legal advice: have a lawyer confirm the periods and texts below.
 | Recent and saved searches | `search_history`, `saved_searches` | convenience | the customer clears them, 180 days (history), or the account is deleted |
 | Popular searches | `search_query_visitors` | statistics | 30 days; the visitor is a keyed hash |
 | Product views | `user_product_views` | recommendations | the account is deleted |
-| Newsletter | `newsletter_subscribers` | marketing | the account is deleted |
+| Newsletter: address, language, times of confirmation and unsubscribe | `newsletter_subscribers` | marketing; the times are evidence of consent | the account is deleted; an address nobody confirmed: a week after its link expired |
 | Sessions, sign-in tokens | `sessions`, `password_resets`, `email_verifications` | security | expiry (sessions) or a week after expiry; job `housekeeping` |
 | Two-factor secrets | `user_two_factor`, `user_recovery_codes` | security | switched off or the account is deleted; encrypted or hashed |
 | Audit log: user, address, browser, action | `audit_logs` | security | `AUDIT_LOG_RETENTION_DAYS`; not removed with the account |
-| Order events | `domain_events` | mail and webhooks | not deleted; the mail address is removed with the account |
+| Events of orders, parcels, returns and alerts | `domain_events` | mail and webhooks | not deleted; the mail address is removed with the account |
 | Privacy choices | `user_privacy_preferences`, `privacy_preference_changes` | evidence of consent | the account is deleted |
 
 A test (`TestExportCoversEveryTable`) fails when a new table refers to a user and is
@@ -38,7 +38,7 @@ in neither the data export nor its list of exceptions.
 | See and receive a copy | `GET /users/me/data-export`, immediately |
 | Correct | profile, addresses and preferences endpoints |
 | Delete | `DELETE /users/me`, immediately, once orders and returns are finished |
-| Give and withdraw consent | `PUT /users/me/privacy`; marketing and tracking are off until chosen; every choice is recorded |
+| Give and withdraw consent | `PUT /users/me/privacy`; marketing and tracking are off until chosen; every choice is recorded. Newsletter: a confirmation link (`NEWSLETTER_DOUBLE_OPT_IN`) and an unsubscribe link in every mail |
 | Object to being counted | `analyticsTracking`; searches of these customers are not counted |
 
 ## Protection
@@ -68,6 +68,8 @@ in neither the data export nor its list of exceptions.
   writing within 3 x 24 hours. Prepare the text and the list of contacts beforehand.
   The audit log, `sessions` and the provider dashboards help to find who is affected.
   To end every session of everybody: `DELETE FROM sessions;` and rotate `JWT_SECRET`.
+  Unsubscribe links in newsletter mail sent before the rotation stop working, so remove
+  addresses by hand when somebody asks.
 - The law sets periods for other requests too. They were not checked against the
   official text here. The endpoints above answer immediately, so only requests that
   arrive by mail or chat need a process.

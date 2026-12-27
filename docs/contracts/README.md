@@ -17,6 +17,7 @@
 - [Payment](payment.md)
 - [Promotions](promotions.md)
 - [Notifications](notifications.md)
+- [Newsletter](newsletter.md)
 - [User Addresses](user.md)
 - [Privacy & Account](privacy.md)
 - [Returns & Support](customer-operations.md)
@@ -109,6 +110,7 @@ account and are the same in every store.
 | `METHOD_NOT_ALLOWED` | 405 | Method tidak didukung; lihat header `Allow` |
 | `CSRF_FAILED` | 403 | Token CSRF tidak ada atau tidak cocok; ambil cookie baru lalu ulangi |
 | `REQUEST_TIMEOUT` | 408 | Request dibatalkan sebelum dilayani |
+| `TOKEN_INVALID` | 400 | Tautan buletin tidak dikenal atau kedaluwarsa ([newsletter](newsletter.md)) |
 | `VOUCHER_INVALID` | 400 | Voucher tidak valid atau expired |
 | `VOUCHER_MIN_SPEND` | 400 | Tidak memenuhi minimum belanja |
 

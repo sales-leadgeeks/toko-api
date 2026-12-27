@@ -213,3 +213,25 @@ to verify and how to roll back.
   4. Allow the domain in the storefront's `next.config.mjs` (WEB-30).
 - **Verify:** upload an image to a product; its `url` opens in a browser.
 - **Roll back:** set `MEDIA_STORAGE_ENABLED=false`. Stored images stay visible.
+
+## OP-XX Switch on the newsletter confirmation
+
+- **What:** set `API_PUBLIC_BASE_URL` and then `NEWSLETTER_DOUBLE_OPT_IN=true` in the
+  environment of `toko-api`.
+- **Why:** new subscribers then confirm their address, so nobody can sign up somebody
+  else. `API_PUBLIC_BASE_URL` gives newsletter mail the unsubscribe button that mail
+  programs show; large mail providers expect it.
+- **When:** `API_PUBLIC_BASE_URL` at any time after the release. The flag after the
+  storefront has released the pages `/newsletter/confirm` and `/newsletter/unsubscribe`
+  (WEB-36). Until then the links in newsletter mail lead to a page that does not exist.
+- **How:**
+  1. Set `API_PUBLIC_BASE_URL=https://<api-host>`, without `/api/v1`. The API must be
+     reachable there from the internet.
+  2. Check at the mail provider that the domain signs its mail with DKIM. Mail programs
+     show the button only for signed mail.
+  3. Set `NEWSLETTER_DOUBLE_OPT_IN=true` and run `sudo systemctl restart toko-api`.
+- **Verify:** subscribe with an address of your own. The answer has
+  `"status": "PENDING"`, the link in the mail confirms the address, and the original text
+  of the welcome mail has a `List-Unsubscribe-Post` header.
+- **Roll back:** set the flag to `false` and restart. Links that were already sent keep
+  working, and addresses waiting for their confirmation can still confirm.

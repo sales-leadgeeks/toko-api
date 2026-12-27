@@ -1,20 +1,40 @@
+// Package newsletter keeps the addresses that receive the newsletter of a store.
 package newsletter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
-	"net/mail"
+	netmail "net/mail"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/rs/zerolog"
+
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
-	"github.com/rs/zerolog"
+	"github.com/noah-isme/backend-toko/internal/mail"
 )
 
+// Status of a subscriber. Only StatusSubscribed receives the newsletter.
+const (
+	StatusPending      = "PENDING"
+	StatusSubscribed   = "SUBSCRIBED"
+	StatusUnsubscribed = "UNSUBSCRIBED"
+)
+
+// confirmTTL is how long a confirmation link works.
+const confirmTTL = 7 * 24 * time.Hour
+
+// welcomeVoucher is offered in the welcome mail of a store that has it.
+const welcomeVoucher = "WELCOME50K"
+
+// Subscriber is a row of the staff list.
 type Subscriber struct {
 	ID        string    `json:"id"`
 	TenantID  string    `json:"tenantId"`
@@ -24,114 +44,136 @@ type Subscriber struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
+// Store is what the service reads and writes. Satisfied by *dbgen.Queries.
+type Store interface {
+	SubscribeNewsletter(context.Context, dbgen.SubscribeNewsletterParams) (dbgen.SubscribeNewsletterRow, error)
+	RequestNewsletterConfirmation(context.Context, dbgen.RequestNewsletterConfirmationParams) (dbgen.RequestNewsletterConfirmationRow, error)
+	ConfirmNewsletter(context.Context, dbgen.ConfirmNewsletterParams) (dbgen.ConfirmNewsletterRow, error)
+	IsNewsletterConfirmed(context.Context, dbgen.IsNewsletterConfirmedParams) (bool, error)
+	UnsubscribeNewsletter(context.Context, dbgen.UnsubscribeNewsletterParams) error
+	ListNewsletterSubscribers(context.Context, dbgen.ListNewsletterSubscribersParams) ([]dbgen.ListNewsletterSubscribersRow, error)
+	CountNewsletterSubscribers(context.Context, pgtype.UUID) (int64, error)
+	GetVoucherByTenant(context.Context, dbgen.GetVoucherByTenantParams) (dbgen.GetVoucherByTenantRow, error)
+}
+
+// Service subscribes, confirms and unsubscribes addresses.
 type Service struct {
-	Q       dbgen.Querier
-	Mail    common.EmailSender
-	BaseURL string
-	Log     zerolog.Logger
+	Q    Store
+	Mail *mail.Mailer
+	// DoubleOptIn asks new subscribers to confirm their address
+	// (NEWSLETTER_DOUBLE_OPT_IN). Confirming and unsubscribing work either way,
+	// because their links are already in people's mail.
+	DoubleOptIn bool
+	// Key signs unsubscribe tokens, see UnsubscribeKey.
+	Key []byte
+	// APIBaseURL is where mail programs reach this API (API_PUBLIC_BASE_URL). When
+	// it is empty, mail has no one-click unsubscribe, only the page.
+	APIBaseURL string
 }
 
-func NewService(q dbgen.Querier, mailer common.EmailSender, baseURL string, log zerolog.Logger) *Service {
-	return &Service{
-		Q:       q,
-		Mail:    mailer,
-		BaseURL: baseURL,
-		Log:     log,
+func errToken() error {
+	return common.NewAppError("TOKEN_INVALID", "the link is not valid or has expired", http.StatusBadRequest, nil)
+}
+
+// Subscribe adds an address and returns it in its normal form with its status. With
+// DoubleOptIn the answer is the same for every address, known or not.
+func (s *Service) Subscribe(ctx context.Context, tenantID pgtype.UUID, rawEmail string, locale *string) (email, status string, err error) {
+	rawEmail = strings.ToLower(strings.TrimSpace(rawEmail))
+	if rawEmail == "" {
+		return "", "", common.ErrValidation("email", "email is required")
 	}
-}
-
-func invalidEmail(message string) error {
-	return common.NewAppError("VALIDATION_ERROR", message, http.StatusBadRequest, nil)
-}
-
-func (s *Service) Subscribe(ctx context.Context, tenantIDStr, rawEmail string) (*Subscriber, error) {
-	cleanEmail := strings.ToLower(strings.TrimSpace(rawEmail))
-	if cleanEmail == "" {
-		return nil, invalidEmail("email is required")
-	}
-	addr, err := mail.ParseAddress(cleanEmail)
+	parsed, err := netmail.ParseAddress(rawEmail)
 	if err != nil {
-		return nil, invalidEmail("invalid email address")
+		return "", "", common.ErrValidation("email", "invalid email address")
 	}
-
-	tenantUUID, err := toUUID(tenantIDStr)
+	var language pgtype.Text
+	if locale != nil {
+		if err := mail.CheckLocale(*locale); err != nil {
+			return "", "", err
+		}
+		language = pgtype.Text{String: *locale, Valid: true}
+	}
+	if s.DoubleOptIn {
+		return parsed.Address, StatusPending, s.requestConfirmation(ctx, tenantID, parsed.Address, language)
+	}
+	row, err := s.Q.SubscribeNewsletter(ctx, dbgen.SubscribeNewsletterParams{TenantID: tenantID, Email: parsed.Address, Locale: language})
 	if err != nil {
-		return nil, common.ErrMissingTenant()
+		return "", "", fmt.Errorf("subscribe newsletter: %w", err)
 	}
+	s.sendWelcome(ctx, tenantID, row.ID, parsed.Address, row.Locale)
+	return parsed.Address, row.Status, nil
+}
 
-	sub, err := s.Q.SubscribeNewsletter(ctx, dbgen.SubscribeNewsletterParams{
-		TenantID: tenantUUID,
-		Email:    addr.Address,
+// requestConfirmation mails a new link, or tells a subscriber that there is
+// nothing to do.
+func (s *Service) requestConfirmation(ctx context.Context, tenantID pgtype.UUID, email string, locale pgtype.Text) error {
+	token, hash, err := newConfirmToken()
+	if err != nil {
+		return fmt.Errorf("newsletter token: %w", err)
+	}
+	row, err := s.Q.RequestNewsletterConfirmation(ctx, dbgen.RequestNewsletterConfirmationParams{
+		TenantID: tenantID, Email: email, Locale: locale, TokenHash: hash, ExpiresAt: timestamp(time.Now().Add(confirmTTL)),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("subscribe newsletter: %w", err)
+		return fmt.Errorf("request newsletter confirmation: %w", err)
 	}
-
-	res := &Subscriber{
-		ID:        uuid.UUID(sub.ID.Bytes).String(),
-		TenantID:  uuid.UUID(sub.TenantID.Bytes).String(),
-		Email:     sub.Email,
-		Status:    sub.Status,
-		CreatedAt: sub.CreatedAt.Time,
-		UpdatedAt: sub.UpdatedAt.Time,
+	if row.Status == StatusSubscribed {
+		s.send(ctx, tenantID, row.ID, email, row.Locale, mail.NewsletterDuplicate, mail.Data{})
+		return nil
 	}
-
-	// Asynchronously send welcome email via Resend SMTP
-	if s.Mail != nil {
-		go func(recipientEmail string) {
-			subject := "Selamat Datang di Toko Kios! 🛍️"
-			body := s.buildWelcomeEmail()
-			if err := s.Mail.Send(recipientEmail, subject, body); err != nil {
-				s.Log.Warn().Err(err).Str("email", recipientEmail).Msg("failed to send newsletter welcome email")
-			} else {
-				s.Log.Info().Str("email", recipientEmail).Msg("newsletter welcome email sent successfully")
-			}
-		}(addr.Address)
-	}
-
-	return res, nil
+	s.send(ctx, tenantID, row.ID, email, row.Locale, mail.NewsletterConfirm, mail.Data{
+		Link: s.Mail.TokenLink("/newsletter/confirm", token), ValidFor: confirmTTL,
+	})
+	return nil
 }
 
-func (s *Service) Unsubscribe(ctx context.Context, tenantIDStr, rawEmail string) error {
-	cleanEmail := strings.ToLower(strings.TrimSpace(rawEmail))
-	tenantUUID, err := toUUID(tenantIDStr)
-	if err != nil {
-		return fmt.Errorf("invalid tenant id: %w", err)
+// Confirm uses a confirmation token. Pressing the button again answers the same
+// for as long as the link is valid and the address is still subscribed. After an
+// unsubscribe the link is worthless, so it cannot bring the address back.
+func (s *Service) Confirm(ctx context.Context, tenantID pgtype.UUID, token string) error {
+	now, hash := timestamp(time.Now()), common.Sha256Hex(strings.TrimSpace(token))
+	row, err := s.Q.ConfirmNewsletter(ctx, dbgen.ConfirmNewsletterParams{Now: now, TenantID: tenantID, TokenHash: hash})
+	if err == nil {
+		s.sendWelcome(ctx, tenantID, row.ID, row.Email, row.Locale)
+		return nil
 	}
-
-	return s.Q.UnsubscribeNewsletter(ctx, dbgen.UnsubscribeNewsletterParams{
-		TenantID: tenantUUID,
-		Email:    cleanEmail,
-	})
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("confirm newsletter: %w", err)
+	}
+	confirmed, err := s.Q.IsNewsletterConfirmed(ctx, dbgen.IsNewsletterConfirmedParams{TenantID: tenantID, TokenHash: hash, Now: now})
+	if err != nil {
+		return fmt.Errorf("check newsletter confirmation: %w", err)
+	}
+	if !confirmed {
+		return errToken()
+	}
+	return nil
 }
 
-func (s *Service) List(ctx context.Context, tenantIDStr string, limit, offset int32) ([]Subscriber, int64, error) {
-	tenantUUID, err := toUUID(tenantIDStr)
-	if err != nil {
-		return nil, 0, fmt.Errorf("invalid tenant id: %w", err)
+// Unsubscribe ends the subscription a token names. It succeeds again and again,
+// and also when the address is not stored any more.
+func (s *Service) Unsubscribe(ctx context.Context, token string) error {
+	tenantID, subscriberID, ok := s.readUnsubscribeToken(strings.TrimSpace(token))
+	if !ok {
+		return errToken()
 	}
+	if err := s.Q.UnsubscribeNewsletter(ctx, dbgen.UnsubscribeNewsletterParams{TenantID: tenantID, ID: subscriberID}); err != nil {
+		return fmt.Errorf("unsubscribe newsletter: %w", err)
+	}
+	return nil
+}
 
-	if limit <= 0 {
-		limit = 20
-	}
-	if offset < 0 {
-		offset = 0
-	}
-
-	rows, err := s.Q.ListNewsletterSubscribers(ctx, dbgen.ListNewsletterSubscribersParams{
-		TenantID: tenantUUID,
-		Limit:    limit,
-		Offset:   offset,
-	})
+// List returns the addresses of a store, newest first, and how many of all are
+// subscribed.
+func (s *Service) List(ctx context.Context, tenantID pgtype.UUID, limit, offset int32) ([]Subscriber, int64, error) {
+	rows, err := s.Q.ListNewsletterSubscribers(ctx, dbgen.ListNewsletterSubscribersParams{TenantID: tenantID, Limit: limit, Offset: offset})
 	if err != nil {
 		return nil, 0, fmt.Errorf("list subscribers: %w", err)
 	}
-
-	total, err := s.Q.CountNewsletterSubscribers(ctx, tenantUUID)
+	total, err := s.Q.CountNewsletterSubscribers(ctx, tenantID)
 	if err != nil {
 		return nil, 0, fmt.Errorf("count subscribers: %w", err)
 	}
-
 	items := make([]Subscriber, 0, len(rows))
 	for _, r := range rows {
 		items = append(items, Subscriber{
@@ -143,63 +185,29 @@ func (s *Service) List(ctx context.Context, tenantIDStr string, limit, offset in
 			UpdatedAt: r.UpdatedAt.Time,
 		})
 	}
-
 	return items, total, nil
 }
 
-func (s *Service) buildWelcomeEmail() string {
-	storeURL := strings.TrimRight(s.BaseURL, "/")
-	if storeURL == "" {
-		storeURL = "https://www.tokokios.my.id"
+func (s *Service) sendWelcome(ctx context.Context, tenantID, id pgtype.UUID, email, locale string) {
+	data := mail.Data{Link: s.Mail.Page("/products")}
+	voucher, err := s.Q.GetVoucherByTenant(ctx, dbgen.GetVoucherByTenantParams{TenantID: tenantID, Code: welcomeVoucher})
+	switch {
+	case err == nil && voucher.Kind == dbgen.DiscountKindFixedAmount:
+		data.Voucher = &mail.Voucher{Code: voucher.Code, Amount: voucher.Value}
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("newsletter: welcome voucher not loaded")
 	}
-
-	return fmt.Sprintf(`<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8">
-<style>
-  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 24px; color: #0f172a; }
-  .card { max-width: 520px; margin: 0 auto; background: #ffffff; border-radius: 12px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); }
-  .header { background: #0f172a; padding: 32px 24px; text-align: center; color: #ffffff; }
-  .header h1 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -0.5px; }
-  .content { padding: 32px 24px; font-size: 15px; line-height: 1.6; }
-  .badge { display: inline-block; background: #ecfdf5; color: #047857; font-weight: 600; padding: 4px 12px; border-radius: 9999px; margin-bottom: 16px; font-size: 13px; }
-  .voucher-box { background: #f8fafc; border: 2px dashed #cbd5e1; border-radius: 8px; padding: 16px; text-align: center; margin: 24px 0; }
-  .voucher-code { font-family: monospace; font-size: 20px; font-weight: bold; color: #2563eb; letter-spacing: 2px; }
-  .button { display: block; width: fit-content; margin: 24px auto 0; background: #2563eb; color: #ffffff !important; text-decoration: none; padding: 12px 28px; border-radius: 8px; font-weight: 600; }
-  .footer { border-top: 1px solid #f1f5f9; padding: 20px 24px; text-align: center; font-size: 12px; color: #64748b; background: #f8fafc; }
-</style>
-</head>
-<body>
-<div class="card">
-  <div class="header">
-    <h1>Toko Kios</h1>
-  </div>
-  <div class="content">
-    <div class="badge">Terima Kasih Telah Berlangganan</div>
-    <h2 style="margin-top:0;">Halo Sahabat Toko Kios! 👋</h2>
-    <p>Terima kasih telah mendaftarkan email Anda untuk berlangganan buletin <strong>Toko Kios</strong>. Anda akan menerima update promo eksklusif, rilis produk baru, dan info flash sale spesial langsung di inbox Anda.</p>
-    <div class="voucher-box">
-      <div style="font-size: 13px; color: #64748b; margin-bottom: 6px;">Gunakan voucher sambutan khusus Anda:</div>
-      <div class="voucher-code">WELCOME50K</div>
-      <div style="font-size: 12px; color: #64748b; margin-top: 4px;">Potongan Rp 50.000 untuk pesanan pertama Anda</div>
-    </div>
-    <p style="text-align: center;">Mulai belanja sekarang dan temukan produk impian Anda:</p>
-    <a href="%s" class="button">Mulai Belanja</a>
-  </div>
-  <div class="footer">
-    <p>&copy; 2026 Toko Kios. Hak cipta dilindungi undang-undang.</p>
-    <p>Email ini dikirim otomatis karena Anda berlangganan di tokokios.my.id.</p>
-  </div>
-</div>
-</body>
-</html>`, storeURL)
+	s.send(ctx, tenantID, id, email, locale, mail.NewsletterWelcome, data)
 }
 
-func toUUID(value string) (pgtype.UUID, error) {
-	parsed, err := uuid.Parse(value)
-	if err != nil {
-		return pgtype.UUID{}, err
+// send adds what every newsletter mail has: the way out.
+func (s *Service) send(ctx context.Context, tenantID, id pgtype.UUID, email, locale, name string, data mail.Data) {
+	token := s.unsubscribeToken(tenantID, id)
+	data.Unsubscribe = s.Mail.TokenLink("/newsletter/unsubscribe", token)
+	if s.APIBaseURL != "" {
+		data.UnsubscribeOneClick = strings.TrimRight(s.APIBaseURL, "/") + "/api/v1/newsletter/unsubscribe?token=" + url.QueryEscape(token)
 	}
-	return pgtype.UUID{Bytes: parsed, Valid: true}, nil
+	s.Mail.Send(ctx, email, locale, name, data)
 }
+
+func timestamp(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }

@@ -54,6 +54,8 @@ func accessRoutes() []route {
 		{op: "GET /api/v1/vouchers", want: 200},
 		{op: "GET /api/v1/flash-sales", want: 200},
 		{op: "POST /api/v1/newsletter/subscribe", body: obj{"email": "$newEmail"}, want: 200},
+		{op: "POST /api/v1/newsletter/confirm", body: obj{"token": "unknown"}, want: 400},
+		{op: "POST /api/v1/newsletter/unsubscribe", body: obj{"token": "unknown"}, want: 400},
 		{op: "GET /api/v1/recommendations/personalized", want: 200},
 		{op: "GET /api/v1/recommendations/trending", want: 200},
 		{op: "GET /api/v1/products/{id}/frequently-bought-together", path: id("$product"), want: 200, foreign: 200},

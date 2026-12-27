@@ -286,7 +286,7 @@ func main() {
 		}
 	}
 	if err := app.Background.Wait(shutdownTimeout); err != nil {
-		logger.Warn().Err(err).Msg("account mail was still being sent when the shutdown grace elapsed")
+		logger.Warn().Err(err).Msg("mail was still being sent when the shutdown grace elapsed")
 	}
 }
 
@@ -699,8 +699,13 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	favoritesSvc := &favorites.Service{Q: queries}
 	favoritesHandler := &favorites.Handler{Svc: favoritesSvc}
 
-	newsletterSvc := newsletter.NewService(queries, mailer, cfg.PublicBaseURL, logger)
-	newsletterHandler := newsletter.NewHandler(newsletterSvc)
+	newsletterHandler := &newsletter.Handler{Svc: &newsletter.Service{
+		Q:           queries,
+		Mail:        requestMail,
+		DoubleOptIn: cfg.NewsletterDoubleOptIn,
+		Key:         newsletter.UnsubscribeKey(cfg.JWTSecret),
+		APIBaseURL:  cfg.APIPublicBaseURL,
+	}}
 
 	auditSample := envFloat("AUDIT_SAMPLING_RATE", 1.0)
 	if auditSample < 0 {
@@ -871,6 +876,34 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		return accountLimiter.Allow(w, r, "login-account:"+common.Fingerprint(strings.ToLower(strings.TrimSpace(email))))
 	}
 
+	newsletterLimiter := ratelimit.Handler{
+		Limiter: limiter,
+		Config: ratelimit.Config{
+			Key: func(r *http.Request) string {
+				ip := common.ClientIP(r)
+				if ip == "" {
+					ip = "unknown"
+				}
+				return "newsletter:" + ip
+			},
+			Window: time.Duration(envInt("RATE_LIMIT_NEWSLETTER_WINDOW_SEC", 300)) * time.Second,
+			Max:    envInt("RATE_LIMIT_NEWSLETTER_MAX", 30),
+		},
+		OnError: rateLimitErr,
+	}.Middleware
+	// Filling one person's inbox from many addresses.
+	newsletterAddressLimiter := ratelimit.Handler{
+		Limiter: limiter,
+		Config: ratelimit.Config{
+			Window: time.Duration(envInt("RATE_LIMIT_NEWSLETTER_ADDRESS_WINDOW_SEC", 3600)) * time.Second,
+			Max:    envInt("RATE_LIMIT_NEWSLETTER_ADDRESS_MAX", 5),
+		},
+		OnError: rateLimitErr,
+	}
+	newsletterHandler.AddressAttempts = func(w http.ResponseWriter, r *http.Request, email string) bool {
+		return newsletterAddressLimiter.Allow(w, r, "newsletter-address:"+common.Fingerprint(strings.ToLower(strings.TrimSpace(email))))
+	}
+
 	var httpMetrics *obs.HTTPMetrics
 	if metricsEnabled {
 		buckets := obs.ParseBucketsCSV(envOrDefault("OBS_METRICS_BUCKETS_MS", ""))
@@ -960,7 +993,12 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		v.Get("/products/{slug}/related", catalogHandler.Related)
 		v.Get("/vouchers", voucherHandler.PublicList)
 		v.Get("/flash-sales", campaignHandler.Public)
-		v.Post("/newsletter/subscribe", newsletterHandler.Subscribe)
+		v.Group(func(n chi.Router) {
+			n.Use(newsletterLimiter)
+			n.Post("/newsletter/subscribe", newsletterHandler.Subscribe)
+			n.Post("/newsletter/confirm", newsletterHandler.Confirm)
+			n.Post("/newsletter/unsubscribe", newsletterHandler.Unsubscribe)
+		})
 
 		// Recommendations
 		v.With(authMiddleware.Authenticate).Get("/recommendations/personalized", recommendationsHandler.Personalized)

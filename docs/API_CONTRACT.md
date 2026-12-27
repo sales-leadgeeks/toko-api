@@ -14,6 +14,7 @@
 - [Orders](contracts/orders.md)
 - [Payment](contracts/payment.md)
 - [Promotions](contracts/promotions.md)
+- [Newsletter](contracts/newsletter.md)
 - [User Addresses](contracts/user.md)
 - [Privacy & Account](contracts/privacy.md)
 - [Returns & Support](contracts/customer-operations.md)
