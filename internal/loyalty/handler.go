@@ -30,7 +30,8 @@ func (h *Handler) GetProfile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	profile, err := h.Svc.GetProfile(r.Context(), userID)
+	tenantID, _ := common.TenantUUID(r)
+	profile, err := h.Svc.GetProfileIn(r.Context(), tenantID, userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "loyalty profile not found", nil)
 		return
