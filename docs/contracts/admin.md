@@ -1620,7 +1620,7 @@ order id of another tenant returns `404`, and a voucher can only be redeemed
 ### Adding an admin route (backend)
 
 Register every new `/api/v1/admin` or `/api/v1/analytics` route in
-`cmd/api/routes_admin.go` with chi's `Method`, which accepts an
+`internal/app/routes_admin.go` with chi's `Method`, which accepts an
 `http.Handler` (`Get`/`Post`/... only accept an `http.HandlerFunc` and will not
 compile with a guard):
 
@@ -1633,6 +1633,6 @@ a.Method(http.MethodPost, "/import", rbac.RequireAll(d.Import.Run, rbac.PermCata
 Pick a permission from the list above (extend the matrix in
 `internal/rbac/roles.go` and this table if none fits). A route registered
 any other way is still blocked for customers by the group-level
-`rbac.RequireStaff`, and `TestAdminRoutesAreGuarded` (`cmd/api/routes_test.go`)
+`rbac.RequireStaff`, and `TestAdminRoutesAreGuarded` (`internal/app/routes_test.go`)
 fails until it is wrapped and added to the test's expected-route table. Add
 `x-permission` to its `openapi.yaml` operation.

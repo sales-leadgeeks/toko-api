@@ -510,20 +510,3 @@ func (q *Queries) StartOrderNumbers(ctx context.Context, arg StartOrderNumbersPa
 	err := row.Scan(&last_value)
 	return last_value, err
 }
-
-const updateOrderStatus = `-- name: UpdateOrderStatus :exec
-UPDATE orders
-SET status = $2,
-    updated_at = now()
-WHERE id = $1
-`
-
-type UpdateOrderStatusParams struct {
-	ID     pgtype.UUID `json:"id"`
-	Status OrderStatus `json:"status"`
-}
-
-func (q *Queries) UpdateOrderStatus(ctx context.Context, arg UpdateOrderStatusParams) error {
-	_, err := q.db.Exec(ctx, updateOrderStatus, arg.ID, arg.Status)
-	return err
-}

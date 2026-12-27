@@ -37,31 +37,6 @@ func (q *Queries) GetBrandByID(ctx context.Context, arg GetBrandByIDParams) (Get
 	return i, err
 }
 
-const getBrandBySlug = `-- name: GetBrandBySlug :one
-SELECT id, name, slug
-FROM brands
-WHERE tenant_id = $1
-  AND slug = $2
-`
-
-type GetBrandBySlugParams struct {
-	TenantID pgtype.UUID `json:"tenant_id"`
-	Slug     string      `json:"slug"`
-}
-
-type GetBrandBySlugRow struct {
-	ID   pgtype.UUID `json:"id"`
-	Name string      `json:"name"`
-	Slug string      `json:"slug"`
-}
-
-func (q *Queries) GetBrandBySlug(ctx context.Context, arg GetBrandBySlugParams) (GetBrandBySlugRow, error) {
-	row := q.db.QueryRow(ctx, getBrandBySlug, arg.TenantID, arg.Slug)
-	var i GetBrandBySlugRow
-	err := row.Scan(&i.ID, &i.Name, &i.Slug)
-	return i, err
-}
-
 const listBrands = `-- name: ListBrands :many
 SELECT id, name, slug
 FROM brands

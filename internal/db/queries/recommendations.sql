@@ -5,13 +5,6 @@ WHERE tenant_id = $1 AND user_id = $2
 ORDER BY last_viewed_at DESC
 LIMIT $3;
 
--- name: GetTopViewedProductsByUser :many
-SELECT product_id, view_count
-FROM user_product_views
-WHERE tenant_id = $1 AND user_id = $2
-ORDER BY view_count DESC, last_viewed_at DESC
-LIMIT $3;
-
 -- name: GetFrequentlyBoughtTogether :many
 SELECT 
     opp.product_id_a,
@@ -205,24 +198,6 @@ SELECT * FROM (
 ) combined
 ORDER BY score DESC, rating DESC, created_at DESC
 LIMIT $3;
-
--- name: UpsertUserRecommendationCache :one
-INSERT INTO user_recommendation_cache (tenant_id, user_id, recommendation_type, product_ids, expires_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, now())
-ON CONFLICT (tenant_id, user_id, recommendation_type)
-DO UPDATE SET
-    product_ids = EXCLUDED.product_ids,
-    expires_at = EXCLUDED.expires_at,
-    updated_at = now()
-RETURNING id, tenant_id, user_id, recommendation_type, product_ids, expires_at, created_at, updated_at;
-
--- name: GetUserRecommendationCache :one
-SELECT id, tenant_id, user_id, recommendation_type, product_ids, expires_at, created_at, updated_at
-FROM user_recommendation_cache
-WHERE tenant_id = $1 AND user_id = $2 AND recommendation_type = $3 AND expires_at > now();
-
--- name: DeleteExpiredRecommendationCache :exec
-DELETE FROM user_recommendation_cache WHERE expires_at <= now();
 
 -- name: GetTrendingProducts :many
 -- Ratings are added up once for the store. Asking per product read them for every

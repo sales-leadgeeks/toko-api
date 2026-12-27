@@ -33,22 +33,6 @@ func (q *Queries) DeleteStaleProductSalesForTenant(ctx context.Context, tenantID
 	return result.RowsAffected(), nil
 }
 
-const getProductSalesUnits = `-- name: GetProductSalesUnits :one
-SELECT units_sold FROM product_sales WHERE product_id = $1 AND tenant_id = $2
-`
-
-type GetProductSalesUnitsParams struct {
-	ProductID pgtype.UUID `json:"product_id"`
-	TenantID  pgtype.UUID `json:"tenant_id"`
-}
-
-func (q *Queries) GetProductSalesUnits(ctx context.Context, arg GetProductSalesUnitsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, getProductSalesUnits, arg.ProductID, arg.TenantID)
-	var units_sold int64
-	err := row.Scan(&units_sold)
-	return units_sold, err
-}
-
 const listTenantIDsForProductSales = `-- name: ListTenantIDsForProductSales :many
 
 SELECT id FROM tenants ORDER BY id

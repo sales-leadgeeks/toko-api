@@ -89,7 +89,7 @@ var customerTables = map[string]bool{
 }
 
 // accountQueryFiles export and delete a whole account, which is one person in all
-// stores. The access matrix (cmd/api/access_matrix_test.go) checks who may do it.
+// stores. The access matrix (internal/app/access_matrix_test.go) checks who may do it.
 var accountQueryFiles = map[string]bool{"privacy.sql": true}
 
 var (

@@ -324,10 +324,8 @@ func (f *searchFixture) refresh() {
 // unitsSold returns -1 when the product has no product_sales row.
 func (f *searchFixture) unitsSold(key string) int64 {
 	f.t.Helper()
-	var productID, tenantID pgtype.UUID
-	require.NoError(f.t, productID.Scan(f.ids[key]))
-	require.NoError(f.t, tenantID.Scan(f.tenantOf[key]))
-	units, err := dbgen.New(f.pool).GetProductSalesUnits(context.Background(), dbgen.GetProductSalesUnitsParams{ProductID: productID, TenantID: tenantID})
+	var units int64
+	err := f.pool.QueryRow(context.Background(), `SELECT units_sold FROM product_sales WHERE product_id = $1 AND tenant_id = $2`, f.ids[key], f.tenantOf[key]).Scan(&units)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return -1
 	}

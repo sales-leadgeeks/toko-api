@@ -87,12 +87,6 @@ FROM orders
 WHERE user_id = sqlc.arg(user_id)
   AND tenant_id = sqlc.arg(tenant_id);
 
--- name: UpdateOrderStatus :exec
-UPDATE orders
-SET status = $2,
-    updated_at = now()
-WHERE id = $1;
-
 -- name: ListOrderItemsByOrder :many
 SELECT oi.id, oi.order_id, oi.product_id, oi.variant_id, oi.title, oi.slug, oi.qty, oi.unit_price, oi.subtotal,
        COALESCE((SELECT pi.url FROM product_images pi WHERE pi.product_id = oi.product_id ORDER BY pi.sort_order, pi.id LIMIT 1), '')::text AS image_url

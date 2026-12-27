@@ -346,11 +346,6 @@ WHERE product_variants.id = sqlc.arg(id) AND product_id = sqlc.arg(product_id)
   AND EXISTS (SELECT 1 FROM products WHERE products.id = sqlc.arg(product_id) AND products.tenant_id = sqlc.arg(tenant_id))
 RETURNING id, product_id, sku, price, stock, attributes, tenant_id, weight_gram;
 
--- name: AdminDeleteProductVariant :execrows
-DELETE FROM product_variants
-WHERE product_variants.id = sqlc.arg(id) AND product_id = sqlc.arg(product_id)
-  AND EXISTS (SELECT 1 FROM products WHERE products.id = sqlc.arg(product_id) AND products.tenant_id = sqlc.arg(tenant_id));
-
 -- name: AdminGetPrimaryVariant :one
 SELECT id, product_id, sku, price, stock, attributes, tenant_id, weight_gram
 FROM product_variants

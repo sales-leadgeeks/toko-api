@@ -37,7 +37,7 @@ func (stubWebhookProvider) VerifyWebhook(_ *http.Request, body []byte) (payment.
 
 // slowVoucherSettler stands in for the voucher service's latency: it waits,
 // then settles through the real voucher.Service on the webhook's settlement
-// transaction (q), exactly like cmd/api/main.go wires it.
+// transaction (q), exactly like internal/app wires it.
 type slowVoucherSettler struct {
 	delay time.Duration
 	inner *voucher.Service

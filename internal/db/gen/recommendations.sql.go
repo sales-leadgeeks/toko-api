@@ -11,15 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const deleteExpiredRecommendationCache = `-- name: DeleteExpiredRecommendationCache :exec
-DELETE FROM user_recommendation_cache WHERE expires_at <= now()
-`
-
-func (q *Queries) DeleteExpiredRecommendationCache(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, deleteExpiredRecommendationCache)
-	return err
-}
-
 const getCustomersAlsoViewed = `-- name: GetCustomersAlsoViewed :many
 SELECT 
     upv.product_id,
@@ -413,45 +404,6 @@ func (q *Queries) GetPersonalizedRecommendations(ctx context.Context, arg GetPer
 	return items, nil
 }
 
-const getTopViewedProductsByUser = `-- name: GetTopViewedProductsByUser :many
-SELECT product_id, view_count
-FROM user_product_views
-WHERE tenant_id = $1 AND user_id = $2
-ORDER BY view_count DESC, last_viewed_at DESC
-LIMIT $3
-`
-
-type GetTopViewedProductsByUserParams struct {
-	TenantID pgtype.UUID `json:"tenant_id"`
-	UserID   pgtype.UUID `json:"user_id"`
-	Limit    int32       `json:"limit"`
-}
-
-type GetTopViewedProductsByUserRow struct {
-	ProductID pgtype.UUID `json:"product_id"`
-	ViewCount int32       `json:"view_count"`
-}
-
-func (q *Queries) GetTopViewedProductsByUser(ctx context.Context, arg GetTopViewedProductsByUserParams) ([]GetTopViewedProductsByUserRow, error) {
-	rows, err := q.db.Query(ctx, getTopViewedProductsByUser, arg.TenantID, arg.UserID, arg.Limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []GetTopViewedProductsByUserRow
-	for rows.Next() {
-		var i GetTopViewedProductsByUserRow
-		if err := rows.Scan(&i.ProductID, &i.ViewCount); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const getTrendingProducts = `-- name: GetTrendingProducts :many
 WITH rated AS (
   SELECT r.product_id, AVG(r.rating) AS rating, COUNT(*) AS reviews
@@ -578,73 +530,4 @@ func (q *Queries) GetUserProductViews(ctx context.Context, arg GetUserProductVie
 		return nil, err
 	}
 	return items, nil
-}
-
-const getUserRecommendationCache = `-- name: GetUserRecommendationCache :one
-SELECT id, tenant_id, user_id, recommendation_type, product_ids, expires_at, created_at, updated_at
-FROM user_recommendation_cache
-WHERE tenant_id = $1 AND user_id = $2 AND recommendation_type = $3 AND expires_at > now()
-`
-
-type GetUserRecommendationCacheParams struct {
-	TenantID           pgtype.UUID `json:"tenant_id"`
-	UserID             pgtype.UUID `json:"user_id"`
-	RecommendationType string      `json:"recommendation_type"`
-}
-
-func (q *Queries) GetUserRecommendationCache(ctx context.Context, arg GetUserRecommendationCacheParams) (UserRecommendationCache, error) {
-	row := q.db.QueryRow(ctx, getUserRecommendationCache, arg.TenantID, arg.UserID, arg.RecommendationType)
-	var i UserRecommendationCache
-	err := row.Scan(
-		&i.ID,
-		&i.TenantID,
-		&i.UserID,
-		&i.RecommendationType,
-		&i.ProductIds,
-		&i.ExpiresAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const upsertUserRecommendationCache = `-- name: UpsertUserRecommendationCache :one
-INSERT INTO user_recommendation_cache (tenant_id, user_id, recommendation_type, product_ids, expires_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, now())
-ON CONFLICT (tenant_id, user_id, recommendation_type)
-DO UPDATE SET
-    product_ids = EXCLUDED.product_ids,
-    expires_at = EXCLUDED.expires_at,
-    updated_at = now()
-RETURNING id, tenant_id, user_id, recommendation_type, product_ids, expires_at, created_at, updated_at
-`
-
-type UpsertUserRecommendationCacheParams struct {
-	TenantID           pgtype.UUID        `json:"tenant_id"`
-	UserID             pgtype.UUID        `json:"user_id"`
-	RecommendationType string             `json:"recommendation_type"`
-	ProductIds         []pgtype.UUID      `json:"product_ids"`
-	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
-}
-
-func (q *Queries) UpsertUserRecommendationCache(ctx context.Context, arg UpsertUserRecommendationCacheParams) (UserRecommendationCache, error) {
-	row := q.db.QueryRow(ctx, upsertUserRecommendationCache,
-		arg.TenantID,
-		arg.UserID,
-		arg.RecommendationType,
-		arg.ProductIds,
-		arg.ExpiresAt,
-	)
-	var i UserRecommendationCache
-	err := row.Scan(
-		&i.ID,
-		&i.TenantID,
-		&i.UserID,
-		&i.RecommendationType,
-		&i.ProductIds,
-		&i.ExpiresAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
 }

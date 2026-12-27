@@ -53,7 +53,7 @@ in neither the data export nor its list of exceptions.
 |---|---|
 | Passwords with argon2id; tokens stored as hashes | `internal/auth` |
 | Two-factor sign-in for staff | `STAFF_2FA_ENABLED`, OP-09 |
-| Access by role and by store, tested on every route | `internal/rbac`, `cmd/api/access_*_test.go` |
+| Access by role and by store, tested on every route | `internal/rbac`, `internal/app/access_*_test.go` |
 | Limits per address and account | `internal/ratelimit` |
 | Audit log of staff actions | `internal/audit` |
 | TLS to the outside, HSTS, no caching of private answers | `internal/security` |

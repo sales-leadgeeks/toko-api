@@ -16,7 +16,6 @@ import (
 // Store is the subset of dbgen.Querier the push module uses. Satisfied by
 // *dbgen.Queries.
 type Store interface {
-	GetPushSubscription(ctx context.Context, arg dbgen.GetPushSubscriptionParams) (dbgen.PushSubscription, error)
 	GetPushSubscriptionsByUser(ctx context.Context, userID pgtype.UUID) ([]dbgen.PushSubscription, error)
 	CreatePushSubscription(ctx context.Context, arg dbgen.CreatePushSubscriptionParams) (dbgen.PushSubscription, error)
 	DeletePushSubscription(ctx context.Context, arg dbgen.DeletePushSubscriptionParams) error
@@ -56,17 +55,6 @@ type SendResult struct {
 // Enabled reports whether web push is configured.
 func (s *Service) Enabled() bool {
 	return s != nil && s.Sender != nil && s.PublicKey != ""
-}
-
-func (s *Service) GetSubscription(ctx context.Context, userID pgtype.UUID, endpointStr string) (dbgen.PushSubscription, error) {
-	return s.Q.GetPushSubscription(ctx, dbgen.GetPushSubscriptionParams{
-		UserID:   userID,
-		Endpoint: endpointStr,
-	})
-}
-
-func (s *Service) GetSubscriptionsByUser(ctx context.Context, userID pgtype.UUID) ([]dbgen.PushSubscription, error) {
-	return s.Q.GetPushSubscriptionsByUser(ctx, userID)
 }
 
 // CreateSubscription validates and stores (upserts) a subscription, then evicts

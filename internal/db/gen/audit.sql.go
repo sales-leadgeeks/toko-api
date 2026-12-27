@@ -104,69 +104,6 @@ func (q *Queries) InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) 
 	return i, err
 }
 
-const listAuditLogs = `-- name: ListAuditLogs :many
-SELECT
-    id,
-    actor_kind,
-    actor_user_id,
-    action,
-    resource_type,
-    resource_id,
-    method,
-    path,
-    route,
-    status,
-    ip,
-    user_agent,
-    request_id,
-    metadata,
-    created_at
-FROM audit_logs
-ORDER BY created_at DESC
-LIMIT $1 OFFSET $2
-`
-
-type ListAuditLogsParams struct {
-	Limit  int32 `json:"limit"`
-	Offset int32 `json:"offset"`
-}
-
-func (q *Queries) ListAuditLogs(ctx context.Context, arg ListAuditLogsParams) ([]AuditLog, error) {
-	rows, err := q.db.Query(ctx, listAuditLogs, arg.Limit, arg.Offset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []AuditLog
-	for rows.Next() {
-		var i AuditLog
-		if err := rows.Scan(
-			&i.ID,
-			&i.ActorKind,
-			&i.ActorUserID,
-			&i.Action,
-			&i.ResourceType,
-			&i.ResourceID,
-			&i.Method,
-			&i.Path,
-			&i.Route,
-			&i.Status,
-			&i.Ip,
-			&i.UserAgent,
-			&i.RequestID,
-			&i.Metadata,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listAuditLogsFiltered = `-- name: ListAuditLogsFiltered :many
 SELECT
     id,
@@ -204,8 +141,6 @@ type ListAuditLogsFilteredParams struct {
 	Limit        int32              `json:"limit"`
 }
 
-// Filtered variants back the admin audit-log screen. Each filter is skipped when
-// its parameter is NULL so one query serves every combination.
 func (q *Queries) ListAuditLogsFiltered(ctx context.Context, arg ListAuditLogsFilteredParams) ([]AuditLog, error) {
 	rows, err := q.db.Query(ctx, listAuditLogsFiltered,
 		arg.ActorUserID,

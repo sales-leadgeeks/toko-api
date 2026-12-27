@@ -269,7 +269,7 @@ func TestMarkRefundedAuditMetadata(t *testing.T) {
 
 	var meta map[string]any
 	router := chi.NewRouter()
-	// Same shape as main.go: carrier outside, the audit middleware (here a
+	// Same shape as internal/app: carrier outside, the audit middleware (here a
 	// recorder calling the MetadataFunc after the handler) inside.
 	router.With(RefundAuditCarrier, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

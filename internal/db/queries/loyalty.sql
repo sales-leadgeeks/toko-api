@@ -23,11 +23,6 @@ WHERE user_id = sqlc.arg(user_id)
 ORDER BY created_at DESC, id
 LIMIT sqlc.arg(limit_value) OFFSET sqlc.arg(offset_value);
 
--- name: CreateLoyaltyTransaction :one
-INSERT INTO loyalty_transactions (user_id, type, points, balance, description, reference_id, reference_type)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, user_id, type, points, balance, description, COALESCE(reference_id, '00000000-0000-0000-0000-000000000000') AS reference_id, COALESCE(reference_type, '') AS reference_type, created_at;
-
 -- name: GetLoyaltyTransactionCount :one
 SELECT COUNT(*)
 FROM loyalty_transactions

@@ -1,8 +1,3 @@
--- name: GetPushSubscription :one
-SELECT id, user_id, endpoint, p256dh, auth, created_at, updated_at
-FROM push_subscriptions
-WHERE user_id = $1 AND endpoint = $2;
-
 -- name: GetPushSubscriptionsByUser :many
 SELECT id, user_id, endpoint, p256dh, auth, created_at, updated_at
 FROM push_subscriptions

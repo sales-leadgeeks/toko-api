@@ -11,59 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const createLoyaltyTransaction = `-- name: CreateLoyaltyTransaction :one
-INSERT INTO loyalty_transactions (user_id, type, points, balance, description, reference_id, reference_type)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, user_id, type, points, balance, description, COALESCE(reference_id, '00000000-0000-0000-0000-000000000000') AS reference_id, COALESCE(reference_type, '') AS reference_type, created_at
-`
-
-type CreateLoyaltyTransactionParams struct {
-	UserID        pgtype.UUID `json:"user_id"`
-	Type          string      `json:"type"`
-	Points        int32       `json:"points"`
-	Balance       int32       `json:"balance"`
-	Description   string      `json:"description"`
-	ReferenceID   pgtype.UUID `json:"reference_id"`
-	ReferenceType pgtype.Text `json:"reference_type"`
-}
-
-type CreateLoyaltyTransactionRow struct {
-	ID            pgtype.UUID        `json:"id"`
-	UserID        pgtype.UUID        `json:"user_id"`
-	Type          string             `json:"type"`
-	Points        int32              `json:"points"`
-	Balance       int32              `json:"balance"`
-	Description   string             `json:"description"`
-	ReferenceID   pgtype.UUID        `json:"reference_id"`
-	ReferenceType string             `json:"reference_type"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
-}
-
-func (q *Queries) CreateLoyaltyTransaction(ctx context.Context, arg CreateLoyaltyTransactionParams) (CreateLoyaltyTransactionRow, error) {
-	row := q.db.QueryRow(ctx, createLoyaltyTransaction,
-		arg.UserID,
-		arg.Type,
-		arg.Points,
-		arg.Balance,
-		arg.Description,
-		arg.ReferenceID,
-		arg.ReferenceType,
-	)
-	var i CreateLoyaltyTransactionRow
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.Type,
-		&i.Points,
-		&i.Balance,
-		&i.Description,
-		&i.ReferenceID,
-		&i.ReferenceType,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
 const createOrUpdateLoyaltyProfile = `-- name: CreateOrUpdateLoyaltyProfile :one
 INSERT INTO loyalty_profiles (user_id, points, tier, tier_progress, lifetime_points, joined_at)
 VALUES ($1, $2, $3, $4, $5, NOW())

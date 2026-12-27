@@ -60,7 +60,7 @@ func newShippingTenantOrder(t *testing.T, pool *pgxpool.Pool) (tenantID, orderID
 	return tenantID, orderID
 }
 
-// newShippingService builds the service the way cmd/api/main.go does with
+// newShippingService builds the service the way internal/app does with
 // SHIPPING_PROVIDER=rajaongkir-mock (no mailer, no event bus).
 func newShippingService(pool *pgxpool.Pool) *shipping.Service {
 	return &shipping.Service{Q: dbgen.New(pool), Provider: shipping.RajaOngkirMock{}}

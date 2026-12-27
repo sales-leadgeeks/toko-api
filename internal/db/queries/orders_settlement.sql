@@ -3,13 +3,6 @@ SELECT product_id, variant_id, qty, slug
 FROM order_items
 WHERE order_id = $1;
 
--- name: DecrementVariantStock :exec
-UPDATE product_variants
-SET stock = GREATEST(0, stock - sqlc.arg(qty))
-WHERE id = sqlc.arg(id);
-
--- Reserve stock at order creation. The predicate makes concurrent checkouts
--- fail instead of silently overselling the last units.
 -- name: ReserveVariantStock :one
 UPDATE product_variants
 SET stock = stock - sqlc.arg(qty)
@@ -211,10 +204,3 @@ UPDATE inventory_reservations
 SET status = sqlc.arg(to_status), updated_at = now()
 WHERE id = sqlc.arg(id) AND status = sqlc.arg(from_status)
 RETURNING *;
-
--- name: IncrementVoucherUsageByCode :exec
-UPDATE vouchers
-SET used_count = used_count + 1
-WHERE tenant_id = sqlc.arg(tenant_id)
-  AND code = sqlc.arg(code)
-  AND (usage_limit IS NULL OR used_count < usage_limit);

@@ -25,10 +25,6 @@ func (s *stubStore) InsertAuditLog(ctx context.Context, arg dbgen.InsertAuditLog
 	return dbgen.InsertAuditLogRow{}, nil
 }
 
-func (s *stubStore) ListAuditLogs(ctx context.Context, arg dbgen.ListAuditLogsParams) ([]dbgen.AuditLog, error) {
-	return nil, nil
-}
-
 func (s *stubStore) ListAuditLogsFiltered(ctx context.Context, arg dbgen.ListAuditLogsFilteredParams) ([]dbgen.AuditLog, error) {
 	return nil, nil
 }

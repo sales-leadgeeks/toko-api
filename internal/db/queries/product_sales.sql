@@ -45,6 +45,3 @@ WHERE ps.tenant_id = sqlc.arg(tenant_id)
       AND o.status IN ('PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED')
       AND oi.qty > 0
   );
-
--- name: GetProductSalesUnits :one
-SELECT units_sold FROM product_sales WHERE product_id = sqlc.arg(product_id) AND tenant_id = sqlc.arg(tenant_id);

@@ -92,32 +92,6 @@ func (q *Queries) GetPushPreferences(ctx context.Context, userID pgtype.UUID) (P
 	return i, err
 }
 
-const getPushSubscription = `-- name: GetPushSubscription :one
-SELECT id, user_id, endpoint, p256dh, auth, created_at, updated_at
-FROM push_subscriptions
-WHERE user_id = $1 AND endpoint = $2
-`
-
-type GetPushSubscriptionParams struct {
-	UserID   pgtype.UUID `json:"user_id"`
-	Endpoint string      `json:"endpoint"`
-}
-
-func (q *Queries) GetPushSubscription(ctx context.Context, arg GetPushSubscriptionParams) (PushSubscription, error) {
-	row := q.db.QueryRow(ctx, getPushSubscription, arg.UserID, arg.Endpoint)
-	var i PushSubscription
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.Endpoint,
-		&i.P256dh,
-		&i.Auth,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const getPushSubscriptionsByUser = `-- name: GetPushSubscriptionsByUser :many
 SELECT id, user_id, endpoint, p256dh, auth, created_at, updated_at
 FROM push_subscriptions

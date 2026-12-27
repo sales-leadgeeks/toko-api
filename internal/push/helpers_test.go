@@ -25,10 +25,6 @@ type stubStore struct {
 	callOrder []string
 }
 
-func (s *stubStore) GetPushSubscription(context.Context, dbgen.GetPushSubscriptionParams) (dbgen.PushSubscription, error) {
-	return dbgen.PushSubscription{}, pgx.ErrNoRows
-}
-
 func (s *stubStore) GetPushSubscriptionsByUser(_ context.Context, userID pgtype.UUID) ([]dbgen.PushSubscription, error) {
 	if s.listErr != nil {
 		return nil, s.listErr

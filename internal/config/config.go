@@ -1006,15 +1006,6 @@ func parseSameSite(value string) http.SameSite {
 	}
 }
 
-// MustLoad behaves like Load but panics on error. Useful for tests and command entrypoints.
-func MustLoad() *Config {
-	cfg, err := Load()
-	if err != nil {
-		panic(err)
-	}
-	return cfg
-}
-
 // LoadForTests allows tests to override environment variables without touching the real environment.
 func LoadForTests(env map[string]string) (*Config, error) {
 	original := make(map[string]string, len(env))

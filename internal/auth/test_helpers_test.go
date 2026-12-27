@@ -63,20 +63,12 @@ func (f *fakeQueries) GetBrandByID(context.Context, dbgen.GetBrandByIDParams) (d
 	return dbgen.GetBrandByIDRow{}, errNotImplemented
 }
 
-func (f *fakeQueries) GetBrandBySlug(context.Context, dbgen.GetBrandBySlugParams) (dbgen.GetBrandBySlugRow, error) {
-	return dbgen.GetBrandBySlugRow{}, errNotImplemented
-}
-
 func (f *fakeQueries) ListCategories(context.Context, pgtype.UUID) ([]dbgen.ListCategoriesRow, error) {
 	return nil, errNotImplemented
 }
 
 func (f *fakeQueries) GetCategoryByID(context.Context, dbgen.GetCategoryByIDParams) (dbgen.GetCategoryByIDRow, error) {
 	return dbgen.GetCategoryByIDRow{}, errNotImplemented
-}
-
-func (f *fakeQueries) GetCategoryBySlug(context.Context, dbgen.GetCategoryBySlugParams) (dbgen.GetCategoryBySlugRow, error) {
-	return dbgen.GetCategoryBySlugRow{}, errNotImplemented
 }
 
 func (f *fakeQueries) CountProductsPublic(context.Context, dbgen.CountProductsPublicParams) (int64, error) {
@@ -133,10 +125,6 @@ func (f *fakeQueries) ListAddressesByUser(context.Context, dbgen.ListAddressesBy
 
 func (f *fakeQueries) DeleteWebhookEndpoint(context.Context, dbgen.DeleteWebhookEndpointParams) (int64, error) {
 	return 0, errNotImplemented
-}
-
-func (f *fakeQueries) ListAuditLogs(context.Context, dbgen.ListAuditLogsParams) ([]dbgen.AuditLog, error) {
-	return nil, errNotImplemented
 }
 
 func (f *fakeQueries) InsertAuditLog(context.Context, dbgen.InsertAuditLogParams) (dbgen.InsertAuditLogRow, error) {
@@ -464,10 +452,6 @@ func (f *fakeQueries) ListOrderItemsForStock(context.Context, pgtype.UUID) ([]db
 	return nil, errNotImplemented
 }
 
-func (f *fakeQueries) DecrementVariantStock(context.Context, dbgen.DecrementVariantStockParams) error {
-	return errNotImplemented
-}
-
 func (f *fakeQueries) CreateInventoryReservation(context.Context, dbgen.CreateInventoryReservationParams) (dbgen.InventoryReservation, error) {
 	return dbgen.InventoryReservation{}, errNotImplemented
 }
@@ -498,10 +482,6 @@ func (f *fakeQueries) ReserveVariantStock(context.Context, dbgen.ReserveVariantS
 
 func (f *fakeQueries) TransitionInventoryReservation(context.Context, dbgen.TransitionInventoryReservationParams) (dbgen.InventoryReservation, error) {
 	return dbgen.InventoryReservation{}, errNotImplemented
-}
-
-func (f *fakeQueries) IncrementVoucherUsageByCode(context.Context, dbgen.IncrementVoucherUsageByCodeParams) error {
-	return errNotImplemented
 }
 
 func (f *fakeQueries) DeleteCartItem(context.Context, dbgen.DeleteCartItemParams) error {
@@ -592,10 +572,6 @@ func (f *fakeQueries) UpdateCartVoucher(context.Context, dbgen.UpdateCartVoucher
 	return errNotImplemented
 }
 
-func (f *fakeQueries) UpdateOrderStatus(context.Context, dbgen.UpdateOrderStatusParams) error {
-	return errNotImplemented
-}
-
 func (f *fakeQueries) CreateShipment(context.Context, dbgen.CreateShipmentParams) (dbgen.CreateShipmentRow, error) {
 	return dbgen.CreateShipmentRow{}, errNotImplemented
 }
@@ -630,10 +606,6 @@ func (f *fakeQueries) InsertDomainEvent(context.Context, dbgen.InsertDomainEvent
 
 func (f *fakeQueries) InsertWebhookDlq(context.Context, dbgen.InsertWebhookDlqParams) (dbgen.WebhookDlq, error) {
 	return dbgen.WebhookDlq{}, errNotImplemented
-}
-
-func (f *fakeQueries) ListDomainEventsByTopic(context.Context, dbgen.ListDomainEventsByTopicParams) ([]dbgen.DomainEvent, error) {
-	return nil, errNotImplemented
 }
 
 func (f *fakeQueries) ListWebhookEndpoints(context.Context, dbgen.ListWebhookEndpointsParams) ([]dbgen.WebhookEndpoint, error) {
@@ -688,23 +660,11 @@ func (f *fakeQueries) GetOrderByTenant(ctx context.Context, arg dbgen.GetOrderBy
 	return dbgen.GetOrderByTenantRow{}, errNotImplemented
 }
 
-func (f *fakeQueries) GetProductDetailByTenant(ctx context.Context, arg dbgen.GetProductDetailByTenantParams) (dbgen.GetProductDetailByTenantRow, error) {
-	return dbgen.GetProductDetailByTenantRow{}, errNotImplemented
-}
-
 func (f *fakeQueries) GetVoucherByTenant(ctx context.Context, arg dbgen.GetVoucherByTenantParams) (dbgen.GetVoucherByTenantRow, error) {
 	return dbgen.GetVoucherByTenantRow{}, errNotImplemented
 }
 
 func (f *fakeQueries) ListFavorites(ctx context.Context, arg dbgen.ListFavoritesParams) ([]dbgen.ListFavoritesRow, error) {
-	return nil, errNotImplemented
-}
-
-func (f *fakeQueries) ListOrdersByTenant(ctx context.Context, arg dbgen.ListOrdersByTenantParams) ([]dbgen.ListOrdersByTenantRow, error) {
-	return nil, errNotImplemented
-}
-
-func (f *fakeQueries) ListProductsByTenant(ctx context.Context, arg dbgen.ListProductsByTenantParams) ([]dbgen.ListProductsByTenantRow, error) {
 	return nil, errNotImplemented
 }
 

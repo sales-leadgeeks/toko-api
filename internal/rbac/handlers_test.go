@@ -539,9 +539,7 @@ func (s *auditStub) InsertAuditLog(_ context.Context, arg dbgen.InsertAuditLogPa
 	s.inserted = append(s.inserted, arg)
 	return dbgen.InsertAuditLogRow{}, nil
 }
-func (s *auditStub) ListAuditLogs(context.Context, dbgen.ListAuditLogsParams) ([]dbgen.AuditLog, error) {
-	return nil, nil
-}
+
 func (s *auditStub) ListAuditLogsFiltered(context.Context, dbgen.ListAuditLogsFilteredParams) ([]dbgen.AuditLog, error) {
 	return nil, nil
 }

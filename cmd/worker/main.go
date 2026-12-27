@@ -12,15 +12,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"github.com/redis/go-redis/extra/redisotel/v9"
-	redis "github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/noah-isme/backend-toko/internal/app"
 	"github.com/noah-isme/backend-toko/internal/catalog"
-	"github.com/noah-isme/backend-toko/internal/common"
 	"github.com/noah-isme/backend-toko/internal/config"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
@@ -28,13 +25,10 @@ import (
 	"github.com/noah-isme/backend-toko/internal/httpserver"
 	"github.com/noah-isme/backend-toko/internal/jobs"
 	"github.com/noah-isme/backend-toko/internal/lock"
-	"github.com/noah-isme/backend-toko/internal/notifications"
 	"github.com/noah-isme/backend-toko/internal/notify"
 	"github.com/noah-isme/backend-toko/internal/obs"
 	"github.com/noah-isme/backend-toko/internal/push"
 	"github.com/noah-isme/backend-toko/internal/queue"
-	"github.com/noah-isme/backend-toko/internal/redisclient"
-	"github.com/noah-isme/backend-toko/internal/resilience"
 )
 
 func main() {
@@ -43,13 +37,8 @@ func main() {
 		panic(err)
 	}
 
-	logFormat := envOrDefault("OBS_LOG_FORMAT", "json")
-	logLevel := envOrDefault("OBS_LOG_LEVEL", "info")
-	logger := obs.NewLogger(logFormat, logLevel).With().Str("component", "worker").Logger()
-	// Contexts without a request logger (relay, queue jobs) still log.
-	zerolog.DefaultContextLogger = &logger
-	metricsNamespace := envOrDefault("OBS_METRICS_NAMESPACE", "toko")
-	obs.MustRegisterDomainMetrics(metricsNamespace, nil)
+	logger := app.NewLogger("component", "worker")
+	obs.MustRegisterDomainMetrics(app.MetricsNamespace(), nil)
 
 	// Registered first so it runs last, after the pool and Redis are closed.
 	exitCode := 0
@@ -64,53 +53,31 @@ func main() {
 	// A second signal ends the process at once.
 	context.AfterFunc(ctx, stop)
 
-	pool, queries := mustInitDatabase(ctx, cfg, logger)
+	pool, err := app.OpenDatabase(ctx, cfg, "toko-worker", cfg.WorkerDBMaxOpenConns, cfg.WorkerDBMaxIdleConns)
+	if err != nil {
+		logger.Fatal().Err(err).Msg("open database")
+	}
+	queries := dbgen.New(pool)
 	defer func() {
 		if !httpserver.CloseWithin(5*time.Second, pool.Close) {
 			logger.Warn().Msg("database connections still in use at exit")
 		}
 	}()
-	obs.RegisterDBPool(metricsNamespace, pool)
+	obs.RegisterDBPool(app.MetricsNamespace(), pool)
 
-	redisClient := mustInitRedis(ctx, cfg, logger)
+	redisClient, err := app.OpenRedis(ctx, cfg, logger, nil)
+	if err != nil {
+		logger.Fatal().Err(err).Msg("open redis")
+	}
 	defer func() {
 		if err := redisClient.Close(); err != nil {
 			logger.Error().Err(err).Msg("close redis")
 		}
 	}()
 
-	notifyStore := notify.NewStore(queries)
-	taskQueue := queue.Enqueuer{R: redisClient, Prefix: cfg.QueueRedisPrefix, DedupTTL: cfg.IdempotencyTTL, MaxAttempts: cfg.QueueMaxAttempts}
-	// Email/push tasks are keyed by event id and re-dispatched by the outbox
-	// relay for up to OutboxRelayMaxAge, so their dedup key must outlive a
-	// queued or retrying task for that long; with IdempotencyTTL (10 min) a
-	// backlogged worker would let a re-dispatch queue a second copy.
-	notifyQueue := taskQueue
-	notifyQueue.DedupTTL = cfg.OutboxRelayMaxAge
-	webhookHTTPClient := notify.HttpClient(cfg.WebhookRequestTimeout, cfg.WebhookAllowInsecureTLS, cfg.WebhookAllowPrivateTargets)
-	dispatcher := &notify.Dispatcher{
-		Store: notifyStore,
-		HTTP: &resilience.HTTPClient{
-			Client:      webhookHTTPClient,
-			Breaker:     resilience.NewBreaker(cfg.CircuitWebhookMinReq, cfg.CircuitWebhookFailureRate, cfg.CircuitWebhookOpenFor),
-			BaseBackoff: cfg.RetryBase,
-			MaxAttempts: cfg.RetryMaxAttempts,
-			Jitter:      cfg.RetryJitterPercent,
-			Timeout:     cfg.OutboundTimeout,
-			Target:      "webhook-delivery",
-			Logger:      &logger,
-		},
-		Queue:              taskQueue,
-		BackoffBaseSec:     cfg.WebhookBackoffBaseSec,
-		DefaultMaxAttempts: cfg.WebhookDefaultMaxAttempts,
-		Enabled:            cfg.WebhookDeliveryEnabled,
-		Replay:             notify.RedisReplayProtector{Client: redisClient},
-		ReplayTTL:          cfg.WebhookReplayTTL,
-		Logger:             &logger,
-	}
-
+	delivery := app.NewDelivery(cfg, queries, redisClient, logger)
 	deliveryWorker := notify.DeliveryWorker{
-		Dispatcher: dispatcher,
+		Dispatcher: delivery.Webhooks,
 		Locker:     lock.Locker{R: redisClient, RetryBackoff: cfg.LockRetryBackoff},
 		LockTTL:    cfg.LockTTL,
 	}
@@ -138,65 +105,14 @@ func main() {
 	}
 
 	// Email: rendered from domain_events and sent here, never on the request path.
-	emailToggles := notify.MergeShipmentToggles(cfg.NotifyEmailTopics,
-		cfg.NotifyOnShipped, cfg.NotifyOnOutForDelivery, cfg.NotifyOnDelivered)
-	emailWorker := &notify.EmailWorker{
-		Events:       queries,
-		Content:      notify.EmailContent{Q: queries, BaseURL: cfg.PublicBaseURL},
-		Mail:         notify.NewMailer(cfg, logger),
-		Enabled:      cfg.NotifyEmailEnabled,
-		TopicToggles: emailToggles,
-		RelayHost:    cfg.SMTPHost,
-		Logger:       &logger,
-	}
-
-	// Web push: same SSRF-safe client as the API.
-	var pushSender push.Sender
-	if cfg.PushEnabled() {
-		pushSender = push.NewWebPushSender(cfg.PushVAPIDPublicKey, cfg.PushVAPIDPrivateKey, cfg.PushVAPIDSubject,
-			int(cfg.PushTTL.Seconds()), common.NewOutboundHTTPClient(cfg.OutboundTimeout, false))
-	} else {
-		logger.Warn().Msg("PUSH_VAPID_PUBLIC_KEY/PUSH_VAPID_PRIVATE_KEY not set: push-delivery tasks will be dropped")
-	}
-	pushSvc := &push.Service{
-		Q:                queries,
-		Sender:           pushSender,
-		PublicKey:        cfg.PushVAPIDPublicKey,
-		AllowedHosts:     cfg.PushEndpointAllowedHosts,
-		MaxSubscriptions: int32(cfg.PushMaxSubscriptionsPerUser),
-	}
-	pushWorker := &push.Worker{Svc: pushSvc, Events: queries, Orders: queries, Logger: &logger}
+	emailWorker := delivery.EmailWorker(cfg, queries, logger)
+	pushWorker := &push.Worker{Svc: delivery.Push, Events: queries, Orders: queries, Logger: &logger}
 
 	// The outbox relay re-dispatches events through the same handlers the API
 	// registers on its bus.
-	bus := &events.Bus{
-		Store:     queries,
-		Scheduler: dispatcher,
-		Notifiers: []events.Notifier{
-			notify.EmailNotifier{
-				Queue:        &notify.EmailQueue{Queue: notifyQueue, MaxAttempts: cfg.QueueMaxAttempts},
-				Enabled:      cfg.NotifyEmailEnabled,
-				From:         cfg.NotifyEmailFrom,
-				TopicToggles: emailToggles,
-			},
-			&notifications.Notifier{
-				Svc:    &notifications.Service{Q: queries},
-				Orders: queries,
-				OnError: func(err error) {
-					if err != nil {
-						logger.Warn().Err(err).Msg("in-app notification skipped")
-					}
-				},
-			},
-			&push.Notifier{
-				Enqueue: &push.Enqueuer{Queue: notifyQueue, MaxAttempts: cfg.QueueMaxAttempts},
-				Enabled: cfg.PushEnabled(),
-			},
-		},
-	}
 	relay := &events.OutboxRelay{
 		Store:       queries,
-		Bus:         bus,
+		Bus:         delivery.Bus,
 		Locker:      lock.Locker{R: redisClient, RetryBackoff: cfg.LockRetryBackoff},
 		Interval:    cfg.OutboxRelayInterval,
 		MinAge:      cfg.OutboxRelayMinAge,
@@ -221,7 +137,7 @@ func main() {
 	if cfg.WorkerJobsEnabled {
 		// Periodic jobs emit through the same bus as the outbox relay, so their
 		// email/push/in-app notifications take the queue path too.
-		runner, err := jobs.New(jobs.Deps{Cfg: cfg, Pool: pool, Queries: queries, Redis: redisClient, Logger: &logger, Events: bus})
+		runner, err := jobs.New(jobs.Deps{Cfg: cfg, Pool: pool, Queries: queries, Redis: redisClient, Logger: &logger, Events: delivery.Bus})
 		if err != nil {
 			logger.Fatal().Err(err).Msg("build periodic jobs")
 		}
@@ -306,74 +222,4 @@ func serveMetrics(addr string, logger zerolog.Logger) func() {
 	}()
 	logger.Info().Str("addr", ln.Addr().String()).Msg("metrics listener started")
 	return func() { _ = srv.Close() }
-}
-
-func mustInitDatabase(ctx context.Context, cfg *config.Config, logger zerolog.Logger) (*pgxpool.Pool, *dbgen.Queries) {
-	poolConfig, err := pgxpool.ParseConfig(cfg.DatabaseURL)
-	if err != nil {
-		logger.Fatal().Err(err).Msg("parse database config")
-	}
-	poolConfig.ConnConfig.Tracer = obs.PGXTracer{}
-	if poolConfig.ConnConfig.RuntimeParams == nil {
-		poolConfig.ConnConfig.RuntimeParams = map[string]string{}
-	}
-	poolConfig.ConnConfig.RuntimeParams["application_name"] = "toko-worker"
-	if cfg.DBStatementCacheCapacity >= 0 {
-		poolConfig.ConnConfig.StatementCacheCapacity = cfg.DBStatementCacheCapacity
-	}
-	if cfg.WorkerDBMaxOpenConns > 0 {
-		poolConfig.MaxConns = int32(cfg.WorkerDBMaxOpenConns)
-	}
-	if cfg.WorkerDBMaxIdleConns > 0 {
-		idle := cfg.WorkerDBMaxIdleConns
-		if cfg.WorkerDBMaxOpenConns > 0 && idle > cfg.WorkerDBMaxOpenConns {
-			idle = cfg.WorkerDBMaxOpenConns
-		}
-		poolConfig.MinConns = int32(idle)
-		poolConfig.MinIdleConns = int32(idle)
-	}
-	if cfg.DBConnMaxLifetime > 0 {
-		poolConfig.MaxConnLifetime = cfg.DBConnMaxLifetime
-		idle := cfg.DBConnMaxLifetime / 2
-		if idle <= 0 {
-			idle = cfg.DBConnMaxLifetime
-		}
-		poolConfig.MaxConnIdleTime = idle
-	}
-	if poolConfig.HealthCheckPeriod <= 0 {
-		poolConfig.HealthCheckPeriod = time.Minute
-	}
-	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
-	if err != nil {
-		logger.Fatal().Err(err).Msg("connect database")
-	}
-	if err := pool.Ping(ctx); err != nil {
-		logger.Fatal().Err(err).Msg("ping database")
-	}
-	return pool, dbgen.New(pool)
-}
-
-func mustInitRedis(ctx context.Context, cfg *config.Config, logger zerolog.Logger) *redis.Client {
-	redisclient.LogTo(logger)
-	redisClient, err := redisclient.New(cfg.RedisURL, nil)
-	if err != nil {
-		logger.Fatal().Err(err).Msg("parse redis url")
-	}
-	if err := redisotel.InstrumentTracing(redisClient); err != nil {
-		logger.Error().Err(err).Msg("instrument redis tracing")
-	}
-	if err := redisClient.Ping(ctx).Err(); err != nil {
-		logger.Fatal().Err(err).Msg("ping redis")
-	}
-	return redisClient
-}
-
-func envOrDefault(key, fallback string) string {
-	if val, ok := os.LookupEnv(key); ok {
-		trimmed := strings.TrimSpace(val)
-		if trimmed != "" {
-			return trimmed
-		}
-	}
-	return fallback
 }

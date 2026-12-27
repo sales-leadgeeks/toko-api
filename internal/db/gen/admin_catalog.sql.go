@@ -340,26 +340,6 @@ func (q *Queries) AdminDeleteProductSpecs(ctx context.Context, arg AdminDeletePr
 	return err
 }
 
-const adminDeleteProductVariant = `-- name: AdminDeleteProductVariant :execrows
-DELETE FROM product_variants
-WHERE product_variants.id = $1 AND product_id = $2
-  AND EXISTS (SELECT 1 FROM products WHERE products.id = $2 AND products.tenant_id = $3)
-`
-
-type AdminDeleteProductVariantParams struct {
-	ID        pgtype.UUID `json:"id"`
-	ProductID pgtype.UUID `json:"product_id"`
-	TenantID  pgtype.UUID `json:"tenant_id"`
-}
-
-func (q *Queries) AdminDeleteProductVariant(ctx context.Context, arg AdminDeleteProductVariantParams) (int64, error) {
-	result, err := q.db.Exec(ctx, adminDeleteProductVariant, arg.ID, arg.ProductID, arg.TenantID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const adminExportProductPage = `-- name: AdminExportProductPage :many
 WITH base AS (
     SELECT p.id,

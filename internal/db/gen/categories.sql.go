@@ -43,37 +43,6 @@ func (q *Queries) GetCategoryByID(ctx context.Context, arg GetCategoryByIDParams
 	return i, err
 }
 
-const getCategoryBySlug = `-- name: GetCategoryBySlug :one
-SELECT id, name, slug, parent_id
-FROM categories
-WHERE tenant_id = $1
-  AND slug = $2
-`
-
-type GetCategoryBySlugParams struct {
-	TenantID pgtype.UUID `json:"tenant_id"`
-	Slug     string      `json:"slug"`
-}
-
-type GetCategoryBySlugRow struct {
-	ID       pgtype.UUID `json:"id"`
-	Name     string      `json:"name"`
-	Slug     string      `json:"slug"`
-	ParentID pgtype.UUID `json:"parent_id"`
-}
-
-func (q *Queries) GetCategoryBySlug(ctx context.Context, arg GetCategoryBySlugParams) (GetCategoryBySlugRow, error) {
-	row := q.db.QueryRow(ctx, getCategoryBySlug, arg.TenantID, arg.Slug)
-	var i GetCategoryBySlugRow
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.Slug,
-		&i.ParentID,
-	)
-	return i, err
-}
-
 const listCategories = `-- name: ListCategories :many
 SELECT id, name, slug, parent_id
 FROM categories

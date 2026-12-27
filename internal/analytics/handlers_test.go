@@ -17,7 +17,7 @@ import (
 func doRequest(h http.HandlerFunc, target, tenantID string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodGet, target, nil)
 	if tenantID != "" {
-		req = req.WithContext(tenant.With(req.Context(), tenantID))
+		req = req.WithContext(tenant.WithTenant(req.Context(), tenantID))
 	}
 	rec := httptest.NewRecorder()
 	h(rec, req)
