@@ -140,6 +140,7 @@ type Config struct {
 	WorkerShutdownGrace           time.Duration
 	WorkerHeartbeatInterval       time.Duration
 	WorkerJobSoftDeadline         time.Duration
+	WorkerMetricsAddr             string        // WORKER_METRICS_ADDR, default 127.0.0.1:8081; "off" disables the listener
 	APIMaxShutdownGrace           time.Duration // API_MAX_SHUTDOWN_GRACE_SEC, default 30: longer than one payment provider call (15 s)
 	APIShutdownDrain              time.Duration // API_SHUTDOWN_DRAIN_SEC, default 5 (0 in development)
 	EnableAPIEmbeddedWorkers      bool
@@ -321,6 +322,7 @@ func Load() (*Config, error) {
 		WorkerShutdownGrace:        time.Duration(parsePositiveIntAllowZero(k.String("WORKER_SHUTDOWN_GRACE_SEC"), 25)) * time.Second,
 		WorkerHeartbeatInterval:    time.Duration(parsePositiveIntAllowZero(k.String("WORKER_HEARTBEAT_SEC"), 5)) * time.Second,
 		WorkerJobSoftDeadline:      time.Duration(parsePositiveIntAllowZero(k.String("WORKER_JOB_SOFT_DEADLINE_SEC"), 20)) * time.Second,
+		WorkerMetricsAddr:          strings.TrimSpace(valueOrDefault(k.String("WORKER_METRICS_ADDR"), "127.0.0.1:8081")),
 		APIMaxShutdownGrace:        time.Duration(parsePositiveIntAllowZero(k.String("API_MAX_SHUTDOWN_GRACE_SEC"), 30)) * time.Second,
 		EnableAPIEmbeddedWorkers:   parseBoolWithDefault(k.String("ENABLE_API_EMBEDDED_WORKERS"), false),
 		AdminDLQPageSize:           parsePositiveIntAllowZero(k.String("ADMIN_DLQ_PAGE_SIZE"), 50),

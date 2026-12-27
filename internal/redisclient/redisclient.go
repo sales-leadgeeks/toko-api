@@ -150,6 +150,8 @@ func classify(err error) (answered, failed bool) {
 	switch {
 	case err == nil, errors.Is(err, redis.Nil), errors.Is(err, redis.TxFailedErr):
 		return true, false
+	case redis.HasErrorPrefix(err, "NOSCRIPT"):
+		return true, false // the first use of a script; the client sends it in full next
 	case errors.Is(err, context.Canceled):
 		return false, false
 	case errors.As(err, &reply):

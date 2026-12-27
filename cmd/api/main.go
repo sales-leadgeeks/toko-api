@@ -18,7 +18,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/redis/go-redis/extra/redisotel/v9"
 	redis "github.com/redis/go-redis/v9"
@@ -175,41 +174,7 @@ func main() {
 	}
 
 	if metricsEnabled {
-		prometheus.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
-			Namespace: metricsNamespace,
-			Name:      "db_pool_acquired_conns",
-			Help:      "Current number of acquired PostgreSQL connections.",
-		}, func() float64 {
-			if pool == nil {
-				return 0
-			}
-			return float64(pool.Stat().AcquiredConns())
-		}))
-		prometheus.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
-			Namespace: metricsNamespace,
-			Name:      "db_pool_idle_conns",
-			Help:      "Current number of idle PostgreSQL connections.",
-		}, func() float64 {
-			if pool == nil {
-				return 0
-			}
-			return float64(pool.Stat().IdleConns())
-		}))
-		prometheus.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
-			Namespace: metricsNamespace,
-			Name:      "db_pool_in_use_ratio",
-			Help:      "Fraction of PostgreSQL pool connections currently acquired.",
-		}, func() float64 {
-			if pool == nil {
-				return 0
-			}
-			stat := pool.Stat()
-			max := stat.MaxConns()
-			if max <= 0 {
-				return 0
-			}
-			return float64(stat.AcquiredConns()) / float64(max)
-		}))
+		obs.RegisterDBPool(metricsNamespace, pool)
 	}
 
 	redisclient.LogTo(logger)
@@ -507,6 +472,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		},
 	}
 	alertsMailRunner := &alerts.Runner{
+		Name:    "product_alert_emails",
 		Flusher: alertsMailer,
 		OnError: func(err error) {
 			logger.Error().Err(err).Msg("drain product alert emails")
@@ -526,6 +492,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		},
 	}
 	alertsRunner := &alerts.Runner{
+		Name:    "product_alerts",
 		Flusher: alertsDispatcher,
 		OnError: func(err error) {
 			logger.Error().Err(err).Msg("drain product alerts")

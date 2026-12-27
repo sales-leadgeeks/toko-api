@@ -72,8 +72,9 @@ func TestOnlyMissingAnswersOpenTheBreaker(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, client.Get(cancelled, "text").Err(), context.Canceled)
 	require.NoError(t, client.Get(ctx, "text").Err())
+	require.Equal(t, int64(3), redis.NewScript("return 3").Run(ctx, client, nil).Val().(int64), "a script the server has not seen is not a failure")
 	require.Equal(t, 1.0, testutil.ToFloat64(errorsTotal)-errorsBefore)
-	require.Equal(t, 5.0, testutil.ToFloat64(commandsTotal)-commandsBefore)
+	require.Equal(t, 7.0, testutil.ToFloat64(commandsTotal)-commandsBefore)
 }
 
 func TestURLSettingsWin(t *testing.T) {

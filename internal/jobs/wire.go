@@ -31,6 +31,9 @@ type Deps struct {
 // trackingJitter is the error-backoff jitter for carrier calls.
 const trackingJitter = 0.2
 
+// Names lists the jobs New schedules.
+func Names() []string { return []string{CheckoutExpiryJobName, ShipmentTrackingJobName} }
+
 // New builds the periodic job runner with the checkout_expiry and
 // shipment_tracking jobs.
 func New(d Deps) (*Runner, error) {

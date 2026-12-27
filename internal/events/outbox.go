@@ -9,6 +9,7 @@ import (
 	"github.com/rs/zerolog"
 
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/obs"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
@@ -26,6 +27,9 @@ type RelayLocker interface {
 }
 
 const outboxRelayLockKey = "lock:outbox:relay"
+
+// OutboxRelayJobName is the relay's job label in the worker_job_* metrics.
+const OutboxRelayJobName = "outbox_relay"
 
 // OutboxRelay re-dispatches domain events whose first fan-out failed or never
 // ran (process crash, Redis outage between insert and enqueue). Every handler on
@@ -66,6 +70,7 @@ func (r *OutboxRelay) Run(ctx context.Context) error {
 	defer ticker.Stop()
 	logger := r.logger()
 	logger.Info().Dur("interval", r.interval()).Dur("min_age", r.minAge()).Msg("outbox relay started")
+	obs.JobStarted(OutboxRelayJobName, r.interval())
 	for {
 		select {
 		case <-ctx.Done():
@@ -88,19 +93,34 @@ func (r *OutboxRelay) RunOnce(ctx context.Context) (int, error) {
 	if r == nil || r.Store == nil || r.Bus == nil {
 		return 0, errors.New("events: outbox relay not configured")
 	}
+	start := time.Now()
+	record := func(status string, items map[string]int) {
+		if status == obs.JobError && ctx.Err() != nil {
+			status = obs.JobInterrupted
+		}
+		obs.JobRun(OutboxRelayJobName, status, time.Since(start), items)
+	}
 	if r.Locker != nil {
 		ok, err := r.Locker.TryLease(ctx, outboxRelayLockKey, r.leaseTTL())
 		if err != nil {
+			record(obs.JobError, nil)
 			return 0, err
 		}
 		if !ok {
+			record(obs.JobSkipped, nil)
 			return 0, nil
 		}
 	}
-	return r.sweep(ctx)
+	found, dispatched, err := r.sweep(ctx)
+	if err != nil {
+		record(obs.JobError, nil)
+		return 0, err
+	}
+	record(obs.JobSuccess, map[string]int{"dispatched": dispatched, obs.JobItemsErrors: found - dispatched})
+	return dispatched, nil
 }
 
-func (r *OutboxRelay) sweep(ctx context.Context) (int, error) {
+func (r *OutboxRelay) sweep(ctx context.Context) (found, dispatched int, err error) {
 	now := time.Now()
 	topics := r.Topics
 	if len(topics) == 0 {
@@ -114,16 +134,15 @@ func (r *OutboxRelay) sweep(ctx context.Context) (int, error) {
 		BatchSize:   r.batchSize(),
 	})
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if len(rows) == 0 {
-		return 0, nil
+		return 0, 0, nil
 	}
 	logger := r.logger()
-	dispatched := 0
-	for _, ev := range rows {
+	for i, ev := range rows {
 		if ctx.Err() != nil {
-			break
+			return i, dispatched, nil // the rest waits for the next sweep
 		}
 		dispatchCtx := ctx
 		if ev.TenantID.Valid {
@@ -141,7 +160,7 @@ func (r *OutboxRelay) sweep(ctx context.Context) (int, error) {
 		dispatched++
 	}
 	logger.Info().Int("found", len(rows)).Int("dispatched", dispatched).Msg("outbox relay sweep")
-	return dispatched, nil
+	return len(rows), dispatched, nil
 }
 
 func (r *OutboxRelay) interval() time.Duration {

@@ -5,6 +5,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/noah-isme/backend-toko/internal/obs"
 )
 
 const (
@@ -30,6 +32,9 @@ type Flusher interface {
 // Timeout. Multiple API replicas may each run one; row locks (Dispatcher) and
 // leases (Mailer) keep them from double-processing.
 type Runner struct {
+	// Name is the runner's job label in the worker_job_* metrics; empty records
+	// nothing.
+	Name     string
 	Flusher  Flusher
 	Interval time.Duration
 	Timeout  time.Duration
@@ -84,6 +89,9 @@ func (r *Runner) Start(ctx context.Context) {
 	interval := r.Interval
 	if interval <= 0 {
 		interval = defaultInterval
+	}
+	if r.Name != "" {
+		obs.JobStarted(r.Name, interval)
 	}
 	r.wg.Add(1)
 	go func() {
@@ -144,9 +152,21 @@ func (r *Runner) runOnce(loopCtx context.Context) {
 	}
 	fctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	start, status, items := time.Now(), obs.JobSuccess, map[string]int{}
+	defer func() {
+		if r.Name != "" {
+			obs.JobRun(r.Name, status, time.Since(start), items)
+		}
+	}()
 	for {
 		res, err := r.Flusher.Flush(fctx)
+		items["events"] += res.Events
+		items["claimed"] += res.Claimed
+		items["notified"] += res.Notified
+		items["emails_delivered"] += res.Delivered
+		items[obs.JobItemsErrors] += res.Attempted - res.Delivered
 		if err != nil {
+			status = obs.JobError
 			if r.OnError != nil {
 				r.OnError(err)
 			}
