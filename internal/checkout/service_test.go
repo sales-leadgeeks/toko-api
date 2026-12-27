@@ -478,8 +478,8 @@ func TestCreateProviderErrorNeverCreatesOrder(t *testing.T) {
 func TestCreateRefusesZeroTotal(t *testing.T) {
 	e := newCheckoutEnv(t)
 	e.client.rates = []shipping.Rate{{Service: "REG", Price: 0, ETD: "2-3"}}
-	if _, err := e.d.Pool.Exec(e.ctx, `UPDATE cart_items SET unit_price = 0, subtotal = 0 WHERE cart_id = $1`, e.cart); err != nil {
-		t.Fatalf("zero cart prices: %v", err)
+	if _, err := e.d.Pool.Exec(e.ctx, `UPDATE product_variants SET price = 0 WHERE id = $1`, e.variant); err != nil {
+		t.Fatalf("make the product free: %v", err)
 	}
 	_, err := e.svc.Create(e.ctx, &e.user, e.input(nil))
 	requireAppError(t, err, http.StatusConflict, "ORDER_TOTAL_NOT_PAYABLE")

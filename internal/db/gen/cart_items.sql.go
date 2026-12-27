@@ -186,10 +186,7 @@ type ListCartItemsRow struct {
 	WeightGram int32       `json:"weight_gram"`
 }
 
-// The image is joined live rather than snapshotted into cart_items alongside
-// title and unit_price: those are frozen because a cart's price must not shift
-// underneath the shopper, whereas the image is presentational and should track
-// the product. weight_gram is the variant's weight, else the product's, else 0.
+// weight_gram is the variant's weight, else the product's, else 0.
 func (q *Queries) ListCartItems(ctx context.Context, cartID pgtype.UUID) ([]ListCartItemsRow, error) {
 	rows, err := q.db.Query(ctx, listCartItems, cartID)
 	if err != nil {
@@ -246,6 +243,77 @@ func (q *Queries) LockCartItems(ctx context.Context, cartID pgtype.UUID) ([]pgty
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const refreshCartPrices = `-- name: RefreshCartPrices :many
+WITH current AS (
+  SELECT i.id, i.unit_price AS old_price, i.campaign_id AS old_campaign,
+         sale.campaign_id, GREATEST(COALESCE(sale.price, v.price, p.price), 0) AS price
+  FROM cart_items i
+  JOIN carts c ON c.id = i.cart_id
+  JOIN products p ON p.id = i.product_id AND p.tenant_id = c.tenant_id
+  LEFT JOIN product_variants v ON v.id = i.variant_id
+  LEFT JOIN LATERAL (
+    SELECT fc.id AS campaign_id, fi.sale_price AS price
+    FROM flash_sale_items fi
+    JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
+    WHERE fc.id = i.campaign_id AND fi.product_id = i.product_id AND fc.tenant_id = c.tenant_id
+      AND fc.status IN ('SCHEDULED', 'ACTIVE') AND now() >= fc.starts_at AND now() < fc.ends_at
+      AND (fi.stock_limit IS NULL OR fi.sold_count + i.qty <= fi.stock_limit)
+  ) sale ON true
+  WHERE i.cart_id = $1
+), changed AS (
+  UPDATE cart_items i
+  SET unit_price = current.price, subtotal = current.price * i.qty, campaign_id = current.campaign_id
+  FROM current
+  WHERE i.id = current.id
+    AND (current.price <> current.old_price OR current.campaign_id IS DISTINCT FROM current.old_campaign)
+  RETURNING i.id, i.product_id, i.variant_id, i.title, current.old_price, current.price
+)
+SELECT id, product_id, variant_id, title, old_price::bigint AS old_price, price::bigint AS price
+FROM changed
+WHERE price <> old_price
+ORDER BY title, id
+`
+
+type RefreshCartPricesRow struct {
+	ID        pgtype.UUID `json:"id"`
+	ProductID pgtype.UUID `json:"product_id"`
+	VariantID pgtype.UUID `json:"variant_id"`
+	Title     string      `json:"title"`
+	OldPrice  int64       `json:"old_price"`
+	Price     int64       `json:"price"`
+}
+
+// Gives every line its current price and returns the lines that changed. This is
+// the only place that decides what a line costs: a flash-sale line the sale price
+// while the sale runs and has enough left, any other line the price of its variant
+// or product. A flash-sale line whose sale is over becomes an ordinary line.
+func (q *Queries) RefreshCartPrices(ctx context.Context, cartID pgtype.UUID) ([]RefreshCartPricesRow, error) {
+	rows, err := q.db.Query(ctx, refreshCartPrices, cartID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RefreshCartPricesRow
+	for rows.Next() {
+		var i RefreshCartPricesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProductID,
+			&i.VariantID,
+			&i.Title,
+			&i.OldPrice,
+			&i.Price,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

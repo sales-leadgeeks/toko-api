@@ -89,6 +89,7 @@ func newITest(t *testing.T) *itest {
 			next.ServeHTTP(w, req)
 		})
 	})
+	r.Get("/flash-sales", h.Public)
 	r.Get("/admin/flash-sales", h.AdminList)
 	r.Post("/admin/flash-sales", h.AdminCreate)
 	r.Get("/admin/flash-sales/{id}", h.AdminGet)

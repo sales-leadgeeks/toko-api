@@ -58,6 +58,7 @@ release, so its state stays `planned`.
 | [WEB-23](#web-23-payment-proofs-for-staff) | Payment proofs (admin) | planned | 3 |
 | [WEB-24](#web-24-account-data-and-deletion) | Account data and deletion | planned | 3 |
 | [WEB-25](#web-25-cart-and-checkout-answers) | Cart and checkout answers | planned | 3 |
+| [WEB-26](#web-26-current-prices-in-the-cart) | Current prices in the cart | planned | 4 |
 | [WEB-29](#web-29-review-moderation) | Review moderation (admin) | planned | 4 |
 | [WEB-30](#web-30-product-images) | Product images (admin) | planned | 4 |
 | [WEB-31](#web-31-search-facets-and-corrections) | Search facets and corrections | planned | 4 |
@@ -601,6 +602,27 @@ answers `404` for a product that is not in the store.
 **UI:** send the token with `GET /carts/{id}`, `apply-voucher` and `DELETE voucher` as
 well when the shopper is signed in (`requiresAuth: true`).
 
+### WEB-26 Current prices in the cart
+
+- **State:** planned. **Built**, waits for its release.
+- **Endpoints:** `GET /carts/{id}` and the cart writes, `POST /checkout/draft`, `POST /checkout`
+- **Role:** as today
+- **Flag:** none
+
+A cart line used to keep the price it had when it was added. Now reading the cart and
+the draft give every line its current price. A flash-sale line keeps the sale price
+while the sale runs and has enough left; afterwards it becomes an ordinary line.
+
+- The cart gains `priceChanges`: `[{"itemId", "productId", "variantId", "title", "from",
+  "to"}]`, the lines that changed since the cart was last read. It is empty otherwise.
+- `POST /checkout` answers `409 PRICE_CHANGED` when a price rose after the shopper last
+  saw the cart or the draft. Nothing is ordered. `details.items` has the shape of
+  `priceChanges`. The cart has the new prices, so sending the request again orders at
+  these prices. A lower price is charged without asking.
+
+**UI:** show `priceChanges` as a notice in the cart. On `PRICE_CHANGED`, load the draft
+again, show the old and new prices, and let the shopper confirm.
+
 ### WEB-21 Error messages
 
 - **State:** planned. **Built**, waits for its release.
@@ -840,7 +862,7 @@ transactional email. `GET /auth/me` returns it.
 
 ### WEB-38 Scheduled promotions
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoints:** `GET /flash-sales`, `GET /vouchers`, `/admin/flash-sales`
 - **Role:** as today
 - **Flag:** none

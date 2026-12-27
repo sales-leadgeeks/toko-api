@@ -2705,6 +2705,12 @@ paths:
             archived (or deleted) after it was added. Nothing is reserved or
             ordered. `details: {productId, slug}`.
 
+            `PRICE_CHANGED`: a price is higher than the cart showed, for example
+            because a flash sale ended. Nothing is ordered. The cart has the new
+            prices; show them and send the request again. `details: {items, retryable:
+            true}`, `items` as in `priceChanges` of the cart. A lower price is charged
+            without asking.
+
             `CONFLICT`: the cart kept changing during the checkout, or the
             checkout lost a row-lock race (deadlock, lock
             timeout or serialization failure) with another checkout or an
@@ -3867,11 +3873,16 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [data]
+                required: [data, meta]
                 properties:
                   data:
                     type: array
                     items: { $ref: '#/components/schemas/PublicFlashSale' }
+                  meta:
+                    type: object
+                    required: [serverTime]
+                    properties:
+                      serverTime: { type: string, format: date-time, description: Correct a countdown with it }
   /api/v1/newsletter/subscribe:
     post:
       summary: Subscribe to the store newsletter
@@ -7121,12 +7132,13 @@ components:
         thumbnail: { type: [string, 'null'] }
     FlashSaleCampaign:
       type: object
-      required: [id, name, slug, status, startsAt, endsAt, createdAt, updatedAt, items]
+      required: [id, name, slug, status, phase, startsAt, endsAt, createdAt, updatedAt, items]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         slug: { type: string }
         status: { type: string, enum: [DRAFT, SCHEDULED, ACTIVE, ENDED] }
+        phase: { type: string, enum: [draft, upcoming, live, ended], description: Where the sale stands now. It follows the times; nobody has to change the status. }
         startsAt: { type: string, format: date-time }
         endsAt: { type: string, format: date-time }
         createdAt: { type: string, format: date-time }
@@ -7136,12 +7148,13 @@ components:
           items: { $ref: '#/components/schemas/FlashSaleItem' }
     PublicFlashSale:
       type: object
-      required: [id, name, slug, status, startsAt, endsAt, items]
+      required: [id, name, slug, status, phase, startsAt, endsAt, items]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         slug: { type: string }
         status: { type: string, enum: [SCHEDULED, ACTIVE] }
+        phase: { type: string, enum: [upcoming, live] }
         startsAt: { type: string, format: date-time }
         endsAt: { type: string, format: date-time }
         items: { type: array, items: { $ref: '#/components/schemas/FlashSaleItem' } }
@@ -8870,7 +8883,7 @@ components:
           format: int64
     Cart:
       type: object
-      required: [id, items, pricing, currency]
+      required: [id, items, pricing, currency, priceChanges]
       properties:
         id:
           type: string
@@ -8888,6 +8901,20 @@ components:
           $ref: '#/components/schemas/CartPricing'
         currency:
           type: string
+        priceChanges:
+          type: array
+          description: Lines whose price changed since the cart was last read. The items already have the new price.
+          items: { $ref: '#/components/schemas/CartPriceChange' }
+    CartPriceChange:
+      type: object
+      required: [itemId, productId, variantId, title, from, to]
+      properties:
+        itemId: { type: string, format: uuid }
+        productId: { type: string, format: uuid }
+        variantId: { type: [string, 'null'], format: uuid }
+        title: { type: string }
+        from: { type: integer, format: int64 }
+        to: { type: integer, format: int64 }
     ActiveCart:
       type: object
       required: [id, anonId, voucher]

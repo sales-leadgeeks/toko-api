@@ -80,6 +80,7 @@ func (h *Handler) Public(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rows.Close()
+	now := time.Now()
 	campaigns := map[string]*map[string]any{}
 	ordered := make([]*map[string]any, 0)
 	for rows.Next() {
@@ -98,7 +99,7 @@ func (h *Handler) Public(w http.ResponseWriter, r *http.Request) {
 		key := cart.UUIDString(campaignID)
 		current, exists := campaigns[key]
 		if !exists {
-			body := map[string]any{"id": key, "name": name, "slug": slug, "status": status, "startsAt": startsAt, "endsAt": endsAt, "items": []publicItem{}}
+			body := map[string]any{"id": key, "name": name, "slug": slug, "status": status, "phase": phase(status, startsAt, endsAt, now), "startsAt": startsAt, "endsAt": endsAt, "items": []publicItem{}}
 			campaigns[key] = &body
 			ordered = append(ordered, &body)
 			current = &body
@@ -125,7 +126,22 @@ func (h *Handler) Public(w http.ResponseWriter, r *http.Request) {
 	for _, item := range ordered {
 		result = append(result, *item)
 	}
-	common.JSON(w, http.StatusOK, map[string]any{"data": result})
+	common.JSON(w, http.StatusOK, map[string]any{"data": result, "meta": map[string]any{"serverTime": now.UTC()}})
+}
+
+// phase says where a sale stands. Nobody has to switch a sale on or off: a
+// scheduled or active one is live between its start and its end.
+func phase(status string, startsAt, endsAt, now time.Time) string {
+	switch {
+	case status == "DRAFT":
+		return "draft"
+	case status == "ENDED" || !now.Before(endsAt):
+		return "ended"
+	case now.Before(startsAt):
+		return "upcoming"
+	default:
+		return "live"
+	}
 }
 
 func (h *Handler) AdminGet(w http.ResponseWriter, r *http.Request) {
@@ -194,6 +210,7 @@ func (h *Handler) loadCampaign(ctx context.Context, campaignID, tenantID pgtype.
 				"name":      name,
 				"slug":      slug,
 				"status":    status,
+				"phase":     phase(status, startsAt, endsAt, time.Now()),
 				"startsAt":  startsAt,
 				"endsAt":    endsAt,
 				"createdAt": createdAt,
@@ -314,12 +331,10 @@ func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) {
 		       i.id,i.product_id,p.id,p.title,p.slug,p.price,i.sale_price,
 		       i.stock_limit,i.sold_count,p.thumbnail,
 		       CASE WHEN p.price > 0 THEN ((p.price-i.sale_price)*10000/p.price)::int ELSE 0 END
-		FROM flash_sale_campaigns c
+		FROM (SELECT * FROM flash_sale_campaigns WHERE tenant_id=$1 ORDER BY created_at DESC, id LIMIT $2 OFFSET $3) c
 		LEFT JOIN flash_sale_items i ON i.campaign_id=c.id
 		LEFT JOIN products p ON p.id=i.product_id AND p.tenant_id=c.tenant_id
-		WHERE c.tenant_id=$1
-		ORDER BY c.created_at DESC, i.created_at ASC
-		LIMIT $2 OFFSET $3`, tenantID, limit, offset)
+		ORDER BY c.created_at DESC, c.id, i.created_at ASC`, tenantID, limit, offset)
 	if err != nil {
 		internalError(r.Context(), w, err, "failed to list flash sales")
 		return
@@ -340,7 +355,7 @@ func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) {
 		key := cart.UUIDString(cID)
 		current, exists := campaigns[key]
 		if !exists {
-			body := map[string]any{"id": key, "name": name, "slug": slug, "status": status, "startsAt": startsAt, "endsAt": endsAt, "createdAt": createdAt, "updatedAt": updatedAt, "items": []publicItem{}}
+			body := map[string]any{"id": key, "name": name, "slug": slug, "status": status, "phase": phase(status, startsAt, endsAt, time.Now()), "startsAt": startsAt, "endsAt": endsAt, "createdAt": createdAt, "updatedAt": updatedAt, "items": []publicItem{}}
 			campaigns[key] = &body
 			ordered = append(ordered, &body)
 			current = &body

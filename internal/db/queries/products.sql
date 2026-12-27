@@ -32,7 +32,7 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
        OR p.compare_at > p.price
        OR EXISTS (
          SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
-         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status = 'ACTIVE'
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
            AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published';
 
@@ -78,7 +78,7 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
        OR p.compare_at > p.price
        OR EXISTS (
          SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
-         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status = 'ACTIVE'
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
            AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published'
 ORDER BY CASE WHEN sqlc.arg(sort)::text = 'price:asc' THEN p.price END ASC,
@@ -119,7 +119,7 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
        OR p.compare_at > p.price
        OR EXISTS (
          SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
-         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status = 'ACTIVE'
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
            AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published'
 GROUP BY c.id, c.name, c.slug
@@ -146,7 +146,7 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
        OR p.compare_at > p.price
        OR EXISTS (
          SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
-         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status = 'ACTIVE'
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
            AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published'
 GROUP BY b.id, b.name, b.slug
@@ -174,7 +174,7 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
        OR p.compare_at > p.price
        OR EXISTS (
          SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
-         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status = 'ACTIVE'
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
            AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published'
 GROUP BY 1
@@ -200,7 +200,7 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
        OR p.compare_at > p.price
        OR EXISTS (
          SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
-         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status = 'ACTIVE'
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
            AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published'
 GROUP BY p.in_stock;

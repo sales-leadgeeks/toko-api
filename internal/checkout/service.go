@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -343,6 +344,18 @@ var errCartChanged = &common.AppError{
 	Details:    map[string]any{"retryable": true},
 }
 
+// errPriceChanged asks the shopper to look at the new prices, which the cart
+// already has. A price that fell is simply charged.
+func errPriceChanged(changes []cart.PriceChange) error {
+	return &common.AppError{
+		HTTPStatus: http.StatusConflict, Code: "PRICE_CHANGED",
+		Message: "prices in the cart have changed, please check the new total",
+		Details: map[string]any{"items": changes, "retryable": true},
+	}
+}
+
+func rose(change cart.PriceChange) bool { return change.To > change.From }
+
 // shippingQuote is a server quote and the parcel weight it was made for.
 type shippingQuote struct {
 	shipping.Rate
@@ -356,6 +369,15 @@ type shippingQuote struct {
 // when the cart's weight or voucher changed after it was priced.
 func (s *Service) placeOrder(ctx context.Context, att attempt, cartID pgtype.UUID, in Input, city string, shippingAddress []byte) (dbgen.Order, error) {
 	for try := 1; ; try++ {
+		// Outside the transaction, so that the new prices stay when the order is
+		// refused.
+		changes, err := cart.RefreshPrices(ctx, s.Q, cartID)
+		if err != nil {
+			return dbgen.Order{}, err
+		}
+		if slices.ContainsFunc(changes, rose) {
+			return dbgen.Order{}, errPriceChanged(changes)
+		}
 		// The provider is asked outside the transaction: no lock is held while
 		// waiting for it.
 		items, err := s.Q.ListCartItems(ctx, cartID)
@@ -426,6 +448,11 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	}
 	if _, err := qtx.LockCartItems(ctx, cID); err != nil {
 		return zeroOrder, err
+	}
+	if changes, err := cart.RefreshPrices(ctx, qtx, cID); err != nil {
+		return zeroOrder, err
+	} else if len(changes) > 0 {
+		return zeroOrder, errCartChanged // since placeOrder looked; it looks again
 	}
 	items, err := qtx.ListCartItems(ctx, cID)
 	if err != nil {
@@ -680,6 +707,9 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 		return s.Q.GetCartByID(ctx, dbgen.GetCartByIDParams{ID: cID, TenantID: tID})
 	})
 	if err != nil {
+		return DraftOutput{}, err
+	}
+	if _, err := cart.RefreshPrices(ctx, s.Q, cID); err != nil {
 		return DraftOutput{}, err
 	}
 	items, err := s.Q.ListCartItems(ctx, cID)

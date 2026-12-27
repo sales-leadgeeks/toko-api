@@ -70,6 +70,11 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "cart expired", nil)
 		return
 	}
+	changes, err := RefreshPrices(r.Context(), h.Svc.Q, cart.ID)
+	if err != nil {
+		common.WriteError(w, r, err, "load cart items")
+		return
+	}
 	items, err := h.Svc.Q.ListCartItems(r.Context(), cart.ID)
 	if err != nil {
 		common.WriteError(w, r, err, "load cart items")
@@ -113,7 +118,8 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 				"shipping": summary.Shipping,
 				"total":    summary.Total,
 			},
-			"currency": h.Currency,
+			"currency":     h.Currency,
+			"priceChanges": changes,
 		},
 	})
 }

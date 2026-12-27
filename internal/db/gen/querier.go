@@ -452,10 +452,7 @@ type Querier interface {
 	// its parameter is NULL so one query serves every combination.
 	ListAuditLogsFiltered(ctx context.Context, arg ListAuditLogsFilteredParams) ([]AuditLog, error)
 	ListBrands(ctx context.Context, tenantID pgtype.UUID) ([]ListBrandsRow, error)
-	// The image is joined live rather than snapshotted into cart_items alongside
-	// title and unit_price: those are frozen because a cart's price must not shift
-	// underneath the shopper, whereas the image is presentational and should track
-	// the product. weight_gram is the variant's weight, else the product's, else 0.
+	// weight_gram is the variant's weight, else the product's, else 0.
 	ListCartItems(ctx context.Context, cartID pgtype.UUID) ([]ListCartItemsRow, error)
 	ListCategories(ctx context.Context, tenantID pgtype.UUID) ([]ListCategoriesRow, error)
 	// Like every query here, it lists all domain_events columns in table order so
@@ -639,6 +636,11 @@ type Querier interface {
 	// Spends the points and writes the ledger row in one statement, so both happen or
 	// neither does. No row means the balance is below the cost.
 	RedeemLoyaltyPoints(ctx context.Context, arg RedeemLoyaltyPointsParams) (RedeemLoyaltyPointsRow, error)
+	// Gives every line its current price and returns the lines that changed. This is
+	// the only place that decides what a line costs: a flash-sale line the sale price
+	// while the sale runs and has enough left, any other line the price of its variant
+	// or product. A flash-sale line whose sale is over becomes an ordinary line.
+	RefreshCartPrices(ctx context.Context, cartID pgtype.UUID) ([]RefreshCartPricesRow, error)
 	// Writes the search text of products saved before migration 000086. The row trigger
 	// computes it and sets search_version.
 	RefreshProductSearchTerms(ctx context.Context, batch int32) (int64, error)

@@ -89,6 +89,11 @@ GET /api/v1/carts/{cartId}
 }
 ```
 
+Every line has its current price: the sale price of its flash sale while the sale runs and
+has enough left, else the price of the variant or product. `priceChanges` lists the lines
+whose price changed since the cart was last read (`[{"itemId", "productId", "variantId",
+"title", "from", "to"}]`), and is empty otherwise.
+
 ---
 
 ## 3.3 Add Item to Cart

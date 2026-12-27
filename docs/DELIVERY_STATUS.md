@@ -54,7 +54,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | P2 | Search quality | done | migration 000086; `internal/catalog/search_terms_integration_test.go`, `internal/catalog/correction.go` |
 | P3 | Admin operations | done | migration 000088; `internal/stockalert`, `TestBulkStatusIntegration`, `TestListExportsIntegration`, `TestReportPDF`, `TestReturnListsShowTheRefundAndPages`, `TestAdminReviews`, `TestProductIsSavedAsAWholeIntegration`; import and bulk catalog actions existed |
 | P4 | Transactional email templates | todo | |
-| P5 | Scheduled promotions | todo | |
+| P5 | Scheduled promotions, current cart prices | done | `TestIntegrationSalesFollowTheirSchedule`, `internal/checkout/price_test.go` |
 | P6 | Newsletter confirmation | todo | |
 | A1 | Live order status | todo | |
 | A2 | Live support chat | todo | |
@@ -130,3 +130,8 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 - 2026-12-27: Low stock is found by a worker job and not where stock changes. Checkout
   stays fast and every way to change stock is covered.
 - 2026-12-27: Orders are not cancelled in bulk, since each may need a refund.
+- 2026-12-27: Flash sales and vouchers follow their times in every query. No job has to
+  switch them, so a stopped worker cannot leave a sale on.
+- 2026-12-27: Cart lines have the current price instead of the price at the time they
+  were added. The checkout never charges more than the shopper last saw: a price that
+  rose since is refused once with `PRICE_CHANGED`.

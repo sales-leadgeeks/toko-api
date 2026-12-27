@@ -386,6 +386,34 @@ func (s *Service) UpdateQty(ctx context.Context, cartID, itemID string, qty int)
 	return s.setQty(ctx, cart, item, int32(qty))
 }
 
+// PriceChange is a line whose price is another one than the cart last showed.
+type PriceChange struct {
+	ItemID    string  `json:"itemId"`
+	ProductID string  `json:"productId"`
+	VariantID *string `json:"variantId"`
+	Title     string  `json:"title"`
+	From      int64   `json:"from"`
+	To        int64   `json:"to"`
+}
+
+// RefreshPrices gives the lines of a cart their current prices and returns what
+// changed. The shopper sees the new prices before paying them: reading the cart and
+// the checkout draft call it, and the checkout refuses a price that rose since.
+func RefreshPrices(ctx context.Context, q *dbgen.Queries, cartID pgtype.UUID) ([]PriceChange, error) {
+	rows, err := q.RefreshCartPrices(ctx, cartID)
+	if err != nil {
+		return nil, fmt.Errorf("refresh cart prices: %w", err)
+	}
+	changes := make([]PriceChange, 0, len(rows))
+	for _, row := range rows {
+		changes = append(changes, PriceChange{
+			ItemID: UUIDString(row.ID), ProductID: UUIDString(row.ProductID), VariantID: nullableUUID(row.VariantID),
+			Title: row.Title, From: row.OldPrice, To: row.Price,
+		})
+	}
+	return changes, nil
+}
+
 // RemoveItem deletes a line of the cart. Removing a line that is already gone is
 // not an error.
 func (s *Service) RemoveItem(ctx context.Context, cartID string, itemID string) error {
