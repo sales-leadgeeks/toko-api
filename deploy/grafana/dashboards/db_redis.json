@@ -2,70 +2,263 @@
   "id": null,
   "uid": "toko-db-redis",
   "title": "DB & Redis",
-  "tags": ["toko", "database"],
+  "tags": [
+    "toko",
+    "database"
+  ],
   "timezone": "browser",
   "schemaVersion": 39,
   "version": 1,
   "refresh": "30s",
-  "time": {"from": "now-24h", "to": "now"},
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
   "templating": {
     "list": [
       {
         "name": "ds",
         "type": "datasource",
         "query": "prometheus",
-        "current": {"text": "Prometheus", "value": "Prometheus"},
-        "refresh": 1
+        "refresh": 1,
+        "current": {
+          "text": "Prometheus",
+          "value": "Prometheus"
+        }
       }
     ]
   },
   "panels": [
     {
+      "id": 1,
       "type": "timeseries",
-      "title": "DB Connections (acquired vs idle)",
-      "datasource": {"type": "prometheus", "uid": "$ds"},
+      "title": "DB Connections (in use vs idle)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$ds"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      },
       "targets": [
-        {"expr": "toko_db_pool_acquired_conns", "legendFormat": "acquired"},
-        {"expr": "toko_db_pool_idle_conns", "legendFormat": "idle"}
+        {
+          "expr": "toko_db_pool_acquired_conns",
+          "legendFormat": "{{instance}} in use",
+          "refId": "A"
+        },
+        {
+          "expr": "toko_db_pool_idle_conns",
+          "legendFormat": "{{instance}} idle",
+          "refId": "B"
+        }
       ],
-      "fieldConfig": {"defaults": {"unit": "conn"}},
-      "options": {"legend": {"displayMode": "table", "placement": "bottom"}}
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
     },
     {
+      "id": 2,
       "type": "timeseries",
       "title": "DB Pool Saturation",
-      "datasource": {"type": "prometheus", "uid": "$ds"},
-      "fieldConfig": {"defaults": {"unit": "percent"}},
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$ds"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        }
+      },
       "targets": [
-        {"expr": "toko_db_pool_in_use_ratio * 100", "legendFormat": "in-use %"}
+        {
+          "expr": "toko_db_pool_in_use_ratio",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
       ],
-      "options": {"legend": {"displayMode": "hidden"}}
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
     },
     {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Redis Breaker",
+      "description": "0 closed, 1 open, 2 trying again. Not closed: the API runs without Redis.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$ds"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "closed"
+                },
+                "1": {
+                  "text": "open"
+                },
+                "2": {
+                  "text": "trying again"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "targets": [
+        {
+          "expr": "breaker_state{target=\"redis\"}",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 4,
       "type": "timeseries",
       "title": "Redis Command Errors",
-      "datasource": {"type": "prometheus", "uid": "$ds"},
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$ds"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        }
+      },
       "targets": [
         {
-          "expr": "rate(redis_client_errors_total[$__interval])",
-          "legendFormat": "errors/s"
+          "expr": "rate(redis_client_errors_total[$__rate_interval])",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
         }
       ],
-      "fieldConfig": {"defaults": {"unit": "ops"}},
-      "options": {"legend": {"displayMode": "hidden"}}
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
     },
     {
+      "id": 5,
       "type": "timeseries",
-      "title": "Redis Ops",
-      "datasource": {"type": "prometheus", "uid": "$ds"},
+      "title": "Redis Commands",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$ds"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        }
+      },
       "targets": [
         {
-          "expr": "sum(rate(redis_client_commands_total[$__interval]))",
-          "legendFormat": "ops/s"
+          "expr": "rate(redis_client_commands_total[$__rate_interval])",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
         }
       ],
-      "fieldConfig": {"defaults": {"unit": "ops/s"}},
-      "options": {"legend": {"displayMode": "hidden"}}
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Work Done Without Redis",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$ds"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (scope) (increase(toko_lock_fail_open_total[$__rate_interval]))",
+          "legendFormat": "without lock: {{scope}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum(increase(toko_idempotency_fail_open_total[$__rate_interval]))",
+          "legendFormat": "without idempotency key",
+          "refId": "B"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
     }
   ]
 }
