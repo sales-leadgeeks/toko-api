@@ -672,14 +672,16 @@ func TestIntegrationBulkStatusHidesProduct(t *testing.T) {
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	require.EqualValues(t, 2, e.scalar(`SELECT COUNT(*) FROM domain_events WHERE tenant_id=$1 AND topic='product.status_changed'`, e.tenA))
 
-	listed, err := e.q.ListProductsPublic(ctx, dbgen.ListProductsPublicParams{TenantID: tID, Sort: "newest", LimitValue: 50})
+	// Like the catalog service, without a filter: an empty list. Nil would be NULL.
+	all := []string{}
+	listed, err := e.q.ListProductsPublic(ctx, dbgen.ListProductsPublicParams{TenantID: tID, Sort: "newest", LimitValue: 50, CategorySlugs: all, BrandSlugs: all})
 	require.NoError(t, err)
 	for _, p := range listed {
 		require.NotEqual(t, draft.Slug, p.Slug)
 		require.NotEqual(t, late.Slug, p.Slug)
 	}
 	require.Len(t, listed, 2)
-	count, err := e.q.CountProductsPublic(ctx, dbgen.CountProductsPublicParams{TenantID: tID})
+	count, err := e.q.CountProductsPublic(ctx, dbgen.CountProductsPublicParams{TenantID: tID, CategorySlugs: all, BrandSlugs: all})
 	require.NoError(t, err)
 	require.EqualValues(t, 2, count)
 	_, err = e.q.GetProductBySlug(ctx, dbgen.GetProductBySlugParams{Slug: draft.Slug, TenantID: tID})
