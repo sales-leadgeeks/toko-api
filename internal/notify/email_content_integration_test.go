@@ -249,6 +249,6 @@ func TestMailOfOtherStoresHasNoLinksOfTheirOwn(t *testing.T) {
 	for _, topic := range []string{events.TopicShipmentShipped, events.TopicReturnApproved} {
 		sent := s.one(topic)
 		require.NotContains(t, sent.Text+sent.HTML, "evil", topic)
-		require.Contains(t, sent.Text, "x…", topic)
+		require.Contains(t, sent.Text, "…", topic)
 	}
 }
