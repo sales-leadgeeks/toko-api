@@ -33,7 +33,7 @@ func TestRecommendationQueriesOrderByComputedRatingAlias(t *testing.T) {
 		{
 			name:             "personalized recommendations",
 			query:            getPersonalizedRecommendations,
-			orderBy:          "ORDER BY rating DESC, p.created_at DESC",
+			orderBy:          "ORDER BY COALESCE(pr.average, 0) DESC, p.created_at DESC",
 			minOrderByCount:  3,
 			tenantPredicate:  "WHERE p.tenant_id = $1",
 			minTenantMatches: 3,

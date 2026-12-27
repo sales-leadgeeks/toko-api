@@ -57,6 +57,18 @@ func TestPersonalizedIntegration(t *testing.T) {
 	exec(`INSERT INTO user_product_views(tenant_id, user_id, product_id) VALUES ($1, $2, $3)`, store, user, seen)
 	require.Equal(t, []string{"same", "other"}, list(customer), "same category and brand, but listed once")
 	require.Equal(t, popular[0], list(guest)[0])
+
+	// The best rated come first, and reviews of another store's product change nothing.
+	better, _ := d.Variant(store, 1)
+	exec(`UPDATE products SET category_id = $2, created_at = now() - interval '2 days' WHERE id = $1`, better, category)
+	names[fx.UUIDString(better)] = "better"
+	foreign, _ := d.Variant(d.Tenant(), 1)
+	names[fx.UUIDString(foreign)] = "foreign"
+	for product, stars := range map[pgtype.UUID]int{same: 3, better: 5, foreign: 5} {
+		exec(`INSERT INTO reviews(product_id, user_id, rating, tenant_id) SELECT id, $2, $3, tenant_id FROM products WHERE id = $1`, product, user, stars)
+	}
+	require.Equal(t, []string{"better", "same", "other"}, list(customer))
+	require.Equal(t, []string{"better", "same"}, list(guest)[:2])
 	exec(`UPDATE user_privacy_preferences SET analytics_tracking = false WHERE user_id = $1`, user)
-	require.Equal(t, popular[0], list(customer)[0], "without consent the views stay unused")
+	require.Equal(t, list(guest), list(customer), "without consent the views stay unused")
 }

@@ -66,8 +66,8 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | A8 | Tenant branding and settings | done | `internal/storefront`, `internal/features`; WEB-47 |
 | Q1 | Performance evidence | done | `docs/ops/QUERY_TUNING.md`, `perf/seed_large.sql`, `perf/k6/store_mix.js`, `perf/k6/mixed_checkout.js`; migrations 96-99; WEB-27 |
 | Q2 | Test coverage targets | done | Statements covered by the tests of all packages: checkout 86 %, payment 85 %, order 86 %, voucher 84 %, refunds and returns (`internal/platform`) 87 %, auth 82 %. `TestDatabaseFaults` fails every query of every route once; what it found is fixed: a change happens completely or not at all, and domain events are stored in the transaction of their change. |
-| Q3 | Wiring in `internal/app`, dead code, docs | todo | |
-| Q4 | Two clean audits in a row | todo | |
+| Q3 | Wiring in `internal/app`, dead code, docs | done | `cmd/api/main.go` only starts and stops the server; `internal/app` puts the services, limits and routes together and has the tests of the whole API. Unused packages, queries, settings and three dependencies are gone. Every document was compared with the code |
+| Q4 | Two clean audits in a row | doing | Round 1 (security, money, tenancy, contract, performance, documentation) is worked in; migrations 100-102; WEB-48, WEB-49 |
 
 ## Decision log
 
@@ -163,3 +163,25 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   run a loyalty program while the balance is shared by all stores (ADR-012, OP-08).
 - 2026-12-27: Customers count in experiments only with `analyticsTracking`. That makes the
   numbers smaller, but nobody is measured who did not agree. Everybody gets a variant.
+- 2026-12-27: The public API never tells a client the text of an unexpected error. A test
+  fails when an answer is built from `err.Error()`.
+- 2026-12-27: `GET /carts` answers for the signed-in customer only with `owner=me`. With a
+  token alone, a browser that still has a guest cart would lose sight of it.
+- 2026-12-27: Checkout takes an optional `expectedTotal`. Prices of lines and bundles are
+  compared anyway; this also covers a voucher or a tax that changed.
+- 2026-12-27: Staff who confirm a payment choose between a transfer and the gateway. A
+  transfer is a payment of its own, so that a refund is never sent to a gateway that has
+  no money of this order.
+- 2026-12-27: A shipment only moves forward, but may leave out steps, since couriers do.
+- 2026-12-27: Redeeming a loyalty reward takes the points and records it. Staff hand out
+  the reward; no voucher is created, as before.
+- 2026-12-27: A bundle that staff delete stays in the database while carts refer to it, so
+  that the checkout can say that it no longer saves anything.
+- 2026-12-27: An unknown subdomain selects the default store, as before, and a store whose
+  slug is the subdomain is selected by it. `X-Tenant-ID` still wins.
+- 2026-12-27: Order numbers of a day start at 10000. The release before counts the orders
+  of the day, so it can go on below that after a rollback.
+- 2026-12-27: Ratings are kept in a table by a trigger instead of being cached. The trigger
+  sees every way to write a review, also those of the release before.
+- 2026-12-27: Failed tasks are kept for 90 days and carts of guests for 90 days after they
+  expired. Both can hold personal data, and nobody repeats a mail that old.

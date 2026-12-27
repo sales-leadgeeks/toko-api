@@ -145,6 +145,11 @@ paths:
             schema:
               $ref: '#/components/schemas/LoginRequest'
       responses:
+        '400':
+          description: '`BAD_REQUEST`: the body is not valid JSON'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '200':
           description: Authenticated
           content:
@@ -579,6 +584,11 @@ paths:
             schema:
               $ref: '#/components/schemas/ForgotPasswordRequest'
       responses:
+        '400':
+          description: '`BAD_REQUEST`: the body is not valid JSON'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '204':
           description: Accepted
         '429':
@@ -647,6 +657,11 @@ paths:
             schema:
               $ref: '#/components/schemas/ResendVerificationRequest'
       responses:
+        '400':
+          description: '`BAD_REQUEST`: the body is not valid JSON'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '200':
           description: Accepted
           content:
@@ -3117,6 +3132,11 @@ paths:
       parameters:
         - { name: orderId, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
+        '400':
+          description: '`BAD_REQUEST`: the id is not valid'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '200':
           description: The stream
           content:
@@ -3198,6 +3218,11 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
+        '400':
+          description: '`BAD_REQUEST`: the id is not valid'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '200':
           description: The proofs the customer uploaded
           content:
@@ -3233,6 +3258,11 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: proofId, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
+        '400':
+          description: '`BAD_REQUEST`: the id is not valid'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '200':
           description: The file
           content:
@@ -4618,6 +4648,11 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
+        '400':
+          description: '`BAD_REQUEST`: the id is not valid'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '200':
           description: The campaign with all its items
           content:
@@ -5846,6 +5881,11 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
+        '400':
+          description: '`BAD_REQUEST`: the id is not valid'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '204': { description: Category deleted }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
@@ -5946,6 +5986,11 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
+        '400':
+          description: '`BAD_REQUEST`: the id is not valid'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '204': { description: Brand deleted }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
@@ -6563,6 +6608,11 @@ paths:
       parameters:
         - { name: returnId, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
+        '400':
+          description: '`BAD_REQUEST`: the id is not valid'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '200':
           description: Return request detail, including its refund (null when none).
           content:
@@ -6633,6 +6683,11 @@ paths:
       parameters:
         - { name: ticketId, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
+        '400':
+          description: '`BAD_REQUEST`: the id is not valid'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '200':
           description: Ticket conversation in chronological order
           content:
@@ -6683,6 +6738,11 @@ paths:
         - { name: ticketId, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: Last-Event-ID, in: header, schema: { type: string, format: uuid }, description: The last message the client has. The stream starts after it. }
       responses:
+        '400':
+          description: '`BAD_REQUEST`: the id is not valid'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '200':
           description: The stream
           content:
@@ -7166,6 +7226,11 @@ paths:
         - { name: ticketId, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: Last-Event-ID, in: header, schema: { type: string, format: uuid }, description: The last message the client has. The stream starts after it. }
       responses:
+        '400':
+          description: '`BAD_REQUEST`: the id is not valid'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '200':
           description: The stream
           content:
@@ -7196,6 +7261,11 @@ paths:
       parameters:
         - { name: ticketId, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
+        '400':
+          description: '`BAD_REQUEST`: the id is not valid'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '200':
           description: Ticket conversation in chronological order
           content:
@@ -8905,6 +8975,7 @@ components:
                 minSpend: { type: integer, format: int64 }
     CheckoutResponse:
       type: object
+      required: [orderId, orderNumber, status, total, currency, paymentMethod, paymentUrl, paymentExpiry, createdAt]
       properties:
         orderId:
           type: string
@@ -10556,6 +10627,7 @@ components:
           type: integer
     OrderListItem:
       type: object
+      required: [id, orderNumber, status, statusLabel, total, currency, itemCount, thumbnailUrl, paymentMethod, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -10603,6 +10675,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/OrderListItem'
         - type: object
+          required: [user, items, shippingAddress, pricing, payment, notes, statusHistory]
           properties:
             user:
               type: object
@@ -10651,6 +10724,7 @@ components:
                     format: date-time
     OrderItem:
       type: object
+      required: [id, productId, productTitle, productSlug, qty, unitPrice, subtotal, imageUrl]
       properties:
         id:
           type: string
@@ -10695,6 +10769,7 @@ components:
           type: string
     OrderPricing:
       type: object
+      required: [subtotal, discount, tax, shipping, total]
       properties:
         subtotal:
           type: integer
@@ -10708,6 +10783,7 @@ components:
           type: integer
     OrderVoucher:
       type: object
+      required: [code, discount]
       properties:
         code:
           type: string
@@ -10717,6 +10793,7 @@ components:
     OrderShipping:
       type: object
       description: A short form; `GET /orders/{orderId}/shipment` has the service, the delivery time and the tracking.
+      required: [courier, service, shippedAt]
       properties:
         courier:
           type: string
@@ -10758,6 +10835,7 @@ components:
       enum: [pending, picked_up, in_transit, on_delivery, delivered, failed]
     OrderPayment:
       type: object
+      required: [method, methodLabel, status]
       properties:
         method:
           type: string

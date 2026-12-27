@@ -43,7 +43,7 @@ One request at a time, before and after:
 | `GET /admin/customers` | 1.0 s | 78 ms | `page` and `limit`, semi-join on `orders (tenant_id, user_id, created_at)` |
 | `GET /admin/inventory` | 0.87 s | 31 ms | `page` and `limit`; the whole list was 12 MB and still is without them |
 | `GET /admin/analytics/overview` | 0.8 s | 100 ms | stock counts in one pass, names only for the best sellers, best sellers cached for `CATALOG_CACHE_TTL_SEC` |
-| `GET /recommendations/trending` | 127 ms | 55 ms | ratings added up once per store instead of once per product |
+| `GET /recommendations/trending` | 127 ms | 16 ms | the rating of every product is kept in `product_ratings` by a trigger, instead of adding up all reviews; the rating filter and the rating sort of the product list read it too |
 | `GET /orders` | 61 ms | 6 ms | `orders (tenant_id, user_id, created_at)` |
 
 Under load, API, database and k6 together on one machine with 4 cores:

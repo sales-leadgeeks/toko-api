@@ -58,6 +58,22 @@ func TestOneAddressCannotUseUpTheLimitOfAll(t *testing.T) {
 	require.Equal(t, 200, c.from("198.51.100.7", http.MethodGet, "/api/v1/categories", "").Code)
 }
 
+// Couriers and payment providers send from a few addresses, and must get through while
+// the shop is busy.
+func TestCallbacksHaveTheirOwnLimit(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_IP_MAX=40", "RATE_LIMIT_CALLBACK_MAX=20")
+	for range 50 {
+		c.from("203.0.113.1", http.MethodGet, "/api/v1/categories", "")
+	}
+	require.Equal(t, 429, c.from("203.0.113.1", http.MethodGet, "/api/v1/categories", "").Code)
+	last := 0
+	for i := range 21 {
+		last = c.from("203.0.113.1", http.MethodPost, "/api/v1/webhooks/shipping/jne", "{}").Code
+		require.Equal(t, i == 20, last == 429, "callback %d: %d", i+1, last)
+	}
+	require.NotEqual(t, 429, c.from("203.0.113.2", http.MethodPost, "/api/v1/webhooks/shipping/jne", "{}").Code)
+}
+
 // Whoever has a connection with IPv6 has 2^64 addresses.
 func TestLimitsCountAnIPv6NetworkOnce(t *testing.T) {
 	c := newContract(t, "RATE_LIMIT_LOGIN_MAX=4")

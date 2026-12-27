@@ -556,10 +556,12 @@ All of them only add to the schema and are compatible with the previous binaries
 | 000085 | columns with constant defaults and a trigger on `product_images`, new tables `review_photos` and `media_deletions` | ACCESS EXCLUSIVE on `product_images`, milliseconds |
 | 000086 | nullable `products.search_version`, new search text trigger on `products`, triggers on `brands` and `categories` | ACCESS EXCLUSIVE on the three tables, milliseconds |
 | 000087 | `users.locale` and columns of `newsletter_subscribers` with constant defaults, `NOT VALID` checks | ACCESS EXCLUSIVE on both tables, milliseconds |
-| 000088 | new table `low_stock_alerts` | none on existing data |
+| 000088 | new table `low_stock_alerts` | its foreign keys lock `tenants`, `products` and `product_variants` against writes, milliseconds |
 | 000089, 000092 | nullable or constant-default columns on `support_tickets`, `user_privacy_preferences` and `carts`, new table `marketing_messages` | ACCESS EXCLUSIVE on the three tables, milliseconds |
-| 000090, 000091, 000094, 000095 | new tables for recommendations, experiments, loyalty programs and bundles | none on existing data |
-| 000072, 000074, 000076, 000079, 000080, 000084, 000093, 000096-000099 | indexes on `voucher_usages`, `orders`, `loyalty_transactions`, `payments`, `refunds`, `domain_events`, `carts`, `shipments` and `payment_events` | built `CONCURRENTLY`; writes continue |
+| 000090, 000091, 000094, 000095 | new tables for recommendations, experiments, loyalty programs and bundles | their foreign keys lock the tables they point to (`tenants`, `users`, `products`, `product_variants`, `orders`, `carts`) against writes, milliseconds; 000095 one table at a time |
+| 000100 | nullable `bundles.deleted_at` | ACCESS EXCLUSIVE on `bundles`, milliseconds |
+| 000101 | new table `product_ratings`, filled from `reviews` and kept by a trigger | `reviews` against writes while the ratings are added up: about 0.4 s for 230 000 reviews |
+| 000072, 000074, 000076, 000079, 000080, 000084, 000093, 000096-000099, 000102 | indexes on `voucher_usages`, `orders`, `loyalty_transactions`, `payments`, `refunds`, `domain_events`, `carts`, `shipments`, `payment_events` and `reviews` | built `CONCURRENTLY`; writes continue |
 
 After 000086 the worker writes the search text of all products once, 500 at a time, together with the popularity refresh (`PRODUCT_SALES_REFRESH_SEC`; not when that is `0`). Until then the search finds older products by title and description only. Progress: `SELECT count(*) FROM products WHERE search_version IS NULL`.
 
