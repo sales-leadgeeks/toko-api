@@ -12,6 +12,8 @@ spec:
       labels:
         app: backend-toko-worker
     spec:
+      # Longer than WORKER_SHUTDOWN_GRACE_SEC (25 s).
+      terminationGracePeriodSeconds: 45
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -33,6 +35,9 @@ spec:
             # against EXPIRED orders. See docs/ops/RUNBOOK.md "Periodic jobs".
             - name: WORKER_JOBS_ENABLED
               value: "false"
+            # Metrics and liveness, for the cluster only.
+            - name: WORKER_METRICS_ADDR
+              value: ":8081"
           # The worker sends order/payment/shipment email and web push, so it
           # needs the same SMTP_* and PUSH_VAPID_PUBLIC_KEY/PUSH_VAPID_PRIVATE_KEY
           # (secret) and PUSH_VAPID_SUBJECT (config) values as the API.
@@ -41,6 +46,14 @@ spec:
                 name: backend-toko-secrets
             - configMapRef:
                 name: backend-toko-config
+          ports:
+            - name: metrics
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: metrics
+            periodSeconds: 10
           resources:
             requests:
               cpu: "150m"

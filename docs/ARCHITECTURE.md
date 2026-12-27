@@ -57,6 +57,7 @@ internal/
 ├── favorites/      # Wishlist / favorites
 ├── health/         # Liveness and readiness probes
 ├── http/           # HTTP-layer helpers
+├── httpserver/     # Server timeouts, ordered shutdown, deadlines of streams
 ├── jobs/           # Worker periodic jobs: runner, checkout expiry, shipment tracking
 ├── lock/           # Distributed locking (Redis)
 ├── loyalty/        # Points-based loyalty program
@@ -74,7 +75,8 @@ internal/
 ├── recommendations/# Collaborative-filtering recommendation engine
 ├── reservation/    # Lock-ordered inventory reservation release helpers
 ├── repo/           # Repository pattern helpers
-├── resilience/     # Circuit breakers, jittered retry, HTTP client wrapper
+├── redisclient/    # Redis client: short waits, breaker, error metrics
+├── resilience/     # Circuit breakers, jittered retry, HTTP client and transport
 ├── reviews/        # Product reviews with aggregated stats
 ├── security/       # CORS, CSRF, HSTS, body-size limits
 ├── services/       # Cross-domain service adapters (tenant-scoped repos)
@@ -114,10 +116,9 @@ internal/
 Each job runs on its own ticker; every tick takes the Redis lock `lock:job:<name>` once
 (`lock.Locker.TryLock`, TTL `JOB_LOCK_TTL_SEC`) so only one replica runs it, and every write is
 conditional so an overlapping run is harmless. Each run logs a `job run` line with counters and the
-runner logs `jobs heartbeat` every `WORKER_HEARTBEAT_SEC`; metrics `worker_job_runs_total`,
-`worker_job_duration_seconds`, `worker_job_last_success_timestamp_seconds` and
-`worker_job_items_total` are registered (the standalone worker has no `/metrics` listener yet, so
-logs are the primary signal there).
+runner logs `jobs heartbeat` every `WORKER_HEARTBEAT_SEC`. Every periodic job, the outbox relay, the
+popularity refresh and the API's product alert runners report `worker_job_*` metrics (`internal/obs/jobs.go`);
+the worker serves them on `WORKER_METRICS_ADDR` (default `127.0.0.1:8081`).
 
 - `checkout_expiry` (`JOB_CHECKOUT_EXPIRY_*`): per active tenant, expires `PENDING_PAYMENT` orders
   past payment deadline + grace to `EXPIRED` (one order per transaction, order row locked with
@@ -172,7 +173,7 @@ The API middleware stack is ordered as request ID, client IP, recovery, route pa
 
 ## Deployment Architecture
 
-The active production workflow is `.github/workflows/deploy.yml`. On a push to `main`, it runs Go tests, builds Linux/amd64 `api`, `worker`, and `migrate` binaries, uploads them over SSH to `/opt/toko-api/bin/*.new`, runs `migrate.new up` using the host's `.env`, replaces the binaries after a successful migration, restarts the `toko-api` and `toko-worker` systemd services, and verifies both services are active.
+The active production workflow is `.github/workflows/deploy.yml`. On a push to `main`, it runs Go tests, builds Linux/amd64 `api`, `worker`, and `migrate` binaries, uploads them over SSH to `/opt/toko-api/bin/*.new`, and runs `deploy/release.sh` on the host: it applies the migrations using the host's `.env`, keeps the running binaries as `bin/*.prev`, activates the new ones, restarts the `toko-api` and `toko-worker` systemd services, and checks `/health/ready` and both services. When a check fails it puts the previous binaries back and the run fails. Migrations are backward compatible and are not rolled back (RUNBOOK, "Release and rollback").
 
 The repository also contains a separate Kubernetes deployment path under `deploy/k8s/`; it is not invoked by the production workflow and must be run manually. Build and publish an immutable image, substitute its tag in `migrate-job.yaml`, `deployment.yaml`, and `worker.yaml`, run the migration Job to completion, then apply the API and worker Deployments. The image embeds migrations and exposes `/app/api`, `/app/worker`, and `/app/migrate`.
 
@@ -198,7 +199,9 @@ Both paths expect PostgreSQL and Redis configuration from the deployment environ
 | Multi-tenancy | Header/subdomain resolver + membership middleware + tenant role permissions (`internal/rbac`); platform-global admin resources stay behind the global `users.roles` admin check |
 | Rate limiting | Redis sliding-window (global, IP, user, login) |
 | Idempotency | Redis-backed `Idem` middleware |
-| Circuit breaking | `internal/resilience` for the webhook-delivery HTTP client and the worker's shipment-tracking calls; payment and shipping-rate clients currently use their own HTTP clients |
+| Circuit breaking | `internal/resilience` for payment providers (`payment-midtrans`, `payment-xendit`), shipping quotes (`shipping-rates`), shipment tracking (`shipping-track`), outbound webhooks (`webhook-delivery`) and the API's Redis client (`redis`). Payment intents and refunds are never sent twice by the client (`internal/payment/httpclient.go`) |
+| Timeouts | Server: `HTTP_*_TIMEOUT_SEC`; streams extend the write timeout with `httpserver.KeepOpen`. Providers: 15 s per call. Redis: 2 s to connect, 1 s per command |
+| Loss of Redis | The API keeps serving; RUNBOOK, "Redis outage", lists the effect on each feature |
 | Audit trail | Sampled HTTP recorder on selected auth/admin routes writing to `audit_logs` |
 | Observability | Prometheus counters/histograms, OTLP traces, zerolog |
-| Graceful shutdown | Readiness toggle → drain in-flight → close pools |
+| Graceful shutdown | API: readiness off → drain → close the port → finish requests → close Redis and PostgreSQL. Worker: take no task → finish running ones → hand back the rest (RUNBOOK, "Shutdown") |

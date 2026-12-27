@@ -13,10 +13,11 @@ Backend service powering catalogue, checkout, and webhook flows for Toko.
 ## Observability & Performance
 - **SLO**: public HTTP endpoints p95 < 250 ms and error rate < 0.01; webhook dispatch p99 < 1500 ms. See [`docs/ops/SLO.md`](docs/ops/SLO.md).
 - **Prometheus alerts**: defined in [`deploy/prometheus/alerts.yml`](deploy/prometheus/alerts.yml) covering latency, error rate, HTTP saturation, Redis errors, and DB pool saturation. Tune thresholds via environment variables or by editing the rule file.
-- **Grafana dashboards**: import JSON definitions from [`deploy/grafana/dashboards`](deploy/grafana/dashboards) (`overview`, `api`, `db_redis`, `webhook`). Each uses auto interval and descriptive legends.
+- **Grafana dashboards**: import JSON definitions from [`deploy/grafana/dashboards`](deploy/grafana/dashboards) (`overview`, `api`, `db_redis`, `webhook`, `queue_breaker`, `jobs`). Each uses auto interval and descriptive legends.
 - **Load tests**: scenarios under [`perf/k6`](perf/k6) with execution guidance in [`perf/README.md`](perf/README.md). CI smoke runs via the `perf-smoke` workflow and fails if latency or error budgets regress.
 
 ## Operability
+- **Operations**: [runbook](docs/ops/RUNBOOK.md) (release and rollback, Redis outage, periodic jobs) and [disaster recovery](docs/ops/DISASTER_RECOVERY.md) (backup, restore, drill). The worker serves its metrics on `WORKER_METRICS_ADDR`.
 - Queue & breaker metrics diekspos melalui dashboard [`queue_breaker.json`](deploy/grafana/dashboards/queue_breaker.json) dan alert Prometheus [`alerts_queue_breaker.yml`](deploy/prometheus/alerts_queue_breaker.yml).
 - Admin DLQ endpoints tersedia di `/api/v1/admin/queue/*` untuk list, replay, dan stats antrean.
 
