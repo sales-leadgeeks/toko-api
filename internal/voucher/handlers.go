@@ -164,7 +164,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	params, err := buildCreateParams(payload, h.DefaultPriority)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		writeVoucherInputError(w, err)
 		return
 	}
 	params.TenantID = tenantID
@@ -206,7 +206,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	params, err := buildUpdateParams(code, payload, h.DefaultPriority)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		writeVoucherInputError(w, err)
 		return
 	}
 	// A voucher of another tenant matches no row and is reported as 404.
@@ -282,6 +282,44 @@ func tenantUUIDFromRequest(r *http.Request) (pgtype.UUID, bool) {
 	return pgtype.UUID{Bytes: parsed, Valid: true}, true
 }
 
+// discountError is a discount that cannot work; field is the request field to
+// correct.
+type discountError struct {
+	field   string
+	message string
+}
+
+func (e *discountError) Error() string { return e.message }
+
+// writeVoucherInputError answers 400: VALIDATION_ERROR with details.field for
+// an unusable discount, BAD_REQUEST for any other input error.
+func writeVoucherInputError(w http.ResponseWriter, err error) {
+	var de *discountError
+	if errors.As(err, &de) {
+		common.JSONError(w, http.StatusBadRequest, "VALIDATION_ERROR", de.message, map[string]any{"field": de.field})
+		return
+	}
+	common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+}
+
+const maxPercentBps = 10000 // 100%
+
+// validateDiscount checks the discount exactly as it will be stored. An update
+// replaces every column, so the same check covers its result.
+func validateDiscount(p dbgen.CreateVoucherParams) error {
+	switch p.Kind {
+	case dbgen.DiscountKindPercent:
+		if !p.PercentBps.Valid || p.PercentBps.Int32 < 1 || p.PercentBps.Int32 > maxPercentBps {
+			return &discountError{field: "percentBps", message: "percentBps must be from 1 to 10000 for a percent voucher"}
+		}
+	default:
+		if p.Value <= 0 {
+			return &discountError{field: "value", message: "value must be greater than 0 for a fixed_amount voucher"}
+		}
+	}
+	return nil
+}
+
 func buildCreateParams(payload voucherPayload, defaultPriority int) (dbgen.CreateVoucherParams, error) {
 	code := strings.TrimSpace(payload.Code)
 	if code == "" {
@@ -331,7 +369,7 @@ func buildCreateParams(payload voucherPayload, defaultPriority int) (dbgen.Creat
 	if payload.Combinable != nil {
 		combinable = *payload.Combinable
 	}
-	return dbgen.CreateVoucherParams{
+	params := dbgen.CreateVoucherParams{
 		Code:         code,
 		Value:        payload.Value,
 		Kind:         dk,
@@ -346,7 +384,11 @@ func buildCreateParams(payload voucherPayload, defaultPriority int) (dbgen.Creat
 		Combinable:   combinable,
 		Priority:     priority,
 		PerUserLimit: perUser,
-	}, nil
+	}
+	if err := validateDiscount(params); err != nil {
+		return dbgen.CreateVoucherParams{}, err
+	}
+	return params, nil
 }
 
 func buildUpdateParams(code string, payload voucherPayload, defaultPriority int) (dbgen.UpdateVoucherParams, error) {

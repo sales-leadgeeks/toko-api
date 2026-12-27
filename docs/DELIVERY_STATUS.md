@@ -33,9 +33,9 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | M1b | Voucher reservation behind a flag, drift report | done | `VOUCHER_RESERVE_AT_CHECKOUT` (off); `TestConcurrentReservationsStayWithinTheLimit`; drift report; OP-04, OP-05 |
 | M2 | One order per checkout attempt | done | migrations 000073-000074; `internal/checkout/attempt_test.go`; OP-06 |
 | M3 | Loyalty redemption | done | migrations 000075-000076; `internal/loyalty/redeem_test.go`; OP-07 |
-| M4 | Refund cap | todo | |
-| M5 | Provider callbacks | todo | |
-| M6 | Admin money paths | todo | |
+| M4 | Refund cap | done | migrations 000079-000080; `TestAdminRefundReservesInFlightRefundOfAnotherReturn`, `TestAdminRefundOfTwoReturnsRacesOnPaymentRow` |
+| M5 | Provider callbacks | done | `internal/payment/callback_*_test.go`; alert `PaymentAmountMismatch`; OP-03 |
+| M6 | Admin money paths | done | `internal/order/admin_cancel_paid_integration_test.go`, `internal/payment/admin_confirm_integration_test.go` |
 | M7 | Loyalty per tenant: ADR and impact report | blocked-operator | ADR-012, `docs/ops/reports/loyalty_per_tenant_impact.sql`; OP-08 |
 | M8 | Shipping weight, idempotency key scope | done | migration 000077; `internal/checkout/weight_test.go`, `TestParcelWeight`, `TestIdemKeyScope` |
 | C1 | Product Q&A contract | done | `internal/qa/qa_test.go` |
@@ -96,3 +96,8 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   `cmd/api/contract_scenarios_*_test.go`.
 - 2026-12-27: Where the storefront and a handler disagreed, the answer keeps its old
   fields and gains the ones the storefront reads.
+- 2026-12-27: Cancelling a paid order keeps its voucher use: the order was paid with it.
+- 2026-12-27: `XENDIT_CALLBACK_TOKEN` is checked at start by the API only. The worker
+  receives no callbacks and keeps ending unpaid orders without it.
+- 2026-12-27: An order shows its captured payment first, else the latest one, because
+  an older invoice can settle it.

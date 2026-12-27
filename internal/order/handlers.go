@@ -81,7 +81,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		}
 
 		paymentMethod := ""
-		if pay, pErr := h.Q.GetLatestPaymentByOrder(r.Context(), ord.ID); pErr == nil && pay.Channel.Valid {
+		if pay, pErr := h.Q.GetCurrentPaymentByOrder(r.Context(), ord.ID); pErr == nil && pay.Channel.Valid {
 			paymentMethod = pay.Channel.String
 		}
 
@@ -183,7 +183,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		"methodLabel": "",
 		"status":      "pending",
 	}
-	if pay, pErr := h.Q.GetLatestPaymentByOrder(r.Context(), ord.ID); pErr == nil {
+	if pay, pErr := h.Q.GetCurrentPaymentByOrder(r.Context(), ord.ID); pErr == nil {
 		if pay.Channel.Valid {
 			paymentMethod = pay.Channel.String
 		}

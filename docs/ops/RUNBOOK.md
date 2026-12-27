@@ -21,7 +21,7 @@
 
 ### Mitigation
 - Immediate: Disable checkout at the storefront or ingress while the provider is unavailable; this repository has no runtime `PAYMENT_ENABLED` flag.
-- Failover: If a secondary provider is configured (e.g., Xendit), update `PAYMENT_PROVIDER=xendit` and its credentials, then roll out the change.
+- Failover: If a secondary provider is configured (e.g., Xendit), update `PAYMENT_PROVIDER=xendit` and its credentials (`XENDIT_SECRET_KEY` and `XENDIT_CALLBACK_TOKEN`; the API does not start without the token), then roll out the change.
 - Workaround: Instruct users to use bank transfer (VA) which may route through different integration path.
 
 ### Resolution
@@ -132,6 +132,12 @@
 - The API logs `SHIPPING_WEBHOOK_SECRET is not set: courier webhooks are rejected outside development` at startup whenever it is unset. `APP_ENV` defaults to `development`, so treat that warning on a deployed instance as a misconfiguration (set `APP_ENV` and the secret).
 - Rotation: deploy the new value to the API and the courier at the same time; requests with the old value get `401` until the courier switches (couriers retry failed callbacks).
 
+## Deploy prerequisite: Xendit callback token
+- `POST /api/v1/webhooks/payment/xendit` accepts a callback only when its `x-callback-token` header equals `XENDIT_CALLBACK_TOKEN` (Xendit dashboard: Settings, Webhooks, verification token). With `PAYMENT_PROVIDER=xendit` the API refuses to start without the variable: `XENDIT_CALLBACK_TOKEN is required when PAYMENT_PROVIDER=xendit`. The worker starts without it.
+- With another active provider the variable is optional; every Xendit callback is then answered `401 INVALID_SIGNATURE`. Keep it set while old Xendit invoices can still be paid.
+- Set it before the release is deployed: `docs/OPERATOR_TODO.md` OP-03.
+- Rotation: change the token in the dashboard and in the API environment at the same time and restart the API. Callbacks sent in between get `401` and are retried by Xendit.
+
 ## Expired stock reservations
 - There is no separate reservation sweep: unpaid orders are expired, and their stock and flash-sale quota released, by the worker's `checkout_expiry` periodic job once the payment deadline plus `JOB_CHECKOUT_EXPIRY_GRACE_SEC` has passed (see "Periodic jobs"). The job only runs with `WORKER_JOBS_ENABLED=true` (default `false`); until it is enabled, abandoned `PENDING_PAYMENT` orders keep their stock reserved (checkout no longer sweeps expired reservations). `RESERVATION_SWEEP_INTERVAL_SEC` / `RESERVATION_SWEEP_BATCH` no longer exist.
 
@@ -230,7 +236,7 @@ Their stock stays reserved until the window closes (at most 24 h after the deplo
 - `toko_checkout_replayed_total` counts repeated attempts. A sudden rise means that clients time out before checkout answers: check checkout latency and the payment provider.
 - Order numbers come from `order_number_counters`, one row per UTC day. Numbers may have gaps.
 
-## Migrations 000071-000078 (voucher usage status, checkout attempts, loyalty redemption, weight, review votes)
+## Migrations 000071-000080 (vouchers, checkout attempts, loyalty, weight, review votes, payment indexes)
 
 All of them only add to the schema and are compatible with the previous binaries.
 
@@ -241,33 +247,35 @@ All of them only add to the schema and are compatible with the previous binaries
 | 000075 | `NOT VALID` check on `loyalty_profiles.points` (validate with OP-07), two nullable columns on `loyalty_transactions` | ACCESS EXCLUSIVE on both, milliseconds |
 | 000077 | nullable `weight_gram` with a `NOT VALID` check on `products` and `product_variants` | ACCESS EXCLUSIVE on both, milliseconds |
 | 000078 | `reviews.helpful_count` with a constant default, new table `review_votes` | ACCESS EXCLUSIVE on `reviews`, milliseconds |
-| 000072, 000074, 000076 | partial indexes on `voucher_usages`, `orders` and `loyalty_transactions` | built `CONCURRENTLY`; writes continue |
+| 000072, 000074, 000076, 000079, 000080 | indexes on `voucher_usages`, `orders`, `loyalty_transactions`, `payments` and `refunds` | built `CONCURRENTLY`; writes continue |
 
 `lock_timeout` is 5 seconds. On a timeout nothing changes and the version is dirty: run `migrate force <previous version>`, then deploy again. An interrupted index build leaves an INVALID index: the comment in the file has the exact commands.
 
 ## Late payments
 A `PAID` provider callback for an order that is already `EXPIRED` or `CANCELLED` records the payment as `PAID` but leaves the order and its (released) stock alone. Midtrans Snap intents now carry an explicit expiry equal to `PAYMENT_INTENT_EXPIRES_MIN`, and older intents without it are kept payable for Midtrans' 24 h default (see "Old Midtrans intents"), so this should be rare: callbacks delayed past the grace period, payments on `CANCELLED` orders, or a Midtrans default window other than 24 h for some method.
-- Detection: metric `payment_late_total{provider}`; warn log `payment.late: payment captured for an order that is no longer payable; refund required` with `order_id`, `payment_id`, `tenant_id`; domain events `SELECT * FROM domain_events WHERE topic = 'payment.late' ORDER BY occurred_at DESC;`; or
-  ```sql
-  SELECT o.id, o.order_number, o.status, p.id AS payment_id, p.provider, p.amount, p.updated_at
-  FROM payments p JOIN orders o ON o.id = p.order_id
-  WHERE p.status = 'PAID' AND o.status IN ('EXPIRED', 'CANCELLED');
-  ```
-  In the admin UI the order shows `paymentStatus: PAID` on an `EXPIRED`/`CANCELLED` order.
+- A second payment for an order that another payment already settled is handled the same way (`order_status` in the log and event is then `PAID` or later). It gets an extra `payment_events` row with `event: "webhook.duplicate_capture"`.
+- Detection: alert `PaymentRefundNeeded` (`toko_payment_refund_needed_total{provider,reason="order_not_payable"}`); metric `toko_payment_late_total{provider}`; warn log `payment.late: payment captured for an order that is no longer payable; refund required` with `order_id`, `payment_id`, `tenant_id`; domain events `SELECT * FROM domain_events WHERE topic = 'payment.late' ORDER BY occurred_at DESC;`; or `GET /api/v1/admin/payments/refund-needed` (admin UI: Refunds) per tenant. In the admin UI the order shows `paymentStatus: PAID` on an `EXPIRED`/`CANCELLED` order.
 - The customer is **not** notified automatically (`payment.late` is ops-only). Contact them.
-- Refund in the provider dashboard (Midtrans/Xendit), then record it:
-  ```sql
-  BEGIN;
-  UPDATE payments SET status = 'REFUNDED', updated_at = now() WHERE id = '<payment_id>' AND status = 'PAID';
-  INSERT INTO payment_events (payment_id, status, payload) VALUES ('<payment_id>', 'REFUNDED', '{"source":"ops","reason":"late_payment"}');
-  COMMIT;
-  ```
-  An admin refund endpoint for this case is a follow-up.
+- Refund the listed `amount` in the provider dashboard (Midtrans/Xendit), then record it with `POST /api/v1/admin/payments/{id}/mark-refunded`. It does not call the provider. `409 NOT_REFUNDABLE` for a payment that is still listed means that a return refund of the same payment is in progress: finish that one first (`GET /api/v1/admin/returns`).
+
+## Cancelled paid orders
+Cancelling a `PAID` order (`PATCH /api/v1/admin/orders/{id}/status` with `CANCELLED`) returns its stock and flash-sale quota in the same transaction and never calls the payment provider. The captured payment stays `PAID` until staff have refunded it.
+- Detection: alert `PaymentRefundNeeded` with `reason="order_cancelled"`, and the refund-needed list.
+- Refund and record it exactly as for a late payment (above).
+
+## Payment amount mismatch
+Alert `PaymentAmountMismatch` (`toko_payment_amount_mismatch_total{provider}`): a `PAID` callback with a valid signature was refused with `400 AMOUNT_MISMATCH`, because its amount is missing or is not the amount the payment was created with. Nothing was changed: the order is still unpaid here and expires as usual. The counter increases on every delivery, and providers retry a refused callback, so one payment can count several times.
+- Find it: warn log `payment.amount_mismatch: PAID callback refused` with `order_id`, `payment_id`, `tenant_id`, `provider`, `expected_amount` and `callback_amount` (`0` = missing or not whole rupiah).
+- Look the transaction up in the provider dashboard and compare the amount received with `expected_amount`.
+  - The full amount was received: settle the order with `POST /api/v1/admin/orders/{id}/confirm-payment` (`note`: the provider's transaction id) while it is `PENDING_PAYMENT`. If it has already expired, refund the customer in the dashboard.
+  - A different amount was received: refund it in the dashboard and ask the customer to pay again.
+  - No money was received: do not confirm the order. Check who sent the callback (request logs of `POST /api/v1/webhooks/payment/{provider}`) and rotate the provider's callback token or server key.
+- Many orders at once: the provider changed its callback format, or the account adds fees to the amount. Check the provider's changelog and account settings.
 
 ## Manual bank transfer orders
 Customers paying by manual transfer upload a proof (`POST /api/v1/payments/{orderId}/proof`). An order with a proof is not expired for `JOB_CHECKOUT_PROOF_HOLD_HOURS` (default 72 h) counted from the **first** proof; re-uploading does not extend the hold. Stock stays reserved meanwhile.
-- Confirm a verified transfer with `POST /api/v1/admin/orders/{id}/confirm-payment` (optional `{"note": "..."}`). It settles the order like a provider `PAID` callback (order `PAID`, stock and flash-sale quota committed, voucher settled, `order.paid` email/notification) and is audit-logged. `PATCH .../status` cannot set `PAID`.
-- Reject a bogus proof by cancelling: `PATCH /api/v1/admin/orders/{id}/status` with `{"status":"CANCELLED"}`. Its reservations are released by the `checkout_expiry` orphan sweep once they are past their `expires_at`.
+- Confirm a verified transfer with `POST /api/v1/admin/orders/{id}/confirm-payment` (optional `{"note": "..."}`). It settles the order like a provider `PAID` callback (order `PAID`, stock and flash-sale quota committed, voucher settled, `order.paid` email/notification) and is audit-logged. It answers `409 INVALID_STATE` when the latest payment was refunded or a payment of the order was partially refunded. `PATCH .../status` cannot set `PAID`.
+- Reject a bogus proof by cancelling: `PATCH /api/v1/admin/orders/{id}/status` with `{"status":"CANCELLED"}`. Its stock and flash-sale quota are released in the same transaction.
 - If nobody confirms within the hold, the order expires with the normal `payment.expired` / `order.canceled` notifications (never silently, however old the order is). Because the customer very likely sent money, the job also logs the warning `payment.proof_unreviewed: order expired with an unconfirmed transfer proof; review the transfer and refund if received` (with `order_id`, `tenant_id`, `proof_count`, `first_proof_at`), counts `orders_expired_proof_unreviewed`, and emits the ops-only domain event `payment.proof_unreviewed` (no customer email or in-app notification). Check the bank statement for each one; refund received transfers by hand and contact the customer:
   ```sql
   SELECT aggregate_id AS order_id, payload->>'orderNumber' AS order_number, payload->>'firstProofAt' AS first_proof_at, occurred_at

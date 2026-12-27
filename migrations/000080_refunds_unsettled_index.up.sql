@@ -1,0 +1,11 @@
+-- Refunds in progress of an order: they reduce the refundable amount.
+--
+-- This file must contain exactly one statement: CREATE INDEX CONCURRENTLY refuses
+-- to run inside a transaction block.
+--
+-- Recovery: if the build is interrupted, golang-migrate marks version 80 dirty and
+-- Postgres may leave an INVALID index behind. Fix with:
+--   migrate force 79
+--   psql -c 'DROP INDEX CONCURRENTLY IF EXISTS idx_refunds_order_unsettled;'
+--   migrate up
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_refunds_order_unsettled ON refunds (order_id) WHERE settled_at IS NULL AND status <> 'FAILED';

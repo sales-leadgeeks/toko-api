@@ -341,8 +341,8 @@ Creates a new voucher rule.
 
 - `code` — required, unique voucher code
 - `kind` — required, either `fixed_amount` or `percent`
-- `value` — discount value in IDR (used when `kind` is `fixed_amount`)
-- `percentBps` — basis points (e.g. `2000` = 20%) when `kind` is `percent`
+- `value` — discount value in IDR; must be above `0` when `kind` is `fixed_amount`, unused for `percent`
+- `percentBps` — basis points (e.g. `2000` = 20%); must be from `1` to `10000` when `kind` is `percent`
 - `minSpend` — minimum cart total to apply the voucher
 - `usageLimit` — global usage cap (optional)
 - `perUserLimit` — usage cap per user (optional)
@@ -379,7 +379,22 @@ Creates a new voucher rule.
 }
 ```
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `CONFLICT` (this tenant already has a voucher with this code; codes are unique per tenant, so another tenant's codes never conflict), `INTERNAL`.
+An unusable discount returns `400 VALIDATION_ERROR` and names the field to correct:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "percentBps must be from 1 to 10000 for a percent voucher",
+    "details": { "field": "percentBps" }
+  }
+}
+```
+
+`details.field` is `percentBps` for a `percent` voucher and `value` for a `fixed_amount` one. Other
+invalid input (malformed body, missing `code`, unknown `kind`, invalid ids) returns `400 BAD_REQUEST`.
+
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `VALIDATION_ERROR`, `CONFLICT` (this tenant already has a voucher with this code; codes are unique per tenant, so another tenant's codes never conflict), `INTERNAL`.
 
 ---
 
@@ -391,7 +406,7 @@ Content-Type: application/json
 Authorization: Bearer <admin_token>
 ```
 
-Updates the voucher identified by its `code`. The request body uses the same shape as creation.
+Replaces the voucher identified by its `code`. The request body uses the same shape as creation: a field that is left out gets the same default as on create, and the discount is validated as in 6.5 (`400 VALIDATION_ERROR` with `details.field`). The `code` itself cannot be changed.
 
 **Response:** `200 OK`
 
@@ -401,7 +416,7 @@ Updates the voucher identified by its `code`. The request body uses the same sha
 }
 ```
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_FOUND`, `INTERNAL`.
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `VALIDATION_ERROR`, `NOT_FOUND`, `INTERNAL`.
 
 ---
 
@@ -495,7 +510,8 @@ The order must belong to the admin's tenant; an order of another tenant is repor
 **Cancellation:**
 
 - `PENDING_PAYMENT` → `CANCELLED` runs in one transaction under the order row lock (lock order: order, payments, reservations): `PENDING` payments become `EXPIRED`, still-`RESERVED` inventory reservations become `RELEASED` and their stock is returned, the flash-sale quota is released, and the order is cancelled. If the order left `PENDING_PAYMENT` before its row was locked (paid or expired concurrently), nothing is written and the response is `409 ORDER_STATUS_CHANGED`.
-- `PAID` → `CANCELLED` only changes the order status. Committed stock is not restocked and no refund is issued: refund and restock are manual.
+- `PAID` → `CANCELLED` runs in one transaction with the same locks: the order is cancelled, its `COMMITTED` reservations become `RELEASED` and their stock is returned, its flash-sale quota is released, and intents that are still `PENDING` become `EXPIRED`. If the order left `PAID` before its row was locked (packed or cancelled concurrently), nothing is written and the response is `409 ORDER_STATUS_CHANGED`. Stock and quota are returned exactly once.
+- Cancelling a paid order **never calls the payment provider**. The captured payment stays `PAID` and appears in [6.35](#635-payments-needing-refund) with the amount still to be refunded, and `toko_payment_refund_needed_total{provider,reason="order_cancelled"}` is incremented (alert `PaymentRefundNeeded`). Refund the customer at the provider, then record it with [6.36](#636-mark-payment-refunded). A payment that was already fully refunded is not listed. The voucher usage of a paid order is kept.
 - Both emit the `order.canceled` event after the change is committed, with payload `{orderId, tenantId, status: "CANCELLED", userId?, email?, source: "admin"}`.
 
 `EXPIRED` is a system-only terminal status (set by the worker when the payment deadline passed, or
@@ -507,7 +523,7 @@ whose `paymentStatus` is `PAID` received a late payment and needs a manual refun
 
 **Response:** `204 No Content`
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `MISSING_TENANT`, `NOT_FOUND` (unknown order or another tenant's order), `INVALID_STATE` (transition not allowed), `ORDER_STATUS_CHANGED` (409, the order left `PENDING_PAYMENT` during cancellation), `INTERNAL`.
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `MISSING_TENANT`, `NOT_FOUND` (unknown order or another tenant's order), `INVALID_STATE` (transition not allowed), `ORDER_STATUS_CHANGED` (409, the order's status changed during cancellation; reload and retry), `INTERNAL`.
 
 ---
 
@@ -522,7 +538,8 @@ Authorization: Bearer <admin_token>
 Marks a `PENDING_PAYMENT` order as paid after an admin has verified a manual bank transfer
 (usually from the customer's uploaded payment proof). It settles the order exactly like a provider
 `PAID` callback, under the order row lock: the latest payment becomes `PAID` (a `manual` payment is
-created when the order has none) with a `payment_events` row
+created when the order has none; when one of the order's payments is already `PAID`, that one is used
+and no second capture is recorded) with a `payment_events` row
 `{source: "admin", reason: "manual_confirmation", actorId, note}`, the order moves
 `PENDING_PAYMENT` → `PAID` through the status guard, reservations and flash-sale quota are
 committed, the voucher is settled and `order.paid` is emitted (customer email, in-app
@@ -557,8 +574,8 @@ audit-logged like other admin routes. Only orders of the caller's tenant can be 
   `400 TENANT_REQUIRED` — no tenant resolved.
 - `404 NOT_FOUND` — order does not exist or belongs to another tenant.
 - `409 INVALID_STATE` — the order is not `PENDING_PAYMENT` (e.g. already `PAID`, `CANCELLED` or
-  `EXPIRED`; expired orders have had their stock released and cannot be revived), or the latest
-  payment was refunded.
+  `EXPIRED`; expired orders have had their stock released and cannot be revived), the latest
+  payment was refunded, or a payment of the order was partially refunded.
 - `401 UNAUTHORIZED`, `403 FORBIDDEN`, `500 INTERNAL`.
 
 ---
@@ -1397,7 +1414,12 @@ GET /api/v1/admin/payments/refund-needed?page=1&limit=20
 Authorization: Bearer <admin_token>
 ```
 
-Requires `refunds:write`. Lists the tenant's payments that need a manual refund: for each order, the **latest** payment (newest `created_at`, then `id`) is `PAID` while the order is not in `paid`, `packed`, `shipped`, `out_for_delivery` or `delivered` (typically `cancelled`). This is the same rule that makes `GET /payments/{orderId}/status` report `REFUND_PENDING`. Newest first (`paidAt` descending).
+Requires `refunds:write`. Lists the tenant's payments that need a manual refund: captured payments (`PAID`, or `PARTIALLY_REFUNDED` with money left to return) where
+
+- the order is not in `paid`, `packed`, `shipped`, `out_for_delivery` or `delivered`: a late payment, or a paid order that staff cancelled (6.8); or
+- another payment had already settled the order (a second payment for a paid order). `orderStatus` is then `paid` or later.
+
+Any payment of an order can qualify, not only its latest one, so an order can appear more than once. Newest first (`paidAt` descending).
 
 **Query parameters:** `page` (default `1`), `limit` (default `20`, capped at `100`).
 
@@ -1421,7 +1443,7 @@ Requires `refunds:write`. Lists the tenant's payments that need a manual refund:
 }
 ```
 
-`orderNumber` and `customerEmail` are omitted when unknown. `paidAt` is the payment's last update time (when it became `PAID`).
+`amount` is what is still to be refunded: the paid amount less what return refunds already gave back. `orderNumber` and `customerEmail` are omitted when unknown. `paidAt` is the payment's last update time (when it became `PAID`).
 
 Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `INTERNAL`.
 
@@ -1434,7 +1456,7 @@ POST /api/v1/admin/payments/{id}/mark-refunded
 Authorization: Bearer <admin_token>
 ```
 
-Requires `refunds:write`. Records that a refund-needed payment (6.35) has been refunded. This is a **manual operations action**: no provider refund is triggered; refund the money at the provider first, then call this. The payment moves `PAID -> REFUNDED` and a `payment_events` row (`status: REFUNDED`, payload `event: "admin.mark_refunded"`) is written in the same transaction. Only a payment in the refund-needed set of the caller's tenant qualifies. The action is audited (`audit_logs.action = "payment.mark_refunded"`, `resource_type = "payment"`, metadata `tenantId`, `orderId`, `amount`). Afterwards `GET /payments/{orderId}/status` reports `REFUNDED`, and the payment webhook treats `REFUNDED` as terminal (see [webhooks](webhooks.md)).
+Requires `refunds:write`. Records that a refund-needed payment (6.35) has been refunded. This is a **manual operations action**: no provider refund is triggered; refund the money at the provider first, then call this. The payment becomes `REFUNDED` and a `payment_events` row (`status: REFUNDED`, payload `event: "admin.mark_refunded"`) is written in the same transaction. Only a payment in the refund-needed set of the caller's tenant qualifies. The action is audited (`audit_logs.action = "payment.mark_refunded"`, `resource_type = "payment"`, metadata `tenantId`, `orderId`, `amount` = what this call recorded as refunded). Afterwards `GET /payments/{orderId}/status` reports `REFUNDED`, and the payment webhook treats `REFUNDED` as terminal (see [webhooks](webhooks.md)).
 
 **Response:** `200 OK`
 
@@ -1447,11 +1469,11 @@ Requires `refunds:write`. Records that a refund-needed payment (6.35) has been r
 **Errors:**
 
 - `400 BAD_REQUEST` — `id` is not a UUID
-- `409 NOT_REFUNDABLE` — the payment is not in the refund-needed set (already refunded, not `PAID`, not the order's latest payment, the order is in the paid lineage, or the payment belongs to another tenant)
+- `409 NOT_REFUNDABLE` — the payment is not in the refund-needed set (already refunded, never paid, it is the payment that settled a paid order, or it belongs to another tenant), or a return refund of the same payment is still in progress: finish that one first
 
 Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_REFUNDABLE`, `INTERNAL`.
 
-The refund-needed payments are the late payments of the payment webhook (`payment.late`, see [webhooks](webhooks.md)): a `PAID` notification for an order that had already expired or been cancelled, or a second payment for a paid order. Mark-refunded also sets the payment's `refundedAmount` to the paid amount, as the refund flow does for a full refund.
+The refund-needed payments are the late payments of the payment webhook (`payment.late`, see [webhooks](webhooks.md)) and the payments of paid orders that staff cancelled. Mark-refunded also sets the payment's `refundedAmount` to the paid amount, as the refund flow does for a full refund.
 
 ---
 

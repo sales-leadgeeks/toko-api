@@ -211,7 +211,7 @@ highest tier. In `GET /loyalty/transactions`, `reference_id` and `reference_type
 
 ### WEB-04 Refund limit details
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoint:** `POST /admin/returns/{returnId}/refund`
 - **Role:** `refunds:write`
 - **Flag:** none
@@ -236,7 +236,7 @@ payment is still in progress and offer a refresh.
 
 ### WEB-05 Admin order and voucher rules
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoints:** `PATCH /admin/orders/{id}/status`,
   `POST /admin/orders/{id}/confirm-payment`, `POST /admin/vouchers`,
   `PUT /admin/vouchers/{code}`
@@ -247,6 +247,8 @@ payment is still in progress and offer a refresh.
   sale quota, and the payment appears in `GET /admin/payments/refund-needed`. No
   refund is sent to the payment provider. Staff refund it by hand and then use
   `POST /admin/payments/{id}/mark-refunded`.
+- In that list `orderStatus` can be any order status, and `amount` is what is still to
+  be returned.
 - `confirm-payment` answers `409 INVALID_STATE` when the payment is refunded or
   partly refunded, as it already does for an order that is not awaiting payment.
 - Voucher create and update answer `400 VALIDATION_ERROR` with `details.field`:

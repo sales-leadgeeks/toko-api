@@ -23,8 +23,8 @@ SELECT o.id,
        u.email AS customer_email,
        oi.invoice_number,
        oi.issued_at,
-       COALESCE((SELECT pm.status::text FROM payments pm WHERE pm.order_id = o.id AND pm.tenant_id = o.tenant_id ORDER BY pm.created_at DESC LIMIT 1), '')::text AS payment_status,
-       COALESCE((SELECT pm.channel FROM payments pm WHERE pm.order_id = o.id AND pm.tenant_id = o.tenant_id ORDER BY pm.created_at DESC LIMIT 1), '')::text AS payment_channel
+       COALESCE((SELECT pm.status::text FROM payments pm WHERE pm.order_id = o.id AND pm.tenant_id = o.tenant_id ORDER BY CASE pm.status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END, pm.created_at DESC LIMIT 1), '')::text AS payment_status,
+       COALESCE((SELECT pm.channel FROM payments pm WHERE pm.order_id = o.id AND pm.tenant_id = o.tenant_id ORDER BY CASE pm.status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END, pm.created_at DESC LIMIT 1), '')::text AS payment_channel
 FROM orders o
 JOIN tenants t ON t.id = o.tenant_id
 LEFT JOIN users u ON u.id = o.user_id

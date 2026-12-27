@@ -96,7 +96,15 @@ groups:
           severity: warning
         annotations:
           summary: "Payment needs a manual refund"
-          description: "A {{ $labels.provider }} payment reached PAID for an order that could not be settled (reason {{ $labels.reason }}). List them with GET /api/v1/admin/payments/refund-needed, refund at the provider, then POST /api/v1/admin/payments/{id}/mark-refunded."
+          description: "The money of a {{ $labels.provider }} payment must be returned (reason {{ $labels.reason }}: order_not_payable = late or second payment, order_cancelled = a paid order was cancelled). List them with GET /api/v1/admin/payments/refund-needed, refund at the provider, then POST /api/v1/admin/payments/{id}/mark-refunded."
+      - alert: PaymentAmountMismatch
+        expr: increase(toko_payment_amount_mismatch_total[1h]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Payment callback refused: wrong amount ({{ $labels.provider }})"
+          description: "A PAID callback of {{ $labels.provider }} was refused because its amount is missing or differs from the payment. The order is still unpaid here although the customer may have paid. Follow RUNBOOK 'Payment amount mismatch'."
       - alert: LockFailOpen
         expr: increase(toko_lock_fail_open_total[15m]) > 0
         for: 0m

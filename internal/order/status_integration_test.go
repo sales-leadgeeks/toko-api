@@ -279,9 +279,10 @@ func TestAdminCancelPendingOrderReleasesReservations(t *testing.T) {
 	assertOneCanceledEvent(t, em, f.orderID)
 }
 
-// TestAdminCancelPaidOrderKeepsCommittedStock: PAID -> CANCELLED is a plain
-// transition; committed stock stays committed (restock/refund are manual).
-func TestAdminCancelPaidOrderKeepsCommittedStock(t *testing.T) {
+// TestAdminCancelPaidOrderReturnsCommittedStock: cancelling a PAID order gives
+// its committed stock back; the captured payment stays PAID until it has been
+// refunded by hand.
+func TestAdminCancelPaidOrderReturnsCommittedStock(t *testing.T) {
 	pool := statusTestPool(t)
 	tenantID := newStatusTenant(t, pool)
 	f := newCancelFixture(t, pool, tenantID, "PAID", "COMMITTED", "PAID")
@@ -297,12 +298,12 @@ func TestAdminCancelPaidOrderKeepsCommittedStock(t *testing.T) {
 		t.Errorf("order status = %s, want CANCELLED", order)
 	}
 	for i, s := range res {
-		if s != "COMMITTED" {
-			t.Errorf("reservation %d status = %s, want COMMITTED", i, s)
+		if s != "RELEASED" {
+			t.Errorf("reservation %d status = %s, want RELEASED", i, s)
 		}
 	}
-	if stock != 20 {
-		t.Errorf("total stock = %d, want 20 (unchanged)", stock)
+	if stock != 24 {
+		t.Errorf("total stock = %d, want 24 (2 x 10 + 2 released reservations of 2)", stock)
 	}
 	if pay != "PAID" {
 		t.Errorf("payment status = %s, want PAID", pay)

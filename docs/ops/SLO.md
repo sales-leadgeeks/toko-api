@@ -29,3 +29,5 @@
 - WebhookLatency (critical): p99 > 1500ms for 10m
 - Saturation (warning): in-flight > 320 for 2m
 - Saturation (critical): in-flight > 400 for 1m
+- PaymentRefundNeeded (warning): any payment that must be refunded by hand in the last hour
+- PaymentAmountMismatch (critical): any PAID callback refused for its amount in the last hour

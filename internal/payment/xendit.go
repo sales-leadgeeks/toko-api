@@ -18,8 +18,10 @@ import (
 
 // Xendit implements the Provider interface for a simplified invoice/checkout integration.
 type Xendit struct {
-	SecretKey     string
-	BaseURL       string
+	SecretKey string
+	BaseURL   string
+	// CallbackToken is the callback verification token of the Xendit dashboard
+	// (XENDIT_CALLBACK_TOKEN). Without it every callback is rejected.
 	CallbackToken string
 	HTTPClient    *http.Client
 	Stub          bool
@@ -333,18 +335,18 @@ func (x Xendit) apiHost() string {
 	return host
 }
 
-// VerifyWebhook validates the callback signature and normalises the payload.
+// VerifyWebhook checks the x-callback-token header and normalises an invoice
+// callback. The payment is identified by the invoice id (PaymentRef), because
+// an order can have several invoices.
 func (x Xendit) VerifyWebhook(r *http.Request, body []byte) (WebhookVerifyResult, error) {
 	provided := strings.TrimSpace(r.Header.Get("x-callback-token"))
 	expected := strings.TrimSpace(x.CallbackToken)
-	if expected == "" {
-		expected = strings.TrimSpace(x.SecretKey)
-	}
 	if expected == "" || provided == "" || !hmac.Equal([]byte(expected), []byte(provided)) {
 		return WebhookVerifyResult{Valid: false, Err: errors.New("invalid signature")}, nil
 	}
 
 	var payload struct {
+		ID         string      `json:"id"`
 		ExternalID string      `json:"external_id"`
 		Amount     json.Number `json:"amount"`
 		Status     string      `json:"status"`
@@ -352,26 +354,25 @@ func (x Xendit) VerifyWebhook(r *http.Request, body []byte) (WebhookVerifyResult
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return WebhookVerifyResult{Valid: false, Err: err}, nil
 	}
-
-	orderID := payload.ExternalID
-	if orderID == "" {
-		orderID = payload.Status // fallback to avoid empty value but maintain debug ability
+	invoiceID := strings.TrimSpace(payload.ID)
+	if invoiceID == "" {
+		return WebhookVerifyResult{}, errors.New("xendit callback without an invoice id")
 	}
 
-	amount, _ := payload.Amount.Int64()
-	if amount == 0 {
+	amount, err := payload.Amount.Int64()
+	if err != nil {
+		amount = 0
 		if f, err := payload.Amount.Float64(); err == nil {
-			amount = int64(f)
+			amount = wholeAmount(f)
 		}
 	}
 
-	status := normaliseXenditStatus(payload.Status)
-
 	return WebhookVerifyResult{
 		Valid:           true,
-		OrderID:         orderID,
+		OrderID:         payload.ExternalID,
+		PaymentRef:      invoiceID,
 		Amount:          amount,
-		Status:          status,
+		Status:          normaliseXenditStatus(payload.Status),
 		ProviderPayload: body,
 	}, nil
 }

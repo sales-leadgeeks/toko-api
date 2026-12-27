@@ -4,7 +4,8 @@ package platform
 //
 //	A. (tx, request context) lock the return and its refunds row, decide the mode,
 //	   reserve the attempt by committing a PENDING refunds row. Its id and attempt
-//	   number form the gateway key "rf-<id>-<attempt>".
+//	   number form the gateway key "rf-<id>-<attempt>". Under the payment row lock,
+//	   the refundable amount excludes what other returns have reserved.
 //	B. (detached context, own budget) call the gateway, or look the key up first
 //	   when a previous call with the same key has an unknown outcome.
 //	C. (tx, fresh detached context) finalise refunds, returns and payments together.
@@ -323,12 +324,16 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 		return att, &apiError{status: 409, code: "REFUND_NOT_ALLOWED", message: "return must be approved or received"}
 	}
 
+	// A return is refunded from the payment that settled the order. A second
+	// payment captured for the same order is returned through the refund-needed
+	// list, so it is used only when nothing else is left.
 	var paid, refunded int64
 	paymentQuery := `SELECT p.id, COALESCE(p.provider,''), COALESCE(p.intent_token,''), COALESCE(p.amount, o.pricing_total), p.refunded_amount
 	   FROM payments p JOIN orders o ON o.id=p.order_id AND o.tenant_id=p.tenant_id
 	  WHERE p.order_id=$1 AND p.tenant_id=$2 AND p.status IN ('PAID','PARTIALLY_REFUNDED')
-	  ORDER BY p.created_at DESC LIMIT 1 FOR UPDATE OF p`
-	paymentArgs := []any{att.orderID, tenantID}
+	  ORDER BY EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id=p.id AND e.payload->>'event'=$3), p.created_at DESC
+	  LIMIT 1 FOR UPDATE OF p`
+	paymentArgs := []any{att.orderID, tenantID, payment.DuplicateCaptureEvent}
 	if hasRow && rowPaymentID.Valid {
 		paymentQuery = `SELECT p.id, COALESCE(p.provider,''), COALESCE(p.intent_token,''), COALESCE(p.amount, o.pricing_total), p.refunded_amount
 		   FROM payments p JOIN orders o ON o.id=p.order_id AND o.tenant_id=p.tenant_id
@@ -354,7 +359,16 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 	}
 	att.gateway = refundGateway
 
-	refundable := paid - refunded
+	// Refunds of other returns that may still move money (in flight, unknown
+	// outcome, or accepted but not recorded) are already promised to the
+	// customer: they reduce what this return can get. The payment row lock makes
+	// this read and the reservation below one step, because every reservation and
+	// every settlement of this payment takes the same lock.
+	reserved, err := reservedRefunds(ctx, tx, att)
+	if err != nil {
+		return att, internalError("failed to load refunds")
+	}
+	refundable := paid - refunded - reserved
 	if att.mode == refundModeRetrySameKey {
 		// The key was already sent with this amount; resend it unchanged.
 		if input.Amount != nil && *input.Amount != att.amount {
@@ -374,7 +388,7 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 	}
 	if refundable <= 0 || att.amount > refundable {
 		return att, &apiError{status: 409, code: "REFUND_EXCEEDS_REFUNDABLE", message: "refund amount exceeds the refundable amount",
-			details: map[string]any{"requested": att.amount, "refundable": max(refundable, 0)}}
+			details: map[string]any{"requested": att.amount, "refundable": max(refundable, 0), "refunded": refunded, "reserved": reserved}}
 	}
 
 	switch att.mode {
@@ -408,6 +422,17 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 		return att, internalError("failed to reserve refund")
 	}
 	return att, nil
+}
+
+// reservedRefunds sums the unsettled, non-failed refunds of att's payment that
+// belong to other returns. A row without a payment id is counted too: it
+// refunds the same order and which payment it uses is not known.
+func reservedRefunds(ctx context.Context, tx pgx.Tx, att refundAttempt) (int64, error) {
+	var reserved int64
+	err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(amount), 0)::bigint FROM refunds
+	  WHERE tenant_id=$1 AND order_id=$2 AND return_id<>$3 AND (payment_id=$4 OR payment_id IS NULL)
+	    AND settled_at IS NULL AND status<>'FAILED'`, att.tenantID, att.orderID, att.returnID, att.paymentID).Scan(&reserved)
+	return reserved, err
 }
 
 // callRefundGateway is Phase B. It runs on a detached context with its own budget.

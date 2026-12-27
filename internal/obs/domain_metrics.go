@@ -33,21 +33,35 @@ var (
 	// IdempotencyFailOpenTotal counts requests served without an idempotency
 	// key because the idempotency store (Redis) failed.
 	IdempotencyFailOpenTotal prometheus.Counter
-	// PaymentRefundNeededTotal counts payments that reached PAID for an order
-	// that could not be settled (late payments; the payment.late event).
+	// PaymentRefundNeededTotal counts captured payments the shop has to return
+	// by hand, by reason (RefundReason* constants).
 	PaymentRefundNeededTotal *prometheus.CounterVec
+	// PaymentAmountMismatchTotal counts PAID callbacks refused because their
+	// amount is missing or differs from the payment's amount.
+	PaymentAmountMismatchTotal *prometheus.CounterVec
+)
+
+// Reasons reported on PaymentRefundNeededTotal.
+const (
+	// RefundReasonOrderNotPayable: a payment was captured for an order that is
+	// no longer PENDING_PAYMENT (late or second payment; payment.late event).
+	RefundReasonOrderNotPayable = "order_not_payable"
+	// RefundReasonOrderCancelled: an admin cancelled a paid order.
+	RefundReasonOrderCancelled = "order_cancelled"
 )
 
 // RefundNeededProviders and RefundNeededReasons are the label values
-// pre-initialised on PaymentRefundNeededTotal. The reasons mirror the
-// refundReason* constants in internal/payment (a payment test pins them).
-// The webhook settles an order even when some reservations are no longer
-// RESERVED (it logs reservation_not_committed), so "order_not_payable" is the
-// only reason today.
+// pre-initialised on PaymentRefundNeededTotal, so the first event shows up as
+// a non-zero increase(). "manual" is the provider of a transfer an admin
+// confirmed for an order without a payment.
 var (
-	RefundNeededProviders = []string{"midtrans", "xendit", "stub"}
-	RefundNeededReasons   = []string{"order_not_payable"}
+	RefundNeededProviders = []string{"midtrans", "xendit", "stub", "manual"}
+	RefundNeededReasons   = []string{RefundReasonOrderNotPayable, RefundReasonOrderCancelled}
 )
+
+// AmountMismatchProviders are the pre-initialised label values of
+// PaymentAmountMismatchTotal: the providers that send callbacks.
+var AmountMismatchProviders = []string{"midtrans", "xendit", "stub"}
 
 // MustRegisterDomainMetrics initialises and registers domain-specific Prometheus collectors.
 func MustRegisterDomainMetrics(namespace string, reg prometheus.Registerer) {
@@ -110,8 +124,13 @@ func MustRegisterDomainMetrics(namespace string, reg prometheus.Registerer) {
 		PaymentRefundNeededTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "payment_refund_needed_total",
-			Help:      "Payments that reached PAID for an order that could not be settled; each needs a manual refund.",
+			Help:      "Captured payments that must be refunded by hand, by reason (late payment, or a paid order cancelled by an admin).",
 		}, []string{"provider", "reason"})
+		PaymentAmountMismatchTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "payment_amount_mismatch_total",
+			Help:      "PAID callbacks refused because the amount is missing or differs from the payment's amount.",
+		}, []string{"provider"})
 
 		mustRegisterCollector(reg, PaymentIntentTotal, func(existing prometheus.Collector) {
 			if v, ok := existing.(*prometheus.CounterVec); ok {
@@ -168,6 +187,11 @@ func MustRegisterDomainMetrics(namespace string, reg prometheus.Registerer) {
 				PaymentRefundNeededTotal = v
 			}
 		})
+		mustRegisterCollector(reg, PaymentAmountMismatchTotal, func(existing prometheus.Collector) {
+			if v, ok := existing.(*prometheus.CounterVec); ok {
+				PaymentAmountMismatchTotal = v
+			}
+		})
 		// Pre-initialise the known scope so the first fail-open event shows up
 		// as a non-zero increase() instead of a series appearing at 1.
 		LockFailOpenTotal.WithLabelValues(LockScopePaymentIntent)
@@ -176,7 +200,18 @@ func MustRegisterDomainMetrics(namespace string, reg prometheus.Registerer) {
 				PaymentRefundNeededTotal.WithLabelValues(provider, reason)
 			}
 		}
+		for _, provider := range AmountMismatchProviders {
+			PaymentAmountMismatchTotal.WithLabelValues(provider)
+		}
 	})
+}
+
+// IncPaymentAmountMismatch records one refused PAID callback. It is a no-op
+// until MustRegisterDomainMetrics has run.
+func IncPaymentAmountMismatch(provider string) {
+	if PaymentAmountMismatchTotal != nil {
+		PaymentAmountMismatchTotal.WithLabelValues(provider).Inc()
+	}
 }
 
 // IncPaymentRefundNeeded records one refund-needed payment. It is a no-op

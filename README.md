@@ -109,6 +109,11 @@ Payment instructions use the merchant values in `.env`/`.env.example`:
 `PAYMENT_BANK_NAME`, `PAYMENT_BANK_ACCOUNT_NAME`,
 `PAYMENT_BANK_ACCOUNT_NUMBER`, and optional `PAYMENT_QR_URL`.
 
+`PAYMENT_PROVIDER` selects the payment gateway. `midtrans` (default) needs
+`MIDTRANS_SERVER_KEY`, which also verifies its notifications. `xendit` needs
+`XENDIT_SECRET_KEY` and `XENDIT_CALLBACK_TOKEN`: the API refuses to start without
+the callback token, and Xendit callbacks are accepted only with it.
+
 ### Transactional Email
 Password reset and email verification links are only delivered when SMTP is
 configured. Without `SMTP_HOST` the API still starts, but logs a warning and

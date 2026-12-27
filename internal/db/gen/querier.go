@@ -41,10 +41,12 @@ type Querier interface {
 	// total <= effective threshold -> low; else in). Keep the three copies in sync.
 	AdminCountProducts(ctx context.Context, arg AdminCountProductsParams) (int64, error)
 	AdminCountProductsTotal(ctx context.Context, tenantID pgtype.UUID) (int64, error)
-	// Refund-needed payments: the latest payment per order (same "latest" rule as
-	// GetLatestPaymentByOrder, plus id as a deterministic tie-break) is PAID while
-	// the order is outside the paid lineage. Predicate identical to the
-	// REFUND_PENDING derivation in payment.ConsolidatedStatus.
+	// Refund-needed payments: captured payments (PAID, or PARTIALLY_REFUNDED with
+	// the rest still to return) whose money the shop must give back by hand,
+	// because the order is outside the paid lineage (expired or cancelled) or
+	// because another payment had already settled the order. The webhook records
+	// the second case with a payment_events row whose payload "event" is
+	// payment.DuplicateCaptureEvent. All three queries use the same predicate.
 	AdminCountRefundNeededPayments(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	AdminCountVouchers(ctx context.Context, arg AdminCountVouchersParams) (int64, error)
 	AdminCreateBrand(ctx context.Context, arg AdminCreateBrandParams) (AdminCreateBrandRow, error)
@@ -90,8 +92,12 @@ type Querier interface {
 	AdminListCategories(ctx context.Context, tenantID pgtype.UUID) ([]AdminListCategoriesRow, error)
 	AdminListOrders(ctx context.Context, arg AdminListOrdersParams) ([]AdminListOrdersRow, error)
 	AdminListProducts(ctx context.Context, arg AdminListProductsParams) ([]AdminListProductsRow, error)
+	// amount is what is still to be returned.
 	AdminListRefundNeededPayments(ctx context.Context, arg AdminListRefundNeededPaymentsParams) ([]AdminListRefundNeededPaymentsRow, error)
 	AdminListVouchers(ctx context.Context, arg AdminListVouchersParams) ([]AdminListVouchersRow, error)
+	// Locks the payment row before AdminMarkPaymentRefunded reads the refunds of
+	// the payment, so a gateway refund being reserved under the same lock is seen.
+	AdminLockPaymentForRefund(ctx context.Context, arg AdminLockPaymentForRefundParams) (int64, error)
 	// Locks the products owning the listed variants, in product id order. Bulk
 	// stock takes these before AdminLockVariantsByIDs so every catalog writer
 	// (import, bulk price, bulk stock) locks products before variants. It must be
@@ -107,8 +113,8 @@ type Querier interface {
 	// statement and in id order (bulk price with applyTo=both|variants).
 	AdminLockVariantsByIDsOrProducts(ctx context.Context, arg AdminLockVariantsByIDsOrProductsParams) ([]AdminLockVariantsByIDsOrProductsRow, error)
 	// Drains one refund-needed payment (manual ops: no provider refund is called).
-	// Only the latest payment of a non-paid-lineage order that is still PAID
-	// qualifies; anything else matches no row (ErrNoRows -> 409 NOT_REFUNDABLE).
+	// Anything outside the refund-needed set, or with a gateway refund still
+	// unsettled, matches no row (ErrNoRows -> 409 NOT_REFUNDABLE).
 	// refunded_amount is set to the paid amount, keeping the refund lifecycle rule
 	// (REFUNDED <=> refunded_amount equals the paid amount, migration 000044).
 	AdminMarkPaymentRefunded(ctx context.Context, arg AdminMarkPaymentRefundedParams) (AdminMarkPaymentRefundedRow, error)
@@ -261,6 +267,11 @@ type Querier interface {
 	GetCartItemByID(ctx context.Context, id pgtype.UUID) (CartItem, error)
 	GetCategoryByID(ctx context.Context, arg GetCategoryByIDParams) (GetCategoryByIDRow, error)
 	GetCategoryBySlug(ctx context.Context, arg GetCategoryBySlugParams) (GetCategoryBySlugRow, error)
+	// The payment that describes the order to people: a captured payment (PAID or
+	// PARTIALLY_REFUNDED) if there is one, then a REFUNDED one, else the latest.
+	// An order can be settled by an older intent than its latest one. The status
+	// subqueries of the admin order, export and invoice queries use the same rule.
+	GetCurrentPaymentByOrder(ctx context.Context, orderID pgtype.UUID) (Payment, error)
 	GetCustomersAlsoViewed(ctx context.Context, arg GetCustomersAlsoViewedParams) ([]GetCustomersAlsoViewedRow, error)
 	GetDeliveryByEndpointEvent(ctx context.Context, arg GetDeliveryByEndpointEventParams) (WebhookDelivery, error)
 	GetDeliveryByID(ctx context.Context, id pgtype.UUID) (WebhookDelivery, error)
@@ -404,6 +415,12 @@ type Querier interface {
 	// younger than the proof hold are skipped.
 	ListExpiredUnpaidOrderCandidates(ctx context.Context, arg ListExpiredUnpaidOrderCandidatesParams) ([]pgtype.UUID, error)
 	ListFavorites(ctx context.Context, arg ListFavoritesParams) ([]ListFavoritesRow, error)
+	// Queries of an admin cancellation of a PAID order (reservation.ReleasePaidOrder).
+	// They cover both RESERVED and COMMITTED rows; the queries the unpaid paths use
+	// (orders_settlement.sql) cover only RESERVED ones.
+	// Stock a paid order holds, locked in ascending variant_id. Callers hold the
+	// order row lock first.
+	ListHeldInventoryByOrderForUpdate(ctx context.Context, arg ListHeldInventoryByOrderForUpdateParams) ([]InventoryReservation, error)
 	ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]ProductImage, error)
 	ListInventoryReservationsByOrder(ctx context.Context, orderID pgtype.UUID) ([]InventoryReservation, error)
 	ListInvoiceItems(ctx context.Context, arg ListInvoiceItemsParams) ([]ListInvoiceItemsRow, error)
@@ -419,6 +436,11 @@ type Querier interface {
 	// rows are locked in ascending variant_id; SKIP LOCKED so the sweep never
 	// waits on a transaction that holds the order.
 	ListOrphanExpiredReservationsForTenant(ctx context.Context, arg ListOrphanExpiredReservationsForTenantParams) ([]InventoryReservation, error)
+	// Every payment of an order, newest first, locked. Callers hold the order row
+	// lock (lock order: internal/reservation) and pick the payment they act on.
+	// NO KEY UPDATE serialises with the refund flows, which lock the payment row,
+	// without blocking the FK checks of payment_events inserts.
+	ListPaymentsByOrderForUpdate(ctx context.Context, orderID pgtype.UUID) ([]Payment, error)
 	// System-level drainer: claims unprocessed outbox rows across all tenants.
 	// Every row carries its tenant_id and all follow-up queries are filtered by it.
 	// Events never attempted come first, then the ones whose last pass left them
@@ -473,6 +495,8 @@ type Querier interface {
 	// Locks the flash-sale items that still hold RESERVED quota for the given
 	// orders, in ascending id, before ReleaseFlashSaleReservations decrements them.
 	LockFlashSaleItemsForOrders(ctx context.Context, orderIds []pgtype.UUID) ([]pgtype.UUID, error)
+	// Locks the flash-sale items a paid order holds quota on, in ascending id.
+	LockHeldFlashSaleItemsForOrder(ctx context.Context, arg LockHeldFlashSaleItemsForOrderParams) ([]pgtype.UUID, error)
 	// Upserts the tenant's counter row and takes its row lock, serializing invoice
 	// number assignment per tenant for the rest of the transaction.
 	LockInvoiceCounter(ctx context.Context, tenantID pgtype.UUID) (int64, error)
@@ -524,6 +548,9 @@ type Querier interface {
 	RedeemLoyaltyPoints(ctx context.Context, arg RedeemLoyaltyPointsParams) (RedeemLoyaltyPointsRow, error)
 	// Release quota reserved by an unpaid, expired, or cancelled order.
 	ReleaseFlashSaleReservations(ctx context.Context, orderID pgtype.UUID) error
+	// Returns the flash-sale quota of a paid order. A row leaves RESERVED/COMMITTED
+	// exactly once, so running it again changes nothing.
+	ReleaseHeldFlashSaleQuota(ctx context.Context, arg ReleaseHeldFlashSaleQuotaParams) error
 	ReleaseVariantStock(ctx context.Context, arg ReleaseVariantStockParams) error
 	// Gives back the voucher uses the orders reserved. Each RESERVED row is released
 	// once, however often this runs. Call LockVouchersReservedByOrders first.

@@ -2,6 +2,7 @@ package payment
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -18,7 +19,7 @@ type statusStubQueries struct {
 	order      dbgen.Order
 }
 
-func (q statusStubQueries) GetLatestPaymentByOrder(context.Context, pgtype.UUID) (dbgen.Payment, error) {
+func (q statusStubQueries) GetCurrentPaymentByOrder(context.Context, pgtype.UUID) (dbgen.Payment, error) {
 	return q.payment, q.paymentErr
 }
 
@@ -52,11 +53,11 @@ func TestConsolidatedStatusRefundPending(t *testing.T) {
 	}
 }
 
-// The obs package pre-initialises the refund-needed series from its own copy
-// of the reason strings; they must match the reason the webhook reports.
-func TestRefundNeededReasonsMatchObs(t *testing.T) {
-	if len(obs.RefundNeededReasons) != 1 || obs.RefundNeededReasons[0] != refundReasonOrderNotPayable {
-		t.Fatalf("obs.RefundNeededReasons = %v, want [%s]", obs.RefundNeededReasons, refundReasonOrderNotPayable)
+// The reasons are label values of an alerting metric: pin their spelling.
+func TestRefundNeededReasons(t *testing.T) {
+	want := []string{"order_not_payable", "order_cancelled"}
+	if !slices.Equal(obs.RefundNeededReasons, want) {
+		t.Fatalf("obs.RefundNeededReasons = %v, want %v", obs.RefundNeededReasons, want)
 	}
 }
 

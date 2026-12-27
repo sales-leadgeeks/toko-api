@@ -2412,8 +2412,8 @@ paths:
       summary: Update order status (admin restricted)
       description: |
         Advances the order status using state-machine validation. The order must belong to the admin's tenant (another tenant's order is 404, nothing is written).
-        PENDING_PAYMENT -> CANCELLED also releases still-RESERVED inventory reservations (stock returned), releases flash-sale quota and expires PENDING payments in one transaction; if the order left PENDING_PAYMENT concurrently the response is 409 ORDER_STATUS_CHANGED and nothing is written.
-        PAID -> CANCELLED only changes the status (committed stock is not restocked; refund and restock are manual). Every cancellation emits order.canceled (source "admin") after commit.
+        A cancellation returns the order's stock and flash-sale quota and expires its PENDING payments in one transaction; if the order's status changed concurrently the response is 409 ORDER_STATUS_CHANGED and nothing is written.
+        PAID -> CANCELLED never calls the payment provider: the captured payment stays PAID and is listed by GET /api/v1/admin/payments/refund-needed until staff refund it by hand and mark it refunded. Every cancellation emits order.canceled (source "admin") after commit.
       security:
         - bearerAuth: []
       parameters:
@@ -2442,7 +2442,7 @@ paths:
         '404':
           description: Order not found (or it belongs to another tenant)
         '409':
-          description: Invalid state transition (INVALID_STATE) or the order left PENDING_PAYMENT during cancellation (ORDER_STATUS_CHANGED)
+          description: Invalid state transition (INVALID_STATE) or the order's status changed during cancellation (ORDER_STATUS_CHANGED)
         '500':
           description: Server error
   /api/v1/admin/orders/{id}/confirm-payment:
@@ -2452,7 +2452,8 @@ paths:
       description: |
         Settles a PENDING_PAYMENT order after an admin verified a manual bank transfer, exactly like a
         provider PAID callback under the order row lock: latest payment PAID (a "manual" payment is
-        created when none exists) with a payment_events row {source: admin, reason: manual_confirmation,
+        created when none exists; a payment that is already PAID is used instead, so no second capture is
+        recorded) with a payment_events row {source: admin, reason: manual_confirmation,
         actorId, note}, order PAID via the status guard, reservations and flash-sale quota committed,
         voucher settled, order.paid emitted. Admin role required; audit-logged. Tenant-scoped.
       security:
@@ -2493,7 +2494,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '409':
-          description: INVALID_STATE - the order is not PENDING_PAYMENT (paid, cancelled or expired) or its latest payment was refunded
+          description: INVALID_STATE - the order is not PENDING_PAYMENT (paid, cancelled or expired), its latest payment was refunded, or one of its payments was partially refunded
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -2530,7 +2531,9 @@ paths:
     post:
       x-permission: promotions:write
       summary: Create voucher
-      description: Creates a new voucher rule.
+      description: >-
+        Creates a new voucher rule. A `percent` voucher needs `percentBps` from 1 to 10000; a `fixed_amount`
+        voucher needs `value` above 0.
       security:
         - bearerAuth: []
       requestBody:
@@ -2552,7 +2555,10 @@ paths:
                   data:
                     $ref: '#/components/schemas/Voucher'
         '400':
-          description: Invalid request
+          description: '`BAD_REQUEST` (malformed body, missing code, invalid kind or id) or `VALIDATION_ERROR` (unusable discount; `details.field` is `percentBps` or `value`)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Unauthorized
         '403':
@@ -2581,7 +2587,9 @@ paths:
     put:
       x-permission: promotions:write
       summary: Update voucher
-      description: Updates the voucher identified by its code.
+      description: >-
+        Replaces the voucher identified by its code: omitted fields get the same defaults as on create, and the
+        discount is validated the same way.
       security:
         - bearerAuth: []
       parameters:
@@ -2610,7 +2618,10 @@ paths:
                   data:
                     $ref: '#/components/schemas/Voucher'
         '400':
-          description: Invalid request
+          description: '`BAD_REQUEST` (malformed body, missing code, invalid kind or id) or `VALIDATION_ERROR` (unusable discount; `details.field` is `percentBps` or `value`)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Unauthorized
         '403':
@@ -3579,15 +3590,21 @@ paths:
       summary: Payment webhook receiver
       description: |
         Payment provider callback. The signature is verified from the request body
-        (for Midtrans: `signature_key`, plain SHA-512, see `PaymentWebhookPayload`); no
-        signature header is read. The settlement transaction locks the order row first;
+        (for Midtrans: `signature_key`, plain SHA-512, see `PaymentWebhookPayload`) or, for
+        Xendit, from the `x-callback-token` header (`XENDIT_CALLBACK_TOKEN`). The settlement transaction locks the order row first;
         payment rows and events change only on real state transitions, so provider
-        retries and duplicates (Midtrans capture + settlement) are idempotent. A PAID
+        retries and duplicates (Midtrans capture + settlement) are idempotent. A Xendit
+        callback changes the payment of its invoice (`id`); a Midtrans callback changes the
+        latest payment of its order. Midtrans `settlement` and `capture` are PAID only when
+        `fraud_status` is absent or `accept`, otherwise the payment stays PENDING. A PAID
+        callback must report exactly the payment's amount (`400 AMOUNT_MISMATCH`). A PAID
         callback for an order that is no longer PENDING_PAYMENT (EXPIRED, CANCELLED, or a
         second payment for a PAID order) records the payment as PAID, leaves the order
         unchanged, emits the ops-only `payment.late` event and returns 204; the payment is
-        then listed by `GET /api/v1/admin/payments/refund-needed`. Provider EXPIRED moves a
-        pending order to EXPIRED and releases its stock. Refund notifications, and any
+        then listed by `GET /api/v1/admin/payments/refund-needed`. Provider EXPIRED (or
+        FAILED) moves a pending order to EXPIRED (or CANCELLED) and releases its stock, but
+        only for the order's latest payment and when no other payment of the order is
+        PENDING or paid. Refund notifications, and any
         notification for a payment already (partially) refunded, are recorded as payment
         events only and change nothing else (`REFUNDED` is terminal; it is set by the admin
         refund flow or `POST /api/v1/admin/payments/{id}/mark-refunded`). The voucher is
@@ -3612,13 +3629,13 @@ paths:
             Webhook processed (no body). Also returned for no-op duplicates, late payments
             (`payment.late`, see above) and refund notifications recorded as events only.
         '400':
-          description: '`INVALID_BODY` | `WEBHOOK_INVALID` | `INVALID_ORDER_ID` | `AMOUNT_MISMATCH`'
+          description: '`INVALID_BODY` | `WEBHOOK_INVALID` | `INVALID_ORDER_ID` | `AMOUNT_MISMATCH`. Messages are fixed texts; the cause is only logged.'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
         '401':
-          description: '`INVALID_SIGNATURE`: signature verification failed'
+          description: '`INVALID_SIGNATURE`: signature or callback token verification failed. Every callback of a provider whose key or token is not configured is answered this way.'
           content:
             application/json:
               schema:
@@ -4633,9 +4650,10 @@ paths:
       x-permission: refunds:write
       summary: List payments needing a manual refund (admin)
       description: >-
-        For each order of the caller's tenant, the latest payment (newest createdAt, then id) when it is PAID
-        while the order is not in PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY or DELIVERED (the REFUND_PENDING rule),
-        i.e. late payments (the payment.late event). Ordered by paidAt descending. Requires `refunds:write`.
+        The captured payments (PAID, or PARTIALLY_REFUNDED with money left to return) of the caller's tenant
+        that must be refunded by hand: the order is not in PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY or DELIVERED
+        (a late payment, or a paid order that an admin cancelled), or another payment had already settled the
+        order. An order can have more than one row. Ordered by paidAt descending. Requires `refunds:write`.
       security:
         - bearerAuth: []
       parameters:
@@ -4669,7 +4687,7 @@ paths:
       summary: Mark a refund-needed payment as refunded (admin)
       description: >-
         Manual operations action: no provider refund is triggered. Moves a payment of the refund-needed set
-        (see GET /api/v1/admin/payments/refund-needed) from PAID to REFUNDED and records a payment event
+        (see GET /api/v1/admin/payments/refund-needed) to REFUNDED and records a payment event
         (admin.mark_refunded) in the same transaction; refundedAmount is set to the paid amount. Requires
         `refunds:write`. Audited as payment.mark_refunded with tenantId,
         orderId and amount in the metadata. REFUNDED is terminal for the payment webhook.
@@ -4702,7 +4720,7 @@ paths:
         '403': { description: Forbidden }
         '404': { description: Route not found. An unknown or other-tenant payment ID answers 409 NOT_REFUNDABLE. }
         '409':
-          description: NOT_REFUNDABLE - the payment is not in the refund-needed set
+          description: NOT_REFUNDABLE - the payment is not in the refund-needed set, or a return refund of it is still in progress
           content:
             application/json:
               schema:
@@ -5379,7 +5397,10 @@ paths:
             `REFUND_NOT_ALLOWED` (return is not `APPROVED`/`RECEIVED`);
             `REFUND_ALREADY_ISSUED` (this return already has a recorded refund);
             `PAYMENT_NOT_REFUNDABLE` (no `PAID`/`PARTIALLY_REFUNDED` payment for the order);
-            `REFUND_EXCEEDS_REFUNDABLE` (`amount` larger than what is left, or nothing left; details `{requested, refundable}`);
+            `REFUND_EXCEEDS_REFUNDABLE` (`amount` larger than what is left, or nothing left; details
+            `{requested, refundable, refunded, reserved}`: `refunded` was already returned, `reserved` is the
+            total of other returns' refunds of the same payment that are still in progress, and `refundable`
+            is what is left after both);
             `REFUND_IN_PROGRESS` (another request for this return is calling the gateway, retry in about 60 s;
             or the previous attempt has an unknown outcome and the body `amount` differs from it: details
             `{refundId, pendingAmount}`, retry with that amount or without a body; or, with message
@@ -6441,11 +6462,13 @@ components:
         orderId: { type: string, format: uuid }
         orderNumber: { type: string }
         provider: { type: string, description: 'Payment provider key, e.g. midtrans, xendit, stub' }
-        amount: { type: integer }
+        amount: { type: integer, description: What is still to be refunded (the paid amount less what was already refunded) }
         orderStatus:
           type: string
-          enum: [pending_payment, cancelled]
-          description: Lowercase order status; always outside the paid lineage.
+          enum: [pending_payment, paid, packed, shipped, out_for_delivery, delivered, cancelled, expired]
+          description: >-
+            Lowercase order status. Usually `cancelled` or `expired`; `paid` and later mean a second payment was
+            captured for an order that another payment had already settled.
         paidAt: { type: string, format: date-time, description: When the payment became PAID (its last update) }
         customerEmail: { type: string }
     AdminOrderSummary:
@@ -6461,7 +6484,7 @@ components:
           type: string
           enum: [PENDING_PAYMENT, PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY, DELIVERED, CANCELLED, EXPIRED]
           description: EXPIRED is a system-only terminal status (payment deadline passed); an EXPIRED order with paymentStatus PAID received a late payment that needs a manual refund.
-        paymentStatus: { type: string, description: "Latest payment status; empty string when no payment row exists" }
+        paymentStatus: { type: string, description: "Status of the order's captured payment, else of its latest one; empty string when no payment row exists" }
         currency: { type: string }
         total: { type: integer }
         subtotal: { type: integer }
@@ -6905,9 +6928,10 @@ components:
             Consolidated payment status (uppercase). `PARTIALLY_REFUNDED`: part of the paid amount
             was refunded; `REFUNDED`: all of it. Only the admin refund flows set these; refund
             webhooks are recorded as payment events and do not change the status.
-            `REFUND_PENDING`: the provider reported the payment as paid but the order could not be
-            settled (a late payment for an expired or cancelled order); the payment must be refunded
-            (see `GET /api/v1/admin/payments/refund-needed`).
+            `REFUND_PENDING`: the payment is paid but the order is expired or cancelled (a late
+            payment, or a paid order that was cancelled); the payment must be refunded
+            (see `GET /api/v1/admin/payments/refund-needed`). An order with several payments is
+            described by its captured payment if it has one, else by the latest.
     AnalyticsSalesDay:
       type: object
       required:
@@ -7997,7 +8021,7 @@ components:
           description: First product image URL for the order. Empty string if no images.
         paymentMethod:
           type: string
-          description: Payment channel from the latest payment record. Empty string if no payment.
+          description: Payment channel of the order's captured payment, else of its latest one. Empty string if no payment.
         createdAt:
           type: string
           format: date-time
@@ -8189,10 +8213,11 @@ components:
             - percent
         value:
           type: integer
-          description: Discount value in IDR for fixed_amount vouchers
+          minimum: 0
+          description: Discount value in IDR; required and above 0 for fixed_amount vouchers, unused for percent vouchers
         percentBps:
           type: integer
-          description: Basis points for percent vouchers (e.g. 2000 = 20%)
+          description: Basis points for percent vouchers (e.g. 2000 = 20%); required, from 1 to 10000, for percent vouchers
         minSpend:
           type: integer
         usageLimit:
@@ -8665,7 +8690,9 @@ components:
       type: object
       additionalProperties: true
       description: |
-        Provider-specific payload. The documented fields are the Midtrans ones;
+        Provider-specific payload. The documented fields are the Midtrans ones; a Xendit
+        invoice callback has `id` (invoice id, required), `external_id` (order id), `amount`
+        and `status`. For Midtrans,
         `signature_key = SHA512(order_id + status_code + gross_amount + ServerKey)`.
       properties:
         order_id:
@@ -8682,7 +8709,10 @@ components:
           description: SHA512(order_id + status_code + gross_amount + ServerKey), hex
         transaction_status:
           type: string
-          description: e.g. capture, settlement, pending, deny, cancel, expire, refund
+          description: e.g. capture, settlement, pending, deny, failure, cancel, expire, refund
+        fraud_status:
+          type: string
+          description: Midtrans fraud detection result; a capture or settlement is PAID only when it is absent or `accept`
       example:
         transaction_id: xxx
         order_id: ORD-20251207-001

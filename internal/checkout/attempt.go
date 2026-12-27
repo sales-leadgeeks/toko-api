@@ -97,7 +97,7 @@ func (s *Service) replay(ctx context.Context, order dbgen.Order, in Input) Outpu
 		}
 		return out
 	}
-	if pay, err := s.Q.GetLatestPaymentByOrder(ctx, order.ID); err == nil {
+	if pay, err := s.Q.GetCurrentPaymentByOrder(ctx, order.ID); err == nil {
 		out.setPayment(pay)
 	}
 	return out

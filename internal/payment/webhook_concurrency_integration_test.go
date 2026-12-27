@@ -23,7 +23,8 @@ import (
 	"github.com/noah-isme/backend-toko/internal/voucher"
 )
 
-// stubWebhookProvider accepts any callback and reports PAID for the order id in the body.
+// stubWebhookProvider accepts any callback and reports PAID, with the seeded
+// payment amount, for the order id in the body.
 type stubWebhookProvider struct{}
 
 func (stubWebhookProvider) CreateIntent(context.Context, payment.IntentRequest) (payment.IntentResponse, error) {
@@ -31,7 +32,7 @@ func (stubWebhookProvider) CreateIntent(context.Context, payment.IntentRequest) 
 }
 
 func (stubWebhookProvider) VerifyWebhook(_ *http.Request, body []byte) (payment.WebhookVerifyResult, error) {
-	return payment.WebhookVerifyResult{Valid: true, OrderID: strings.TrimSpace(string(body)), Status: "PAID", ProviderPayload: []byte(`{"stub":true}`)}, nil
+	return payment.WebhookVerifyResult{Valid: true, OrderID: strings.TrimSpace(string(body)), Status: "PAID", Amount: 100000, ProviderPayload: []byte(`{"stub":true}`)}, nil
 }
 
 // slowVoucherSettler stands in for the voucher service's latency: it waits,

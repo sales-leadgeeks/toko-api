@@ -1,0 +1,12 @@
+-- Payments of an order, newest first: read by every order view, provider callback,
+-- payment status poll and the checkout-expiry job.
+--
+-- This file must contain exactly one statement: CREATE INDEX CONCURRENTLY refuses
+-- to run inside a transaction block.
+--
+-- Recovery: if the build is interrupted, golang-migrate marks version 79 dirty and
+-- Postgres may leave an INVALID index behind. Fix with:
+--   migrate force 78
+--   psql -c 'DROP INDEX CONCURRENTLY IF EXISTS idx_payments_order_created;'
+--   migrate up
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_payments_order_created ON payments (order_id, created_at DESC, id DESC);

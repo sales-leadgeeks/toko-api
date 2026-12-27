@@ -108,6 +108,31 @@ func (h Webhook) AdminConfirmPayment(w http.ResponseWriter, r *http.Request) {
 	}})
 }
 
+// paymentToConfirm picks the payment an admin confirmation settles the order
+// with: the one that is already PAID if there is one, so the same money is not
+// recorded twice, else the latest. It returns the zero payment for an order
+// without payments and 409 INVALID_STATE when money was already returned.
+// payments is ordered newest first.
+func paymentToConfirm(payments []dbgen.Payment) (dbgen.Payment, error) {
+	for _, p := range payments {
+		if p.Status == dbgen.PaymentStatusPARTIALLYREFUNDED {
+			return dbgen.Payment{}, fail(http.StatusConflict, "INVALID_STATE", "a payment of this order was partially refunded")
+		}
+	}
+	for _, p := range payments {
+		if p.Status == dbgen.PaymentStatusPAID {
+			return p, nil
+		}
+	}
+	if len(payments) == 0 {
+		return dbgen.Payment{}, nil
+	}
+	if payments[0].Status == dbgen.PaymentStatusREFUNDED {
+		return dbgen.Payment{}, fail(http.StatusConflict, "INVALID_STATE", "the latest payment was refunded")
+	}
+	return payments[0], nil
+}
+
 func (h Webhook) confirmManualPayment(ctx context.Context, tenantID, orderID pgtype.UUID, eventPayload []byte) (settlementResult, error) {
 	res := settlementResult{newStatus: dbgen.PaymentStatusPAID}
 	tx, err := h.Pool.BeginTx(ctx, pgx.TxOptions{})
@@ -132,9 +157,16 @@ func (h Webhook) confirmManualPayment(ctx context.Context, tenantID, orderID pgt
 	}
 	res.order = order
 
-	payment, err := q.GetLatestPaymentByOrder(ctx, orderID)
+	payments, err := q.ListPaymentsByOrderForUpdate(ctx, orderID)
+	if err != nil {
+		return res, fmt.Errorf("load payments: %w", err)
+	}
+	payment, err := paymentToConfirm(payments)
+	if err != nil {
+		return res, err
+	}
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	case !payment.ID.Valid:
 		payment, err = q.CreatePayment(ctx, dbgen.CreatePaymentParams{
 			OrderID:         orderID,
 			Provider:        pgtype.Text{String: "manual", Valid: true},
@@ -146,10 +178,6 @@ func (h Webhook) confirmManualPayment(ctx context.Context, tenantID, orderID pgt
 		if err != nil {
 			return res, fmt.Errorf("create payment: %w", err)
 		}
-	case err != nil:
-		return res, fmt.Errorf("load payment: %w", err)
-	case payment.Status == dbgen.PaymentStatusREFUNDED:
-		return res, fail(http.StatusConflict, "INVALID_STATE", "the latest payment was refunded")
 	case payment.Status != dbgen.PaymentStatusPAID:
 		if err := q.UpdatePaymentStatus(ctx, dbgen.UpdatePaymentStatusParams{ID: payment.ID, Status: dbgen.PaymentStatusPAID, ProviderPayload: eventPayload}); err != nil {
 			return res, fmt.Errorf("update payment: %w", err)

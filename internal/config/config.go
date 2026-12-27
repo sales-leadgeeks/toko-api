@@ -536,6 +536,17 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
+// ValidateAPI checks settings only the HTTP API needs. cmd/api calls it after
+// Load and refuses to start on an error. It is separate from Load because
+// cmd/worker and the tools share the environment but receive no provider
+// callbacks: a missing callback token must not stop order expiry or email.
+func (c *Config) ValidateAPI() error {
+	if c.PaymentProvider == "xendit" && strings.TrimSpace(c.XenditCallbackToken) == "" {
+		return errors.New("XENDIT_CALLBACK_TOKEN is required when PAYMENT_PROVIDER=xendit: set it to the callback verification token of the Xendit dashboard (docs/OPERATOR_TODO.md OP-03)")
+	}
+	return nil
+}
+
 // PushEnabled reports whether web push is configured (both VAPID keys set).
 func (c *Config) PushEnabled() bool {
 	return c != nil && c.PushVAPIDPublicKey != "" && c.PushVAPIDPrivateKey != ""

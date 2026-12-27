@@ -124,7 +124,7 @@ func TestXenditCreateIntentUsesInvoiceAPI(t *testing.T) {
 }
 
 func TestXenditWebhookUsesCallbackToken(t *testing.T) {
-	body := []byte(`{"external_id":"order-3","amount":1000,"status":"PAID"}`)
+	body := []byte(`{"id":"inv-3","external_id":"order-3","amount":1000,"status":"PAID"}`)
 	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(string(body)))
 	req.Header.Set("x-callback-token", "callback-token")
 	result, err := (Xendit{CallbackToken: "callback-token"}).VerifyWebhook(req, body)
@@ -181,7 +181,7 @@ func TestMidtransVerifyWebhookSignature(t *testing.T) {
 		{"status expire", serverKey, body(gross, plain(serverKey), "expire"), true, "", "EXPIRED"},
 		{"status cancel", serverKey, body(gross, plain(serverKey), "cancel"), true, "", "FAILED"},
 		{"status pending", serverKey, body(gross, plain(serverKey), "pending"), true, "", "PENDING"},
-		// TODO: capture + fraud_status handling is pre-existing and out of scope
+		{"status failure", serverKey, body(gross, plain(serverKey), "failure"), true, "", "FAILED"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

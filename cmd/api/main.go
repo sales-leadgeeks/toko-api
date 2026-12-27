@@ -70,6 +70,9 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
+	if err := cfg.ValidateAPI(); err != nil {
+		panic(err)
+	}
 
 	logFormat := envOrDefault("OBS_LOG_FORMAT", "json")
 	logLevel := envOrDefault("OBS_LOG_LEVEL", "info")
@@ -609,7 +612,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	switch {
 	case fellBack:
 		logger.Warn().Str("paymentProvider", cfg.PaymentProvider).
-			Msg("unrecognised PAYMENT_PROVIDER, falling back to midtrans: set MIDTRANS_SERVER_KEY (or PAYMENT_PROVIDER=xendit with XENDIT_SECRET_KEY), or PAYMENT_PROVIDER=stub for local development; without a key POST /checkout still creates orders but payment intents fail")
+			Msg("unrecognised PAYMENT_PROVIDER, falling back to midtrans: set MIDTRANS_SERVER_KEY (or PAYMENT_PROVIDER=xendit with XENDIT_SECRET_KEY and XENDIT_CALLBACK_TOKEN), or PAYMENT_PROVIDER=stub for local development; without a key POST /checkout still creates orders but payment intents fail")
 	case providerKey == "midtrans" && strings.TrimSpace(cfg.MidtransServerKey) == "":
 		logger.Warn().Msg("payment provider midtrans has no MIDTRANS_SERVER_KEY: set MIDTRANS_SERVER_KEY, or PAYMENT_PROVIDER=stub for local development; without a key POST /checkout still creates orders but payment intents fail")
 	case providerKey == "xendit" && strings.TrimSpace(cfg.XenditSecretKey) == "":

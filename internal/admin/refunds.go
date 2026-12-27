@@ -21,6 +21,7 @@ const MarkRefundedEvent = "admin.mark_refunded"
 
 // refundTxQueries is what MarkRefunded runs inside its transaction.
 type refundTxQueries interface {
+	AdminLockPaymentForRefund(ctx context.Context, arg dbgen.AdminLockPaymentForRefundParams) (int64, error)
 	AdminMarkPaymentRefunded(ctx context.Context, arg dbgen.AdminMarkPaymentRefundedParams) (dbgen.AdminMarkPaymentRefundedRow, error)
 	InsertPaymentEvent(ctx context.Context, arg dbgen.InsertPaymentEventParams) error
 }
@@ -67,8 +68,8 @@ type refundNeededPaymentDTO struct {
 }
 
 // ListRefundNeeded handles GET /api/v1/admin/payments/refund-needed: the
-// tenant's orders whose latest payment is PAID while the order is outside the
-// paid lineage (consolidated status REFUND_PENDING).
+// tenant's captured payments whose money must be returned by hand, because the
+// order is outside the paid lineage or was already settled by another payment.
 func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request) {
 	if h == nil || h.Q == nil {
 		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "admin queries not configured", nil)
@@ -93,16 +94,12 @@ func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request)
 	}
 	items := make([]refundNeededPaymentDTO, 0, len(rows))
 	for _, row := range rows {
-		var amount int64
-		if row.Amount.Valid {
-			amount = row.Amount.Int64
-		}
 		items = append(items, refundNeededPaymentDTO{
 			ID:            uuidString(row.ID),
 			OrderID:       uuidString(row.OrderID),
 			OrderNumber:   nullableString(row.OrderNumber),
 			Provider:      row.Provider.String,
-			Amount:        amount,
+			Amount:        row.Amount,
 			OrderStatus:   strings.ToLower(string(row.OrderStatus)),
 			PaidAt:        timestamp(row.PaidAt).UTC().Format(timeLayout),
 			CustomerEmail: nullableString(row.Email),
@@ -133,8 +130,13 @@ func (h *OrdersHandler) MarkRefunded(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tenantID := tenantIDFromContext(ctx)
 	var row dbgen.AdminMarkPaymentRefundedRow
+	var refundedBefore int64
 	err = runTx(ctx, func(q refundTxQueries) error {
 		var txErr error
+		refundedBefore, txErr = q.AdminLockPaymentForRefund(ctx, dbgen.AdminLockPaymentForRefundParams{ID: id, TenantID: tenantID})
+		if txErr != nil {
+			return txErr
+		}
 		row, txErr = q.AdminMarkPaymentRefunded(ctx, dbgen.AdminMarkPaymentRefundedParams{ID: id, TenantID: tenantID})
 		if txErr != nil {
 			return txErr
@@ -163,10 +165,8 @@ func (h *OrdersHandler) MarkRefunded(w http.ResponseWriter, r *http.Request) {
 	}
 	if info, ok := ctx.Value(refundAuditKey{}).(*refundAuditInfo); ok && info != nil {
 		info.orderID = uuidString(row.OrderID)
-		if row.Amount.Valid {
-			amount := row.Amount.Int64
-			info.amount = &amount
-		}
+		amount := row.RefundedAmount - refundedBefore
+		info.amount = &amount
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{
 		"id":      uuidString(row.ID),

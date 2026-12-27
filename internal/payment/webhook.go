@@ -3,10 +3,12 @@ package payment
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -55,9 +57,18 @@ type VoucherSettler interface {
 	SettleTx(ctx context.Context, q voucher.SettleQueries, tenantID pgtype.UUID, code string, orderID pgtype.UUID, userID pgtype.UUID, amount int64) error
 }
 
-// refundReasonOrderNotPayable labels toko_payment_refund_needed_total for a
-// late payment (PAID for an order that is no longer PENDING_PAYMENT).
-const refundReasonOrderNotPayable = "order_not_payable"
+// DuplicateCaptureEvent is the payment_events payload "event" written when a
+// PAID callback arrives for an order that another payment already settled. The
+// refund-needed queries (internal/db/queries/admin_orders.sql) look for it.
+const DuplicateCaptureEvent = "webhook.duplicate_capture"
+
+const codeAmountMismatch = "AMOUNT_MISMATCH"
+
+// Fixed messages for callback failures: the cause is logged, never returned.
+const (
+	msgWebhookInvalid     = "callback payload could not be verified"
+	msgWebhookUnavailable = "callback could not be processed; retry later"
+)
 
 // webhookError is a handled failure that maps to an HTTP error response.
 type webhookError struct {
@@ -75,14 +86,18 @@ func fail(status int, code, message string) error {
 // settlementResult describes what one settlement transaction changed. Events
 // are emitted from it after commit, and only for real state changes.
 type settlementResult struct {
-	order            dbgen.Order
-	payment          dbgen.Payment
-	newStatus        dbgen.PaymentStatus
-	paymentChanged   bool
-	settled          bool
-	late             bool
-	orderCanceled    bool
-	refundEventOnly  bool
+	order           dbgen.Order
+	payment         dbgen.Payment
+	newStatus       dbgen.PaymentStatus
+	paymentChanged  bool
+	settled         bool
+	late            bool
+	orderCanceled   bool
+	refundEventOnly bool
+	// superseded: a FAILED/EXPIRED callback for a payment the order does not
+	// depend on (a newer payment exists, or the order is paid). The payment
+	// changes, but the customer is not notified.
+	superseded       bool
 	slugs            []string
 	notCommittedRows int
 }
@@ -115,6 +130,8 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 // checkout-expiry job, customer cancel and admin confirmation. Payment rows
 // and events change only on a real state transition, which makes provider
 // retries and duplicate callbacks (Midtrans capture + settlement) idempotent.
+// A callback that names a payment (Xendit invoice id) changes only that
+// payment; the others change the order's latest one.
 // A PAID callback for an order that is no longer PENDING_PAYMENT takes the
 // late-payment path: the payment is recorded PAID, the order is left alone,
 // payment.late is emitted for ops, and the response is 204.
@@ -153,7 +170,8 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 	result, err := provider.VerifyWebhook(r, body)
 	if err != nil {
 		span.RecordError(err)
-		common.JSONError(w, http.StatusBadRequest, "WEBHOOK_INVALID", err.Error(), nil)
+		h.logger().Warn().Err(err).Str("provider", providerLabel).Msg("payment callback could not be verified")
+		common.JSONError(w, http.StatusBadRequest, "WEBHOOK_INVALID", msgWebhookInvalid, nil)
 		return
 	}
 	if !result.Valid {
@@ -168,7 +186,8 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 		ok, err := h.Replay.SetNX(r.Context(), key, "1", h.ReplayTTL).Result()
 		if err != nil {
 			span.RecordError(err)
-			common.JSONError(w, http.StatusInternalServerError, "REPLAY_STORE_ERROR", err.Error(), nil)
+			h.logger().Error().Err(err).Str("provider", providerLabel).Msg("payment callback replay store unavailable")
+			common.JSONError(w, http.StatusInternalServerError, "REPLAY_STORE_ERROR", msgWebhookUnavailable, nil)
 			return
 		}
 		if !ok {
@@ -200,17 +219,39 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 	var res settlementResult
 	err = txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
 		var txErr error
-		res, txErr = h.applyCallback(ctx, orderUUID, newStatus, result)
+		res, txErr = h.applyCallback(ctx, providerKey, orderUUID, newStatus, result)
 		return txErr
 	})
 	if err != nil {
 		span.RecordError(err)
 		var we *webhookError
 		if errors.As(err, &we) {
+			if we.code == codeAmountMismatch && newStatus == dbgen.PaymentStatusPAID {
+				// Drives the PaymentAmountMismatch alert (RUNBOOK "Payment
+				// amount mismatch").
+				obs.IncPaymentAmountMismatch(providerLabel)
+				h.logger().Warn().
+					Str("order_id", result.OrderID).
+					Str("payment_id", cart.UUIDString(res.payment.ID)).
+					Str("tenant_id", cart.UUIDString(res.order.TenantID)).
+					Str("provider", providerLabel).
+					Int64("expected_amount", expectedAmount(res.order, res.payment)).
+					Int64("callback_amount", result.Amount).
+					Msg("payment.amount_mismatch: PAID callback refused; its amount is missing or differs from the payment")
+			} else {
+				h.logger().Warn().
+					Str("code", we.code).
+					Str("order_id", result.OrderID).
+					Str("payment_ref", result.PaymentRef).
+					Str("provider", providerLabel).
+					Str("payment_status", string(newStatus)).
+					Msg("payment callback refused")
+			}
 			common.JSONError(w, we.status, we.code, we.message, nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "SETTLEMENT_ERROR", err.Error(), nil)
+		h.logger().Error().Err(err).Str("order_id", result.OrderID).Str("provider", providerLabel).Msg("payment callback settlement failed")
+		common.JSONError(w, http.StatusInternalServerError, "SETTLEMENT_ERROR", msgWebhookUnavailable, nil)
 		return
 	}
 	if res.refundEventOnly {
@@ -227,8 +268,40 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// callbackPayment picks the payment a callback applies to: the one created
+// with ref at that provider, or the latest one when the provider only names
+// the order. payments is ordered newest first.
+func callbackPayment(payments []dbgen.Payment, provider, ref string) (dbgen.Payment, bool) {
+	for _, p := range payments {
+		if ref == "" || (p.IntentToken.String == ref && p.Provider.String == provider) {
+			return p, true
+		}
+	}
+	return dbgen.Payment{}, false
+}
+
+// expectedAmount is what a PAID callback must report: the payment's amount, or
+// the order total for a payment stored without one.
+func expectedAmount(order dbgen.Order, payment dbgen.Payment) int64 {
+	if payment.Amount.Valid {
+		return payment.Amount.Int64
+	}
+	return order.PricingTotal
+}
+
+// anotherPaymentIn reports whether a payment of the order other than id has
+// one of the statuses.
+func anotherPaymentIn(payments []dbgen.Payment, id pgtype.UUID, statuses ...dbgen.PaymentStatus) bool {
+	for _, p := range payments {
+		if p.ID != id && slices.Contains(statuses, p.Status) {
+			return true
+		}
+	}
+	return false
+}
+
 // applyCallback runs the settlement transaction for one provider callback.
-func (h Webhook) applyCallback(ctx context.Context, orderID pgtype.UUID, newStatus dbgen.PaymentStatus, result WebhookVerifyResult) (settlementResult, error) {
+func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID pgtype.UUID, newStatus dbgen.PaymentStatus, result WebhookVerifyResult) (settlementResult, error) {
 	res := settlementResult{newStatus: newStatus}
 	q := h.Q
 	var tx pgx.Tx
@@ -249,16 +322,23 @@ func (h Webhook) applyCallback(ctx context.Context, orderID pgtype.UUID, newStat
 		return res, fmt.Errorf("lock order: %w", err)
 	}
 	res.order = order
-	payment, err := q.GetLatestPaymentByOrder(ctx, orderID)
+	payments, err := q.ListPaymentsByOrderForUpdate(ctx, orderID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return res, fail(http.StatusNotFound, "PAYMENT_NOT_FOUND", "payment not found")
-		}
-		return res, fmt.Errorf("load payment: %w", err)
+		return res, fmt.Errorf("load payments: %w", err)
+	}
+	payment, ok := callbackPayment(payments, providerKey, result.PaymentRef)
+	if !ok {
+		return res, fail(http.StatusNotFound, "PAYMENT_NOT_FOUND", "payment not found")
 	}
 	res.payment = payment
-	if result.Amount > 0 && payment.Amount.Valid && payment.Amount.Int64 != result.Amount {
-		return res, fail(http.StatusBadRequest, "AMOUNT_MISMATCH", "provider amount mismatch")
+	// Money is accepted only for exactly the requested amount. The other
+	// statuses move no money: an amount they do report still has to match.
+	mismatch := result.Amount != expectedAmount(order, payment)
+	if newStatus != dbgen.PaymentStatusPAID {
+		mismatch = result.Amount > 0 && payment.Amount.Valid && payment.Amount.Int64 != result.Amount
+	}
+	if mismatch {
+		return res, fail(http.StatusBadRequest, codeAmountMismatch, "provider amount mismatch")
 	}
 	if isRefundWebhookStatus(newStatus) || isRefundWebhookStatus(payment.Status) {
 		// Refund notifications, and any notification for a payment that has already
@@ -309,9 +389,21 @@ func (h Webhook) applyCallback(ctx context.Context, orderID pgtype.UUID, newStat
 			res.late = !settled
 			if settled {
 				res.order.Status = dbgen.OrderStatusPAID
+			} else if orderReachedPaid(order.Status) && anotherPaymentIn(payments, payment.ID,
+				dbgen.PaymentStatusPAID, dbgen.PaymentStatusPARTIALLYREFUNDED, dbgen.PaymentStatusREFUNDED) {
+				if err := h.recordDuplicateCapture(ctx, q, order, payment); err != nil {
+					return res, err
+				}
 			}
 		case dbgen.PaymentStatusFAILED, dbgen.PaymentStatusEXPIRED:
-			if order.Status == dbgen.OrderStatusPENDINGPAYMENT {
+			// The order ends with its latest payment, unless another payment
+			// can still be paid or already was. The checkout-expiry job ends
+			// the order once the deadlines of all its payments have passed.
+			latest := payments[0].ID == payment.ID
+			paid := anotherPaymentIn(payments, payment.ID, dbgen.PaymentStatusPAID, dbgen.PaymentStatusPARTIALLYREFUNDED)
+			open := anotherPaymentIn(payments, payment.ID, dbgen.PaymentStatusPENDING)
+			res.superseded = !latest || paid || orderReachedPaid(order.Status)
+			if latest && !paid && !open && order.Status == dbgen.OrderStatusPENDINGPAYMENT {
 				target := dbgen.OrderStatusCANCELLED
 				if newStatus == dbgen.PaymentStatusEXPIRED {
 					target = dbgen.OrderStatusEXPIRED
@@ -336,6 +428,25 @@ func (h Webhook) applyCallback(ctx context.Context, orderID pgtype.UUID, newStat
 		}
 	}
 	return res, nil
+}
+
+// recordDuplicateCapture marks a payment captured for an order that another
+// payment had already settled, so the refund-needed list can tell it from the
+// payment that belongs to the order.
+func (h Webhook) recordDuplicateCapture(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment) error {
+	payload, err := json.Marshal(map[string]any{
+		"event":       DuplicateCaptureEvent,
+		"source":      "webhook",
+		"orderId":     cart.UUIDString(order.ID),
+		"orderStatus": string(order.Status),
+	})
+	if err != nil {
+		return fmt.Errorf("encode duplicate capture event: %w", err)
+	}
+	if err := q.InsertPaymentEvent(ctx, dbgen.InsertPaymentEventParams{PaymentID: payment.ID, Status: dbgen.PaymentStatusPAID, Payload: payload}); err != nil {
+		return fmt.Errorf("insert duplicate capture event: %w", err)
+	}
+	return nil
 }
 
 // settlePaid moves a PENDING_PAYMENT order to PAID through the status guard
@@ -431,7 +542,7 @@ func (h Webhook) emitCallbackEvents(ctx context.Context, providerLabel string, r
 		}
 		// Drives the PaymentRefundNeeded alert; the payment is listed by
 		// GET /admin/payments/refund-needed until it is marked refunded.
-		obs.IncPaymentRefundNeeded(providerLabel, refundReasonOrderNotPayable)
+		obs.IncPaymentRefundNeeded(providerLabel, obs.RefundReasonOrderNotPayable)
 		logger.Warn().
 			Str("order_id", cart.UUIDString(order.ID)).
 			Str("payment_id", cart.UUIDString(res.payment.ID)).
@@ -440,7 +551,7 @@ func (h Webhook) emitCallbackEvents(ctx context.Context, providerLabel string, r
 			Str("provider", providerLabel).
 			Msg("payment.late: payment captured for an order that is no longer payable; refund required")
 	}
-	if h.Events == nil || !res.paymentChanged {
+	if h.Events == nil || !res.paymentChanged || res.superseded {
 		return
 	}
 	if res.late {

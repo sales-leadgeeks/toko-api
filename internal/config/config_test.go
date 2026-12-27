@@ -422,3 +422,40 @@ func TestLoadShippingQuoteOverrides(t *testing.T) {
 		t.Errorf("ShippingQuoteCacheTTL = %v, want 0 (disabled)", cfg.ShippingQuoteCacheTTL)
 	}
 }
+
+// The API verifies Xendit callbacks with XENDIT_CALLBACK_TOKEN, so it does not
+// start without the token when Xendit takes the payments. The worker and the
+// tools load the same environment but receive no callbacks: Load accepts it.
+func TestValidateAPIRequiresXenditCallbackToken(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider, token string
+		wantErr               bool
+	}{
+		{"xendit with token", "xendit", "cb-token", false},
+		{"xendit without token", "xendit", "", true},
+		{"xendit with blank token", "XENDIT", "  ", true},
+		{"midtrans without token", "midtrans", "", false},
+		{"default provider without token", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setProductionEnv(t)
+			t.Setenv("PAYMENT_PROVIDER", tc.provider)
+			t.Setenv("XENDIT_SECRET_KEY", "xendit-key")
+			t.Setenv("XENDIT_CALLBACK_TOKEN", tc.token)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			err = cfg.ValidateAPI()
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("ValidateAPI() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "XENDIT_CALLBACK_TOKEN") || !strings.Contains(err.Error(), "PAYMENT_PROVIDER=xendit") {
+				t.Fatalf("ValidateAPI() error = %v, want it to name XENDIT_CALLBACK_TOKEN and PAYMENT_PROVIDER=xendit", err)
+			}
+		})
+	}
+}
