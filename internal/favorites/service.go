@@ -27,11 +27,16 @@ func (s *Service) Remove(ctx context.Context, userID, productID, tenantID pgtype
 	})
 }
 
+// List never returns nil, so an empty list is [] in JSON.
 func (s *Service) List(ctx context.Context, userID, tenantID pgtype.UUID) ([]dbgen.ListFavoritesRow, error) {
-	return s.Q.ListFavorites(ctx, dbgen.ListFavoritesParams{
+	rows, err := s.Q.ListFavorites(ctx, dbgen.ListFavoritesParams{
 		UserID:   userID,
 		TenantID: tenantID,
 	})
+	if rows == nil {
+		rows = []dbgen.ListFavoritesRow{}
+	}
+	return rows, err
 }
 
 func (s *Service) Check(ctx context.Context, userID, productID, tenantID pgtype.UUID) (bool, error) {

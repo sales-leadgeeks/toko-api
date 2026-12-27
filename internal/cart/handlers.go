@@ -123,9 +123,10 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 			UpdatedAt:          cart.UpdatedAt,
 			ExpiresAt:          cart.ExpiresAt,
 		}
-		discount, _, err = h.Svc.evaluateVoucher(r.Context(), cartModel, cart.AppliedVoucherCode.String)
-		if err != nil {
-			discount = 0
+		// A voucher that stopped applying gives no discount here; the checkout
+		// draft tells the shopper why.
+		if applied, err := h.Svc.evaluateVoucher(r.Context(), cartModel, cart.AppliedVoucherCode.String); err == nil {
+			discount = applied.Discount
 		}
 	}
 	summary := pricing.Compute(pricingItems, discount, h.TaxBps, 0)
@@ -280,12 +281,12 @@ func (h *Handler) ApplyVoucher(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payload.Code = strings.TrimSpace(payload.Code)
-	discount, err := h.Svc.ApplyVoucher(r.Context(), cartID, payload.Code)
+	applied, err := h.Svc.ApplyVoucher(r.Context(), cartID, payload.Code)
 	if err != nil {
 		h.writeError(w, err)
 		return
 	}
-	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{"discount": discount}})
+	common.JSON(w, http.StatusOK, h.promoResult(applied))
 }
 
 // RemoveVoucher removes the applied voucher from the cart.
@@ -299,7 +300,37 @@ func (h *Handler) RemoveVoucher(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
-	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{"voucher": nil}})
+	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{"voucher": nil}, "valid": false})
+}
+
+// promo describes a voucher the way the storefront's promo field shows it.
+type promo struct {
+	Code         string     `json:"code"`
+	DiscountType string     `json:"discountType"`
+	Value        float64    `json:"value"`
+	ExpiresAt    *time.Time `json:"expiresAt,omitempty"`
+	MinSubtotal  int64      `json:"minSubtotal,omitempty"`
+}
+
+// promoResult answers apply-voucher: the discount under "data", and beside it the
+// promo with the cart's new subtotal and total. Shipping is not known here.
+func (h *Handler) promoResult(applied AppliedVoucher) map[string]any {
+	v := applied.Voucher
+	p := promo{Code: v.Code, DiscountType: "amount", Value: float64(v.Value), MinSubtotal: v.MinSpend}
+	if v.Kind == dbgen.DiscountKindPercent {
+		p.DiscountType, p.Value = "percent", float64(v.PercentBps.Int32)/100
+	}
+	if v.ValidTo.Valid {
+		p.ExpiresAt = &v.ValidTo.Time
+	}
+	summary := pricing.Compute([]pricing.Item{{Qty: 1, UnitPrice: applied.Subtotal}}, applied.Discount, h.TaxBps, 0)
+	return map[string]any{
+		"data":            map[string]any{"discount": applied.Discount},
+		"valid":           true,
+		"promo":           p,
+		"appliedSubtotal": applied.Subtotal - applied.Discount,
+		"finalTotal":      summary.Total,
+	}
 }
 
 // QuoteShipping returns shipping rates from the configured provider through

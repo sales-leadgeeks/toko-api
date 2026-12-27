@@ -95,7 +95,7 @@ Authorization: Bearer <token>
       "courier": "JNE",
       "service": "REG",
       "trackingNumber": "JP1234567890",
-      "estimatedDelivery": "2-3 hari",
+      "estimatedDelivery": "2025-12-10T14:00:00Z",
       "shippedAt": "2025-12-07T14:00:00Z"
     },
     "payment": {
@@ -204,7 +204,7 @@ Authorization: Bearer <token>
     "service": "REG",
     "status": "on_delivery",
     "statusLabel": "Dalam Pengiriman",
-    "estimatedDelivery": "2-3 hari",
+    "estimatedDelivery": "2025-12-10T14:00:00Z",
     "shippedAt": "2025-12-07T14:00:00Z",
     "tracking": [
       {
@@ -229,6 +229,8 @@ Authorization: Bearer <token>
   }
 }
 ```
+
+`status` is `pending`, `picked_up`, `in_transit`, `on_delivery`, `delivered` or `failed` (returned to the store). `courier`, `service`, `trackingNumber`, `location` and `description` are empty text when unknown. `estimatedDelivery` is the last day of the delivery time quoted at checkout, counted from `shippedAt`; it is left out when the quote had none.
 
 **Tracking sources:** events come from courier webhooks and from the worker's tracking poller
 (webhooks.md "Shipment tracking poller"). Poller events use the carrier's own time (WIB, returned

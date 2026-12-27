@@ -389,24 +389,31 @@ func (s *Service) RemoveItem(ctx context.Context, cartID string, itemID string) 
 	return nil
 }
 
-// ApplyVoucher validates and attaches a voucher to the cart returning the applied discount amount.
-func (s *Service) ApplyVoucher(ctx context.Context, cartID string, code string) (int64, error) {
+// AppliedVoucher is a voucher that applies to the cart's current lines.
+type AppliedVoucher struct {
+	Voucher  dbgen.Voucher
+	Subtotal int64
+	Discount int64
+}
+
+// ApplyVoucher validates a voucher on the cart's lines and attaches it.
+func (s *Service) ApplyVoucher(ctx context.Context, cartID string, code string) (AppliedVoucher, error) {
 	if s == nil || s.Q == nil {
-		return 0, errors.New("cart service not configured")
+		return AppliedVoucher{}, errors.New("cart service not configured")
 	}
 	if code == "" {
-		return 0, fmt.Errorf("voucher code required: %w", ErrInvalidInput)
+		return AppliedVoucher{}, fmt.Errorf("voucher code required: %w", ErrInvalidInput)
 	}
 	cID, err := toUUID(cartID)
 	if err != nil {
-		return 0, fmt.Errorf("parse cart id: %w", err)
+		return AppliedVoucher{}, fmt.Errorf("parse cart id: %w", err)
 	}
 	row, err := s.Q.GetCartByID(ctx, dbgen.GetCartByIDParams{ID: cID, TenantID: s.resolveTenant(ctx)})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, ErrNotFound
+			return AppliedVoucher{}, ErrNotFound
 		}
-		return 0, err
+		return AppliedVoucher{}, err
 	}
 	cart := dbgen.Cart{
 		ID:                 row.ID,
@@ -417,16 +424,16 @@ func (s *Service) ApplyVoucher(ctx context.Context, cartID string, code string) 
 		UpdatedAt:          row.UpdatedAt,
 		ExpiresAt:          row.ExpiresAt,
 	}
-	discount, applied, err := s.evaluateVoucher(ctx, cart, code)
+	applied, err := s.evaluateVoucher(ctx, cart, code)
 	if err != nil {
-		return 0, err
+		return AppliedVoucher{}, err
 	}
-	if err := s.Q.UpdateCartVoucher(ctx, dbgen.UpdateCartVoucherParams{ID: cart.ID, AppliedVoucherCode: pgtype.Text{String: applied.Code, Valid: true}}); err != nil {
-		return 0, err
+	if err := s.Q.UpdateCartVoucher(ctx, dbgen.UpdateCartVoucherParams{ID: cart.ID, AppliedVoucherCode: pgtype.Text{String: applied.Voucher.Code, Valid: true}}); err != nil {
+		return AppliedVoucher{}, err
 	}
 	expires := pgtype.Timestamptz{Time: s.now().Add(s.ttl()), Valid: true}
 	_ = s.Q.TouchCart(ctx, dbgen.TouchCartParams{ID: cart.ID, ExpiresAt: expires})
-	return discount, nil
+	return applied, nil
 }
 
 // RemoveVoucher clears an applied voucher.
@@ -549,13 +556,13 @@ func voucherError(rejection *voucher.Rejection) error {
 
 // evaluateVoucher prices code against the cart's current lines through
 // voucher.Evaluate, the rule the checkout applies too.
-func (s *Service) evaluateVoucher(ctx context.Context, cart dbgen.Cart, code string) (int64, dbgen.Voucher, error) {
+func (s *Service) evaluateVoucher(ctx context.Context, cart dbgen.Cart, code string) (AppliedVoucher, error) {
 	if code == "" {
-		return 0, dbgen.Voucher{}, fmt.Errorf("voucher code required: %w", ErrInvalidInput)
+		return AppliedVoucher{}, fmt.Errorf("voucher code required: %w", ErrInvalidInput)
 	}
-	items, _, err := s.loadCartItems(ctx, cart.ID)
+	items, subtotal, err := s.loadCartItems(ctx, cart.ID)
 	if err != nil {
-		return 0, dbgen.Voucher{}, err
+		return AppliedVoucher{}, err
 	}
 	ev, err := voucher.Evaluate(ctx, s.Q, s.now(), s.VoucherPerUserLimitDefault, voucher.EvaluateInput{
 		TenantID: s.resolveTenant(ctx),
@@ -566,11 +573,11 @@ func (s *Service) evaluateVoucher(ctx context.Context, cart dbgen.Cart, code str
 	if err != nil {
 		var rejection *voucher.Rejection
 		if errors.As(err, &rejection) {
-			return 0, dbgen.Voucher{}, voucherError(rejection)
+			return AppliedVoucher{}, voucherError(rejection)
 		}
-		return 0, dbgen.Voucher{}, err
+		return AppliedVoucher{}, err
 	}
-	return ev.Discount, ev.Voucher, nil
+	return AppliedVoucher{Voucher: ev.Voucher, Subtotal: subtotal, Discount: ev.Discount}, nil
 }
 
 // VoucherLines converts cart lines to the lines a voucher is evaluated on, with
@@ -602,7 +609,7 @@ func (s *Service) loadCartItems(ctx context.Context, cartID pgtype.UUID) ([]dbge
 	}
 	var subtotal int64
 	for _, it := range items {
-		subtotal += it.Subtotal
+		subtotal += int64(it.Qty) * it.UnitPrice
 	}
 	return items, subtotal, nil
 }
@@ -655,7 +662,8 @@ func (s *Service) EvaluateVoucher(ctx context.Context, cartID pgtype.UUID, code 
 		UpdatedAt:          row.UpdatedAt,
 		ExpiresAt:          row.ExpiresAt,
 	}
-	return s.evaluateVoucher(ctx, cart, code)
+	applied, err := s.evaluateVoucher(ctx, cart, code)
+	return applied.Discount, applied.Voucher, err
 }
 
 func uuidEqual(a, b pgtype.UUID) bool {

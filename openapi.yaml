@@ -29,6 +29,11 @@ paths:
       responses:
         '200':
           description: Service is running
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: ok
   /health/ready:
     get:
       summary: Readiness probe
@@ -36,8 +41,26 @@ paths:
       responses:
         '200':
           description: Ready for traffic
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [db, redis]
+                properties:
+                  db: { type: string, description: '`ok`, or why the check failed' }
+                  redis: { type: string, description: '`ok`, or why the check failed' }
         '503':
-          description: Dependencies unavailable
+          description: Dependencies unavailable (JSON), or the process is starting or shutting down (plain text)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [db, redis]
+                properties:
+                  db: { type: string, description: '`ok`, or why the check failed' }
+                  redis: { type: string, description: '`ok`, or why the check failed' }
+            text/plain:
+              schema: { type: string }
   /metrics:
     get:
       summary: Prometheus metrics
@@ -332,11 +355,22 @@ paths:
       security: [{ bearerAuth: [] }]
       responses:
         '204': { description: Account deleted }
+        '401': { description: Unauthorized }
   /api/v1/users/me/privacy:
     get:
       summary: Get privacy preferences
       security: [{ bearerAuth: [] }]
-      responses: { '200': { description: Privacy preferences } }
+      responses:
+        '200':
+          description: Privacy preferences (the defaults until saved)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/PrivacyPreferences' }
+        '401': { description: Unauthorized }
     put:
       summary: Save privacy preferences
       security: [{ bearerAuth: [] }]
@@ -346,6 +380,8 @@ paths:
           application/json:
             schema:
               type: object
+              required: [profileVisibility]
+              description: Replaces every preference; an omitted flag is stored as false.
               properties:
                 marketingEmails: { type: boolean }
                 orderUpdates: { type: boolean }
@@ -353,12 +389,34 @@ paths:
                 profileVisibility: { type: string, enum: [public, friends, private] }
                 dataProcessing: { type: boolean }
                 analyticsTracking: { type: boolean }
-      responses: { '200': { description: Privacy preferences saved } }
+      responses:
+        '200':
+          description: The saved preferences
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/PrivacyPreferences' }
+        '400': { description: Malformed body or unknown profileVisibility }
+        '401': { description: Unauthorized }
   /api/v1/users/me/data-export:
     get:
       summary: Export the authenticated user's data
       security: [{ bearerAuth: [] }]
-      responses: { '200': { description: JSON data export } }
+      responses:
+        '200':
+          description: JSON data export
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/DataExport' }
+        '401': { description: Unauthorized }
+        '404': { description: User not found }
   /api/v1/users/me/addresses:
     get:
       summary: List saved addresses
@@ -378,6 +436,7 @@ paths:
                       $ref: '#/components/schemas/Address'
                   pagination:
                     $ref: '#/components/schemas/Pagination'
+        '401': { description: Unauthorized }
     post:
       summary: Create an address
       security:
@@ -404,6 +463,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+        '401': { description: Unauthorized }
   /api/v1/users/me/addresses/{addressID}:
     parameters:
       - in: path
@@ -449,6 +509,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+        '401': { description: Unauthorized }
         '404':
           description: Address not found
           content:
@@ -462,6 +523,7 @@ paths:
       responses:
         '204':
           description: Deleted
+        '401': { description: Unauthorized }
         '404':
           description: Address not found
           content:
@@ -659,9 +721,7 @@ paths:
   /api/v1/recommendations/personalized:
     get:
       summary: Get personalized product recommendations
-      description: Returns personalized product recommendations for the authenticated user based on their browsing and purchase history.
-      security:
-        - BearerAuth: []
+      description: Popular products of the store. Public; a token is accepted but does not change the result yet.
       parameters:
         - in: query
           name: limit
@@ -682,13 +742,7 @@ paths:
                   data:
                     type: array
                     items:
-                      $ref: '#/components/schemas/ProductListItem'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
+                      $ref: '#/components/schemas/RecommendedProduct'
   /api/v1/recommendations/trending:
     get:
       summary: Get trending products
@@ -713,7 +767,7 @@ paths:
                   data:
                     type: array
                     items:
-                      $ref: '#/components/schemas/ProductListItem'
+                      $ref: '#/components/schemas/RecommendedProduct'
   /api/v1/products/{id}/frequently-bought-together:
     get:
       summary: Get frequently bought together products
@@ -736,7 +790,7 @@ paths:
                   data:
                     type: array
                     items:
-                      $ref: '#/components/schemas/ProductListItem'
+                      $ref: '#/components/schemas/RecommendedProduct'
         '404':
           description: Product not found
           content:
@@ -765,7 +819,7 @@ paths:
                   data:
                     type: array
                     items:
-                      $ref: '#/components/schemas/ProductListItem'
+                      $ref: '#/components/schemas/RecommendedProduct'
         '404':
           description: Product not found
           content:
@@ -943,8 +997,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReviewStats'
-        '400':
-          description: Invalid product ID
+        '404':
+          description: '`NOT_FOUND`: no published product with this id or slug'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '500':
           description: Server error
   /api/v1/products/{id}/questions:
@@ -1441,7 +1498,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PushPreferences'
+                $ref: '#/components/schemas/PushPreferencesUpdated'
         '401':
           description: Unauthorized
   /api/v1/favorites:
@@ -1602,6 +1659,9 @@ paths:
   /api/v1/carts:
     get:
       summary: Get the active cart
+      description: >-
+        Resolves the cart id only; read the lines and totals with
+        `GET /api/v1/carts/{id}`.
       parameters:
         - in: query
           name: anonId
@@ -1609,18 +1669,27 @@ paths:
             type: string
       responses:
         '200':
-          description: The active cart
+          description: The active cart of `anonId`, created when there is none; without `anonId` an error body with code `NO_CONTENT`
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  data:
-                    $ref: '#/components/schemas/Cart'
+                oneOf:
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ActiveCart' }
+                  - $ref: '#/components/schemas/ApiError'
     post:
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       summary: Create a cart
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                anonId: { type: string, description: Client-chosen guest id. The server generates one when it is absent. }
       responses:
         '409':
           $ref: '#/components/responses/IdempotentReplay'
@@ -1784,13 +1853,25 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [data, valid, promo, appliedSubtotal, finalTotal]
                 properties:
                   data:
                     type: object
+                    required: [discount]
                     properties:
-                      discount:
-                        type: integer
-                        format: int64
+                      discount: { type: integer, format: int64 }
+                  valid: { type: boolean, const: true }
+                  promo:
+                    type: object
+                    required: [code, discountType, value]
+                    properties:
+                      code: { type: string }
+                      discountType: { type: string, enum: [percent, amount] }
+                      value: { type: number, description: 'Percent (10 means 10%) or rupiah, by `discountType`' }
+                      expiresAt: { type: string, format: date-time }
+                      minSubtotal: { type: integer, format: int64 }
+                  appliedSubtotal: { type: integer, format: int64, description: Cart subtotal after the discount }
+                  finalTotal: { type: integer, format: int64, description: Cart total with tax and without shipping }
         '400':
           description: >-
             `VOUCHER_INVALID`: unknown code (or a code owned by another tenant), or a voucher that is
@@ -1812,14 +1893,31 @@ paths:
   /api/v1/carts/{id}/voucher:
     delete:
       parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - $ref: '#/components/parameters/IdempotencyKey'
       summary: Remove voucher
       responses:
+        '200':
+          description: Voucher removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, valid]
+                properties:
+                  data:
+                    type: object
+                    required: [voucher]
+                    properties:
+                      voucher: { type: 'null' }
+                  valid: { type: boolean, const: false }
+        '404': { description: Cart not found }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
   /api/v1/carts/{id}/quote/shipping:
     post:
       parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - $ref: '#/components/parameters/IdempotencyKey'
       summary: Shipping quote
       description: |
@@ -1852,6 +1950,15 @@ paths:
       responses:
         '200':
           description: Rates for the courier
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/ShippingRate' }
         '400':
           description: Missing destination, unsupported or empty courier, invalid cart id
         '404':
@@ -1865,9 +1972,24 @@ paths:
   /api/v1/carts/{id}/quote/tax:
     post:
       parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - $ref: '#/components/parameters/IdempotencyKey'
       summary: Tax quote
       responses:
+        '200':
+          description: Tax on the cart subtotal
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [tax]
+                    properties:
+                      tax: { type: integer, format: int64 }
+        '400': { description: Invalid cart id }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
   /api/v1/carts/merge:
@@ -1875,7 +1997,33 @@ paths:
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       summary: Merge guest cart into user cart
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cartId]
+              properties:
+                cartId: { type: string, format: uuid, description: Guest cart to merge }
       responses:
+        '200':
+          description: Merged; `cartId` is the user's cart
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [cartId]
+                    properties:
+                      cartId: { type: string, format: uuid }
+        '400': { description: Missing or invalid cartId }
+        '401': { description: Unauthorized }
+        '404': { description: Cart not found }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
   /api/v1/checkout:
@@ -2118,7 +2266,19 @@ paths:
         - { name: orderId, in: path, required: true, schema: { type: string, format: uuid } }
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
-        '200': { description: Order cancelled }
+        '200':
+          description: Order cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [status]
+                    properties:
+                      status: { type: string, enum: [cancelled] }
         '400':
           description: >
             `INVALID_STATE` when the order is not `pending_payment` (only pending orders
@@ -2143,6 +2303,23 @@ paths:
   /api/v1/orders/{orderId}/shipment:
     get:
       summary: Get shipment detail for order
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Shipment with its tracking events
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/OrderShipment' }
+        '400': { description: Invalid order id }
+        '401': { description: Unauthorized }
+        '404': { description: Order not found, or not shipped yet }
+        '500': { description: Server error }
   /api/v1/orders/{orderId}/invoice:
     get:
       summary: Download invoice PDF for my order
@@ -2473,6 +2650,8 @@ paths:
           description: Unauthorized
         '403':
           description: Forbidden
+        '404':
+          description: Voucher not found
         '500':
           description: Server error
   /api/v1/admin/webhooks:
@@ -2550,7 +2729,8 @@ paths:
                   - data
                 properties:
                   data:
-                    type: array
+                    type: [array, 'null']
+                    description: Null when there are no endpoints
                     items:
                       $ref: '#/components/schemas/WebhookEndpoint'
         '401':
@@ -2675,9 +2855,10 @@ paths:
                   - total
                 properties:
                   data:
-                    type: array
+                    type: [array, 'null']
+                    description: Null when there are no deliveries
                     items:
-                      $ref: '#/components/schemas/WebhookDelivery'
+                      $ref: '#/components/schemas/WebhookDeliveryListItem'
                   total:
                     type: integer
         '401':
@@ -2823,35 +3004,31 @@ paths:
       security:
         - bearerAuth: []
       parameters:
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 50
-            maximum: 200
-          description: Page size
-        - name: offset
-          in: query
-          schema:
-            type: integer
-            default: 0
-            minimum: 0
-          description: Items to skip
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 }, description: Page size }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 }, description: 'Items to skip; overrides `page`' }
+        - { name: userId, in: query, schema: { type: string, format: uuid }, description: Only actions of this user }
+        - { name: action, in: query, schema: { type: string } }
+        - { name: resourceType, in: query, schema: { type: string } }
+        - { name: startDate, in: query, schema: { type: string, format: date-time } }
+        - { name: endDate, in: query, schema: { type: string, format: date-time } }
       responses:
         '200':
-          description: Array of audit logs
+          description: Audit log page, newest first
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/AuditLog'
-        '401':
-          description: Unauthorized
-        '403':
-          description: Forbidden
-        '500':
-          description: Server error
+                type: object
+                required: [data, pagination]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/AuditLog' }
+                  pagination: { $ref: '#/components/schemas/Pagination' }
+        '400': { description: Invalid userId, startDate or endDate }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '500': { description: Server error }
   /api/v1/analytics/sales:
     get:
       x-permission: analytics:read
@@ -2983,7 +3160,11 @@ paths:
           in: query
           schema: { type: string, format: date-time }
       responses:
-        '200': { description: Analytics overview }
+        '200':
+          description: Analytics overview
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/AnalyticsOverview' } } }
         '400': { description: Invalid range }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
@@ -2991,11 +3172,33 @@ paths:
   /api/v1/vouchers:
     get:
       summary: List active public vouchers
-      responses: { '200': { description: Active vouchers } }
+      responses:
+        '200':
+          description: Active vouchers, by priority
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/PublicVoucher' }
   /api/v1/flash-sales:
     get:
       summary: List scheduled and active flash-sale campaigns
-      responses: { '200': { description: Flash-sale campaigns and server-calculated prices } }
+      responses:
+        '200':
+          description: Flash-sale campaigns and server-calculated prices
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/PublicFlashSale' }
   /api/v1/newsletter/subscribe:
     post:
       summary: Subscribe to the store newsletter
@@ -3034,7 +3237,25 @@ paths:
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses:
         '200':
-          description: List of subscribers
+          description: Subscribers, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/NewsletterSubscriber' }
+                  meta:
+                    type: object
+                    required: [total, limit, offset]
+                    properties:
+                      total: { type: integer }
+                      limit: { type: integer }
+                      offset: { type: integer }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
   /api/v1/admin/flash-sales:
     get:
       x-permission: promotions:read
@@ -3084,8 +3305,25 @@ paths:
                     properties:
                       productId: { type: string, format: uuid }
                       salePrice: { type: integer, minimum: 0 }
-                      stockLimit: { type: integer, minimum: 1, nullable: true, description: 'null or absent means unlimited; 0 is rejected with 400' }
-      responses: { '201': { description: Campaign created } }
+                      stockLimit: { type: [integer, 'null'], minimum: 1, description: 'null or absent means unlimited; 0 is rejected with 400' }
+      responses:
+        '201':
+          description: Campaign created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id]
+                    properties:
+                      id: { type: string, format: uuid }
+        '400': { description: Invalid payload }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '409': { description: Slug already used in this tenant }
   /api/v1/admin/flash-sales/{id}:
     get:
       x-permission: promotions:read
@@ -3146,6 +3384,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
         '404':
           description: Campaign not found for this tenant (`NOT_FOUND`)
           content:
@@ -3209,7 +3449,19 @@ paths:
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: orderId, in: path, required: true, schema: { type: string, format: uuid } }
-      responses: { '200': { description: Payment instructions } }
+      responses:
+        '200':
+          description: Payment instructions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/PaymentInstructions' }
+        '400': { description: Invalid order id }
+        '401': { description: Unauthorized }
+        '404': { description: Order not found }
   /api/v1/payments/{orderId}/proof:
     post:
       summary: Upload payment proof
@@ -3229,7 +3481,21 @@ paths:
         Stores a transfer proof for a pending_payment order. A proof keeps the order from expiring for
         JOB_CHECKOUT_PROOF_HOLD_HOURS (default 72h) counted from the first proof, so an admin can confirm it.
       responses:
-        '201': { description: Payment proof stored }
+        '201':
+          description: Payment proof stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, orderId, filename]
+                    properties:
+                      id: { type: string, format: uuid }
+                      orderId: { type: string, format: uuid }
+                      filename: { type: string }
         '400': { description: Missing file or file larger than 5 MB }
         '401': { description: Unauthorized }
         '404': { description: Order not found }
@@ -4706,8 +4972,17 @@ paths:
       summary: Get the current tenant context
       security: [{ bearerAuth: [] }]
       responses:
-        '200': { description: Tenant metadata }
+        '200':
+          description: Tenant metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Tenant' }
         '401': { description: Unauthorized }
+        '404': { description: Tenant not found }
   /api/v1/onboarding:
     post:
       summary: Create a new store tenant for the authenticated user
@@ -4723,7 +4998,24 @@ paths:
                 name: { type: string }
                 slug: { type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$' }
       responses:
-        '201': { description: Tenant created }
+        '201':
+          description: Tenant created; its id is also in the `X-Tenant-ID` response header
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, slug, name, role]
+                    properties:
+                      id: { type: string, format: uuid }
+                      slug: { type: string }
+                      name: { type: string }
+                      role: { type: string, enum: [OWNER] }
+        '400': { description: Missing name or invalid slug }
+        '401': { description: Unauthorized }
         '409': { description: Tenant slug already exists }
   /api/v1/orders/{orderId}/returns:
     post:
@@ -4738,7 +5030,26 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/ReturnRequest' }
       responses:
-        '201': { description: Return request created }
+        '201':
+          description: Return request created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, orderId, status, reason, createdAt]
+                    properties:
+                      id: { type: string, format: uuid }
+                      orderId: { type: string, format: uuid }
+                      status: { $ref: '#/components/schemas/ReturnStatus' }
+                      reason: { type: string }
+                      createdAt: { type: string, format: date-time }
+        '400': { description: Missing reason or invalid order id }
+        '401': { description: Unauthorized }
+        '404': { description: Order not found }
         '409':
           description: >
             `RETURN_NOT_ALLOWED` (order is not eligible), `RETURN_EXISTS` (an active return
@@ -4750,7 +5061,19 @@ paths:
     get:
       summary: List the current customer's returns
       security: [{ bearerAuth: [] }]
-      responses: { '200': { description: Return requests } }
+      responses:
+        '200':
+          description: Return requests, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/CustomerReturn' }
+        '401': { description: Unauthorized }
   /api/v1/returns/{returnId}:
     get:
       summary: Get a return request
@@ -4766,11 +5089,25 @@ paths:
                 type: object
                 properties:
                   data: { $ref: '#/components/schemas/ReturnDetail' }
+        '401': { description: Unauthorized }
+        '404': { description: Return not found }
   /api/v1/support/tickets:
     get:
       summary: List customer support tickets
       security: [{ bearerAuth: [] }]
-      responses: { '200': { description: Support tickets } }
+      responses:
+        '200':
+          description: Support tickets, latest activity first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/SupportTicket' }
+        '401': { description: Unauthorized }
     post:
       summary: Open a support ticket
       security: [{ bearerAuth: [] }]
@@ -4779,7 +5116,25 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/SupportTicketRequest' }
-      responses: { '201': { description: Support ticket created } }
+      responses:
+        '201':
+          description: Support ticket created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, subject, status]
+                    properties:
+                      id: { type: string, format: uuid }
+                      subject: { type: string }
+                      status: { $ref: '#/components/schemas/SupportTicketStatus' }
+        '400': { description: Missing subject or message, or invalid orderId }
+        '401': { description: Unauthorized }
+        '404': { description: Order not found }
   /api/v1/support/tickets/{ticketId}/messages:
     get:
       summary: List messages for a customer support ticket
@@ -4797,6 +5152,7 @@ paths:
                   data:
                     type: array
                     items: { $ref: '#/components/schemas/SupportMessage' }
+        '401': { description: Unauthorized }
     post:
       summary: Add a message to a support ticket
       security: [{ bearerAuth: [] }]
@@ -4807,13 +5163,38 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/SupportMessageRequest' }
-      responses: { '201': { description: Message created } }
+      responses:
+        '201':
+          description: Message created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/SupportMessageCreated' }
+        '400': { description: Missing message or invalid ticket id }
+        '401': { description: Unauthorized }
+        '404': { description: Ticket not found }
   /api/v1/admin/customers:
     get:
       x-permission: customers:read
       summary: List customers for the current tenant
       security: [{ bearerAuth: [] }]
-      responses: { '200': { description: Customer list } }
+      responses:
+        '200':
+          description: Customers with an order in this tenant, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/AdminCustomer' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
   /api/v1/admin/inventory:
     get:
       x-permission: inventory:read
@@ -4850,6 +5231,8 @@ paths:
                         stockStatus: { type: string, enum: [in, low, out] }
                         lowStockThreshold: { type: integer, description: Effective threshold for this variant's product }
         '400': { description: Invalid stockStatus or lowStock }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
   /api/v1/admin/inventory/{variantId}:
     patch:
       x-permission: inventory:write
@@ -4867,7 +5250,25 @@ paths:
               properties:
                 stock: { type: integer, minimum: 0 }
                 delta: { type: integer }
-      responses: { '200': { description: Inventory updated } }
+      responses:
+        '200':
+          description: Inventory updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [variantId, stock]
+                    properties:
+                      variantId: { type: string, format: uuid }
+                      stock: { type: integer }
+        '400': { description: Neither stock nor delta, or a negative stock }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: Variant not found in this tenant }
   /api/v1/admin/returns:
     get:
       x-permission: returns:read
@@ -4884,6 +5285,8 @@ paths:
                   data:
                     type: array
                     items: { $ref: '#/components/schemas/AdminReturn' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
   /api/v1/admin/returns/{returnId}:
     patch:
       x-permission: returns:write
@@ -4901,8 +5304,24 @@ paths:
         the return has a refund that is in flight, has an unknown gateway outcome, or was accepted
         by the gateway but not yet recorded, and once the return is `REFUNDED`.
       responses:
-        '200': { description: Return status updated }
+        '200':
+          description: Return status updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, status, updatedAt]
+                    properties:
+                      id: { type: string, format: uuid }
+                      status: { $ref: '#/components/schemas/ReturnStatus' }
+                      updatedAt: { type: string, format: date-time }
         '400': { description: Invalid return id, payload or status }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
         '404': { description: Return not found in this tenant }
         '409':
           description: >
@@ -4948,6 +5367,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
         '404':
           description: '`NOT_FOUND`: return not found in this tenant.'
           content:
@@ -4996,7 +5417,20 @@ paths:
       x-permission: support:read
       summary: List tenant support tickets
       security: [{ bearerAuth: [] }]
-      responses: { '200': { description: Support tickets } }
+      responses:
+        '200':
+          description: Support tickets, latest activity first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/SupportTicket' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
   /api/v1/admin/support/tickets/{ticketId}:
     patch:
       x-permission: support:write
@@ -5009,7 +5443,24 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/StatusRequest' }
-      responses: { '200': { description: Ticket status updated } }
+      responses:
+        '200':
+          description: Ticket status updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, status]
+                    properties:
+                      id: { type: string, format: uuid }
+                      status: { $ref: '#/components/schemas/SupportTicketStatus' }
+        '400': { description: Invalid ticket id or unknown status }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
   /api/v1/admin/support/tickets/{ticketId}/messages:
     get:
       x-permission: support:read
@@ -5028,6 +5479,8 @@ paths:
                   data:
                     type: array
                     items: { $ref: '#/components/schemas/SupportMessage' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
     post:
       x-permission: support:write
       summary: Add an agent message to a ticket
@@ -5039,7 +5492,20 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/SupportMessageRequest' }
-      responses: { '201': { description: Message created } }
+      responses:
+        '201':
+          description: Message created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/SupportMessageCreated' }
+        '400': { description: Missing message or invalid ticket id }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: Ticket not found }
   /api/v1/admin/settings:
     get:
       x-permission: settings:read
@@ -5049,7 +5515,18 @@ paths:
         `{"lowStockThreshold": n}`, the tenant default low-stock threshold
         (absent means 5).
       security: [{ bearerAuth: [] }]
-      responses: { '200': { description: Store configuration } }
+      responses:
+        '200':
+          description: Store configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: object, additionalProperties: true, description: Every settings key of the tenant }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
     patch:
       x-permission: settings:write
       summary: Update tenant store configuration
@@ -5063,7 +5540,19 @@ paths:
         content:
           application/json:
             schema: { type: object, additionalProperties: true }
-      responses: { '200': { description: Store configuration updated } }
+      responses:
+        '200':
+          description: The whole store configuration after the update
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: object, additionalProperties: true, description: Every settings key of the tenant }
+        '400': { description: Body is not an object, or an invalid inventory setting }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
   /api/v1/admin/onboarding:
     post:
       x-permission: settings:write
@@ -5073,7 +5562,24 @@ paths:
         content:
           application/json:
             schema: { type: object, additionalProperties: true }
-      responses: { '200': { description: Tenant onboarding saved } }
+      responses:
+        '200':
+          description: Tenant onboarding saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [completed, settings]
+                    properties:
+                      completed: { type: boolean }
+                      settings: { type: object, additionalProperties: true, description: The stored body with `completed` set }
+        '400': { description: Body is not an object }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
   /api/v1/admin/roles:
     get:
       x-permission: staff:read
@@ -5603,11 +6109,31 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/FlashSaleItem' }
+    PublicFlashSale:
+      type: object
+      required: [id, name, slug, status, startsAt, endsAt, items]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        status: { type: string, enum: [SCHEDULED, ACTIVE] }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        items: { type: array, items: { $ref: '#/components/schemas/FlashSaleItem' } }
     StatusRequest:
       type: object
       required: [status]
       properties:
         status: { type: string }
+    Tenant:
+      type: object
+      required: [id, slug, name, status, metadata]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        status: { type: string, enum: [active, inactive, suspended] }
+        metadata: { type: [object, 'null'], additionalProperties: true }
     RefundRequest:
       type: object
       description: Optional body; omit it (or send `{}`) to refund the whole remaining amount.
@@ -5668,6 +6194,20 @@ components:
         attempt:
           type: integer
           description: Admin endpoints only. Number of gateway keys used before the current one (starts at 0).
+    CustomerReturn:
+      type: object
+      required: [id, orderId, status, reason, notes, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        orderId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/ReturnStatus' }
+        reason: { type: string }
+        notes: { type: [string, 'null'] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ReturnStatus:
+      type: string
+      enum: [REQUESTED, APPROVED, REJECTED, RECEIVED, REFUNDED, CANCELLED]
     ReturnDetail:
       type: object
       properties:
@@ -5701,6 +6241,20 @@ components:
         subject: { type: string, minLength: 1 }
         message: { type: string, minLength: 1 }
         orderId: { type: string, format: uuid }
+    SupportTicket:
+      type: object
+      required: [id, subject, status, priority, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        subject: { type: string }
+        status: { $ref: '#/components/schemas/SupportTicketStatus' }
+        priority: { type: string, enum: [LOW, NORMAL, HIGH, URGENT] }
+        orderId: { type: string, format: uuid, description: Absent when the ticket is not about an order }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    SupportTicketStatus:
+      type: string
+      enum: [OPEN, PENDING_CUSTOMER, PENDING_AGENT, RESOLVED, CLOSED]
     SupportMessageRequest:
       type: object
       required: [message]
@@ -5716,6 +6270,13 @@ components:
         authorType: { type: string, enum: [customer, agent] }
         message: { type: string }
         createdAt: { type: string, format: date-time }
+    SupportMessageCreated:
+      type: object
+      required: [id, ticketId, message]
+      properties:
+        id: { type: string, format: uuid }
+        ticketId: { type: string, format: uuid }
+        message: { type: string }
     AdminProduct:
       type: object
       required: [id, title, slug, price, inStock, stock, badges, variantCount, createdAt, updatedAt]
@@ -5956,6 +6517,24 @@ components:
         cancelledOrders: { type: integer }
         expiredOrders: { type: integer, description: Orders in EXPIRED (payment deadline passed) }
         averageOrderValue: { type: integer, description: "totalRevenue / revenueOrders (rounded), 0 when none" }
+    AdminCustomer:
+      type: object
+      required: [id, name, email, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        email: { type: string }
+        createdAt: { type: string, format: date-time }
+    NewsletterSubscriber:
+      type: object
+      required: [id, tenantId, email, status, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        email: { type: string }
+        status: { type: string, enum: [SUBSCRIBED, UNSUBSCRIBED] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
     AdminVoucher:
       type: object
       required: [id, code, kind, value, minSpend, usedCount, combinable, priority, productIds, categoryIds, brandIds, createdAt, updatedAt]
@@ -5984,6 +6563,29 @@ components:
         brandIds:
           type: array
           items: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    PublicVoucher:
+      type: object
+      description: A voucher shoppers can currently use, with its rules. Eligibility is still checked when it is applied.
+      required: [id, code, kind, value, percentBps, minSpend, usageLimit, usedCount, perUserLimit, validFrom, validTo, combinable, priority, productIds, categoryIds, brandIds, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        kind: { type: string, enum: [percent, fixed_amount] }
+        value: { type: integer, format: int64 }
+        percentBps: { type: [integer, 'null'] }
+        minSpend: { type: integer, format: int64 }
+        usageLimit: { type: [integer, 'null'] }
+        usedCount: { type: integer }
+        perUserLimit: { type: [integer, 'null'] }
+        validFrom: { type: [string, 'null'], format: date-time }
+        validTo: { type: [string, 'null'], format: date-time }
+        combinable: { type: boolean }
+        priority: { type: integer }
+        productIds: { type: array, items: { type: string, format: uuid } }
+        categoryIds: { type: array, items: { type: string, format: uuid } }
+        brandIds: { type: array, items: { type: string, format: uuid } }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     AdminAnalyticsOverview:
@@ -6231,9 +6833,8 @@ components:
           type: string
           description: Payment gateway redirect URL. Empty string if no provider configured.
         paymentExpiry:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
           description: When the payment intent expires. Null if no intent was created.
         createdAt:
           type: string
@@ -6266,10 +6867,25 @@ components:
           format: uri
           description: Payment redirect URL when available
         expiresAt:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
           description: Payment intent expiry time
+    PaymentInstructions:
+      type: object
+      required: [provider, channel, steps, bank, qrUrl]
+      properties:
+        provider: { type: string, description: Empty before a payment intent exists }
+        channel: { type: string, description: Empty before a payment intent exists }
+        steps: { type: array, items: { type: string } }
+        bank:
+          type: object
+          description: Transfer account of the store; empty strings when not configured.
+          required: [name, accountName, accountNumber]
+          properties:
+            name: { type: string }
+            accountName: { type: string }
+            accountNumber: { type: string }
+        qrUrl: { type: string, description: Empty when not configured }
     PaymentStatus:
       type: object
       required:
@@ -6331,6 +6947,16 @@ components:
         gross:
           type: integer
           description: Sum of order_items.subtotal (gross item value, IDR) in revenue-rule orders
+    AnalyticsOverview:
+      type: object
+      required: [from, to, totalRevenue, totalOrders, paidOrders, averageOrderValue]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        totalRevenue: { type: integer, format: int64, description: Net revenue in IDR }
+        totalOrders: { type: integer, description: Orders of any status }
+        paidOrders: { type: integer, description: Orders matching the revenue rule }
+        averageOrderValue: { type: integer, format: int64, description: '`totalRevenue / paidOrders`; 0 when there are none' }
     HelpfulVote:
       type: object
       required: [helpfulCount, myVote]
@@ -6480,12 +7106,10 @@ components:
         description:
           type: string
         reference_id:
-          type: string
+          type: [string, 'null']
           format: uuid
-          nullable: true
         reference_type:
-          type: string
-          nullable: true
+          type: [string, 'null']
           enum: [order, review, referral, promo, manual, null]
         created_at:
           type: string
@@ -6502,15 +7126,12 @@ components:
             $ref: '#/components/schemas/LoyaltyTransaction'
         meta:
           type: object
+          required: [page, limit, total, total_pages]
           properties:
-            page:
-              type: integer
-            pageSize:
-              type: integer
-            total:
-              type: integer
-            totalPages:
-              type: integer
+            page: { type: integer }
+            limit: { type: integer }
+            total: { type: integer }
+            total_pages: { type: integer }
     PushPreferences:
       type: object
       required:
@@ -6528,6 +7149,14 @@ components:
               type: boolean
             stock_updates:
               type: boolean
+    PushPreferencesUpdated:
+      allOf:
+        - $ref: '#/components/schemas/PushPreferences'
+        - type: object
+          required: [success, message]
+          properties:
+            success: { type: boolean }
+            message: { type: string }
     PushVapidKeyResponse:
       type: object
       required:
@@ -6571,7 +7200,7 @@ components:
         - product_name
         - product_slug
         - price
-        - createdAt
+        - created_at
       properties:
         product_id:
           type: string
@@ -6583,9 +7212,8 @@ components:
         price:
           type: integer
         image_url:
-          type: string
-          nullable: true
-        createdAt:
+          type: [string, 'null']
+        created_at:
           type: string
           format: date-time
     FavoriteToggleRequest:
@@ -6681,10 +7309,14 @@ components:
           $ref: '#/components/schemas/User'
     RefreshResponse:
       type: object
-      required: [accessToken]
+      required: [data, accessToken]
       properties:
-        accessToken:
-          type: string
+        data:
+          type: object
+          required: [accessToken]
+          properties:
+            accessToken: { type: string }
+        accessToken: { type: string, deprecated: true, description: Older form; read `data.accessToken` }
     UpdateProfileRequest:
       type: object
       description: Partial update. Omitting a field leaves it unchanged.
@@ -6926,6 +7558,18 @@ components:
           format: double
         reviewCount:
           type: integer
+    RecommendedProduct:
+      type: object
+      description: Product summary returned by the recommendation endpoints; smaller than ProductListItem.
+      required: [id, title, slug, price, rating, inStock]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        slug: { type: string }
+        price: { type: integer, format: int64 }
+        thumbnail: { type: string }
+        rating: { type: number, format: double }
+        inStock: { type: boolean }
     ProductVariant:
       type: object
       required: [id, price, stock, attributes]
@@ -7009,13 +7653,11 @@ components:
           type: string
           format: uuid
         variantId:
-          type: string
+          type: [string, 'null']
           format: uuid
-          nullable: true
         campaignId:
-          type: string
+          type: [string, 'null']
           format: uuid
-          nullable: true
         title:
           type: string
         slug:
@@ -7029,8 +7671,7 @@ components:
           type: integer
           format: int64
         imageUrl:
-          type: string
-          nullable: true
+          type: [string, 'null']
           description: >-
             Product thumbnail, joined live rather than snapshotted with the
             line, so it follows the product. Null when the product has none.
@@ -7062,11 +7703,9 @@ components:
           type: string
           format: uuid
         anonId:
-          type: string
-          nullable: true
+          type: [string, 'null']
         voucher:
-          type: string
-          nullable: true
+          type: [string, 'null']
           description: Applied voucher code.
         items:
           type: array
@@ -7076,6 +7715,21 @@ components:
           $ref: '#/components/schemas/CartPricing'
         currency:
           type: string
+    ActiveCart:
+      type: object
+      required: [id, anonId, voucher]
+      properties:
+        id: { type: string, format: uuid }
+        anonId: { type: [string, 'null'] }
+        voucher: { type: [string, 'null'], description: Applied voucher code. }
+    ShippingRate:
+      type: object
+      required: [courier, service, cost, etd]
+      properties:
+        courier: { type: string }
+        service: { type: string, description: 'Service code; checkout takes `<courier>-<service>`' }
+        cost: { type: integer, format: int64, description: Cost in IDR }
+        etd: { type: string, description: 'Estimated days, e.g. `2-3`' }
     CreateCartResponse:
       type: object
       required: [cartId]
@@ -7084,11 +7738,9 @@ components:
           type: string
           format: uuid
         anonId:
-          type: string
-          nullable: true
+          type: [string, 'null']
         voucher:
-          type: string
-          nullable: true
+          type: [string, 'null']
     AddCartItemRequest:
       type: object
       required: [productId, qty]
@@ -7097,13 +7749,11 @@ components:
           type: string
           format: uuid
         variantId:
-          type: string
+          type: [string, 'null']
           format: uuid
-          nullable: true
         campaignId:
-          type: string
+          type: [string, 'null']
           format: uuid
-          nullable: true
         qty:
           type: integer
           minimum: 1
@@ -7142,6 +7792,12 @@ components:
           type: string
         isDefault:
           type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
     AddressRequest:
       type: object
       required: [receiverName, phone, country, province, city, postalCode, addressLine1]
@@ -7173,8 +7829,7 @@ components:
         their stored value. Same camelCase keys as AddressRequest.
       properties:
         label:
-          type: string
-          nullable: true
+          type: [string, 'null']
           description: Empty string or null clears it.
         receiverName:
           type: string
@@ -7183,12 +7838,10 @@ components:
           type: string
           description: Must not be empty when present.
         country:
-          type: string
-          nullable: true
+          type: [string, 'null']
           description: Empty string or null clears it.
         province:
-          type: string
-          nullable: true
+          type: [string, 'null']
           description: Empty string or null clears it.
         city:
           type: string
@@ -7200,12 +7853,50 @@ components:
           type: string
           description: Must not be empty when present.
         addressLine2:
-          type: string
-          nullable: true
+          type: [string, 'null']
           description: Empty string or null clears it.
         isDefault:
           type: boolean
           description: Absent keeps the current flag.
+    PrivacyPreferences:
+      type: object
+      required: [marketingEmails, orderUpdates, securityAlerts, profileVisibility, dataProcessing, analyticsTracking]
+      properties:
+        marketingEmails: { type: boolean }
+        orderUpdates: { type: boolean }
+        securityAlerts: { type: boolean }
+        profileVisibility: { type: string, enum: [public, friends, private] }
+        dataProcessing: { type: boolean }
+        analyticsTracking: { type: boolean }
+    DataExport:
+      type: object
+      required: [profile, orders, exportedAt]
+      properties:
+        profile:
+          type: object
+          required: [id, name, email, phone, createdAt]
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            email: { type: string }
+            phone: { type: [string, 'null'] }
+            createdAt: { type: string, format: date-time }
+        orders:
+          type: array
+          items:
+            type: object
+            required: [id, status, currency, total, createdAt]
+            properties:
+              id: { type: string, format: uuid }
+              status: { $ref: '#/components/schemas/OrderStatus' }
+              currency: { type: string }
+              total: { type: integer, format: int64 }
+              createdAt: { type: string, format: date-time }
+        exportedAt: { type: string, format: date-time }
+    OrderStatus:
+      type: string
+      description: Order status as stored. The customer order endpoints return it in lower case.
+      enum: [PENDING_PAYMENT, PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY, DELIVERED, CANCELLED, EXPIRED]
     ApiError:
       type: object
       required: [error]
@@ -7337,18 +8028,17 @@ components:
             pricing:
               $ref: '#/components/schemas/OrderPricing'
             voucher:
-              nullable: true
-              allOf:
+              oneOf:
                 - $ref: '#/components/schemas/OrderVoucher'
+                - type: 'null'
             shipping:
-              nullable: true
-              allOf:
+              oneOf:
                 - $ref: '#/components/schemas/OrderShipping'
+                - type: 'null'
             payment:
               $ref: '#/components/schemas/OrderPayment'
             notes:
-              type: string
-              nullable: true
+              type: [string, 'null']
             statusHistory:
               type: array
               items:
@@ -7369,9 +8059,8 @@ components:
           type: string
           format: uuid
         variantId:
-          type: string
+          type: [string, 'null']
           format: uuid
-          nullable: true
         productTitle:
           type: string
         productSlug:
@@ -7395,8 +8084,7 @@ components:
         addressLine1:
           type: string
         addressLine2:
-          type: string
-          nullable: true
+          type: [string, 'null']
         city:
           type: string
         province:
@@ -7433,15 +8121,38 @@ components:
         service:
           type: string
         trackingNumber:
-          type: string
-          nullable: true
+          type: [string, 'null']
         estimatedDelivery:
-          type: string
-          nullable: true
+          type: [string, 'null']
         shippedAt:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
+    OrderShipment:
+      type: object
+      description: Shipment of an order as shown to the customer.
+      required: [orderId, trackingNumber, courier, service, status, statusLabel, shippedAt, tracking]
+      properties:
+        orderId: { type: string, format: uuid }
+        trackingNumber: { type: string }
+        courier: { type: string }
+        service: { type: string }
+        status: { $ref: '#/components/schemas/OrderShipmentStatus' }
+        statusLabel: { type: string }
+        estimatedDelivery: { type: string, format: date-time, description: Latest day the courier promised; left out when unknown }
+        shippedAt: { type: string, format: date-time }
+        tracking:
+          type: array
+          items:
+            type: object
+            required: [timestamp, status, location, description]
+            properties:
+              timestamp: { type: string, format: date-time }
+              status: { $ref: '#/components/schemas/OrderShipmentStatus' }
+              location: { type: string }
+              description: { type: string }
+    OrderShipmentStatus:
+      type: string
+      enum: [pending, picked_up, in_transit, on_delivery, delivered, failed]
     OrderPayment:
       type: object
       properties:
@@ -7456,15 +8167,13 @@ components:
             - paid
             - failed
         paidAt:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
         paymentUrl:
           type: string
         expiryAt:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
     AdminVoucherRequest:
       type: object
       required:
@@ -7517,6 +8226,7 @@ components:
           type: integer
     Voucher:
       type: object
+      description: The stored voucher row, as returned by create and update. The id lists are null when not restricted.
       required:
         - id
         - code
@@ -7526,8 +8236,8 @@ components:
         - used_count
         - combinable
         - priority
-        - createdAt
-        - updatedAt
+        - created_at
+        - updated_at
         - tenant_id
       properties:
         id:
@@ -7545,33 +8255,29 @@ components:
         min_spend:
           type: integer
         usage_limit:
-          type: integer
-          nullable: true
+          type: [integer, 'null']
         used_count:
           type: integer
         per_user_limit:
-          type: integer
-          nullable: true
+          type: [integer, 'null']
         valid_from:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
         valid_to:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
         product_ids:
-          type: array
+          type: [array, 'null']
           items:
             type: string
             format: uuid
         category_ids:
-          type: array
+          type: [array, 'null']
           items:
             type: string
             format: uuid
         brand_ids:
-          type: array
+          type: [array, 'null']
           items:
             type: string
             format: uuid
@@ -7580,12 +8286,11 @@ components:
         priority:
           type: integer
         percent_bps:
-          type: integer
-          nullable: true
-        createdAt:
+          type: [integer, 'null']
+        created_at:
           type: string
           format: date-time
-        updatedAt:
+        updated_at:
           type: string
           format: date-time
         tenant_id:
@@ -7604,8 +8309,7 @@ components:
           type: integer
           minimum: 0
         userId:
-          type: string
-          nullable: true
+          type: [string, 'null']
         items:
           type: array
           items:
@@ -7617,17 +8321,14 @@ components:
         - subtotal
       properties:
         productId:
-          type: string
+          type: [string, 'null']
           format: uuid
-          nullable: true
         categoryId:
-          type: string
+          type: [string, 'null']
           format: uuid
-          nullable: true
         brandId:
-          type: string
+          type: [string, 'null']
           format: uuid
-          nullable: true
         subtotal:
           type: integer
           minimum: 1
@@ -7699,18 +8400,14 @@ components:
         status:
           type: string
         courier:
-          type: string
-          nullable: true
+          type: [string, 'null']
         trackingNumber:
-          type: string
-          nullable: true
+          type: [string, 'null']
         lastStatus:
-          type: string
-          nullable: true
+          type: [string, 'null']
         lastEventAt:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
         events:
           type: array
           items:
@@ -7722,15 +8419,12 @@ components:
               status:
                 type: string
               description:
-                type: string
-                nullable: true
+                type: [string, 'null']
               location:
-                type: string
-                nullable: true
+                type: [string, 'null']
               occurredAt:
-                type: string
+                type: [string, 'null']
                 format: date-time
-                nullable: true
     AdminWebhookEndpointRequest:
       type: object
       required:
@@ -7761,8 +8455,8 @@ components:
         - secret
         - active
         - topics
-        - createdAt
-        - updatedAt
+        - created_at
+        - updated_at
         - tenant_id
       properties:
         id:
@@ -7780,10 +8474,10 @@ components:
           type: array
           items:
             type: string
-        createdAt:
+        created_at:
           type: string
           format: date-time
-        updatedAt:
+        updated_at:
           type: string
           format: date-time
         tenant_id:
@@ -7798,8 +8492,8 @@ components:
         - status
         - attempt
         - max_attempt
-        - createdAt
-        - updatedAt
+        - created_at
+        - updated_at
         - tenant_id
       properties:
         id:
@@ -7824,79 +8518,51 @@ components:
         max_attempt:
           type: integer
         next_attempt_at:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
         last_error:
-          type: string
-          nullable: true
+          type: [string, 'null']
         response_status:
-          type: integer
-          nullable: true
+          type: [integer, 'null']
         response_body:
-          type: string
-          nullable: true
-        createdAt:
+          type: [string, 'null']
+        created_at:
           type: string
           format: date-time
-        updatedAt:
+        updated_at:
           type: string
           format: date-time
         tenant_id:
-          type: string
+          type: [string, 'null']
           format: uuid
+    WebhookDeliveryListItem:
+      allOf:
+        - $ref: '#/components/schemas/WebhookDelivery'
+        - type: object
+          required: [endpoint_name, endpoint_url, endpoint_active]
+          properties:
+            endpoint_name: { type: string }
+            endpoint_url: { type: string }
+            endpoint_active: { type: boolean }
     AuditLog:
       type: object
-      required:
-        - id
-        - actor_kind
-        - action
-        - resource_type
-        - method
-        - path
-        - status
-        - createdAt
+      required: [id, actorKind, userId, action, resourceType, resourceId, method, path, route, status, ipAddress, userAgent, requestId, metadata, createdAt]
       properties:
-        id:
-          type: string
-          format: uuid
-        actor_kind:
-          type: string
-        actor_user_id:
-          type: string
-          format: uuid
-          nullable: true
-        action:
-          type: string
-        resource_type:
-          type: string
-        resource_id:
-          type: string
-          nullable: true
-        method:
-          type: string
-        path:
-          type: string
-        route:
-          type: string
-          nullable: true
-        status:
-          type: integer
-        ip:
-          type: string
-          nullable: true
-        user_agent:
-          type: string
-          nullable: true
-        request_id:
-          type: string
-          nullable: true
-        metadata:
-          type: object
-          additionalProperties: true
-        createdAt:
-          type: string
-          format: date-time
+        id: { type: string, format: uuid }
+        actorKind: { type: string, enum: [user, system, anonymous] }
+        userId: { type: [string, 'null'], format: uuid }
+        action: { type: string }
+        resourceType: { type: string }
+        resourceId: { type: [string, 'null'] }
+        method: { type: string }
+        path: { type: string }
+        route: { type: [string, 'null'] }
+        status: { type: integer }
+        ipAddress: { type: [string, 'null'] }
+        userAgent: { type: [string, 'null'] }
+        requestId: { type: [string, 'null'] }
+        metadata: { type: [object, 'null'], additionalProperties: true }
+        createdAt: { type: string, format: date-time }
     AdminQueueDLQItem:
       type: object
       properties:
@@ -7910,8 +8576,7 @@ components:
         attempts:
           type: integer
         lastError:
-          type: string
-          nullable: true
+          type: [string, 'null']
         createdAt:
           type: string
           format: date-time
@@ -7928,8 +8593,7 @@ components:
         total:
           type: integer
         kind:
-          type: string
-          nullable: true
+          type: [string, 'null']
     AdminQueueReplayRequest:
       type: object
       description: Provide a list of item IDs or a queue kind to replay.
@@ -7985,21 +8649,17 @@ components:
           type: string
           description: Order UUID or order number
         trackingNumber:
-          type: string
-          nullable: true
+          type: [string, 'null']
         externalStatus:
           type: string
           description: External courier status label
         description:
-          type: string
-          nullable: true
+          type: [string, 'null']
         location:
-          type: string
-          nullable: true
+          type: [string, 'null']
         occurredAt:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
       description: Payload may also be supplied as query parameters with the same field names.
     PaymentWebhookPayload:
       type: object
@@ -8057,9 +8717,8 @@ components:
         read:
           type: boolean
         readAt:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
         createdAt:
           type: string
           format: date-time

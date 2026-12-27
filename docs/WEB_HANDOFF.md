@@ -51,6 +51,7 @@ release, so its state stays `planned`.
 | [WEB-11](#web-11-helpful-votes-on-reviews) | Helpful votes on reviews | planned | 2 |
 | [WEB-12](#web-12-saved-searches) | Saved searches | planned | 2 |
 | [WEB-13](#web-13-search-suggestions-and-trending) | Search suggestions and trending | planned | 2 |
+| [WEB-14](#web-14-answers-the-client-already-expects) | Answers the client already expects | planned | 2 |
 | [WEB-20](#web-20-two-factor-sign-in-for-staff) | Two-factor sign-in for staff | planned | 3 |
 | [WEB-21](#web-21-error-messages) | Error messages | planned | 3 |
 | [WEB-30](#web-30-product-images) | Product images (admin) | planned | 4 |
@@ -433,6 +434,29 @@ notification to `/products` with the filters of `data.savedSearchId`.
 
 **UI:** no path change. For type `query`, search for `value`; for the others, go
 to the product, category or brand.
+
+### WEB-14 Answers the client already expects
+
+- **State:** planned. **Built**, waits for its release.
+- **Flag:** none
+
+These endpoints now answer in the shape `toko/src` already parses. No client change
+is needed; the list is here so that the mocks can follow.
+
+- `POST /auth/refresh`: `{"data": {"accessToken": "..."}}`. The older top-level
+  `accessToken` stays for now and will be removed later.
+- `POST /carts/{id}/apply-voucher`: adds `valid`, `promo`, `appliedSubtotal` and
+  `finalTotal` beside `data.discount`. `DELETE /carts/{id}/voucher` adds
+  `valid: false`.
+- `GET /orders/{orderId}/shipment`: the `Shipment` type with `tracking`.
+  `estimatedDelivery` is a timestamp and is left out when unknown.
+- `GET /favorites`: `[]` when empty; `image_url` is `""` without a picture.
+- `GET /carts` and `GET /recommendations/personalized` recognise the signed-in
+  shopper.
+- `429` answers have the usual error body with `RATE_LIMIT_EXCEEDED` and
+  `details.retryAfter` in seconds.
+
+After the release, run `pnpm api:sync` and `pnpm api:generate`.
 
 ---
 

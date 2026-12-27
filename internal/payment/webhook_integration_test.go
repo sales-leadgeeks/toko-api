@@ -280,10 +280,7 @@ func TestWebhookIntegration_ConcurrentExpiryAndPaid(t *testing.T) {
 	go func() { codeCh <- e.post(t, o.ID, "PAID", 1) }()
 
 	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if d.Int(`SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'`, e.appName) >= 1 {
-			break
-		}
+	for d.Int(`SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'`, e.appName) == 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("webhook never waited on the order row lock")
 		}

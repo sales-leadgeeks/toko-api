@@ -1,0 +1,281 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha512"
+	"encoding/hex"
+	"fmt"
+	"mime/multipart"
+	"net/textproto"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// catalogItem is a published product with one variant in stock.
+type catalogItem struct {
+	id, slug, variant, category, brand string
+}
+
+// seedCatalog creates a category, a brand and a product through the admin API.
+func (c *contract) seedCatalog(name string) catalogItem {
+	c.t.Helper()
+	item := catalogItem{slug: name + "-" + c.run}
+	item.category = c.call(request{op: "POST /api/v1/admin/categories", as: c.owner, want: 201, body: obj{"name": "Category " + name, "slug": "cat-" + item.slug}}).str("data.id")
+	item.brand = c.call(request{op: "POST /api/v1/admin/brands", as: c.owner, want: 201, body: obj{"name": "Brand " + item.slug, "slug": "brand-" + item.slug}}).str("data.id")
+	item.id = c.call(request{op: "POST /api/v1/admin/products", as: c.owner, want: 201, body: obj{
+		"title": "Product " + name, "slug": item.slug, "price": 100000, "compareAt": 120000, "inStock": true,
+		"thumbnail": "https://example.test/thumb.jpg", "badges": list{"new"}, "description": "Bahan katun",
+		"categoryId": item.category, "brandId": item.brand, "status": "published", "lowStockThreshold": 3,
+		"images":   list{"https://example.test/1.jpg", "https://example.test/2.jpg"},
+		"specs":    list{obj{"key": "Bahan", "value": "Katun"}},
+		"variants": list{obj{"sku": "SKU-" + item.slug, "price": 100000, "stock": 50, "attributes": obj{"color": "red"}}},
+	}}).str("data.id")
+	product := c.call(request{op: "GET /api/v1/admin/products/{id}", path: []string{item.id}, as: c.owner, want: 200})
+	item.variant = product.str("data.variants.0.id")
+	return item
+}
+
+// storefront covers the public catalog and everything a customer attaches to
+// a product: reviews, questions, favorites and alerts.
+func (c *contract) storefront() {
+	item, other := c.seedCatalog("shirt"), c.seedCatalog("pants")
+	c.call(request{op: "GET /api/v1/categories", want: 200})
+	c.call(request{op: "GET /api/v1/brands", want: 200})
+	c.call(request{op: "GET /api/v1/products", want: 200})
+	c.call(request{op: "GET /api/v1/products", query: "q=product&facets=true&sort=price:asc&page=1&limit=1", want: 200})
+	c.call(request{op: "GET /api/v1/products", query: "q=prodact+shrit&facets=true", want: 200})
+	c.call(request{op: "GET /api/v1/products", query: "minPrice=abc", want: 400})
+	c.call(request{op: "GET /api/v1/products/{slug}", path: []string{item.slug}, want: 200})
+	c.call(request{op: "GET /api/v1/products/{slug}", path: []string{"unknown"}, want: 404})
+	c.call(request{op: "GET /api/v1/products/{slug}/related", path: []string{item.slug}, want: 200})
+	c.call(request{op: "GET /api/v1/recommendations/trending", want: 200})
+	c.call(request{op: "GET /api/v1/recommendations/personalized", want: 200})
+	c.call(request{op: "GET /api/v1/products/{id}/frequently-bought-together", path: []string{item.id}, want: 200})
+	c.call(request{op: "GET /api/v1/products/{id}/also-viewed", path: []string{item.id}, want: 200})
+
+	c.call(request{op: "POST /api/v1/newsletter/subscribe", want: 200, body: obj{"email": "news-" + c.run + "@example.test"}})
+	c.call(request{op: "POST /api/v1/newsletter/subscribe", want: 400, body: obj{"email": "x"}})
+
+	c.call(request{op: "POST /api/v1/products/{id}/reviews", path: []string{item.id}, as: c.customer, want: 201, body: obj{"rating": 5, "comment": "Bagus"}})
+	c.call(request{op: "GET /api/v1/products/{id}/reviews", path: []string{item.id}, want: 200})
+	c.call(request{op: "GET /api/v1/products/{id}/reviews", path: []string{other.slug}, want: 200})
+	c.call(request{op: "GET /api/v1/products/{id}/reviews/stats", path: []string{item.id}, want: 200})
+	c.call(request{op: "GET /api/v1/products/{id}/reviews/stats", path: []string{"unknown"}, want: 404})
+	review := c.db.Str(`SELECT id::text FROM reviews WHERE product_id = $1`, item.id)
+	c.call(request{op: "POST /api/v1/reviews/{id}/vote", path: []string{review}, as: c.owner, want: 200, body: obj{"dir": "up"}})
+	c.call(request{op: "POST /api/v1/reviews/{id}/vote", path: []string{review}, as: c.customer, want: 403, body: obj{"dir": "up"}})
+	c.call(request{op: "GET /api/v1/products/{id}/reviews", path: []string{item.id}, as: c.owner, want: 200})
+	c.call(request{op: "POST /api/v1/products/{id}/reviews", path: []string{item.id}, as: c.customer, want: 409, body: obj{"rating": 4}})
+	c.call(request{op: "DELETE /api/v1/products/{id}/reviews", path: []string{item.id}, as: c.customer, want: 204})
+	c.call(request{op: "DELETE /api/v1/products/{id}/reviews", path: []string{item.id}, as: c.customer, want: 404})
+
+	question := c.call(request{op: "POST /api/v1/products/{id}/questions", path: []string{item.id}, as: c.customer, want: 201, body: obj{"question": "Ada ukuran L?"}}).str("id")
+	c.call(request{op: "GET /api/v1/products/{id}/questions", path: []string{item.id}, want: 200})
+	c.call(request{op: "POST /api/v1/products/{id}/questions/{questionId}/answer", path: []string{item.id, question}, as: c.owner, want: 200, body: obj{"answer": "Ada, ukuran S sampai XL."}})
+	c.call(request{op: "POST /api/v1/products/{id}/questions/{questionId}/vote", path: []string{item.id, question}, as: c.customer, want: 200, body: obj{"direction": "up"}})
+	c.call(request{op: "POST /api/v1/products/{id}/questions/{questionId}/answer", path: []string{item.id, question}, as: c.customer, want: 403, body: obj{"answer": "Ada, ukuran S sampai XL."}})
+	c.call(request{op: "GET /api/v1/products/{id}/questions", path: []string{item.id}, want: 200})
+
+	c.call(request{op: "POST /api/v1/favorites", as: c.customer, want: 200, body: obj{"productId": item.id}})
+	bare := c.call(request{op: "POST /api/v1/admin/products", as: c.owner, want: 201, body: obj{"title": "Bare", "slug": "bare-" + c.run, "price": 1000}}).str("data.id")
+	c.call(request{op: "POST /api/v1/favorites", as: c.customer, want: 200, body: obj{"productId": bare}})
+	c.call(request{op: "GET /api/v1/favorites", as: c.customer, want: 200})
+	c.call(request{op: "GET /api/v1/favorites/{id}", path: []string{item.id}, as: c.customer, want: 200})
+	c.call(request{op: "GET /api/v1/recommendations/personalized", as: c.customer, want: 200})
+
+	alert := c.call(request{op: "POST /api/v1/alerts", as: c.customer, want: 201, body: obj{"productId": item.id, "variantId": item.variant, "type": "PRICE_DROP"}}).str("data.id")
+	c.call(request{op: "POST /api/v1/alerts", as: c.customer, want: 200, body: obj{"productId": item.id, "variantId": item.variant, "type": "PRICE_DROP"}})
+	c.call(request{op: "POST /api/v1/alerts", as: c.customer, want: 201, body: obj{"productId": other.id, "type": "PRICE_DROP"}})
+	c.call(request{op: "POST /api/v1/alerts", as: c.customer, want: 400, body: obj{"productId": item.id, "type": "X"}})
+	c.call(request{op: "GET /api/v1/alerts", as: c.customer, want: 200})
+	c.call(request{op: "DELETE /api/v1/alerts/{id}", path: []string{alert}, as: c.customer, want: 204})
+	c.call(request{op: "DELETE /api/v1/alerts/{id}", path: []string{alert}, as: c.customer, want: 404})
+}
+
+// engagement covers loyalty, web push and support tickets.
+func (c *contract) engagement() {
+	c.exec(`INSERT INTO loyalty_profiles(user_id, points, lifetime_points) VALUES ($1, 5000, 5000) ON CONFLICT (user_id) DO UPDATE SET points = 5000`, c.customer.id)
+	reward := c.db.Str(`INSERT INTO loyalty_rewards(name, description, points_cost, active) VALUES ($1, 'Contract reward', 100, true) RETURNING id::text`, "contract-"+c.run)
+	c.call(request{op: "GET /api/v1/loyalty/profile", as: c.customer, want: 200})
+	c.call(request{op: "POST /api/v1/loyalty/redeem", as: c.customer, want: 200, body: obj{"reward_id": reward}})
+	c.call(request{op: "POST /api/v1/loyalty/redeem", as: c.customer, want: 400, body: obj{"reward_id": ""}})
+	c.call(request{op: "GET /api/v1/loyalty/transactions", as: c.customer, want: 200})
+
+	c.call(request{op: "GET /api/v1/push/vapid-key", as: c.customer, want: 200})
+	c.call(request{op: "GET /api/v1/push/preferences", as: c.customer, want: 200})
+	c.call(request{op: "PATCH /api/v1/push/preferences", as: c.customer, want: 200, body: obj{"enabled": true, "types": obj{"promo_updates": false}}})
+	c.call(request{op: "GET /api/v1/push/preferences", as: c.customer, want: 200})
+	c.call(request{op: "POST /api/v1/push/send-test", as: c.customer, want: 404})
+	c.call(request{op: "POST /api/v1/push/subscription", as: c.customer, want: 200, body: obj{
+		"endpoint": "https://fcm.googleapis.com/fcm/send/" + c.run,
+		"keys":     obj{"p256dh": "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM", "auth": "tBHItJI5svbpez7KI4CCXg"},
+	}})
+	c.call(request{op: "POST /api/v1/push/subscription", as: c.customer, want: 400, body: obj{"endpoint": "https://example.test/x", "keys": obj{"p256dh": "a", "auth": "b"}}})
+	c.call(request{op: "DELETE /api/v1/push/subscription", as: c.customer, want: 200})
+
+	ticket := c.call(request{op: "POST /api/v1/support/tickets", as: c.customer, want: 201, body: obj{"subject": "Pesanan", "message": "Kapan dikirim?"}}).str("data.id")
+	c.call(request{op: "POST /api/v1/support/tickets", as: c.customer, want: 400, body: obj{"subject": ""}})
+	c.call(request{op: "GET /api/v1/support/tickets", as: c.customer, want: 200})
+	c.call(request{op: "POST /api/v1/support/tickets/{ticketId}/messages", path: []string{ticket}, as: c.customer, want: 201, body: obj{"message": "Halo?"}})
+	c.call(request{op: "POST /api/v1/support/tickets/{ticketId}/messages", path: []string{unknownID}, as: c.customer, want: 404, body: obj{"message": "Halo?"}})
+	c.call(request{op: "GET /api/v1/support/tickets/{ticketId}/messages", path: []string{ticket}, as: c.customer, want: 200})
+	c.call(request{op: "GET /api/v1/admin/support/tickets", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/support/tickets/{ticketId}/messages", path: []string{ticket}, as: c.owner, want: 200})
+	c.call(request{op: "POST /api/v1/admin/support/tickets/{ticketId}/messages", path: []string{ticket}, as: c.owner, want: 201, body: obj{"message": "Besok"}})
+	c.call(request{op: "PATCH /api/v1/admin/support/tickets/{ticketId}", path: []string{ticket}, as: c.owner, want: 200, body: obj{"status": "RESOLVED"}})
+	c.call(request{op: "PATCH /api/v1/admin/support/tickets/{ticketId}", path: []string{ticket}, as: c.owner, want: 400, body: obj{"status": "x"}})
+}
+
+const unknownID = "00000000-0000-4000-8000-00000000ffff"
+
+// cart returns the id of a new guest cart holding two units of item.
+func (c *contract) cart(item catalogItem) string {
+	c.t.Helper()
+	cart := c.call(request{op: "POST /api/v1/carts", want: 201, body: obj{"anonId": "anon-" + item.slug + time.Now().Format("150405.000000000")}}).str("data.cartId")
+	c.call(request{op: "POST /api/v1/carts/{id}/items", path: []string{cart}, want: 200, body: obj{"productId": item.id, "variantId": item.variant, "qty": 2}})
+	return cart
+}
+
+// order checks out a new cart of the customer and returns the order id.
+func (c *contract) order(item catalogItem, address string) string {
+	c.t.Helper()
+	cart := c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": c.cart(item)}}).str("data.cartId")
+	return c.call(request{op: "POST /api/v1/checkout", as: c.customer, want: 201, body: obj{
+		"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer", "notes": "Titip satpam",
+	}}).str("data.orderId")
+}
+
+// shopping covers cart, checkout, payment, fulfilment, returns and refunds,
+// from both the customer's and the staff's side.
+func (c *contract) shopping() {
+	item := c.seedCatalog("jacket")
+	code := "HEMAT" + c.run
+	c.call(request{op: "POST /api/v1/admin/vouchers", as: c.owner, want: 201, body: obj{"code": code, "kind": "fixed_amount", "value": 5000, "minSpend": 1000, "perUserLimit": 5}})
+
+	// Cart.
+	c.call(request{op: "GET /api/v1/carts", want: 200})
+	c.call(request{op: "GET /api/v1/carts", query: "anonId=active-" + c.run, want: 200})
+	cart := c.cart(item)
+	c.call(request{op: "GET /api/v1/carts/{id}", path: []string{unknownID}, want: 404})
+	line := c.call(request{op: "GET /api/v1/carts/{id}", path: []string{cart}, want: 200}).str("data.items.0.id")
+	c.call(request{op: "POST /api/v1/carts/{id}/items", path: []string{cart}, want: 400, body: obj{"productId": item.id, "qty": 0}})
+	c.call(request{op: "PATCH /api/v1/carts/{id}/items/{itemId}", path: []string{cart, line}, want: 200, body: obj{"qty": 3}})
+	c.call(request{op: "POST /api/v1/carts/{id}/apply-voucher", path: []string{cart}, want: 200, body: obj{"code": code}})
+	c.call(request{op: "POST /api/v1/carts/{id}/apply-voucher", path: []string{cart}, want: 400, body: obj{"code": "UNKNOWN"}})
+	c.call(request{op: "GET /api/v1/carts/{id}", path: []string{cart}, want: 200})
+	c.call(request{op: "POST /api/v1/carts/{id}/quote/tax", path: []string{cart}, want: 200})
+	c.call(request{op: "POST /api/v1/carts/{id}/quote/shipping", path: []string{cart}, want: 200, body: obj{"destination": "Jakarta Pusat", "courier": "jne"}})
+	c.call(request{op: "POST /api/v1/carts/{id}/quote/shipping", path: []string{cart}, want: 400, body: obj{"destination": "", "courier": "jne"}})
+	c.call(request{op: "DELETE /api/v1/carts/{id}/voucher", path: []string{cart}, want: 200})
+	key := map[string]string{"Idempotency-Key": "contract-" + c.run}
+	c.call(request{op: "DELETE /api/v1/carts/{id}/items/{itemId}", path: []string{cart, line}, header: key, want: 200})
+	c.call(request{op: "DELETE /api/v1/carts/{id}/items/{itemId}", path: []string{cart, line}, header: key, want: 409})
+
+	// Checkout.
+	address := c.call(request{op: "POST /api/v1/users/me/addresses", as: c.customer, want: 201, body: addressBody()}).str("data.id")
+	draft := c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": c.cart(item)}}).str("data.cartId")
+	c.call(request{op: "POST /api/v1/carts/{id}/apply-voucher", path: []string{draft}, as: c.customer, want: 200, body: obj{"code": code}})
+	c.call(request{op: "POST /api/v1/checkout/draft", as: c.customer, want: 201, body: obj{"cartId": draft, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}})
+	c.call(request{op: "POST /api/v1/checkout/draft", as: c.customer, want: 400, body: obj{"cartId": draft}})
+	c.call(request{op: "POST /api/v1/checkout", as: c.customer, want: 400, body: obj{"cartId": draft}})
+	manual := c.call(request{op: "POST /api/v1/checkout", as: c.customer, want: 201, body: obj{
+		"cartId": draft, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer",
+	}}).str("data.orderId")
+	gateway, cancelled := c.order(item, address), c.order(item, address)
+
+	// Payment, before and after it is settled.
+	c.call(request{op: "GET /api/v1/orders", as: c.customer, want: 200})
+	c.call(request{op: "GET /api/v1/orders/{orderId}", path: []string{manual}, as: c.customer, want: 200})
+	c.call(request{op: "GET /api/v1/orders/{orderId}", path: []string{unknownID}, as: c.customer, want: 404})
+	c.call(request{op: "POST /api/v1/payments/intent", as: c.customer, want: 200, body: obj{"orderId": manual, "channel": "snap"}})
+	c.call(request{op: "POST /api/v1/payments/intent", as: c.customer, want: 404, body: obj{"orderId": unknownID, "channel": "snap"}})
+	c.call(request{op: "GET /api/v1/payments/{orderId}/status", path: []string{manual}, as: c.customer, want: 200})
+	c.call(request{op: "GET /api/v1/payments/{orderId}/instructions", path: []string{manual}, as: c.customer, want: 200})
+	proof, proofType := multipartFile(c, "proof", "proof.png", "image/png", []byte("proof"))
+	c.call(request{op: "POST /api/v1/payments/{orderId}/proof", path: []string{manual}, as: c.customer, raw: proof, contentType: proofType, want: 201})
+	c.call(request{op: "POST /api/v1/orders/{orderId}/cancel", path: []string{cancelled}, as: c.customer, want: 200})
+	c.call(request{op: "POST /api/v1/orders/{orderId}/cancel", path: []string{cancelled}, as: c.customer, want: 400})
+	c.call(request{op: "POST /api/v1/admin/orders/{id}/confirm-payment", path: []string{manual}, as: c.owner, want: 200, body: obj{"note": "Transfer diterima"}})
+	c.call(request{op: "POST /api/v1/admin/orders/{id}/confirm-payment", path: []string{manual}, as: c.owner, want: 409})
+	c.call(request{op: "POST /api/v1/payments/{orderId}/proof", path: []string{manual}, as: c.customer, raw: proof, contentType: proofType, want: 409})
+	paid := c.midtransCallback(gateway, "settlement")
+	c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: paid})
+	c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 409, body: paid})
+	c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 401, body: obj{"order_id": gateway, "signature_key": "x"}})
+	c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"unknown"}, want: 404, body: paid})
+	c.call(request{op: "GET /api/v1/payments/{orderId}/status", path: []string{gateway}, as: c.customer, want: 200})
+
+	// A payment for a cancelled order has to be refunded by hand.
+	c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(cancelled, "settlement")})
+	refundable := c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200}).str("data.0.id")
+	c.call(request{op: "POST /api/v1/admin/payments/{id}/mark-refunded", path: []string{refundable}, as: c.owner, want: 200})
+	c.call(request{op: "POST /api/v1/admin/payments/{id}/mark-refunded", path: []string{refundable}, as: c.owner, want: 409})
+
+	// Fulfilment.
+	c.call(request{op: "GET /api/v1/orders/{orderId}/shipment", path: []string{manual}, as: c.customer, want: 404})
+	c.call(request{op: "PATCH /api/v1/admin/orders/{id}/status", path: []string{manual}, as: c.owner, want: 204, body: obj{"status": "PACKED"}})
+	c.call(request{op: "PATCH /api/v1/admin/orders/{id}/status", path: []string{manual}, as: c.owner, want: 400, body: obj{"status": "x"}})
+	c.call(request{op: "POST /api/v1/admin/orders/{id}/shipment", path: []string{manual}, as: c.owner, want: 201, body: obj{"courier": "jne", "trackingNumber": "JNE" + c.run}})
+	c.call(request{op: "POST /api/v1/admin/orders/{id}/shipment", path: []string{manual}, as: c.owner, want: 409, body: obj{"courier": "jne", "trackingNumber": "JNE" + c.run}})
+	secret := map[string]string{"X-Webhook-Secret": "contract"}
+	c.call(request{op: "POST /api/v1/webhooks/shipping/{courier}", path: []string{"jne"}, header: secret, want: 204, body: obj{"orderId": manual, "externalStatus": "in_transit", "description": "Berangkat", "location": "Jakarta", "occurredAt": time.Now().UTC().Format(time.RFC3339)}})
+	c.call(request{op: "POST /api/v1/webhooks/shipping/{courier}", path: []string{"jne"}, header: secret, want: 204, body: obj{"orderId": manual, "externalStatus": "delivered"}})
+	c.call(request{op: "POST /api/v1/webhooks/shipping/{courier}", path: []string{"jne"}, header: secret, want: 404, body: obj{"orderId": unknownID, "externalStatus": "delivered", "description": c.run}})
+	c.call(request{op: "POST /api/v1/webhooks/shipping/{courier}", path: []string{"jne"}, want: 401, body: obj{"orderId": manual, "externalStatus": "delivered"}})
+	c.call(request{op: "GET /api/v1/orders/{orderId}/shipment", path: []string{manual}, as: c.customer, want: 200})
+	c.call(request{op: "GET /api/v1/orders/{orderId}", path: []string{manual}, as: c.customer, want: 200})
+	c.call(request{op: "GET /api/v1/orders/{orderId}/invoice", path: []string{manual}, as: c.customer, want: 200})
+	c.call(request{op: "GET /api/v1/orders/{orderId}/invoice", path: []string{unknownID}, as: c.customer, want: 404})
+	c.call(request{op: "GET /api/v1/admin/orders/{id}/invoice", path: []string{manual}, as: c.owner, want: 200})
+
+	// Returns and refunds.
+	c.call(request{op: "POST /api/v1/orders/{orderId}/returns", path: []string{cancelled}, as: c.customer, want: 409, body: obj{"reason": "Rusak"}})
+	ret := c.call(request{op: "POST /api/v1/orders/{orderId}/returns", path: []string{manual}, as: c.customer, want: 201, body: obj{"reason": "Rusak", "notes": "Jahitan lepas"}}).str("data.id")
+	c.call(request{op: "GET /api/v1/returns", as: c.customer, want: 200})
+	c.call(request{op: "GET /api/v1/returns/{returnId}", path: []string{ret}, as: c.customer, want: 200})
+	c.call(request{op: "GET /api/v1/returns/{returnId}", path: []string{unknownID}, as: c.customer, want: 404})
+	c.call(request{op: "GET /api/v1/admin/returns", as: c.owner, want: 200})
+	c.call(request{op: "PATCH /api/v1/admin/returns/{returnId}", path: []string{ret}, as: c.owner, want: 200, body: obj{"status": "APPROVED"}})
+	c.call(request{op: "PATCH /api/v1/admin/returns/{returnId}", path: []string{unknownID}, as: c.owner, want: 404, body: obj{"status": "APPROVED"}})
+	// The manual payment has no gateway to refund through: pretend it was
+	// taken by the stub gateway.
+	c.exec(`UPDATE payments SET provider = 'stub' WHERE order_id = $1`, manual)
+	c.call(request{op: "POST /api/v1/admin/returns/{returnId}/refund", path: []string{ret}, as: c.owner, want: 200, body: obj{"amount": 50000, "reason": "Barang rusak"}})
+	c.call(request{op: "POST /api/v1/admin/returns/{returnId}/refund", path: []string{ret}, as: c.owner, want: 409, body: obj{"amount": 50000}})
+	c.call(request{op: "GET /api/v1/returns/{returnId}", path: []string{ret}, as: c.customer, want: 200})
+	c.call(request{op: "GET /api/v1/admin/returns", as: c.owner, want: 200})
+
+	// The order events above left notifications.
+	note := c.call(request{op: "GET /api/v1/notifications", as: c.customer, want: 200}).str("data.0.id")
+	c.call(request{op: "GET /api/v1/notifications/unread-count", as: c.customer, want: 200})
+	c.call(request{op: "POST /api/v1/notifications/{id}/read", path: []string{note}, as: c.customer, want: 200})
+	c.call(request{op: "POST /api/v1/notifications/read-all", as: c.customer, want: 204})
+	c.call(request{op: "GET /api/v1/notifications", as: c.customer, want: 200})
+	c.call(request{op: "GET /api/v1/users/me/data-export", as: c.customer, want: 200})
+
+	c.staffOrders(manual)
+}
+
+// midtransCallback is a signed Midtrans notification for the order's payment.
+func (c *contract) midtransCallback(order, status string) obj {
+	c.t.Helper()
+	amount := fmt.Sprintf("%d.00", c.db.Int(`SELECT amount FROM payments WHERE order_id = $1 ORDER BY created_at DESC LIMIT 1`, order))
+	sum := sha512.Sum512([]byte(order + "200" + amount + "contract"))
+	return obj{"order_id": order, "status_code": "200", "gross_amount": amount, "transaction_status": status, "signature_key": hex.EncodeToString(sum[:])}
+}
+
+func multipartFile(c *contract, field, name, contentType string, content []byte) ([]byte, string) {
+	c.t.Helper()
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	part, err := w.CreatePart(textproto.MIMEHeader{
+		"Content-Disposition": {fmt.Sprintf(`form-data; name="%s"; filename="%s"`, field, name)},
+		"Content-Type":        {contentType},
+	})
+	require.NoError(c.t, err)
+	_, err = part.Write(content)
+	require.NoError(c.t, err)
+	require.NoError(c.t, w.Close())
+	return buf.Bytes(), w.FormDataContentType()
+}

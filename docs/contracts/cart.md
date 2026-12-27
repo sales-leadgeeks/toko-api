@@ -154,11 +154,15 @@ Content-Type: application/json
 **Response:** `200 OK`
 ```json
 {
-  "data": {
-    "discount": 4800000
-  }
+  "data": { "discount": 4800000 },
+  "valid": true,
+  "promo": { "code": "DISC20", "discountType": "percent", "value": 20, "expiresAt": "2025-12-31T17:00:00Z", "minSubtotal": 100000 },
+  "appliedSubtotal": 19200000,
+  "finalTotal": 21312000
 }
 ```
+
+`discountType` is `percent` (`value` 20 means 20%) or `amount` (`value` in rupiah). `expiresAt` and `minSubtotal` are left out when the voucher has none. `finalTotal` includes tax but not shipping.
 
 **Error Cases:**
 - `400 VOUCHER_INVALID`: voucher tidak ditemukan, belum berlaku, sudah berakhir, kuotanya habis, atau tidak berlaku untuk produk di keranjang
@@ -179,9 +183,8 @@ DELETE /api/v1/carts/{cartId}/voucher
 **Response:** `200 OK`
 ```json
 {
-  "data": {
-    "voucher": null
-  }
+  "data": { "voucher": null },
+  "valid": false
 }
 ```
 

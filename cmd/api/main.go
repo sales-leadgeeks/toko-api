@@ -163,8 +163,6 @@ func main() {
 		logger.Fatal().Err(err).Msg("ping database")
 	}
 
-	queries := dbgen.New(pool)
-
 	if metricsEnabled {
 		prometheus.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 			Namespace: metricsNamespace,
@@ -224,6 +222,93 @@ func main() {
 	if err := redisClient.Ping(ctx).Err(); err != nil {
 		logger.Fatal().Err(err).Msg("ping redis")
 	}
+
+	app, err := newAPI(ctx, apiDeps{
+		Config:           cfg,
+		Logger:           logger,
+		Pool:             pool,
+		Redis:            redisClient,
+		Mailer:           mailer,
+		MetricsNamespace: metricsNamespace,
+		MetricsEnabled:   metricsEnabled,
+		TracingEnabled:   tracingEnabled,
+	})
+	if err != nil {
+		logger.Fatal().Err(err).Msg("build api")
+	}
+
+	srv := &http.Server{
+		Addr:    cfg.HTTPAddr(),
+		Handler: app.Router,
+	}
+
+	app.Alerts.Start(context.Background())
+	app.AlertsMail.Start(context.Background())
+
+	health.SetReady(true)
+	logger.Info().Str("addr", srv.Addr).Msg("server starting")
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Fatal().Err(err).Msg("server exited unexpectedly")
+		}
+	}()
+
+	shutdownCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	<-shutdownCtx.Done()
+	health.SetReady(false)
+	ctxTimeout := cfg.APIMaxShutdownGrace
+	if ctxTimeout <= 0 {
+		ctxTimeout = 15 * time.Second
+	}
+	shutdownTimeout, cancel := context.WithTimeout(context.Background(), ctxTimeout)
+	defer cancel()
+	// Stop starting new alert passes and wait, within the same grace period
+	// and in parallel with the HTTP drain, for the in-flight ones. Emails not
+	// sent when the grace period ends stay in product_alert_deliveries (leased
+	// rows become due again when their lease expires) and are sent by the next
+	// process.
+	alertsStopped := make(chan error, 2)
+	go func() { alertsStopped <- app.Alerts.Stop(shutdownTimeout) }()
+	go func() { alertsStopped <- app.AlertsMail.Stop(shutdownTimeout) }()
+	if err := srv.Shutdown(shutdownTimeout); err != nil {
+		logger.Error().Err(err).Msg("server shutdown")
+	}
+	for i := 0; i < 2; i++ {
+		if err := <-alertsStopped; err != nil {
+			logger.Warn().Err(err).Msg("alerts runner did not finish before shutdown grace elapsed")
+		}
+	}
+}
+
+// apiDeps are the connections and process-wide settings newAPI builds on. The
+// caller owns the pool and the Redis client.
+type apiDeps struct {
+	Config           *config.Config
+	Logger           zerolog.Logger
+	Pool             *pgxpool.Pool
+	Redis            *redis.Client
+	Mailer           common.EmailSender
+	MetricsNamespace string
+	MetricsEnabled   bool
+	TracingEnabled   bool
+}
+
+// api is the wired HTTP API: the router and the background runners that the
+// caller starts and stops together with the server.
+type api struct {
+	Router     chi.Router
+	Alerts     *alerts.Runner
+	AlertsMail *alerts.Runner
+}
+
+// newAPI wires every service and handler and mounts all routes. It starts
+// nothing: ctx only bounds the lookups made while wiring.
+func newAPI(ctx context.Context, d apiDeps) (*api, error) {
+	cfg, logger, pool, redisClient := d.Config, d.Logger, d.Pool, d.Redis
+	metricsNamespace, metricsEnabled, tracingEnabled := d.MetricsNamespace, d.MetricsEnabled, d.TracingEnabled
+	mailer, queries := d.Mailer, dbgen.New(pool)
+
 	catalogCache := catalog.NewCache(redisClient, cfg.CatalogCacheTTL, cfg.RedisCachePrefix)
 	catalogService, err := catalog.NewService(catalog.ServiceConfig{
 		Queries:      queries,
@@ -234,7 +319,7 @@ func main() {
 		MaxLimit:     cfg.CatalogMaxLimit,
 	})
 	if err != nil {
-		logger.Fatal().Err(err).Msg("initialise catalog service")
+		return nil, fmt.Errorf("initialise catalog service: %w", err)
 	}
 	catalogHandler := catalog.NewHandler(catalog.HandlerConfig{Service: catalogService})
 
@@ -242,7 +327,7 @@ func main() {
 		Queries: queries,
 	})
 	if err != nil {
-		logger.Fatal().Err(err).Msg("initialise recommendations service")
+		return nil, fmt.Errorf("initialise recommendations service: %w", err)
 	}
 	recommendationsHandler := recommendations.NewHandler(recommendations.HandlerConfig{Service: recommendationsService})
 
@@ -257,7 +342,7 @@ func main() {
 		ClockSkew:       cfg.JWTClockSkew,
 	})
 	if err != nil {
-		logger.Fatal().Err(err).Msg("initialise auth service")
+		return nil, fmt.Errorf("initialise auth service: %w", err)
 	}
 	authHandler := &auth.Handler{
 		Service:               authService,
@@ -282,11 +367,11 @@ func main() {
 	// explicit TENANT_DEFAULT_ID still wins for multi-tenant deployments.
 	defaultTenantIDStr, err := resolveDefaultTenantID(ctx, pool)
 	if err != nil {
-		logger.Fatal().Err(err).Msg("resolve default tenant id")
+		return nil, fmt.Errorf("resolve default tenant id: %w", err)
 	}
 	defaultTenantID, err := cart.ToUUID(defaultTenantIDStr)
 	if err != nil {
-		logger.Fatal().Err(err).Msg("parse default tenant id")
+		return nil, fmt.Errorf("parse default tenant id: %w", err)
 	}
 
 	baseURL, _ := url.Parse(cfg.PublicBaseURL)
@@ -470,7 +555,7 @@ func main() {
 	case "rajaongkir", "":
 		shipProvider = shipping.RajaOngkirTracker{APIKey: cfg.RajaOngkirAPIKey, BaseURL: cfg.RajaOngkirBaseURL}
 	default:
-		logger.Fatal().Str("provider", cfg.ShippingProvider).Msg("unsupported shipping provider")
+		return nil, fmt.Errorf("unsupported shipping provider %q", cfg.ShippingProvider)
 	}
 	shipSvc := &shipping.Service{
 		Q:        queries,
@@ -838,7 +923,7 @@ func main() {
 		v.Post("/newsletter/subscribe", newsletterHandler.Subscribe)
 
 		// Recommendations
-		v.Get("/recommendations/personalized", recommendationsHandler.Personalized)
+		v.With(authMiddleware.Authenticate).Get("/recommendations/personalized", recommendationsHandler.Personalized)
 		v.Get("/recommendations/trending", recommendationsHandler.Trending)
 		v.Get("/products/{id}/frequently-bought-together", recommendationsHandler.FrequentlyBoughtTogether)
 		v.Get("/products/{id}/also-viewed", recommendationsHandler.CustomersAlsoViewed)
@@ -927,7 +1012,7 @@ func main() {
 		})
 
 		v.Route("/carts", func(c chi.Router) {
-			c.Get("/", cartHandler.GetActive)
+			c.With(authMiddleware.Authenticate).Get("/", cartHandler.GetActive)
 			c.Get("/{id}", cartHandler.Get)
 			c.Group(func(g chi.Router) {
 				g.Use(idem.Middleware)
@@ -1030,51 +1115,10 @@ func main() {
 	// Fail fast if a body-limit override no longer names a mounted route
 	// (e.g. the admin prefix moved): CSV imports would silently get 413.
 	if err := checkBodyLimitOverrides(r, admin.BodyLimitOverrides()); err != nil {
-		logger.Fatal().Err(err).Msg("body limit overrides")
+		return nil, fmt.Errorf("body limit overrides: %w", err)
 	}
 
-	srv := &http.Server{
-		Addr:    cfg.HTTPAddr(),
-		Handler: r,
-	}
-
-	alertsRunner.Start(context.Background())
-	alertsMailRunner.Start(context.Background())
-
-	health.SetReady(true)
-	logger.Info().Str("addr", srv.Addr).Msg("server starting")
-	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Fatal().Err(err).Msg("server exited unexpectedly")
-		}
-	}()
-
-	shutdownCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
-	<-shutdownCtx.Done()
-	health.SetReady(false)
-	ctxTimeout := cfg.APIMaxShutdownGrace
-	if ctxTimeout <= 0 {
-		ctxTimeout = 15 * time.Second
-	}
-	shutdownTimeout, cancel := context.WithTimeout(context.Background(), ctxTimeout)
-	defer cancel()
-	// Stop starting new alert passes and wait, within the same grace period
-	// and in parallel with the HTTP drain, for the in-flight ones. Emails not
-	// sent when the grace period ends stay in product_alert_deliveries (leased
-	// rows become due again when their lease expires) and are sent by the next
-	// process.
-	alertsStopped := make(chan error, 2)
-	go func() { alertsStopped <- alertsRunner.Stop(shutdownTimeout) }()
-	go func() { alertsStopped <- alertsMailRunner.Stop(shutdownTimeout) }()
-	if err := srv.Shutdown(shutdownTimeout); err != nil {
-		logger.Error().Err(err).Msg("server shutdown")
-	}
-	for i := 0; i < 2; i++ {
-		if err := <-alertsStopped; err != nil {
-			logger.Warn().Err(err).Msg("alerts runner did not finish before shutdown grace elapsed")
-		}
-	}
+	return &api{Router: r, Alerts: alertsRunner, AlertsMail: alertsMailRunner}, nil
 }
 
 type readinessChecker struct {

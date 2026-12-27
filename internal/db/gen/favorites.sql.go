@@ -49,7 +49,7 @@ func (q *Queries) CheckFavorite(ctx context.Context, arg CheckFavoriteParams) (i
 }
 
 const listFavorites = `-- name: ListFavorites :many
-SELECT f.product_id, f.created_at, p.title as product_name, p.slug as product_slug, p.price, p.thumbnail as image_url
+SELECT f.product_id, f.created_at, p.title as product_name, p.slug as product_slug, p.price, COALESCE(p.thumbnail, '')::text as image_url
 FROM favorites f
 JOIN products p ON f.product_id = p.id
 WHERE f.user_id = $1 AND f.tenant_id = $2
@@ -68,7 +68,7 @@ type ListFavoritesRow struct {
 	ProductName string             `json:"product_name"`
 	ProductSlug string             `json:"product_slug"`
 	Price       int64              `json:"price"`
-	ImageUrl    pgtype.Text        `json:"image_url"`
+	ImageUrl    string             `json:"image_url"`
 }
 
 func (q *Queries) ListFavorites(ctx context.Context, arg ListFavoritesParams) ([]ListFavoritesRow, error) {

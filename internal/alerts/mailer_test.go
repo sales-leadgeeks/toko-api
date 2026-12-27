@@ -174,7 +174,7 @@ func TestMailerDeliversBatchWithBoundedConcurrency(t *testing.T) {
 		t.Fatalf("delivered=%d failed=%d pending=%d", d, f, p)
 	}
 	// Lease covers ceil(5/2)=3 waves + 1 of slack at SendTimeout each.
-	lease := store.leaseArgs[0].LeaseUntil.Time.Sub(time.Now())
+	lease := time.Until(store.leaseArgs[0].LeaseUntil.Time)
 	if lease < 3500*time.Millisecond || lease > 4*time.Second {
 		t.Fatalf("lease = %v", lease)
 	}

@@ -137,7 +137,9 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.setRefreshCookie(w, result.RefreshToken, result.RefreshExpiry)
-	common.JSON(w, http.StatusOK, refreshResponse{AccessToken: result.AccessToken})
+	access := refreshResponse{AccessToken: result.AccessToken}
+	// "accessToken" at the top level is the older form; new clients read "data".
+	common.JSON(w, http.StatusOK, map[string]any{"data": access, "accessToken": access.AccessToken})
 }
 
 // Logout handles POST /api/v1/auth/logout.

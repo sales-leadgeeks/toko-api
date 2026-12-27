@@ -66,18 +66,7 @@ func (h *Handler) GetByOrder(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load shipment events", nil)
 		return
 	}
-	common.JSON(w, http.StatusOK, map[string]any{
-		"data": map[string]any{
-			"id":             uuidString(shipment.ID),
-			"orderId":        uuidString(shipment.OrderID),
-			"status":         shipment.Status,
-			"courier":        nullableText(shipment.Courier),
-			"trackingNumber": nullableText(shipment.TrackingNumber),
-			"lastStatus":     resolveStatus(shipment.Status, shipment.LastStatus),
-			"lastEventAt":    nullableTime(shipment.LastEventAt),
-			"events":         serialiseEvents(events),
-		},
-	})
+	common.JSON(w, http.StatusOK, map[string]any{"data": newTrackingView(order, shipment, events)})
 }
 
 type createShipmentRequest struct {
@@ -141,20 +130,6 @@ func (h *Handler) AdminCreate(w http.ResponseWriter, r *http.Request) {
 			"events":         []any{},
 		},
 	})
-}
-
-func serialiseEvents(events []dbgen.ShipmentEvent) []map[string]any {
-	result := make([]map[string]any, 0, len(events))
-	for _, ev := range events {
-		result = append(result, map[string]any{
-			"id":          uuidString(ev.ID),
-			"status":      ev.Status,
-			"description": nullableText(ev.Description),
-			"location":    nullableText(ev.Location),
-			"occurredAt":  nullableTime(ev.OccurredAt),
-		})
-	}
-	return result
 }
 
 func resolveStatus(status dbgen.ShipmentStatus, lastStatus dbgen.NullShipmentStatus) dbgen.ShipmentStatus {

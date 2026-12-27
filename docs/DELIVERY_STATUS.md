@@ -27,8 +27,8 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | ID | Title | State | Evidence |
 |---|---|---|---|
 | W0-1 | Contract plan for the storefront | done | `docs/WEB_HANDOFF.md` |
-| W0-2 | Baseline gates | doing | build, vet, unit and tenant guard pass at `6d3608e`; lint reports 7 issues |
-| W0-3 | Contract check in CI | todo | |
+| W0-2 | Baseline gates | done | `1eb1c9d`; lint job in CI; build, vet, lint, unit, tenant guard and integration pass |
+| W0-3 | Contract check in CI | done | `cmd/api/contract_*_test.go`, `internal/testutil/openapitest`; no known mismatch left |
 | M1a | Voucher evaluation, errors and release | done | migrations 000071-000072; `internal/voucher/evaluate_test.go`, `internal/checkout/voucher_test.go`, `internal/reservation/voucher_integration_test.go`, `TestCheckoutExpiryIntegration_ReservedVoucherReleased` |
 | M1b | Voucher reservation behind a flag, drift report | done | `VOUCHER_RESERVE_AT_CHECKOUT` (off); `TestConcurrentReservationsStayWithinTheLimit`; drift report; OP-04, OP-05 |
 | M2 | One order per checkout attempt | done | migrations 000073-000074; `internal/checkout/attempt_test.go`; OP-06 |
@@ -41,7 +41,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | C1 | Product Q&A contract | done | `internal/qa/qa_test.go` |
 | C2 | Review helpful vote | done | migration 000078; `internal/reviews/reviews_test.go` |
 | C3 | Search: saved, suggestions, trending | todo | |
-| C4 | Storefront schemas compared with real responses | todo | |
+| C4 | Storefront schemas compared with real responses | doing | refresh, shipment, favorites, promo and loyalty answers aligned; real-API E2E next |
 | S1 | Authorization and tenancy tests on every route | todo | |
 | S2 | Session, reset, CSRF, CORS, limits, uploads, webhooks | todo | |
 | S3 | Two-factor sign-in for staff | todo | |
@@ -91,3 +91,8 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   `VOUCHER_ALREADY_USED`), which the storefront already translates.
 - 2026-12-27: A cart where no line has a weight stays one parcel of the default weight,
   so shipping prices change only for stores that enter weights.
+- 2026-12-27: The contract check validates real answers with JSON Schema, because
+  `openapi.yaml` is OpenAPI 3.1. Every new endpoint needs a scenario in
+  `cmd/api/contract_scenarios_*_test.go`.
+- 2026-12-27: Where the storefront and a handler disagreed, the answer keeps its old
+  fields and gains the ones the storefront reads.
