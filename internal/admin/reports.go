@@ -34,7 +34,7 @@ type reportsQuerier interface {
 }
 
 // ReportsHandler serves the tenant-scoped admin reports under
-// /api/v1/admin/reports (JSON, or CSV with format=csv). The revenue rule and
+// /api/v1/admin/reports (JSON, or a file with format=csv or format=pdf). The revenue rule and
 // field definitions are documented in docs/contracts/analytics.md.
 type ReportsHandler struct {
 	Q   reportsQuerier
@@ -107,32 +107,38 @@ func (h *ReportsHandler) reportContext(w http.ResponseWriter, r *http.Request) (
 }
 
 // scope resolves tenant, timezone, range and output format for a report.
-func (h *ReportsHandler) scope(w http.ResponseWriter, r *http.Request) (reportScope, bool, bool) {
-	csvOut, err := reportFormat(r)
+func (h *ReportsHandler) scope(w http.ResponseWriter, r *http.Request) (reportScope, string, bool) {
+	format, err := reportFormat(r)
 	if err != nil {
 		common.WriteError(w, r, err, "read report format")
-		return reportScope{}, false, false
+		return reportScope{}, "", false
 	}
 	tenantID, loc, ok := h.reportContext(w, r)
 	if !ok {
-		return reportScope{}, false, false
+		return reportScope{}, "", false
 	}
 	from, to, err := parseReportRange(r, h.now(), loc)
 	if err != nil {
 		common.WriteError(w, r, err, "read report range")
-		return reportScope{}, false, false
+		return reportScope{}, "", false
 	}
-	return reportScope{tenantID: tenantID, loc: loc, from: from, to: to}, csvOut, true
+	return reportScope{tenantID: tenantID, loc: loc, from: from, to: to}, format, true
 }
 
-func reportFormat(r *http.Request) (bool, error) {
-	switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format"))) {
-	case "", "json":
-		return false, nil
-	case "csv":
-		return true, nil
+const (
+	formatJSON = "json"
+	formatCSV  = "csv"
+	formatPDF  = "pdf"
+)
+
+func reportFormat(r *http.Request) (string, error) {
+	switch format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format"))); format {
+	case "":
+		return formatJSON, nil
+	case formatJSON, formatCSV, formatPDF:
+		return format, nil
 	default:
-		return false, common.ErrBadRequest("format must be json or csv")
+		return "", common.ErrBadRequest("format must be json, csv or pdf")
 	}
 }
 
@@ -232,7 +238,7 @@ func buildCategoryReport(s reportScope, rows []dbgen.AdminReportSalesByCategoryR
 
 // SalesByCategory handles GET /api/v1/admin/reports/sales-by-category.
 func (h *ReportsHandler) SalesByCategory(w http.ResponseWriter, r *http.Request) {
-	s, csvOut, ok := h.scope(w, r)
+	s, format, ok := h.scope(w, r)
 	if !ok {
 		return
 	}
@@ -242,8 +248,12 @@ func (h *ReportsHandler) SalesByCategory(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	report := buildCategoryReport(s, rows)
-	if csvOut {
+	switch format {
+	case formatCSV:
 		writeCategoryCSV(r.Context(), w, s, report)
+		return
+	case formatPDF:
+		h.writePDF(w, r, s, categoryPDF(report))
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": report})
@@ -284,13 +294,22 @@ func (h *ReportsHandler) SalesByProduct(w http.ResponseWriter, r *http.Request) 
 		}
 		categoryID = parsed
 	}
-	s, csvOut, ok := h.scope(w, r)
+	s, format, ok := h.scope(w, r)
 	if !ok {
 		return
 	}
 	ctx := r.Context()
-	if csvOut {
+	switch format {
+	case formatCSV:
 		h.writeProductCSV(w, r, s, categoryID)
+		return
+	case formatPDF:
+		report, err := h.productPDF(r, s, categoryID)
+		if err != nil {
+			common.WriteError(w, r, err, "load sales-by-product report")
+			return
+		}
+		h.writePDF(w, r, s, report)
 		return
 	}
 	page, limit, offset := parseListQuery(r)
@@ -358,7 +377,7 @@ func buildConversionReport(s reportScope, row dbgen.AdminReportConversionRow) co
 
 // Conversion handles GET /api/v1/admin/reports/conversion.
 func (h *ReportsHandler) Conversion(w http.ResponseWriter, r *http.Request) {
-	s, csvOut, ok := h.scope(w, r)
+	s, format, ok := h.scope(w, r)
 	if !ok {
 		return
 	}
@@ -368,8 +387,12 @@ func (h *ReportsHandler) Conversion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	report := buildConversionReport(s, row)
-	if csvOut {
+	switch format {
+	case formatCSV:
 		writeConversionCSV(r.Context(), w, s, report)
+		return
+	case formatPDF:
+		h.writePDF(w, r, s, conversionPDF(report))
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": report})
@@ -439,7 +462,7 @@ func buildCustomersReport(s reportScope, sum dbgen.AdminReportCustomersSummaryRo
 
 // Customers handles GET /api/v1/admin/reports/customers.
 func (h *ReportsHandler) Customers(w http.ResponseWriter, r *http.Request) {
-	s, csvOut, ok := h.scope(w, r)
+	s, format, ok := h.scope(w, r)
 	if !ok {
 		return
 	}
@@ -449,7 +472,7 @@ func (h *ReportsHandler) Customers(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "load customers report")
 		return
 	}
-	if csvOut {
+	if format == formatCSV {
 		writeCustomersCSV(ctx, w, s, daily)
 		return
 	}
@@ -458,5 +481,10 @@ func (h *ReportsHandler) Customers(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "load customers report")
 		return
 	}
-	common.JSON(w, http.StatusOK, map[string]any{"data": buildCustomersReport(s, sum, daily)})
+	report := buildCustomersReport(s, sum, daily)
+	if format == formatPDF {
+		h.writePDF(w, r, s, customersPDF(report))
+		return
+	}
+	common.JSON(w, http.StatusOK, map[string]any{"data": report})
 }

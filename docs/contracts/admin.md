@@ -1516,6 +1516,47 @@ PAYLOAD_TOO_LARGE`, `415 UNSUPPORTED_MEDIA_TYPE`, `503 STORAGE_UNAVAILABLE`.
 
 ---
 
+## 6.39 Bulk Order Status
+
+`POST /api/v1/admin/orders/bulk/status` with `{"orderIds": [...], "status": "PACKED"}`, 1 to
+100 ids, status `PACKED`, `SHIPPED`, `OUT_FOR_DELIVERY` or `DELIVERED`. Each order follows
+the rules of 6.8 on its own:
+
+```json
+{ "data": { "updated": ["0d1a..."],
+  "failed": [{ "orderId": "77fe...", "code": "INVALID_STATE", "message": "cannot transition to equal or previous state" }] } }
+```
+
+The answer is `200` even when every order failed. `CANCELLED` is refused with `400
+VALIDATION_ERROR`: cancelling returns stock and may need a refund, so it is done one by one.
+
+## 6.40 Export Customers and Inventory (CSV)
+
+| Endpoint | Columns |
+|---|---|
+| `GET /api/v1/admin/customers/export` | `customer_id, name, email, phone, marketing_emails, orders, paid_total, first_order_at, last_order_at` |
+| `GET /api/v1/admin/inventory/export` | `sku, title, product_id, variant_id, status, price, stock, low_stock_threshold, stock_status` |
+
+The conventions of 6.24 apply. `paid_total` counts orders that were paid and not cancelled.
+Send marketing mail only to customers with `marketing_emails = true`.
+
+## 6.41 Low-Stock Alerts
+
+With `PATCH /api/v1/admin/settings` `{"inventory": {"lowStockThreshold": 5, "lowStockAlerts": true}}`
+the worker job `low_stock` (`JOB_LOW_STOCK_INTERVAL_SEC`, 300) tells active staff with
+`inventory:read` once when a published variant falls to its threshold: an in-app notification of
+type `inventory.low_stock` with `data` `{productId, variantId, sku, stock, threshold}`. The next one
+follows after the variant was above the threshold. More than 10 variants in one check share a
+notification with `data` `{count}`. Settings replace the whole `inventory` object.
+
+## 6.42 Reviews
+
+`GET /api/v1/admin/reviews` (`productId`, `rating`, `withPhotos`, `page`, `limit`) lists reviews
+newest first with product, customer and photos. `DELETE /api/v1/admin/reviews/{id}` takes one down
+with its photos and votes; it is audit-logged.
+
+---
+
 ## Permissions per endpoint
 
 `owner` and `admin` hold every tenant permission. Rows marked
@@ -1530,16 +1571,16 @@ PAYLOAD_TOO_LARGE`, `415 UNSUPPORTED_MEDIA_TYPE`, `503 STORAGE_UNAVAILABLE`.
 | `POST /admin/products/bulk/price`, `POST /admin/products/bulk/status` | `catalog:write` |
 | `GET /admin/products/export` | `catalog:read` |
 | `POST /admin/products/import` | `catalog:write` **and** `inventory:write` |
-| `GET /admin/inventory` | `inventory:read` |
+| `GET /admin/inventory`, `GET /admin/inventory/export` | `inventory:read` |
 | `PATCH /admin/products/{id}/stock`, `PATCH /admin/inventory/{variantId}`, `POST /admin/products/bulk/stock` | `inventory:write` |
 | `GET /admin/orders`, `GET /admin/orders/stats`, `GET /admin/orders/{id}`, `GET /admin/orders/{id}/invoice`, `GET /admin/orders/{id}/payment-proofs`, `GET /admin/orders/{id}/payment-proofs/{proofId}` | `orders:read` |
 | `GET /admin/orders/export` | `orders:read` **and** `customers:read` |
-| `PATCH /admin/orders/{id}/status`, `POST /admin/orders/{id}/shipment` | `orders:write` |
+| `POST /admin/orders/bulk/status`, `PATCH /admin/orders/{id}/status`, `POST /admin/orders/{id}/shipment` | `orders:write` |
 | `GET /admin/returns` | `returns:read` |
 | `PATCH /admin/returns/{returnId}` | `returns:write` |
 | `POST /admin/returns/{returnId}/refund`, `POST /admin/orders/{id}/confirm-payment`, `GET /admin/payments/refund-needed`, `POST /admin/payments/{id}/mark-refunded` | `refunds:write` |
-| `GET /admin/customers`, `GET /admin/newsletter/subscribers` | `customers:read` |
-| `GET /admin/support/tickets`, `GET /admin/support/tickets/{ticketId}/messages` | `support:read` |
+| `GET /admin/customers`, `GET /admin/customers/export`, `GET /admin/newsletter/subscribers` | `customers:read` |
+| `GET /admin/support/tickets`, `GET /admin/support/tickets/{ticketId}/messages`, `GET /admin/reviews` | `support:read` |
 | `PATCH /admin/support/tickets/{ticketId}`, `POST /admin/support/tickets/{ticketId}/messages` | `support:write` |
 | `GET /admin/vouchers`, `GET /admin/vouchers/stats`, `POST /admin/vouchers/preview`, `GET /admin/flash-sales`, `GET /admin/flash-sales/{id}` | `promotions:read` |
 | `POST /admin/vouchers`, `PUT /admin/vouchers/{code}`, `DELETE /admin/vouchers/{code}`, `POST /admin/flash-sales`, `PATCH /admin/flash-sales/{id}` | `promotions:write` |

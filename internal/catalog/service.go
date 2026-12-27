@@ -527,8 +527,8 @@ func newSearchFilter(ctx context.Context, params ListParams, mode string) search
 		tenantID:      tenantIDFromContext(ctx),
 		q:             optionalStringValue(params.Query),
 		mode:          mode,
-		categorySlugs: append([]string{}, params.Categories...), // never nil, which would be NULL
-		brandSlugs:    append([]string{}, params.Brands...),
+		categorySlugs: params.Categories,
+		brandSlugs:    params.Brands,
 		minPrice:      optionalInt64(params.MinPrice),
 		maxPrice:      optionalInt64(params.MaxPrice),
 		inStock:       optionalBool(params.InStock),

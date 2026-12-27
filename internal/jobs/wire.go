@@ -15,6 +15,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/resilience"
 	"github.com/noah-isme/backend-toko/internal/search"
 	"github.com/noah-isme/backend-toko/internal/shipping"
+	"github.com/noah-isme/backend-toko/internal/stockalert"
 )
 
 // Deps are the worker's shared dependencies.
@@ -101,6 +102,7 @@ func New(d Deps) (*Runner, error) {
 			{Job: expiry, Interval: cfg.JobCheckoutExpiryInterval},
 			{Job: tracking, Interval: cfg.JobShipmentTrackingInterval},
 			{Job: searchAlerts, Interval: cfg.JobSearchAlertsInterval},
+			{Job: &LowStockJob{Alerts: &stockalert.Alerts{Pool: d.Pool, Q: d.Queries}}, Interval: cfg.JobLowStockInterval},
 			{Job: &HousekeepingJob{Q: d.Queries, AuditRetention: cfg.AuditLogRetention, Media: media.New(cfg, d.Pool, d.Queries)}, Interval: cfg.JobHousekeepingInterval},
 		},
 	}, nil

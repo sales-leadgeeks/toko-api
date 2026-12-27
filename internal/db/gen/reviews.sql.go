@@ -11,6 +11,104 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const adminDeleteReview = `-- name: AdminDeleteReview :one
+DELETE FROM reviews WHERE id = $1 AND tenant_id = $2
+RETURNING product_id
+`
+
+type AdminDeleteReviewParams struct {
+	ID       pgtype.UUID `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) AdminDeleteReview(ctx context.Context, arg AdminDeleteReviewParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, adminDeleteReview, arg.ID, arg.TenantID)
+	var product_id pgtype.UUID
+	err := row.Scan(&product_id)
+	return product_id, err
+}
+
+const adminListReviews = `-- name: AdminListReviews :many
+SELECT r.id, r.rating, r.comment, r.helpful_count, r.created_at,
+       p.id AS product_id, p.title AS product_title, p.slug AS product_slug,
+       u.id AS user_id, u.name AS user_name,
+       (SELECT COALESCE(array_agg(f.url ORDER BY f.position), '{}')::text[] FROM review_photos f WHERE f.review_id = r.id) AS photos,
+       count(*) OVER () AS total
+FROM reviews r
+JOIN products p ON p.id = r.product_id
+JOIN users u ON u.id = r.user_id
+WHERE r.tenant_id = $1
+  AND ($2::uuid IS NULL OR r.product_id = $2)
+  AND ($3::int IS NULL OR r.rating = $3)
+  AND (NOT $4::boolean OR EXISTS (SELECT 1 FROM review_photos f WHERE f.review_id = r.id))
+ORDER BY r.created_at DESC, r.id
+LIMIT $6 OFFSET $5
+`
+
+type AdminListReviewsParams struct {
+	TenantID    pgtype.UUID `json:"tenant_id"`
+	ProductID   pgtype.UUID `json:"product_id"`
+	Rating      pgtype.Int4 `json:"rating"`
+	WithPhotos  bool        `json:"with_photos"`
+	OffsetValue int32       `json:"offset_value"`
+	LimitValue  int32       `json:"limit_value"`
+}
+
+type AdminListReviewsRow struct {
+	ID           pgtype.UUID        `json:"id"`
+	Rating       int32              `json:"rating"`
+	Comment      pgtype.Text        `json:"comment"`
+	HelpfulCount int32              `json:"helpful_count"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	ProductID    pgtype.UUID        `json:"product_id"`
+	ProductTitle string             `json:"product_title"`
+	ProductSlug  string             `json:"product_slug"`
+	UserID       pgtype.UUID        `json:"user_id"`
+	UserName     string             `json:"user_name"`
+	Photos       []string           `json:"photos"`
+	Total        int64              `json:"total"`
+}
+
+func (q *Queries) AdminListReviews(ctx context.Context, arg AdminListReviewsParams) ([]AdminListReviewsRow, error) {
+	rows, err := q.db.Query(ctx, adminListReviews,
+		arg.TenantID,
+		arg.ProductID,
+		arg.Rating,
+		arg.WithPhotos,
+		arg.OffsetValue,
+		arg.LimitValue,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminListReviewsRow
+	for rows.Next() {
+		var i AdminListReviewsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Rating,
+			&i.Comment,
+			&i.HelpfulCount,
+			&i.CreatedAt,
+			&i.ProductID,
+			&i.ProductTitle,
+			&i.ProductSlug,
+			&i.UserID,
+			&i.UserName,
+			&i.Photos,
+			&i.Total,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createReview = `-- name: CreateReview :one
 INSERT INTO reviews (product_id, user_id, rating, comment, tenant_id)
 VALUES ($1, $2, $3, $4, $5)

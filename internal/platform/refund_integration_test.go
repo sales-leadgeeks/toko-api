@@ -237,6 +237,7 @@ func newRTest(t *testing.T) *rtest {
 	r.Patch("/admin/returns/{returnId}", e.handler.AdminReturnStatus)
 	r.Post("/admin/returns/{returnId}/refund", e.handler.AdminRefund)
 	r.Get("/returns/{returnId}", e.handler.ReturnGet)
+	r.Get("/returns", e.handler.ReturnList)
 	e.router = r
 	return e
 }
@@ -1135,6 +1136,34 @@ func TestReturnReadsIncludeRefund(t *testing.T) {
 	require.Equal(t, refundID, customer["id"])
 	require.Equal(t, true, customer["settled"])
 	require.NotContains(t, customer, "providerStatus", "gateway diagnostics are admin-only")
+}
+
+func TestReturnListsShowTheRefundAndPages(t *testing.T) {
+	e := newRTest(t)
+	first, second := e.seed(e.tenA, e.userA, "fake"), e.seed(e.tenA, e.userA, "fake")
+	require.Equal(t, http.StatusOK, e.refund(e.tenA, first.ret, map[string]any{"amount": 40000}).Status)
+	get := func(path string) map[string]any {
+		t.Helper()
+		res := e.doCtx(context.Background(), http.MethodGet, path, e.tenA, nil)
+		require.Equal(t, http.StatusOK, res.Status, res.Raw)
+		return res.Body
+	}
+	byID := map[string]map[string]any{}
+	for _, item := range get("/returns")["data"].([]any) {
+		byID[item.(map[string]any)["id"].(string)] = item.(map[string]any)
+	}
+	refund := byID[first.ret]["refund"].(map[string]any)
+	require.Equal(t, "SUCCEEDED", refund["status"])
+	require.Equal(t, "IDR", refund["currency"])
+	require.NotEmpty(t, refund["updatedAt"])
+	require.Nil(t, byID[second.ret]["refund"])
+
+	page := get("/admin/returns?page=2&limit=1")
+	require.Len(t, page["data"], 1)
+	require.Equal(t, map[string]any{"page": 2.0, "perPage": 1.0, "totalItems": 2.0}, page["pagination"])
+	require.Len(t, get("/admin/returns?status=refunded")["data"], 1)
+	require.Len(t, get("/admin/returns")["data"], 2, "without a page every row comes")
+	require.Equal(t, http.StatusBadRequest, e.doCtx(context.Background(), http.MethodGet, "/admin/returns?status=x", e.tenA, nil).Status)
 }
 
 func TestAdminRefundPendingGatewayStatus(t *testing.T) {

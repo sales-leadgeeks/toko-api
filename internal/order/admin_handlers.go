@@ -92,20 +92,25 @@ func (h *AdminHandler) PatchStatus(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "MISSING_TENANT", "tenant is required", nil)
 		return
 	}
-	// Both statements filter by tenant: an order of another tenant is
-	// indistinguishable from a missing one (404), so ids never leak across tenants.
-	current, err := h.Q.AdminGetOrderStatus(r.Context(), dbgen.AdminGetOrderStatusParams{ID: oID, TenantID: tenantID})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "order not found", nil)
-			return
-		}
-		common.WriteError(w, r, err, "load order")
+	if err := h.changeStatus(r.Context(), tenantID, oID, target); err != nil {
+		common.WriteError(w, r, err, "update order status")
 		return
 	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// changeStatus moves an order of the store to target. What the caller did wrong
+// is an AppError. An order of another store is like one that does not exist.
+func (h *AdminHandler) changeStatus(ctx context.Context, tenantID, orderID pgtype.UUID, target dbgen.OrderStatus) error {
+	current, err := h.Q.AdminGetOrderStatus(ctx, dbgen.AdminGetOrderStatusParams{ID: orderID, TenantID: tenantID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return common.ErrNotFound("order not found")
+	}
+	if err != nil {
+		return fmt.Errorf("load order: %w", err)
+	}
 	if !isAllowedTransition(current, target) {
-		common.JSONError(w, http.StatusConflict, "INVALID_STATE", "cannot transition to equal or previous state", nil)
-		return
+		return common.NewAppError("INVALID_STATE", "cannot transition to equal or previous state", http.StatusConflict, nil)
 	}
 	if target == dbgen.OrderStatusCANCELLED && h.Pool != nil {
 		// Cancelling also gives back the stock and flash-sale quota the order
@@ -114,29 +119,24 @@ func (h *AdminHandler) PatchStatus(w http.ResponseWriter, r *http.Request) {
 		if current == dbgen.OrderStatusPAID {
 			cancel = h.cancelPaid
 		}
-		if err := cancel(r.Context(), tenantID, oID); err != nil {
-			switch {
-			case errors.Is(err, errOrderStatusChanged):
-				common.JSONError(w, http.StatusConflict, "ORDER_STATUS_CHANGED", "order status changed concurrently; reload and retry", nil)
-			case errors.Is(err, errOrderNotFound):
-				common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "order not found", nil)
-			default:
-				common.WriteError(w, r, err, "cancel order")
-			}
-			return
+		switch err := cancel(ctx, tenantID, orderID); {
+		case errors.Is(err, errOrderStatusChanged):
+			return common.NewAppError("ORDER_STATUS_CHANGED", "order status changed concurrently; reload and retry", http.StatusConflict, err)
+		case errors.Is(err, errOrderNotFound):
+			return common.ErrNotFound("order not found")
+		case err != nil:
+			return fmt.Errorf("cancel order: %w", err)
 		}
-	} else if _, err := h.Q.AdminUpdateOrderStatusIfAllowed(r.Context(), dbgen.AdminUpdateOrderStatusIfAllowedParams{ID: oID, TenantID: tenantID, Status: target}); err != nil {
+	} else if _, err := h.Q.AdminUpdateOrderStatusIfAllowed(ctx, dbgen.AdminUpdateOrderStatusIfAllowedParams{ID: orderID, TenantID: tenantID, Status: target}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			common.JSONError(w, http.StatusConflict, "INVALID_STATE", "state transition not allowed", nil)
-			return
+			return common.NewAppError("INVALID_STATE", "state transition not allowed", http.StatusConflict, err)
 		}
-		common.WriteError(w, r, err, "update order status")
-		return
+		return fmt.Errorf("update order status: %w", err)
 	}
 	if target == dbgen.OrderStatusCANCELLED {
-		h.emitCanceled(r.Context(), tenantID, oID)
+		h.emitCanceled(ctx, tenantID, orderID)
 	}
-	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 // cancelPending cancels a PENDING_PAYMENT order of tenantID and releases what

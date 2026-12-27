@@ -143,7 +143,7 @@ Changed fields (both responses):
 ## Admin reports (9.5 - 9.8)
 
 ```http
-GET /api/v1/admin/reports/{report}?from=2026-10-01&to=2026-11-01[&format=csv]
+GET /api/v1/admin/reports/{report}?from=2026-10-01&to=2026-11-01[&format=csv|pdf]
 ```
 
 Common query parameters:
@@ -151,9 +151,11 @@ Common query parameters:
 - `from` — inclusive start: RFC3339, or `YYYY-MM-DD` = midnight in the tenant timezone. Default: 30 days before `to`.
 - `to` — exclusive end, same formats. Default: the next tenant-local midnight (so the default range is the last 30 whole local days including today).
 - `from < to` and `to - from <= 366 days`, otherwise `400 BAD_REQUEST`.
-- `format` — `json` (default) or `csv`; anything else is `400`.
+- `format` — `json` (default), `csv` or `pdf`; anything else is `400`.
 
 Every JSON report echoes the resolved `from` / `to` (RFC3339 in the tenant offset) and `timezone`. Money is integer IDR; rates are fractions rounded to 4 decimals. Empty ranges return `200` with zeros and empty arrays.
+
+**PDF (`format=pdf`):** `200`, `application/pdf`, an attachment with the same file name and the extension `.pdf`. It holds a summary and a table; `sales-by-product` prints the first 1,000 products and says so when there are more.
 
 **CSV (`format=csv`):** `200`, `Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="<report>_<from>_<to>.csv"` (tenant-local dates of the resolved range, e.g. `sales-by-category_2026-10-01_2026-11-01.csv`), `Cache-Control: no-store`. The body starts with a UTF-8 BOM, uses comma separators and RFC 4180 quoting. **Formula-injection safety:** every text cell (category/product names, slugs, titles) that starts with `=`, `+`, `-`, `@`, TAB or CR is prefixed with `'`; numbers, UUIDs and dates are written raw. Rows are streamed; a database error after the first row has been sent truncates the file (logged) because the status is already `200`. Errors before the first byte (bad parameters, failing first query) return the normal JSON error.
 

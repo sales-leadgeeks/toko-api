@@ -38,6 +38,8 @@ func newEnv(t *testing.T) env {
 	r.Post("/products/{id}/reviews", h.Create)
 	r.Delete("/products/{id}/reviews", h.Delete)
 	r.Post("/reviews/{id}/vote", h.Vote)
+	r.Get("/admin/reviews", h.AdminList)
+	r.Delete("/admin/reviews/{id}", h.AdminDelete)
 	_, err := d.Pool.Exec(context.Background(), `DELETE FROM media_deletions`) // of earlier tests
 	require.NoError(t, err)
 	e := env{d: d, h: r, storage: storage, svc: h.Svc, tenant: d.Tenant()}

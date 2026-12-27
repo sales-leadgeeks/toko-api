@@ -62,6 +62,7 @@ type Querier interface {
 	AdminDeleteProduct(ctx context.Context, arg AdminDeleteProductParams) (int64, error)
 	AdminDeleteProductSpecs(ctx context.Context, arg AdminDeleteProductSpecsParams) error
 	AdminDeleteProductVariant(ctx context.Context, arg AdminDeleteProductVariantParams) (int64, error)
+	AdminDeleteReview(ctx context.Context, arg AdminDeleteReviewParams) (pgtype.UUID, error)
 	AdminDeleteVoucher(ctx context.Context, arg AdminDeleteVoucherParams) (int64, error)
 	// Keyset page (created_at DESC, id DESC) over the same filters as AdminListOrders.
 	AdminExportOrderRows(ctx context.Context, arg AdminExportOrderRowsParams) ([]AdminExportOrderRowsRow, error)
@@ -100,6 +101,7 @@ type Querier interface {
 	AdminListProducts(ctx context.Context, arg AdminListProductsParams) ([]AdminListProductsRow, error)
 	// amount is what is still to be returned.
 	AdminListRefundNeededPayments(ctx context.Context, arg AdminListRefundNeededPaymentsParams) ([]AdminListRefundNeededPaymentsRow, error)
+	AdminListReviews(ctx context.Context, arg AdminListReviewsParams) ([]AdminListReviewsRow, error)
 	AdminListVouchers(ctx context.Context, arg AdminListVouchersParams) ([]AdminListVouchersRow, error)
 	// Locks the payment row before AdminMarkPaymentRefunded reads the refunds of
 	// the payment, so a gateway refund being reserved under the same lock is seen.
@@ -168,6 +170,8 @@ type Querier interface {
 	BeginTwoFactorAttempt(ctx context.Context, arg BeginTwoFactorAttemptParams) (UserTwoFactor, error)
 	CheckFavorite(ctx context.Context, arg CheckFavoriteParams) (int32, error)
 	ClaimEmailVerification(ctx context.Context, arg ClaimEmailVerificationParams) (pgtype.UUID, error)
+	// Remembers the published variants that are low and were not reported yet.
+	ClaimLowStockVariants(ctx context.Context, arg ClaimLowStockVariantsParams) ([]ClaimLowStockVariantsRow, error)
 	// Uses a token up. Only the first of several requests gets a row.
 	ClaimPasswordReset(ctx context.Context, arg ClaimPasswordResetParams) (pgtype.UUID, error)
 	// After checkout: the voucher now belongs to the order.
@@ -291,6 +295,8 @@ type Querier interface {
 	ForgetAuthorOfAnswers(ctx context.Context, answeredBy pgtype.UUID) error
 	// Answers in the tickets of other people. The user's own tickets are deleted.
 	ForgetAuthorOfSupportMessages(ctx context.Context, authorID pgtype.UUID) error
+	// The next fall of these variants is reported again.
+	ForgetRestockedVariants(ctx context.Context, arg ForgetRestockedVariantsParams) (int64, error)
 	// Order events carry the address the mail went to.
 	ForgetUserInEvents(ctx context.Context, userID pgtype.UUID) error
 	ForgetUserInOrders(ctx context.Context, userID pgtype.UUID) error
@@ -534,6 +540,9 @@ type Querier interface {
 	// Shipments the tracking job should poll now, oldest schedule first.
 	ListShipmentsDueForTracking(ctx context.Context, arg ListShipmentsDueForTrackingParams) ([]ListShipmentsDueForTrackingRow, error)
 	ListSpecsByProduct(ctx context.Context, productID pgtype.UUID) ([]ProductSpec, error)
+	// Low-stock alerts for staff. A store switches them on with its setting
+	// inventory.lowStockAlerts; the threshold is that of catalog.EffectiveThreshold.
+	ListStoresWithLowStockAlerts(ctx context.Context) ([]ListStoresWithLowStockAlertsRow, error)
 	// product_sales is a derived counter maintained only by the worker refresh job
 	// (internal/catalog/popularity.go). Paid states must match the popularity rule:
 	// PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY, DELIVERED (CANCELLED and unpaid states excluded).
@@ -608,6 +617,8 @@ type Querier interface {
 	// Next number of the day. No row means the day has no counter yet: call
 	// StartOrderNumbers.
 	NextOrderNumber(ctx context.Context, day pgtype.Date) (int64, error)
+	// One notification for every active member of the store with one of the roles.
+	NotifyStaff(ctx context.Context, arg NotifyStaffParams) (int64, error)
 	// Deletes what can no longer be used: expired sessions, and reset and
 	// verification tokens a week after they expired.
 	PruneExpiredAuth(ctx context.Context, arg PruneExpiredAuthParams) (int64, error)

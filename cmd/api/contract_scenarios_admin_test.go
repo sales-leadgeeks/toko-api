@@ -10,6 +10,15 @@ import (
 
 // staffOrders covers the staff's reads of the orders shopping left behind.
 func (c *contract) staffOrders(order string) {
+	c.call(request{op: "POST /api/v1/admin/orders/bulk/status", as: c.owner, want: 200, body: obj{"orderIds": list{unknownID}, "status": "PACKED"}})
+	c.call(request{op: "POST /api/v1/admin/orders/bulk/status", as: c.owner, want: 400, body: obj{"orderIds": list{unknownID}, "status": "CANCELLED"}})
+	c.call(request{op: "GET /api/v1/admin/customers/export", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/inventory/export", as: c.owner, want: 200})
+	for _, report := range []string{"sales-by-category", "sales-by-product", "conversion", "customers"} {
+		c.call(request{op: "GET /api/v1/admin/reports/" + report, query: "format=pdf", as: c.owner, want: 200})
+	}
+	c.call(request{op: "GET /api/v1/admin/returns", query: "status=requested&page=1&limit=5", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/returns", query: "status=unknown", as: c.owner, want: 400})
 	c.call(request{op: "GET /api/v1/admin/orders", as: c.owner, want: 200})
 	c.call(request{op: "GET /api/v1/admin/orders", query: "status=x", as: c.owner, want: 400})
 	c.call(request{op: "GET /api/v1/admin/orders/stats", as: c.owner, want: 200})

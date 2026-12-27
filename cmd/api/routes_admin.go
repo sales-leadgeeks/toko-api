@@ -17,6 +17,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/platform"
 	"github.com/noah-isme/backend-toko/internal/queue"
 	"github.com/noah-isme/backend-toko/internal/rbac"
+	"github.com/noah-isme/backend-toko/internal/reviews"
 	"github.com/noah-isme/backend-toko/internal/shipping"
 	"github.com/noah-isme/backend-toko/internal/voucher"
 )
@@ -54,6 +55,8 @@ type adminDeps struct {
 	Payments       payment.Webhook
 	Proofs         *payment.ProofHandler
 	Images         *admin.ImageHandler
+	ListExports    *admin.ListExporter
+	Reviews        *reviews.Handler
 	Newsletter     *newsletter.Handler
 	Analytics      *analytics.Handler
 	Staff          *rbac.StaffHandler
@@ -115,6 +118,7 @@ func registerAdminRoutes(a chi.Router, d adminDeps) {
 	a.Method(get, "/orders/{id}/payment-proofs", rbac.Require(rbac.PermOrdersRead, d.Proofs.AdminList))
 	a.Method(get, "/orders/{id}/payment-proofs/{proofId}", rbac.Require(rbac.PermOrdersRead, d.Proofs.AdminDownload))
 	a.Method(post, "/orders/{id}/shipment", rbac.Require(rbac.PermOrdersWrite, d.Shipping.AdminCreate))
+	a.Method(post, "/orders/bulk/status", rbac.Require(rbac.PermOrdersWrite, d.Orders.BulkStatus))
 	a.Method(patch, "/orders/{id}/status", rbac.Require(rbac.PermOrdersWrite, d.Orders.PatchStatus))
 	// Confirming a manual transfer settles the payment (the order becomes
 	// PAID), which PATCH /status can never do; it is a money operation, so it
@@ -132,10 +136,14 @@ func registerAdminRoutes(a chi.Router, d adminDeps) {
 
 	// Customers, inventory, returns and support.
 	a.Method(get, "/customers", rbac.Require(rbac.PermCustomersRead, d.Platform.Customers))
+	a.Method(get, "/customers/export", rbac.Require(rbac.PermCustomersRead, d.ListExports.Customers))
 	a.Method(get, "/newsletter/subscribers", rbac.Require(rbac.PermCustomersRead, d.Newsletter.AdminList))
 	a.Method(get, "/inventory", rbac.Require(rbac.PermInventoryRead, d.Platform.InventoryList))
+	a.Method(get, "/inventory/export", rbac.Require(rbac.PermInventoryRead, d.ListExports.Inventory))
 	a.Method(patch, "/inventory/{variantId}", rbac.Require(rbac.PermInventoryWrite, d.Platform.InventoryUpdate))
 	a.Method(get, "/returns", rbac.Require(rbac.PermReturnsRead, d.Platform.AdminReturnList))
+	a.Method(get, "/reviews", rbac.Require(rbac.PermSupportRead, d.Reviews.AdminList))
+	a.Method(del, "/reviews/{id}", rbac.Require(rbac.PermSupportWrite, d.Reviews.AdminDelete))
 	a.Method(patch, "/returns/{returnId}", rbac.Require(rbac.PermReturnsWrite, d.Platform.AdminReturnStatus))
 	refunds := a
 	if d.Idempotency != nil {

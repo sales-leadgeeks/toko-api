@@ -180,98 +180,6 @@ func (h *Handler) ReturnCreate(w http.ResponseWriter, r *http.Request) {
 	common.JSON(w, http.StatusCreated, map[string]any{"data": map[string]any{"id": cart.UUIDString(id), "orderId": cart.UUIDString(orderID), "status": status, "reason": input.Reason, "createdAt": created}})
 }
 
-func (h *Handler) ReturnList(w http.ResponseWriter, r *http.Request) {
-	tenantID, userID, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	rows, err := h.Pool.Query(r.Context(), `SELECT id,order_id,status,reason,notes,created_at,updated_at FROM returns WHERE tenant_id=$1 AND user_id=$2 ORDER BY created_at DESC`, tenantID, userID)
-	if err != nil {
-		common.WriteError(w, r, err, "list returns")
-		return
-	}
-	defer rows.Close()
-	items := make([]map[string]any, 0)
-	for rows.Next() {
-		var id, orderID pgtype.UUID
-		var status, reason string
-		var notes pgtype.Text
-		var created, updated time.Time
-		if err := rows.Scan(&id, &orderID, &status, &reason, &notes, &created, &updated); err != nil {
-			common.WriteError(w, r, err, "read returns")
-			return
-		}
-		items = append(items, map[string]any{"id": cart.UUIDString(id), "orderId": cart.UUIDString(orderID), "status": status, "reason": reason, "notes": nullableText(notes), "createdAt": created, "updatedAt": updated})
-	}
-	if err := rows.Err(); err != nil {
-		common.WriteError(w, r, err, "list returns")
-		return
-	}
-	common.JSON(w, 200, map[string]any{"data": items})
-}
-
-func (h *Handler) ReturnGet(w http.ResponseWriter, r *http.Request) {
-	tenantID, userID, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	id, err := cart.ToUUID(chi.URLParam(r, "returnId"))
-	if err != nil {
-		common.JSONError(w, 400, "BAD_REQUEST", "invalid return id", nil)
-		return
-	}
-	var orderID pgtype.UUID
-	var status, reason string
-	var notes pgtype.Text
-	var created, updated time.Time
-	var refund refundSummaryRow
-	err = h.Pool.QueryRow(r.Context(), `SELECT r.order_id,r.status,r.reason,r.notes,r.created_at,r.updated_at,`+refundSummaryColumns+`
-	    FROM returns r LEFT JOIN refunds f ON f.return_id=r.id AND f.tenant_id=r.tenant_id
-	   WHERE r.id=$1 AND r.tenant_id=$2 AND r.user_id=$3`, id, tenantID, userID).Scan(append([]any{&orderID, &status, &reason, &notes, &created, &updated}, refund.dest()...)...)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			common.JSONError(w, 404, "NOT_FOUND", "return not found", nil)
-		} else {
-			common.WriteError(w, r, err, "load return")
-		}
-		return
-	}
-	common.JSON(w, 200, map[string]any{"data": map[string]any{"id": cart.UUIDString(id), "orderId": cart.UUIDString(orderID), "status": status, "reason": reason, "notes": nullableText(notes), "createdAt": created, "updatedAt": updated, "refund": refund.customerView()}})
-}
-
-func (h *Handler) AdminReturnList(w http.ResponseWriter, r *http.Request) {
-	tenantID, _, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	rows, err := h.Pool.Query(r.Context(), `SELECT r.id,r.order_id,r.user_id,r.status,r.reason,r.notes,r.created_at,r.updated_at,`+refundSummaryColumns+`
-	    FROM returns r LEFT JOIN refunds f ON f.return_id=r.id AND f.tenant_id=r.tenant_id
-	   WHERE r.tenant_id=$1 ORDER BY r.created_at DESC`, tenantID)
-	if err != nil {
-		common.WriteError(w, r, err, "list returns")
-		return
-	}
-	defer rows.Close()
-	items := make([]map[string]any, 0)
-	for rows.Next() {
-		var id, orderID, userID pgtype.UUID
-		var status, reason string
-		var notes pgtype.Text
-		var created, updated time.Time
-		var refund refundSummaryRow
-		if err := rows.Scan(append([]any{&id, &orderID, &userID, &status, &reason, &notes, &created, &updated}, refund.dest()...)...); err != nil {
-			common.WriteError(w, r, err, "read returns")
-			return
-		}
-		items = append(items, map[string]any{"id": cart.UUIDString(id), "orderId": cart.UUIDString(orderID), "userId": cart.UUIDString(userID), "status": status, "reason": reason, "notes": nullableText(notes), "createdAt": created, "updatedAt": updated, "refund": refund.adminView()})
-	}
-	if err := rows.Err(); err != nil {
-		common.WriteError(w, r, err, "list returns")
-		return
-	}
-	common.JSON(w, 200, map[string]any{"data": items})
-}
-
 func (h *Handler) TicketCreate(w http.ResponseWriter, r *http.Request) {
 	tenantID, userID, ok := h.identity(w, r)
 	if !ok {
@@ -818,6 +726,12 @@ func validateInventorySettings(raw json.RawMessage) error {
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
 		return common.ErrBadRequest("inventory must be an object")
+	}
+	if raw, ok := doc["lowStockAlerts"]; ok {
+		var on bool
+		if err := json.Unmarshal(raw, &on); err != nil || string(raw) == "null" {
+			return common.ErrBadRequest("inventory.lowStockAlerts must be true or false")
+		}
 	}
 	value, ok := doc["lowStockThreshold"]
 	if !ok {

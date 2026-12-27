@@ -4531,7 +4531,7 @@ paths:
         '400': { description: "Invalid request, or brandId/categoryId unknown or owned by another tenant (BAD_REQUEST, 'unknown brand or category')" }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
-        '409': { description: "This tenant already has a product with this slug, or a variant with one of the given SKUs (CONFLICT). Slugs and SKUs are unique per tenant; another tenant's values never conflict. On a SKU conflict the product row itself was created ('product created but a variant sku already exists in this store', details.id/slug)." }
+        '409': { description: "This tenant already has a product with this slug, or a variant with one of the given SKUs (CONFLICT). Slugs and SKUs are unique per tenant; another tenant's values never conflict. Nothing is saved then." }
         '500': { description: Server error }
   /api/v1/admin/products/bulk/price:
     post:
@@ -5664,10 +5664,10 @@ paths:
         - $ref: '#/components/parameters/ReportFormat'
       responses:
         '200':
-          description: Report (JSON), or a CSV attachment when format=csv
+          description: Report (JSON), or an attachment when format is csv or pdf
           headers:
             Content-Disposition:
-              description: "Only for format=csv: attachment; filename=\"sales-by-category_<from>_<to>.csv\" (tenant-local dates)"
+              description: "Only for csv and pdf: attachment; filename=\"sales-by-category_<from>_<to>.csv\" (tenant-local dates)"
               schema: { type: string }
           content:
             application/json:
@@ -5683,6 +5683,8 @@ paths:
                 description: >-
                   Columns: category_id,category,category_slug,units_sold,orders,revenue,share. UTF-8 with BOM, RFC 4180 quoting; text cells starting with = + - @ TAB or CR
                   are prefixed with a single quote.
+            application/pdf:
+              schema: { type: string, format: binary, description: The report as a printed table }
         '400': { description: "BAD_REQUEST (invalid from/to/format/categoryId, from >= to, range > 366 days) or TENANT_REQUIRED" }
         '401': { description: Unauthorized }
         '403': { description: Forbidden (not staff or missing the x-permission) }
@@ -5711,10 +5713,10 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         '200':
-          description: Report (JSON), or a CSV attachment when format=csv
+          description: Report (JSON), or an attachment when format is csv or pdf
           headers:
             Content-Disposition:
-              description: "Only for format=csv: attachment; filename=\"sales-by-product_<from>_<to>.csv\" (tenant-local dates)"
+              description: "Only for csv and pdf: attachment; filename=\"sales-by-product_<from>_<to>.csv\" (tenant-local dates)"
               schema: { type: string }
           content:
             application/json:
@@ -5736,6 +5738,8 @@ paths:
                 description: >-
                   Columns: product_id,title,slug,category_id,category,units_sold,orders,revenue. UTF-8 with BOM, RFC 4180 quoting; text cells starting with = + - @ TAB or CR
                   are prefixed with a single quote.
+            application/pdf:
+              schema: { type: string, format: binary, description: The report as a printed table }
         '400': { description: "BAD_REQUEST (invalid from/to/format/categoryId, from >= to, range > 366 days) or TENANT_REQUIRED" }
         '401': { description: Unauthorized }
         '403': { description: Forbidden (not staff or missing the x-permission) }
@@ -5754,10 +5758,10 @@ paths:
         - $ref: '#/components/parameters/ReportFormat'
       responses:
         '200':
-          description: Report (JSON), or a CSV attachment when format=csv
+          description: Report (JSON), or an attachment when format is csv or pdf
           headers:
             Content-Disposition:
-              description: "Only for format=csv: attachment; filename=\"conversion_<from>_<to>.csv\" (tenant-local dates)"
+              description: "Only for csv and pdf: attachment; filename=\"conversion_<from>_<to>.csv\" (tenant-local dates)"
               schema: { type: string }
           content:
             application/json:
@@ -5773,6 +5777,8 @@ paths:
                 description: >-
                   One data row. Columns: from,to,timezone,carts_created,checkouts_started,paid_orders,pending_orders,cancelled_orders,refunded_orders,paid_revenue,refunded_amount,checkout_rate,payment_rate,conversion_rate. UTF-8 with BOM, RFC 4180 quoting; text cells starting with = + - @ TAB or CR
                   are prefixed with a single quote.
+            application/pdf:
+              schema: { type: string, format: binary, description: The report as a printed table }
         '400': { description: "BAD_REQUEST (invalid from/to/format/categoryId, from >= to, range > 366 days) or TENANT_REQUIRED" }
         '401': { description: Unauthorized }
         '403': { description: Forbidden (not staff or missing the x-permission) }
@@ -5791,10 +5797,10 @@ paths:
         - $ref: '#/components/parameters/ReportFormat'
       responses:
         '200':
-          description: Report (JSON), or a CSV attachment when format=csv
+          description: Report (JSON), or an attachment when format is csv or pdf
           headers:
             Content-Disposition:
-              description: "Only for format=csv: attachment; filename=\"customers_<from>_<to>.csv\" (tenant-local dates)"
+              description: "Only for csv and pdf: attachment; filename=\"customers_<from>_<to>.csv\" (tenant-local dates)"
               schema: { type: string }
           content:
             application/json:
@@ -5810,6 +5816,8 @@ paths:
                 description: >-
                   The daily series only. Columns: day,new_customers,returning_customers,orders,revenue. UTF-8 with BOM, RFC 4180 quoting; text cells starting with = + - @ TAB or CR
                   are prefixed with a single quote.
+            application/pdf:
+              schema: { type: string, format: binary, description: The report as a printed table }
         '400': { description: "BAD_REQUEST (invalid from/to/format/categoryId, from >= to, range > 366 days) or TENANT_REQUIRED" }
         '401': { description: Unauthorized }
         '403': { description: Forbidden (not staff or missing the x-permission) }
@@ -6126,11 +6134,148 @@ paths:
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
         '404': { description: Variant not found in this tenant }
+  /api/v1/admin/reviews:
+    get:
+      x-permission: support:read
+      summary: List the reviews of the store
+      description: Newest first.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: productId, in: query, schema: { type: string, format: uuid } }
+        - { name: rating, in: query, schema: { type: integer, minimum: 1, maximum: 5 } }
+        - { name: withPhotos, in: query, schema: { type: boolean } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          description: One page of reviews
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/AdminReview' }
+                  pagination: { $ref: '#/components/schemas/Pagination' }
+        '400':
+          description: '`VALIDATION_ERROR` (`details.field`)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+  /api/v1/admin/reviews/{id}:
+    delete:
+      x-permission: support:write
+      summary: Take down a review
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Deleted with its photos and votes }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404':
+          description: '`NOT_FOUND`: no such review in this store'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/admin/customers/export:
+    get:
+      x-permission: customers:read
+      summary: Export the customers of the store
+      description: >-
+        Columns: customer_id, name, email, phone, marketing_emails, orders,
+        paid_total, first_order_at, last_order_at. Send marketing mail only to
+        customers with marketing_emails = true.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: CSV attachment (UTF-8 with BOM)
+          content:
+            text/csv: { schema: { type: string } }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+  /api/v1/admin/inventory/export:
+    get:
+      x-permission: inventory:read
+      summary: Export the inventory of the store
+      description: >-
+        One row per variant. Columns: sku, title, product_id, variant_id, status,
+        price, stock, low_stock_threshold, stock_status.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: CSV attachment (UTF-8 with BOM)
+          content:
+            text/csv: { schema: { type: string } }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+  /api/v1/admin/orders/bulk/status:
+    post:
+      x-permission: orders:write
+      summary: Move several orders to a status
+      description: >-
+        Each order is changed on its own with the rules of
+        `PATCH /api/v1/admin/orders/{id}/status`. Orders are cancelled one by one,
+        not here.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderIds, status]
+              properties:
+                orderIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items: { type: string, format: uuid }
+                status: { type: string, enum: [PACKED, SHIPPED, OUT_FOR_DELIVERY, DELIVERED] }
+      responses:
+        '200':
+          description: What happened to each order, also when none could be changed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [updated, failed]
+                    properties:
+                      updated: { type: array, items: { type: string, format: uuid } }
+                      failed:
+                        type: array
+                        items:
+                          type: object
+                          required: [orderId, code, message]
+                          properties:
+                            orderId: { type: string }
+                            code: { type: string, description: '`NOT_FOUND`, `INVALID_STATE` or `INTERNAL`' }
+                            message: { type: string }
+        '400':
+          description: '`VALIDATION_ERROR` (`details.field`) or `INVALID_BODY`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
   /api/v1/admin/returns:
     get:
       x-permission: returns:read
       summary: List tenant return requests
+      description: Newest first. Without `page` and `limit` every return is listed.
       security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string, description: A ReturnStatus in any case } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
       responses:
         '200':
           description: Return requests, each with its refund (null when none).
@@ -6142,6 +6287,12 @@ paths:
                   data:
                     type: array
                     items: { $ref: '#/components/schemas/AdminReturn' }
+                  pagination: { $ref: '#/components/schemas/Pagination' }
+        '400':
+          description: '`VALIDATION_ERROR`: unknown status'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
   /api/v1/admin/returns/{returnId}:
@@ -6652,7 +6803,7 @@ components:
     ReportFormat:
       name: format
       in: query
-      schema: { type: string, enum: [json, csv], default: json }
+      schema: { type: string, enum: [json, csv, pdf], default: json }
     CheckoutIdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -7049,7 +7200,7 @@ components:
       description: >
         The return's refund. Only `settled: true` means local records were finalised (money moved);
         `amount` may be less than the order total (partial refund).
-      required: [id, status, amount, providerRef, settled, createdAt]
+      required: [id, status, amount, currency, providerRef, settled, createdAt, updatedAt]
       properties:
         id: { type: string, format: uuid }
         status:
@@ -7059,9 +7210,11 @@ components:
             `PENDING` with `settled: false`: gateway call in flight or outcome unknown (retry the refund).
             `FAILED`: the gateway rejected the last attempt (a retry uses a new gateway key).
         amount: { type: integer }
+        currency: { type: string }
         providerRef: { type: string, description: Empty until the gateway accepted the refund. }
         settled: { type: boolean }
         createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
         providerStatus:
           type: [string, 'null']
           description: Admin endpoints only. `UNKNOWN` when the last gateway call had no definite outcome; otherwise the gateway status or rejection code.
@@ -7079,6 +7232,11 @@ components:
         notes: { type: [string, 'null'] }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+        refund:
+          description: Null until a refund starts
+          oneOf:
+            - $ref: '#/components/schemas/ReturnRefundSummary'
+            - type: 'null'
     ReturnStatus:
       type: string
       enum: [REQUESTED, APPROVED, REJECTED, RECEIVED, REFUNDED, CANCELLED]
@@ -7102,7 +7260,7 @@ components:
         - $ref: '#/components/schemas/ReturnDetail'
         - type: object
           properties:
-            userId: { type: string, format: uuid }
+            userId: { type: string, format: uuid, description: Missing when the customer deleted the account }
             refund:
               description: Null when the return has no refund. Includes `providerStatus` and `attempt`.
               oneOf:
@@ -7876,6 +8034,29 @@ components:
       properties:
         helpfulCount: { type: integer }
         myVote: { type: [string, 'null'], enum: [up, null] }
+    AdminReview:
+      type: object
+      required: [id, rating, comment, photos, helpfulCount, createdAt, product, customer]
+      properties:
+        id: { type: string, format: uuid }
+        rating: { type: integer, minimum: 1, maximum: 5 }
+        comment: { type: string }
+        photos: { type: array, items: { type: string } }
+        helpfulCount: { type: integer }
+        createdAt: { type: string, format: date-time }
+        product:
+          type: object
+          required: [id, title, slug]
+          properties:
+            id: { type: string, format: uuid }
+            title: { type: string }
+            slug: { type: string }
+        customer:
+          type: object
+          required: [id, name]
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
     ProductImage:
       type: object
       required: [id, url, altText, position, variants]

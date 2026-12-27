@@ -407,7 +407,7 @@ func (h *CatalogHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 	if !h.catalogRefsOwned(w, r, tenantID, brandID, categoryID) {
 		return
 	}
-	id, err := h.Q.AdminCreateProduct(ctx, dbgen.AdminCreateProductParams{
+	created := dbgen.AdminCreateProductParams{
 		Title:       title,
 		Slug:        slug,
 		BrandID:     brandID,
@@ -423,27 +423,16 @@ func (h *CatalogHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 
 		LowStockThreshold: threshold,
 		WeightGram:        payload.WeightGram.value,
+	}
+	var id pgtype.UUID
+	err = h.inTx(ctx, func(q dbgen.Querier) (err error) {
+		if id, err = q.AdminCreateProduct(ctx, created); err != nil {
+			return productWriteError(err)
+		}
+		return writeChildRows(ctx, q, id, payload, true)
 	})
 	if err != nil {
-		if isUniqueViolation(err) {
-			common.JSONError(w, http.StatusConflict, "CONFLICT", "slug already exists", nil)
-			return
-		}
-		if isForeignKeyViolation(err) {
-			common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "unknown brand or category", nil)
-			return
-		}
 		common.WriteError(w, r, err, "create product")
-		return
-	}
-	if err := h.writeChildRows(ctx, id, payload, true); err != nil {
-		if isUniqueViolation(err) {
-			// SKUs are unique per tenant (uq_product_variants_tenant_sku), so
-			// this is always a variant of this store. The product row stays.
-			common.JSONError(w, http.StatusConflict, "CONFLICT", "product created but a variant sku already exists in this store", map[string]any{"id": uuidString(id), "slug": slug})
-			return
-		}
-		common.WriteError(w, r, err, "save the images, specs or variants of the created product")
 		return
 	}
 	h.invalidate(ctx, slug)
@@ -564,28 +553,14 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, err := h.Q.AdminUpdateProduct(ctx, params); err != nil {
-		if isUniqueViolation(err) {
-			common.JSONError(w, http.StatusConflict, "CONFLICT", "slug already exists", nil)
-			return
+	err = h.inTx(ctx, func(q dbgen.Querier) error {
+		if _, err := q.AdminUpdateProduct(ctx, params); err != nil {
+			return productWriteError(err)
 		}
-		if isForeignKeyViolation(err) {
-			common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "unknown brand or category", nil)
-			return
-		}
-		if errors.Is(err, pgx.ErrNoRows) {
-			common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "product not found", nil)
-			return
-		}
+		return writeChildRows(ctx, q, id, payload, false)
+	})
+	if err != nil {
 		common.WriteError(w, r, err, "update product")
-		return
-	}
-	if err := h.writeChildRows(ctx, id, payload, false); err != nil {
-		if isUniqueViolation(err) {
-			common.JSONError(w, http.StatusConflict, "CONFLICT", "product updated but a variant sku already exists in this store", nil)
-			return
-		}
-		common.WriteError(w, r, err, "save the images, specs or variants of the updated product")
 		return
 	}
 	newSlug := existing.Slug
@@ -784,7 +759,7 @@ func (h *CatalogHandler) resolveProductID(ctx context.Context, raw string) (pgty
 // writeChildRows replaces images/specs and upserts variants when the payload
 // includes them. On create the caller passes replaceAll so absent collections
 // still produce a consistent (empty) child set.
-func (h *CatalogHandler) writeChildRows(ctx context.Context, id pgtype.UUID, payload productPayload, isCreate bool) error {
+func writeChildRows(ctx context.Context, q dbgen.Querier, id pgtype.UUID, payload productPayload, isCreate bool) error {
 	tenantID := tenantIDFromContext(ctx)
 	if payload.has("images") || (isCreate && len(payload.Images) > 0) {
 		urls := make([]string, 0, len(payload.Images))
@@ -793,11 +768,11 @@ func (h *CatalogHandler) writeChildRows(ctx context.Context, id pgtype.UUID, pay
 				urls = append(urls, trimmed)
 			}
 		}
-		if err := h.Q.AdminReplaceProductImages(ctx, dbgen.AdminReplaceProductImagesParams{ProductID: id, TenantID: tenantID, Urls: urls}); err != nil {
+		if err := q.AdminReplaceProductImages(ctx, dbgen.AdminReplaceProductImagesParams{ProductID: id, TenantID: tenantID, Urls: urls}); err != nil {
 			return err
 		}
 		for i, trimmed := range urls {
-			if err := h.Q.AdminInsertProductImage(ctx, dbgen.AdminInsertProductImageParams{
+			if err := q.AdminInsertProductImage(ctx, dbgen.AdminInsertProductImageParams{
 				ProductID: id,
 				Url:       trimmed,
 				SortOrder: int32(i),
@@ -808,7 +783,7 @@ func (h *CatalogHandler) writeChildRows(ctx context.Context, id pgtype.UUID, pay
 		}
 	}
 	if payload.has("specs") || (isCreate && len(payload.Specs) > 0) {
-		if err := h.Q.AdminDeleteProductSpecs(ctx, dbgen.AdminDeleteProductSpecsParams{ProductID: id, TenantID: tenantID}); err != nil {
+		if err := q.AdminDeleteProductSpecs(ctx, dbgen.AdminDeleteProductSpecsParams{ProductID: id, TenantID: tenantID}); err != nil {
 			return err
 		}
 		for _, spec := range payload.Specs {
@@ -817,7 +792,7 @@ func (h *CatalogHandler) writeChildRows(ctx context.Context, id pgtype.UUID, pay
 			if key == "" || value == "" {
 				continue
 			}
-			if err := h.Q.AdminInsertProductSpec(ctx, dbgen.AdminInsertProductSpecParams{
+			if err := q.AdminInsertProductSpec(ctx, dbgen.AdminInsertProductSpecParams{
 				ProductID: id,
 				Key:       key,
 				Value:     value,
@@ -828,30 +803,27 @@ func (h *CatalogHandler) writeChildRows(ctx context.Context, id pgtype.UUID, pay
 		}
 	}
 	for _, variant := range payload.Variants {
-		attributes := variant.Attributes
-		if len(attributes) == 0 {
-			attributes = []byte(`{}`)
+		if string(variant.Attributes) == "null" {
+			variant.Attributes = nil
 		}
 		if variant.ID != nil && strings.TrimSpace(*variant.ID) != "" {
 			variantID, err := parsePGUUID(*variant.ID)
 			if err != nil {
 				return common.ErrBadRequest("invalid variant id")
 			}
-			if _, err := h.Q.AdminUpdateProductVariant(ctx, dbgen.AdminUpdateProductVariantParams{
+			if _, err := q.AdminUpdateProductVariant(ctx, dbgen.AdminUpdateProductVariantParams{
 				Sku:        optionalText(variant.SKU),
 				Price:      optionalInt64(variant.Price),
 				Stock:      optionalInt32(variant.Stock),
-				Attributes: attributes,
+				Attributes: variant.Attributes, // left out: they stay
 				ID:         variantID,
 				ProductID:  id,
 				TenantID:   tenantID,
 
 				SetWeightGram: variant.WeightGram.set,
 				WeightGram:    variant.WeightGram.value,
-			}); errors.Is(err, pgx.ErrNoRows) {
-				return common.ErrBadRequest("unknown variant")
-			} else if err != nil {
-				return err
+			}); err != nil {
+				return variantWriteError(err)
 			}
 			continue
 		}
@@ -863,7 +835,11 @@ func (h *CatalogHandler) writeChildRows(ctx context.Context, id pgtype.UUID, pay
 		if variant.Stock != nil {
 			stock = *variant.Stock
 		}
-		if _, err := h.Q.AdminInsertProductVariant(ctx, dbgen.AdminInsertProductVariantParams{
+		attributes := variant.Attributes
+		if len(attributes) == 0 {
+			attributes = []byte(`{}`)
+		}
+		if _, err := q.AdminInsertProductVariant(ctx, dbgen.AdminInsertProductVariantParams{
 			ProductID:  id,
 			Sku:        optionalText(variant.SKU),
 			Price:      price,
@@ -872,10 +848,49 @@ func (h *CatalogHandler) writeChildRows(ctx context.Context, id pgtype.UUID, pay
 			TenantID:   tenantID,
 			WeightGram: variant.WeightGram.value,
 		}); err != nil {
-			return err
+			return variantWriteError(err)
 		}
 	}
 	return nil
+}
+
+// inTx runs f in one transaction, so a product is saved with all its parts or not
+// at all. Tests without a pool run it directly.
+func (h *CatalogHandler) inTx(ctx context.Context, f func(dbgen.Querier) error) error {
+	if h.Pool == nil {
+		return f(h.Q)
+	}
+	tx, err := h.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := f(dbgen.New(tx)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func productWriteError(err error) error {
+	switch {
+	case isUniqueViolation(err):
+		return common.NewAppError("CONFLICT", "slug already exists", http.StatusConflict, err)
+	case isForeignKeyViolation(err):
+		return common.ErrBadRequest("unknown brand or category")
+	case errors.Is(err, pgx.ErrNoRows):
+		return common.ErrNotFound("product not found")
+	}
+	return err
+}
+
+func variantWriteError(err error) error {
+	switch {
+	case isUniqueViolation(err): // SKUs are unique per store
+		return common.NewAppError("CONFLICT", "a variant sku already exists in this store", http.StatusConflict, err)
+	case errors.Is(err, pgx.ErrNoRows):
+		return common.ErrBadRequest("unknown variant")
+	}
+	return err
 }
 
 func (h *CatalogHandler) invalidate(ctx context.Context, slug string) {

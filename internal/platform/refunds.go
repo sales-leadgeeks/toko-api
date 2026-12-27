@@ -686,6 +686,11 @@ func (h *Handler) AdminReturnStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	var updated time.Time
 	if err := tx.QueryRow(ctx, `UPDATE returns SET status=$1,updated_at=now() WHERE id=$2 AND tenant_id=$3 RETURNING updated_at`, status, id, tenantID).Scan(&updated); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" { // reopened next to a newer one
+			common.JSONError(w, 409, "RETURN_EXISTS", "an active return already exists for this order", nil)
+			return
+		}
 		common.WriteError(w, r, err, "update return")
 		return
 	}
@@ -705,7 +710,7 @@ func truncateRunes(s string, n int) string {
 }
 
 // refundSummaryColumns selects the refunds row joined as "f" onto a return.
-const refundSummaryColumns = `f.id, f.status, f.amount, f.provider_ref, f.provider_status, f.attempt, f.settled_at IS NOT NULL, f.created_at`
+const refundSummaryColumns = `f.id, f.status, f.amount, f.provider_ref, f.provider_status, f.attempt, f.settled_at IS NOT NULL, f.created_at, f.updated_at, (SELECT o.currency FROM orders o WHERE o.id=r.order_id)`
 
 type refundSummaryRow struct {
 	id             pgtype.UUID
@@ -716,10 +721,12 @@ type refundSummaryRow struct {
 	attempt        pgtype.Int4
 	settled        pgtype.Bool
 	createdAt      pgtype.Timestamptz
+	updatedAt      pgtype.Timestamptz
+	currency       pgtype.Text
 }
 
 func (f *refundSummaryRow) dest() []any {
-	return []any{&f.id, &f.status, &f.amount, &f.providerRef, &f.providerStatus, &f.attempt, &f.settled, &f.createdAt}
+	return []any{&f.id, &f.status, &f.amount, &f.providerRef, &f.providerStatus, &f.attempt, &f.settled, &f.createdAt, &f.updatedAt, &f.currency}
 }
 
 func (f refundSummaryRow) customerView() map[string]any {
@@ -733,6 +740,8 @@ func (f refundSummaryRow) customerView() map[string]any {
 		"providerRef": f.providerRef.String,
 		"settled":     f.settled.Bool,
 		"createdAt":   f.createdAt.Time,
+		"updatedAt":   f.updatedAt.Time,
+		"currency":    f.currency.String,
 	}
 }
 

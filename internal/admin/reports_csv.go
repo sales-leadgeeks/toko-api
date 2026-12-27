@@ -59,8 +59,8 @@ type reportCSVStream struct {
 	rows int
 }
 
-func reportFilename(report string, s reportScope) string {
-	return fmt.Sprintf("%s_%s_%s.csv", report, s.from.In(s.loc).Format(time.DateOnly), s.to.In(s.loc).Format(time.DateOnly))
+func reportFilename(report string, s reportScope, extension string) string {
+	return fmt.Sprintf("%s_%s_%s.%s", report, s.from.In(s.loc).Format(time.DateOnly), s.to.In(s.loc).Format(time.DateOnly), extension)
 }
 
 func startCSV(ctx context.Context, w http.ResponseWriter, filename string, header []string) *reportCSVStream {
@@ -108,7 +108,7 @@ func (s *reportCSVStream) abort(report string, err error) {
 var categoryCSVHeader = []string{"category_id", "category", "category_slug", "units_sold", "orders", "revenue", "share"}
 
 func writeCategoryCSV(ctx context.Context, w http.ResponseWriter, s reportScope, report categoryReportDTO) {
-	out := startCSV(ctx, w, reportFilename("sales-by-category", s), categoryCSVHeader)
+	out := startCSV(ctx, w, reportFilename("sales-by-category", s, "csv"), categoryCSVHeader)
 	for _, row := range report.Rows {
 		if err := out.write([]string{
 			csvOptional(row.CategoryID),
@@ -162,7 +162,7 @@ func (h *ReportsHandler) writeProductCSV(w http.ResponseWriter, r *http.Request,
 		common.WriteError(w, r, err, "load sales-by-product report")
 		return
 	}
-	out := startCSV(ctx, w, reportFilename("sales-by-product", s), productCSVHeader)
+	out := startCSV(ctx, w, reportFilename("sales-by-product", s, "csv"), productCSVHeader)
 	offset := 0
 	for {
 		for _, row := range page {
@@ -186,7 +186,7 @@ func (h *ReportsHandler) writeProductCSV(w http.ResponseWriter, r *http.Request,
 var conversionCSVHeader = []string{"from", "to", "timezone", "carts_created", "checkouts_started", "paid_orders", "pending_orders", "cancelled_orders", "refunded_orders", "paid_revenue", "refunded_amount", "checkout_rate", "payment_rate", "conversion_rate"}
 
 func writeConversionCSV(ctx context.Context, w http.ResponseWriter, s reportScope, c conversionReportDTO) {
-	out := startCSV(ctx, w, reportFilename("conversion", s), conversionCSVHeader)
+	out := startCSV(ctx, w, reportFilename("conversion", s, "csv"), conversionCSVHeader)
 	if err := out.write([]string{
 		c.From, c.To, c.Timezone,
 		csvInt(c.CartsCreated), csvInt(c.CheckoutsStarted), csvInt(c.PaidOrders), csvInt(c.PendingOrders),
@@ -202,7 +202,7 @@ func writeConversionCSV(ctx context.Context, w http.ResponseWriter, s reportScop
 var customersCSVHeader = []string{"day", "new_customers", "returning_customers", "orders", "revenue"}
 
 func writeCustomersCSV(ctx context.Context, w http.ResponseWriter, s reportScope, daily []dbgen.AdminReportCustomersDailyRow) {
-	out := startCSV(ctx, w, reportFilename("customers", s), customersCSVHeader)
+	out := startCSV(ctx, w, reportFilename("customers", s, "csv"), customersCSVHeader)
 	for _, row := range daily {
 		if err := out.write([]string{
 			dateString(row.Day),

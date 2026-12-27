@@ -58,6 +58,7 @@ release, so its state stays `planned`.
 | [WEB-23](#web-23-payment-proofs-for-staff) | Payment proofs (admin) | planned | 3 |
 | [WEB-24](#web-24-account-data-and-deletion) | Account data and deletion | planned | 3 |
 | [WEB-25](#web-25-cart-and-checkout-answers) | Cart and checkout answers | planned | 3 |
+| [WEB-29](#web-29-review-moderation) | Review moderation (admin) | planned | 4 |
 | [WEB-30](#web-30-product-images) | Product images (admin) | planned | 4 |
 | [WEB-31](#web-31-search-facets-and-corrections) | Search facets and corrections | planned | 4 |
 | [WEB-32](#web-32-low-stock-alerts) | Low-stock alerts (admin) | planned | 4 |
@@ -702,7 +703,7 @@ brands, price buckets and stock. New:
 
 ### WEB-32 Low-stock alerts
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** staff with `inventory:read` receive them; `settings:write` to change
 - **Flag:** none (off per store by default)
 
@@ -714,12 +715,15 @@ type `inventory.low_stock` with `data: {"productId", "variantId", "sku", "stock"
 "threshold"}`. Another follows only after the variant was restocked above the
 threshold.
 
+When more than 10 variants fall in the same check, for example right after a store
+switched the alerts on, staff get one notification with `data: {"count": 37}`.
+
 **UI:** add the switch next to the threshold in settings. Link the notification to
 `/admin/inventory?stockStatus=low`.
 
 ### WEB-33 Bulk order status
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoint:** `POST /admin/orders/bulk/status`
 - **Role:** `orders:write`
 - **Flag:** none
@@ -744,7 +748,7 @@ order number.
 
 ### WEB-34 Exports and PDF reports
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** as listed
 - **Flag:** none
 
@@ -761,7 +765,7 @@ report.
 
 ### WEB-35 Refund progress on returns
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoints:** `GET /returns`, `GET /returns/{returnId}`, `GET /admin/returns`
 - **Role:** as today
 - **Flag:** none
@@ -769,7 +773,8 @@ report.
 Each return gains `refund`, which is `null` until a refund starts:
 
 ```json
-{ "refund": { "status": "PENDING", "amount": 150000, "currency": "IDR", "updatedAt": "2026-12-27T08:00:00Z" } }
+{ "refund": { "id": "9c1e...", "status": "PENDING", "amount": 150000, "currency": "IDR", "providerRef": "", "settled": false,
+  "createdAt": "2026-12-27T08:00:00Z", "updatedAt": "2026-12-27T08:00:00Z" } }
 ```
 
 `status` is `PENDING`, `SUCCEEDED` or `FAILED`. `GET /admin/returns` also accepts
@@ -777,6 +782,23 @@ Each return gains `refund`, which is `null` until a refund starts:
 `limit` it still returns every row.
 
 **UI:** show the refund step and amount on the customer's return page.
+
+### WEB-29 Review moderation
+
+- **State:** planned. **Built**, waits for its release.
+- **Role:** `support:read` to list, `support:write` to delete
+- **Flag:** none
+
+| Endpoint | Answer |
+|---|---|
+| `GET /admin/reviews?productId=&rating=&withPhotos=&page=&limit=` | `{"data": [AdminReview], "pagination"}`, newest first |
+| `DELETE /admin/reviews/{id}` | `204` |
+
+`AdminReview` is `{"id", "rating", "comment", "photos", "helpfulCount", "createdAt",
+"product": {"id", "title", "slug"}, "customer": {"id", "name"}}`.
+
+**UI:** a list in the admin area with a filter for photos and low ratings, and a delete
+button with a confirmation.
 
 ### WEB-36 Newsletter confirmation and unsubscribe
 

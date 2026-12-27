@@ -29,7 +29,11 @@ Admin workflows are available under `/api/v1/admin/returns` and `/api/v1/admin/s
 
 ## Returns
 
-Each return in `GET /api/v1/admin/returns` and `GET /api/v1/returns/{returnId}` has a `refund`
+`GET /api/v1/admin/returns` accepts `status`, `page` and `limit` and returns `pagination`;
+without `page` and `limit` it lists every return. A return whose customer deleted the account
+has no `userId`.
+
+Each return in `GET /api/v1/admin/returns`, `GET /api/v1/returns` and `GET /api/v1/returns/{returnId}` has a `refund`
 field, `null` when the return has no refund:
 
 ```json

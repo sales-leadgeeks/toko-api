@@ -196,6 +196,7 @@ func staffRoutes() []route {
 		{op: "GET /api/v1/admin/orders/{id}/invoice", path: id("$order"), want: 200},
 		{op: "POST /api/v1/admin/orders/{id}/shipment", path: id("$paid"), body: obj{"courier": "jne", "trackingNumber": "JNE1"}, want: 201},
 		{op: "PATCH /api/v1/admin/orders/{id}/status", path: id("$paid"), body: obj{"status": "PACKED"}, want: 204},
+		{op: "POST /api/v1/admin/orders/bulk/status", body: obj{"orderIds": list{"$paid"}, "status": "PACKED"}, want: 200, foreign: 200},
 		{op: "PATCH /api/v1/admin/orders/{id}/status", path: id("$paid"), body: obj{"status": "CANCELLED"}, want: 204},
 		{op: "PATCH /api/v1/admin/orders/{id}/status", path: id("$pending"), body: obj{"status": "CANCELLED"}, want: 204},
 		{op: "POST /api/v1/admin/orders/{id}/confirm-payment", path: id("$pending"), body: obj{"note": "Received"}, want: 200},
@@ -206,8 +207,12 @@ func staffRoutes() []route {
 
 		// Customers, stock, returns and support.
 		{op: "GET /api/v1/admin/customers", want: 200},
+		{op: "GET /api/v1/admin/customers/export", want: 200},
 		{op: "GET /api/v1/admin/newsletter/subscribers", want: 200},
+		{op: "GET /api/v1/admin/reviews", want: 200},
+		{op: "DELETE /api/v1/admin/reviews/{id}", path: id("$review"), want: 204},
 		{op: "GET /api/v1/admin/inventory", want: 200},
+		{op: "GET /api/v1/admin/inventory/export", want: 200},
 		{op: "PATCH /api/v1/admin/inventory/{variantId}", path: id("$variant"), body: obj{"stock": 7}, want: 200},
 		{op: "GET /api/v1/admin/returns", want: 200},
 		{op: "PATCH /api/v1/admin/returns/{returnId}", path: id("$return"), body: obj{"status": "APPROVED"}, want: 200},

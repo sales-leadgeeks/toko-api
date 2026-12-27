@@ -1151,6 +1151,8 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 			Payments:       webhookHandler,
 			Proofs:         proofHandler,
 			Images:         imageHandler,
+			Reviews:        reviewsHandler,
+			ListExports:    &admin.ListExporter{Pool: pool, Q: queries},
 			Newsletter:     newsletterHandler,
 			Analytics:      analyticsHandler,
 			Staff:          staffHandler,

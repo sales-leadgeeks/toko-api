@@ -52,7 +52,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | S8 | Deploy health check and rollback, backup and restore | todo | |
 | P1 | Product images, review photos | done | `MEDIA_STORAGE_ENABLED` (off); migration 000085; `internal/media`, `internal/admin/images_integration_test.go`, `TestReviewPhotos`; adapter also run against a real S3 gateway; OP-14 |
 | P2 | Search quality | done | migration 000086; `internal/catalog/search_terms_integration_test.go`, `internal/catalog/correction.go` |
-| P3 | Admin operations | todo | |
+| P3 | Admin operations | done | migration 000088; `internal/stockalert`, `TestBulkStatusIntegration`, `TestListExportsIntegration`, `TestReportPDF`, `TestReturnListsShowTheRefundAndPages`, `TestAdminReviews`, `TestProductIsSavedAsAWholeIntegration`; import and bulk catalog actions existed |
 | P4 | Transactional email templates | todo | |
 | P5 | Scheduled promotions | todo | |
 | P6 | Newsletter confirmation | todo | |
@@ -127,3 +127,6 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   role, as another store and as another customer. The test fails without one.
 - 2026-12-27: The data export covers the account in all stores, since the account is one
   person. Every other customer query names the store.
+- 2026-12-27: Low stock is found by a worker job and not where stock changes. Checkout
+  stays fast and every way to change stock is covered.
+- 2026-12-27: Orders are not cancelled in bulk, since each may need a refund.
