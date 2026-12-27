@@ -60,7 +60,7 @@ func (s *Service) Create(ctx context.Context, in Scope, userID pgtype.UUID, rati
 	exists := common.NewAppError("REVIEW_EXISTS", "you have already reviewed this product", http.StatusConflict, nil)
 	if len(files) > 0 {
 		// Before the work on the photos. The constraint decides when two are sent at once.
-		if found, err := s.Q.HasReviewed(ctx, dbgen.HasReviewedParams{ProductID: in.ProductID, UserID: userID}); err != nil {
+		if found, err := s.Q.HasReviewed(ctx, dbgen.HasReviewedParams{ProductID: in.ProductID, UserID: userID, TenantID: in.TenantID}); err != nil {
 			return Review{}, fmt.Errorf("look for a review: %w", err)
 		} else if found {
 			return Review{}, exists

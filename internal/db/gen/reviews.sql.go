@@ -233,16 +233,17 @@ func (q *Queries) GetReviewStats(ctx context.Context, arg GetReviewStatsParams) 
 }
 
 const hasReviewed = `-- name: HasReviewed :one
-SELECT EXISTS (SELECT 1 FROM reviews WHERE product_id = $1 AND user_id = $2)
+SELECT EXISTS (SELECT 1 FROM reviews WHERE product_id = $1 AND user_id = $2 AND tenant_id = $3)
 `
 
 type HasReviewedParams struct {
 	ProductID pgtype.UUID `json:"product_id"`
 	UserID    pgtype.UUID `json:"user_id"`
+	TenantID  pgtype.UUID `json:"tenant_id"`
 }
 
 func (q *Queries) HasReviewed(ctx context.Context, arg HasReviewedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hasReviewed, arg.ProductID, arg.UserID)
+	row := q.db.QueryRow(ctx, hasReviewed, arg.ProductID, arg.UserID, arg.TenantID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

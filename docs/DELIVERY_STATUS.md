@@ -67,7 +67,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | Q1 | Performance evidence | done | `docs/ops/QUERY_TUNING.md`, `perf/seed_large.sql`, `perf/k6/store_mix.js`, `perf/k6/mixed_checkout.js`; migrations 96-99; WEB-27 |
 | Q2 | Test coverage targets | done | Statements covered by the tests of all packages: checkout 86 %, payment 85 %, order 86 %, voucher 84 %, refunds and returns (`internal/platform`) 87 %, auth 82 %. `TestDatabaseFaults` fails every query of every route once; what it found is fixed: a change happens completely or not at all, and domain events are stored in the transaction of their change. |
 | Q3 | Wiring in `internal/app`, dead code, docs | done | `cmd/api/main.go` only starts and stops the server; `internal/app` puts the services, limits and routes together and has the tests of the whole API. Unused packages, queries, settings and three dependencies are gone. Every document was compared with the code |
-| Q4 | Two clean audits in a row | doing | Round 1 (security, money, tenancy, contract, performance, documentation) is worked in; migrations 100-102; WEB-48, WEB-49 |
+| Q4 | Two clean audits in a row | doing | Rounds 1 and 2 (security, money, tenancy, contract, performance, documentation) are worked in; migrations 100-104; WEB-48, WEB-49; `internal/app/abuse_test.go`, `internal/app/money_test.go`, `internal/app/malformed_test.go` |
 
 ## Decision log
 
@@ -184,4 +184,20 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 - 2026-12-27: Ratings are kept in a table by a trigger instead of being cached. The trigger
   sees every way to write a review, also those of the release before.
 - 2026-12-27: Failed tasks are kept for 90 days and carts of guests for 90 days after they
-  expired. Both can hold personal data, and nobody repeats a mail that old.
+  expired. Both can hold personal data, and nobody repeats a mail that old. The emptied cart
+  stays, because a browser that knows its id cannot replace it.
+- 2026-12-27: The limit for all callers together counts guests only. Customers and staff have
+  their own limits and must not be locked out by a crowd.
+- 2026-12-27: The product form of the storefront sends every variant with the stock and price
+  it was opened with. The server treats a stock that equals the one before the latest sales,
+  and a price that equals the old one of the product, as not meant. `stockBaseline` makes it exact.
+- 2026-12-27: A product with several variants is no longer added to a cart without naming one
+  (`VARIANT_REQUIRED`). Before, the line could be added but never ordered.
+- 2026-12-27: The first Midtrans link of an order keeps the id of the order, so that the
+  release before can settle it after a rollback. Further links get their own.
+- 2026-12-27: A refund that a gateway accepted is recorded at once, and a worker job follows it.
+  Waiting for the gateway would keep the return open for days in the normal case.
+- 2026-12-27: Order mail also goes to addresses that are not confirmed, since it is about a
+  purchase. In mail of stores that are not the operator's, links in titles and names are left out.
+- 2026-12-27: Every usable voucher code is public in `GET /vouchers`, as documented. A code for
+  one person should have `usageLimit` 1 and be sent out just before its `validFrom`.

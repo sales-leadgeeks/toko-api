@@ -4,7 +4,7 @@ VALUES ($1, $2, $3, $4, $5)
 RETURNING *;
 
 -- name: HasReviewed :one
-SELECT EXISTS (SELECT 1 FROM reviews WHERE product_id = $1 AND user_id = $2);
+SELECT EXISTS (SELECT 1 FROM reviews WHERE product_id = $1 AND user_id = $2 AND tenant_id = $3);
 
 -- name: ListProductReviews :many
 SELECT r.*,

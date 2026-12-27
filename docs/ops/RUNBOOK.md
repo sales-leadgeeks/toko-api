@@ -232,11 +232,11 @@ for b in api worker migrate; do cp -p bin/$b.prev bin/$b.tmp && mv bin/$b.tmp bi
 sudo systemctl restart toko-api toko-worker
 curl -fsS -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$(sed -n 's/^PORT=//p' .env | tail -1 | grep . || echo 8080)/health/ready"
 ```
-Then bring `main` in line, or the next push releases it again. Keep the migrations, the deploy script and the workflow:
+Then bring `main` in line, or the next push releases it again. Keep the migrations, the deploy script and its workflow:
 the schema stays, and an older `migrate` that does not know its version stops the deploy.
 ```sh
 git revert --no-commit -m 1 <merge commit>
-git checkout HEAD -- migrations deploy .github
+git checkout HEAD -- migrations deploy/release.sh .github/workflows/deploy.yml
 go test ./... && git commit && git push
 ```
 
