@@ -2,7 +2,6 @@ package common
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"time"
 
@@ -87,9 +86,7 @@ func (i Idem) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		if !ok {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusConflict)
-			_, _ = io.WriteString(w, "{\"error\":{\"code\":\"IDEMPOTENT_REPLAY\",\"message\":\"duplicate request\"}}")
+			JSONError(w, http.StatusConflict, "IDEMPOTENT_REPLAY", "duplicate request", nil)
 			return
 		}
 
