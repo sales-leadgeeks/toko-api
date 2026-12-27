@@ -2,103 +2,254 @@
   "id": null,
   "uid": "toko-queue-breaker",
   "title": "Queue & Breaker",
-  "tags": ["toko", "queue"],
+  "tags": [
+    "toko",
+    "queue"
+  ],
   "timezone": "browser",
   "schemaVersion": 39,
   "version": 1,
   "refresh": "30s",
-  "time": {"from": "now-6h", "to": "now"},
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
   "templating": {
     "list": [
       {
         "name": "ds",
         "type": "datasource",
         "query": "prometheus",
-        "current": {"text": "Prometheus", "value": "Prometheus"},
-        "refresh": 1
+        "refresh": 1,
+        "current": {
+          "text": "Prometheus",
+          "value": "Prometheus"
+        }
       },
       {
         "name": "kind",
         "type": "query",
-        "datasource": {"type": "prometheus", "uid": "$ds"},
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$ds"
+        },
         "query": "label_values(queue_depth, kind)",
-        "current": {"text": "webhook-delivery", "value": "webhook-delivery"},
-        "refresh": 2
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
       },
       {
         "name": "breaker",
         "type": "query",
-        "datasource": {"type": "prometheus", "uid": "$ds"},
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$ds"
+        },
         "query": "label_values(breaker_state, target)",
-        "current": {"text": "webhook-delivery", "value": "webhook-delivery"},
-        "refresh": 2
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
       }
     ]
   },
   "panels": [
     {
+      "id": 1,
       "type": "timeseries",
       "title": "Queue Depth",
-      "datasource": {"type": "prometheus", "uid": "$ds"},
-      "fieldConfig": {"defaults": {"unit": "short"}},
+      "description": "As the worker sees it; the API sets the number only when it adds a task.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$ds"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      },
       "targets": [
         {
-          "expr": "queue_depth{kind=\"$kind\"}",
-          "legendFormat": "ready"
+          "expr": "max by (kind) (queue_depth{kind=~\"$kind\"} and on (instance) worker_job_interval_seconds{job=\"outbox_relay\"})",
+          "legendFormat": "{{kind}}",
+          "refId": "A"
         }
       ],
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0}
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
     },
     {
+      "id": 2,
       "type": "timeseries",
-      "title": "DLQ Size",
-      "datasource": {"type": "prometheus", "uid": "$ds"},
-      "fieldConfig": {"defaults": {"unit": "short"}},
+      "title": "Dead Letters",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$ds"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      },
       "targets": [
         {
-          "expr": "queue_dlq_size{kind=\"$kind\"}",
-          "legendFormat": "dlq"
+          "expr": "max by (kind) (queue_dlq_size{kind=~\"$kind\"} and on (instance) worker_job_interval_seconds{job=\"outbox_relay\"})",
+          "legendFormat": "{{kind}}",
+          "refId": "A"
         }
       ],
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0}
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
     },
     {
+      "id": 3,
       "type": "timeseries",
       "title": "Processed Rate",
-      "datasource": {"type": "prometheus", "uid": "$ds"},
-      "fieldConfig": {"defaults": {"unit": "ops"}},
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$ds"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        }
+      },
       "targets": [
         {
-          "expr": "sum(rate(queue_processed_total{kind=\"$kind\"}[$__interval])) by (status)",
-          "legendFormat": "{{status}}"
+          "expr": "sum by (kind, status) (rate(queue_processed_total{kind=~\"$kind\"}[$__rate_interval]))",
+          "legendFormat": "{{kind}} {{status}}",
+          "refId": "A"
         }
       ],
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8}
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
     },
     {
+      "id": 4,
       "type": "timeseries",
       "title": "Breaker State",
-      "datasource": {"type": "prometheus", "uid": "$ds"},
-      "fieldConfig": {"defaults": {"unit": "short"}},
+      "description": "0 closed, 1 open, 2 trying again.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$ds"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "closed"
+                },
+                "1": {
+                  "text": "open"
+                },
+                "2": {
+                  "text": "trying again"
+                }
+              }
+            }
+          ]
+        }
+      },
       "targets": [
         {
-          "expr": "breaker_state{target=\"$breaker\"}",
-          "legendFormat": "state"
+          "expr": "max by (target) (breaker_state{target=~\"$breaker\"})",
+          "legendFormat": "{{target}}",
+          "refId": "A"
         }
       ],
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8}
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
     },
     {
+      "id": 5,
       "type": "timeseries",
       "title": "Breaker Transitions",
-      "datasource": {"type": "prometheus", "uid": "$ds"},
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$ds"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      },
       "targets": [
         {
-          "expr": "sum(rate(breaker_transition_total{target=\"$breaker\"}[$__interval])) by (from, to)",
-          "legendFormat": "{{from}}->{{to}}"
+          "expr": "sum by (target, from, to) (increase(breaker_transition_total{target=~\"$breaker\"}[$__rate_interval]))",
+          "legendFormat": "{{target}}: {{from}} -> {{to}}",
+          "refId": "A"
         }
       ],
-      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 16}
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
     }
   ]
 }

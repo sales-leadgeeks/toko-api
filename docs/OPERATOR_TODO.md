@@ -1,34 +1,89 @@
 # Operator to-do
 
-Steps that need a person: credentials, provider accounts, production queries and
-environment variables. Highest priority first. Each entry says what, why, how, how
-to verify and how to roll back.
+Work on the production system that a person has to do: it needs accounts, keys, decisions or access
+to the production host. The code for all of it is finished.
+
+Production is one host with the services `toko-api` and `toko-worker`. Their settings are in
+`/opt/toko-api/.env`, one `NAME=value` per line. "Set a variable" below means: change that file,
+then restart the services that are named. A program that does not accept a value does not start;
+`journalctl -u toko-api -n 50` says why.
+
+```sh
+sudo systemctl restart toko-api toko-worker
+```
+
+SQL runs on the host with `psql "$DATABASE_URL"`; the [runbook](ops/RUNBOOK.md#the-host) shows how to
+set `DATABASE_URL` there. The deploy copies only programs, so copy the files named here from a
+checkout of the repository: `scp -r docs/ops/reports scripts/ops <user>@<host>:/opt/toko-api/`, and run them in `/opt/toko-api`.
+
+`WEB-..` are entries of [WEB_HANDOFF.md](WEB_HANDOFF.md), the changes in the storefront.
+
+## Order
+
+| When | Entry | Needed? |
+|---|---|---|
+| 1. Before the release | [OP-16](#op-16-back-up-the-database-every-night) Back up the database; at least one backup | yes |
+| | [OP-15](#op-15-prepare-the-host-for-the-release-check) Prepare the host for the release check | yes |
+| | [OP-03](#op-03-set-the-xendit-callback-token-before-the-release) Xendit callback token | only with Xendit |
+| | [OP-12](#op-12-check-webhook-endpoints-on-private-addresses) Webhooks to private addresses | only with such endpoints |
+| 2. The release | [OP-01](#op-01-release-the-delivery-branch) Release the delivery branch | yes |
+| 3. The same day | [OP-02](#op-02-keep-periodic-jobs-switched-on) Periodic jobs on | yes |
+| | [OP-20](#op-20-keep-queued-work-in-redis) Keep queued work in Redis | yes |
+| | [OP-10](#op-10-name-the-proxies-in-front-of-the-api) Name the proxies | only with a proxy on another machine |
+| | [OP-11](#op-11-protect-the-metrics-endpoint) Protect the metrics | unless the proxy blocks `/metrics` |
+| 4. The same week | [OP-18](#op-18-collect-the-metrics-and-load-the-alerts) Metrics and alerts | yes |
+| | [OP-17](#op-17-recover-to-a-point-in-time) Recover to a point in time | recommended |
+| | [OP-28](#op-28-set-the-request-limits-for-the-real-traffic) Request limits for the real traffic | recommended |
+| | [OP-04](#op-04-correct-recorded-voucher-usage), then [OP-05](#op-05-reserve-vouchers-at-checkout) Voucher limits | recommended |
+| | [OP-07](#op-07-validate-the-loyalty-balance-constraint) Check loyalty balances | recommended |
+| | [OP-19](#op-19-send-webhook-deliveries-again-that-stayed-failed) Old failed webhooks | only with webhook endpoints |
+| | [OP-29](#op-29-decide-where-traces-go) Traces | optional |
+| 5. Decisions | [OP-13](#op-13-decide-how-long-audit-logs-are-kept) How long audit logs are kept | yes |
+| | [OP-08](#op-08-decide-how-loyalty-balances-move-to-tenants) Loyalty points per store | before a second store gives points |
+| 6. When the storefront is ready | [OP-06](#op-06-require-an-idempotency-key-on-checkout) Require a key on checkout | recommended |
+| | [OP-09](#op-09-allow-two-factor-sign-in-for-staff) Two-factor sign-in for staff | recommended |
+| | [OP-14](#op-14-switch-on-image-uploads) Image uploads | optional |
+| | [OP-21](#op-21-switch-on-the-newsletter-confirmation) Newsletter confirmation | optional |
+| | [OP-22](#op-22-switch-on-live-order-status-and-support-chat) Live order status and chat | optional |
+| | [OP-23](#op-23-switch-on-cart-reminders) Cart reminders | optional |
+| | [OP-24](#op-24-switch-on-bundles-and-quantity-prices) Bundles and quantity prices | optional |
+| | [OP-25](#op-25-switch-on-the-loyalty-program-and-referrals) Loyalty program and referrals | optional |
+| | [OP-26](#op-26-switch-on-the-new-recommendations) Recommendations | optional |
+| | [OP-27](#op-27-switch-on-feature-flags-and-experiments) Feature flags and experiments | optional |
+
+The entries follow in the order of their numbers. Remove an entry when it is done and verified.
 
 ## OP-01 Release the delivery branch
 
-- **What:** merge `claude/relaxed-sagan-21181s` from `sales-leadgeeks/toko-api` into
-  `main` of `noah-isme/toko-api`.
-- **Why:** the session that did the work can push only to the fork. A push to
-  `main` of `noah-isme/toko-api` is what deploys to production.
-- **How:** read the other entries first. OP-03, OP-12 and OP-15 must be done before the
-  merge.
-  Then open a pull request from the fork's branch, wait for CI, and merge it.
-- **Verify:** the "Deploy Production" run is green and
-  `curl -fsS https://<api-host>/health/ready` answers `200`.
-- **Afterwards:** change the released entries in `docs/WEB_HANDOFF.md` from
-  `planned` to `live`.
-- **Roll back:** `git revert -m 1 <merge-commit>` and push. Migrations only add to
-  the schema, so the previous binaries keep working with it.
+- **What:** merge `claude/relaxed-sagan-21181s` from `sales-leadgeeks/toko-api` into `main` of
+  `noah-isme/toko-api`.
+- **Why:** the work was done in the fork. A push to `main` of `noah-isme/toko-api` is what deploys to
+  production.
+- **Before:** OP-16 (at least one backup), OP-15, OP-03 and OP-12. On the host,
+  `cd /opt/toko-api && ./bin/migrate version` prints `current schema: version 70`. With a lower number
+  read [Migrations 000040-000070](ops/RUNBOOK.md#migrations-000040-000070-older-databases) first; the
+  release applies 000071 to 000099.
+- **How:** open a pull request from the branch of the fork, wait for CI, and merge it at a quiet time.
+- **Verify:** the run "Deploy Production" is green and its log ends with `Released`.
+  `curl -fsS https://<api-host>/health/ready` answers `{"db":"ok","redis":"ok"}`. Place an order.
+- **Afterwards:** change the released entries in [WEB_HANDOFF.md](WEB_HANDOFF.md) from `planned` to
+  `live`.
+- **Roll back:** the deploy puts the previous release back by itself when the new one does not start.
+  Later: `git revert -m 1 <merge-commit>` and push, or by hand as in
+  [Release and rollback](ops/RUNBOOK.md#release-and-rollback). The new migrations only add to the
+  schema, so they stay.
 
 ## OP-02 Keep periodic jobs switched on
 
-- **What:** set `WORKER_JOBS_ENABLED=true` in the environment of `toko-worker`.
-- **Why:** the periodic jobs end unpaid orders. Without them the stock of unpaid
-  orders stays reserved.
-- **How:** add the variable to the service's environment file, then run
-  `sudo systemctl restart toko-worker`.
-- **Verify:** `journalctl -u toko-worker | grep periodic-jobs` shows
-  `component started`.
+- **What:** set `WORKER_JOBS_ENABLED=true` for `toko-worker`. The default is `false`.
+- **Why:** the periodic jobs end unpaid orders. Without them the stock of unpaid orders stays reserved,
+  and most features below do nothing.
+- **How:** `grep WORKER_JOBS_ENABLED /opt/toko-api/.env` shows whether it is set already. If the jobs
+  were off for a long time, first see how many old orders will expire:
+  "Switch on again after a long pause" in the [runbook](ops/RUNBOOK.md#periodic-jobs-worker). Then set
+  the variable and run `sudo systemctl restart toko-worker`.
+- **Verify:** `journalctl -u toko-worker -o cat | grep '"job":"checkout_expiry"' | tail -1` shows
+  `"status":"success"` from the last minute.
 - **Roll back:** set it to `false` and restart the worker.
 
 ## OP-03 Set the Xendit callback token before the release
@@ -37,8 +92,8 @@ to verify and how to roll back.
   release is deployed, if `PAYMENT_PROVIDER=xendit` or if Xendit invoices created earlier
   can still be paid. Nothing to do when Xendit was never used.
 - **Why:** Xendit callbacks are accepted only with this token. With
-  `PAYMENT_PROVIDER=xendit` and no token the API refuses to start, so the deploy fails
-  after the binaries were replaced.
+  `PAYMENT_PROVIDER=xendit` and no token the API refuses to start, and the deploy puts the
+  previous release back.
 - **How:** copy the callback verification token from the Xendit dashboard (Settings,
   Webhooks). Add `XENDIT_CALLBACK_TOKEN=<token>` to `/opt/toko-api/.env`. No restart is
   needed before the deploy; the deploy restarts the service.
@@ -57,21 +112,23 @@ to verify and how to roll back.
 - **Why:** usage limits are checked against this counter. It must equal the uses on
   record before OP-05.
 - **How:** run the read-only report first:
-  `psql "$DATABASE_URL" -f docs/ops/reports/voucher_usage_drift.sql`. If it lists
-  vouchers, review them, then run in one transaction:
+  `psql "$DATABASE_URL" -f reports/voucher_usage_drift.sql`. It needs the schema of the
+  release (OP-01). If it lists vouchers, review them, then run in one transaction
+  (checkouts with a voucher wait for a moment):
 
   ```sql
   BEGIN;
   SET LOCAL lock_timeout = '5s';
   CREATE TABLE IF NOT EXISTS voucher_used_count_backup AS
     SELECT id, used_count, now() AS saved_at FROM vouchers;
+  LOCK TABLE vouchers IN EXCLUSIVE MODE;
   UPDATE vouchers v
   SET used_count = (SELECT count(*) FROM voucher_usages vu
                     WHERE vu.voucher_id = v.id AND vu.status IN ('RESERVED', 'USED'));
   COMMIT;
   ```
 
-- **Verify:** the report lists nothing.
+- **Verify:** the report lists nothing. Later: `DROP TABLE voucher_used_count_backup;`
 - **Roll back:** `UPDATE vouchers v SET used_count = b.used_count FROM
   voucher_used_count_backup b WHERE b.id = v.id;`
 
@@ -82,8 +139,7 @@ to verify and how to roll back.
   hold for orders that wait for payment.
 - **When:** after the release that contains it runs on both `toko-api` and
   `toko-worker`, periodic jobs are on (OP-02), and the report of OP-04 is empty.
-- **How:** add the variable to the service's environment file, then run
-  `sudo systemctl restart toko-api`.
+- **How:** set the variable and run `sudo systemctl restart toko-api`.
 - **Verify:** place an order with a voucher and leave it unpaid.
   `SELECT status FROM voucher_usages ORDER BY used_at DESC LIMIT 1;` shows
   `RESERVED`, and `RELEASED` after the order expired. The report of OP-04 stays empty.
@@ -96,9 +152,8 @@ to verify and how to roll back.
 - **What:** set `CHECKOUT_REQUIRE_IDEMPOTENCY_KEY=true` for `toko-api`.
 - **Why:** with a key, a repeated checkout always returns the same order.
 - **When:** after the storefront has adopted WEB-02 in `docs/WEB_HANDOFF.md` and
-  `toko_checkout_without_idempotency_key_total` has not grown for a week.
-- **How:** add the variable to the service's environment file, then run
-  `sudo systemctl restart toko-api`.
+  `increase(toko_checkout_without_idempotency_key_total[7d])` is 0 in Prometheus (OP-18).
+- **How:** set the variable and run `sudo systemctl restart toko-api`.
 - **Verify:** place an order in the storefront. A request without the header answers
   `400 IDEMPOTENCY_KEY_REQUIRED`.
 - **Roll back:** set it to `false` and restart.
@@ -110,8 +165,18 @@ to verify and how to roll back.
   rows that existed before.
 - **How:** check first, read only:
   `SELECT user_id, points FROM loyalty_profiles WHERE points < 0;`
-  If it returns rows, decide with the store owner how to correct them and add a
-  ledger row of type `adjusted` for each. When it returns none:
+  If it returns rows, show them to the store owner. To set them to 0, with a line in the
+  customer's history:
+
+  ```sql
+  BEGIN;
+  INSERT INTO loyalty_transactions (user_id, points, type, description)
+    SELECT user_id, -points, 'adjusted', 'Balance corrected' FROM loyalty_profiles WHERE points < 0;
+  UPDATE loyalty_profiles SET points = 0 WHERE points < 0;
+  COMMIT;
+  ```
+
+  When the check returns nothing:
   `ALTER TABLE loyalty_profiles VALIDATE CONSTRAINT loyalty_profiles_points_nonnegative;`
 - **Verify:** `SELECT convalidated FROM pg_constraint WHERE conname =
   'loyalty_profiles_points_nonnegative';` returns `t`.
@@ -124,8 +189,9 @@ to verify and how to roll back.
   balance. Which store owns an existing balance is a business decision, so the data
   migration waits for it.
 - **How:** run the read-only report:
-  `psql "$DATABASE_URL" -f docs/ops/reports/loyalty_per_tenant_impact.sql`, then
-  choose one of the options in the ADR and record the choice there.
+  `psql "$DATABASE_URL" -f reports/loyalty_per_tenant_impact.sql`, then choose one of the
+  options in the ADR and record the choice there. Until then only one store should give
+  points (OP-25).
 - **Verify:** the ADR names the chosen option and its date. The migration can then be
   written and tested.
 - **Roll back:** nothing changes until the migration is released.
@@ -135,15 +201,15 @@ to verify and how to roll back.
 - **What:** set `TWO_FACTOR_ENCRYPTION_KEY` and `STAFF_2FA_ENABLED=true` in the
   environment of `toko-api`.
 - **Why:** staff can then protect their account with an authenticator app. The key
-  encrypts the secrets in the database. It is off until the storefront has the
-  screens (WEB-20).
+  encrypts the secrets in the database.
 - **How:** create the key once with `openssl rand -base64 32` and keep a copy in the
   password manager. Set both variables, then `sudo systemctl restart toko-api`. The
-  API does not start with a wrong key.
+  API does not start with a key of the wrong length.
+- **When:** after the storefront has released WEB-20.
 - **Verify:** `GET /api/v1/auth/2fa` as a staff member answers `"available": true`.
 - **Roll back:** set `STAFF_2FA_ENABLED=false`. Accounts that already use it keep
   needing a code, so keep the key. A changed key locks these accounts: see
-  "Two-factor sign-in" in the [runbook](ops/RUNBOOK.md).
+  the [runbook](ops/RUNBOOK.md#two-factor-sign-in-and-sessions).
 
 ## OP-10 Name the proxies in front of the API
 
@@ -163,10 +229,11 @@ to verify and how to roll back.
 ## OP-11 Protect the metrics endpoint
 
 - **What:** set `METRICS_TOKEN` in the environment of `toko-api`, and the same token
-  as `authorization.credentials` in the Prometheus scrape job.
-- **Why:** `GET /metrics` shows operational numbers to anybody who can reach the API.
-- **How:** `openssl rand -hex 32`, set it in both places, restart `toko-api`, reload
-  Prometheus. Not needed when the proxy already blocks `/metrics`.
+  in the Prometheus scrape job.
+- **Why:** the numbers of `GET /metrics` are meant for the operator only.
+- **How:** create it with `openssl rand -hex 32`. Set it in `.env`, and in Prometheus as
+  in `deploy/prometheus/scrape.example.yml`. Restart `toko-api` and reload Prometheus. Not
+  needed when the proxy already blocks `/metrics`.
 - **Verify:** `curl -i https://<api-host>/metrics` answers `401`, and the Prometheus
   target is up.
 - **Roll back:** remove the variable and restart.
@@ -192,7 +259,8 @@ to verify and how to roll back.
 - **How:** agree on a period (365 is common for security logs), set the variable,
   restart `toko-worker`, and name the period in the privacy notice. The other points
   that need people are in [DATA_PROTECTION.md](ops/DATA_PROTECTION.md).
-- **Verify:** the worker logs `job run` for `housekeeping` with `audit_logs_deleted`.
+- **When:** after OP-02; the job `housekeeping` deletes them once an hour.
+- **Verify:** `SELECT min(created_at) FROM audit_logs;` is not older than the period.
 - **Roll back:** set it to `0`. Deleted entries come back only from a backup.
 
 ## OP-14 Switch on image uploads
@@ -211,77 +279,102 @@ to verify and how to roll back.
      `MEDIA_STORAGE_ENABLED=true`. The API does not start when one is missing.
   3. Restart both services. The worker deletes the files of deleted images, so it
      needs the same variables and OP-02.
-  4. Allow the domain in the storefront's `next.config.mjs` (WEB-30).
+  4. The storefront releases WEB-30 and allows the domain in its `next.config.mjs`.
 - **Verify:** upload an image to a product; its `url` opens in a browser.
 - **Roll back:** set `MEDIA_STORAGE_ENABLED=false`. Stored images stay visible.
 
 ## OP-15 Prepare the host for the release check
 
-- **What:** have `curl` or `wget` on the host and `TimeoutStopSec` of at least 45 in both
-  systemd units. Optional: `DEPLOY_HEALTH_PORT` and `DEPLOY_KNOWN_HOSTS` as variables of
-  the GitHub environment `production`.
-- **Why:** the deploy now checks `/health/ready` and puts the previous binaries back
-  when the check fails. A wrong port would roll back a good release. Do this before the
-  first release (OP-01).
-- **How:** compare `PORT` in `/opt/toko-api/.env` with `ss -ltnp` and set
-  `DEPLOY_HEALTH_PORT` if they differ. For the host key, run
-  `ssh-keyscan -p <port> <host>`, compare it with
-  `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host, and store it in
-  `DEPLOY_KNOWN_HOSTS`.
-- **Verify:** `curl -fsS http://127.0.0.1:<port>/health/ready` answers on the host, and
-  the deploy log ends with `Released`.
+- **What:** `curl` or `wget` on the host, and at least 45 seconds of stop time for both services.
+  Optional: `DEPLOY_HEALTH_PORT` and `DEPLOY_KNOWN_HOSTS` as variables of the GitHub environment
+  `production`.
+- **Why:** the deploy now checks `/health/ready` and puts the previous programs back when the check
+  fails. A wrong port would roll back a good release.
+- **How:** on the host:
+
+  ```sh
+  command -v curl wget
+  systemctl show -p TimeoutStopUSec toko-api toko-worker   # 1min 30s is the default and enough
+  grep '^PORT=' /opt/toko-api/.env; sudo ss -ltnp | grep api
+  ```
+
+  If the service listens on another port than `PORT` (8080 without it), set `DEPLOY_HEALTH_PORT`. If
+  the stop time is shorter, set `TimeoutStopSec=60` with `sudo systemctl edit toko-api` (and
+  `toko-worker`). For the host key, run `ssh-keyscan -p <port> <host>`, compare it with
+  `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host, and store the output of the first
+  command in `DEPLOY_KNOWN_HOSTS`.
+- **Verify:** `curl -fsS http://127.0.0.1:<port>/health/ready` answers on the host, and the log of the
+  next deploy ends with `Released`.
 - **Roll back:** delete the variables.
 
 ## OP-16 Back up the database every night
 
-- **What:** a timer for `scripts/ops/backup.sh`, an encrypted copy in another account,
-  and a restore drill.
+- **What:** a timer for `scripts/ops/backup.sh`, an encrypted copy in another account, and a restore
+  drill. For OP-01 one backup by hand is enough.
 - **Why:** without a backup a lost database cannot be recovered.
-- **How:** follow "Backup" in [DISASTER_RECOVERY.md](ops/DISASTER_RECOVERY.md). The
-  deploy uploads only binaries, so copy `scripts/ops/` to the host.
-- **Verify:** `scripts/ops/restore.sh` into an empty database ends with
+- **How:** copy the scripts to the host (see the top of this page). One backup by hand:
+  `BACKUP_DIR=$HOME/toko-backup /opt/toko-api/ops/backup.sh`. The timer and the encrypted copy are in
+  [Backup](ops/DISASTER_RECOVERY.md#backup).
+- **Verify:** the script ends with `backup ...: N tables, N rows, N bytes`, and
+  [restoring it](ops/DISASTER_RECOVERY.md#restore-drill) into an empty database ends with
   `restored N tables`. Write down the date and the duration.
-- **Roll back:** disable the timer.
+- **Roll back:** `sudo systemctl disable --now toko-backup.timer`.
 
 ## OP-17 Recover to a point in time
 
 - **What:** archive the write-ahead log with pgBackRest or WAL-G, or use the option of
   the database provider.
 - **Why:** a nightly backup can lose a day of orders; this cuts it to about five minutes.
-- **How:** "WAL archiving" in [DISASTER_RECOVERY.md](ops/DISASTER_RECOVERY.md).
+- **How:** [WAL archiving](ops/DISASTER_RECOVERY.md#wal-archiving).
 - **Verify:** `last_archived_time` in `pg_stat_archiver` is younger than 15 minutes, and
   a test recovery works.
 - **Roll back:** `archive_mode = off` and a restart of Postgres.
 
-## OP-18 Collect the worker's metrics and load the alerts
+## OP-18 Collect the metrics and load the alerts
 
-- **What:** scrape `127.0.0.1:8081/metrics` on the host, and load
-  `deploy/prometheus/alerts*.yml` (not `alerts_test.yml`) and the dashboards in
-  `deploy/grafana`.
-- **Why:** a stopped expiry job keeps stock reserved without anybody noticing.
-- **How:** add the target to Prometheus. If the port is taken, set
-  `WORKER_METRICS_ADDR` and restart `toko-worker`.
-- **Verify:** `curl -s 127.0.0.1:8081/metrics | grep worker_job_interval_seconds` lists
-  the jobs.
-- **Roll back:** `WORKER_METRICS_ADDR=off`.
+- **What:** a Prometheus that scrapes the API and the worker, the rules in
+  `deploy/prometheus/alerts*.yml` (not `alerts_test.yml`), and the dashboards in
+  `deploy/grafana/dashboards`.
+- **Why:** a stopped job keeps stock reserved, and a payment that must be refunded waits, without
+  anybody noticing.
+- **How:** take the scrape jobs from `deploy/prometheus/scrape.example.yml`. Keep `honor_labels: true`:
+  the job alerts do not work without it. Send `severity: critical` to a phone. Import the dashboards
+  in Grafana. The worker listens on `127.0.0.1:8081`; if the port is taken, set `WORKER_METRICS_ADDR`
+  and restart `toko-worker`.
+- **Verify:** in Prometheus, `count by (job) (worker_job_interval_seconds)` lists `checkout_expiry`,
+  `outbox_relay` and `product_alerts`, and the alert `ProcessMissing` is not active.
+- **Roll back:** remove the scrape jobs. `WORKER_METRICS_ADDR=off` closes the worker's port.
 
 ## OP-19 Send webhook deliveries again that stayed failed
 
 - **What:** replay outbound deliveries with the status `FAILED`.
 - **Why:** deliveries that failed before this release are not repeated by themselves.
-- **How:** `GET /api/v1/admin/webhook-deliveries?status=FAILED`, then
-  `POST /api/v1/admin/webhook-deliveries/{id}/replay` for those that are still useful. A
+- **How:** as a user with the global role `admin`:
+  `GET /api/v1/admin/webhook-deliveries?status=FAILED`, then
+  `POST /api/v1/admin/webhook-deliveries/{id}/replay` for those from before the release that are still useful. A
   receiver may get an event twice.
 - **Verify:** their status becomes `DELIVERED`.
 - **Roll back:** not possible once sent.
 
 ## OP-20 Keep queued work in Redis
 
-- **What:** `appendonly yes` and `maxmemory-policy noeviction` in `redis.conf`.
-- **Why:** Redis holds queued emails and webhooks. Other settings may lose them.
-- **How:** change the file and restart Redis. The API and the worker connect again.
-- **Verify:** `redis-cli config get maxmemory-policy` prints `noeviction`.
-- **Roll back:** the old values.
+- **What:** `appendonly yes` and `maxmemory-policy noeviction` in Redis.
+- **Why:** Redis holds queued mail and webhooks. Other settings may lose them.
+- **How:** change the running Redis, then store it. Do **not** put `appendonly yes` into the file and
+  restart: Redis then starts from an empty log and the queue is gone.
+
+  ```sh
+  redis-cli config get appendonly; redis-cli config get maxmemory-policy   # note the old values
+  redis-cli config set appendonly yes
+  redis-cli config set maxmemory-policy noeviction
+  redis-cli config rewrite
+  ```
+
+  If `config rewrite` fails, Redis may not write its file: add both lines to `redis.conf` by hand, after
+  the commands above.
+- **Verify:** `redis-cli info persistence | grep -E 'aof_enabled|aof_last_bgrewrite_status'` prints `1` and
+  `ok`, and `redis-cli config get maxmemory-policy` prints `noeviction`.
+- **Roll back:** the same commands with the old values.
 
 ## OP-21 Switch on the newsletter confirmation
 
@@ -321,7 +414,7 @@ to verify and how to roll back.
      (400) per process, so 100 streams, and 5 per account. The storefront falls back when
      there is no room.
 - **Verify:** `curl -N -H "Authorization: Bearer <token>" https://<api-host>/api/v1/orders/<id>/events`
-  prints `event: order.snapshot` at once and a comment every 20 seconds. In Prometheus,
+  for an order that is under way prints `event: order.snapshot` at once and a comment every 20 seconds. In Prometheus,
   `toko_event_streams_open` shows the streams and `toko_event_streams_refused_total` stays
   at 0.
 - **Roll back:** set the variables to `false` and restart.
@@ -388,8 +481,7 @@ to verify and how to roll back.
 - **Verify:** `worker_job_items_total{job="recommendation_pairs"}` grows within an hour, and
   `GET /api/v1/recommendations/trending` answers with `reason`.
 - **Roll back:** set the variable to `false` and restart both. The old "bought together"
-  list reads the counted pairs too. `DELETE FROM order_product_pairs;` empties it, as it is
-  today.
+  list reads the counted pairs too; `DELETE FROM order_product_pairs;` empties it.
 
 ## OP-27 Switch on feature flags and experiments
 
@@ -398,6 +490,29 @@ to verify and how to roll back.
 - **When:** after the storefront has released WEB-43.
 - **How:** set the variable and run `sudo systemctl restart toko-api`.
 - **Verify:** `GET /api/v1/features` answers `200`, and an owner can
-  `PUT /api/v1/admin/features/test`.
+  `PUT /api/v1/admin/features/test` with `{"enabled": true, "rolloutBps": 10000}`. Switch the test
+  flag off again with `"enabled": false`.
 - **Roll back:** set it to `false` and restart. Flags, experiments and counts stay; the
   storefront shows its defaults.
+
+## OP-28 Set the request limits for the real traffic
+
+- **What:** `RATE_LIMIT_GLOBAL_MAX` for `toko-api`: how many requests all visitors together may send per
+  minute. The default is 1200, that is 20 per second.
+- **Why:** a page of the shop sends several requests. In a busy hour customers would get `429`.
+- **How:** look at the busiest minute of a normal week and set about five times that number, for
+  example `RATE_LIMIT_GLOBAL_MAX=12000`, and run `sudo systemctl restart toko-api`. The limits for one
+  address (`RATE_LIMIT_IP_MAX`, 240) and one user (`RATE_LIMIT_USER_MAX`, 120) can stay when OP-10 is
+  right. In Prometheus: `max_over_time(sum(rate(toko_http_requests_total[1m]))[7d:1m]) * 60`.
+- **Verify:** `sum(increase(toko_http_requests_total{status="429"}[1d]))` stays close to 0.
+- **Roll back:** remove the variable and restart.
+
+## OP-29 Decide where traces go
+
+- **What:** `OBS_ENABLE_TRACING=false` for `toko-api`, or `OBS_OTLP_ENDPOINT` with the address of an
+  OpenTelemetry collector, with its path: `http://127.0.0.1:4318/v1/traces`.
+- **Why:** traces are on by default. Without a collector the API logs `traces export: ... connection
+  refused` every few seconds.
+- **How:** set one of the variables and run `sudo systemctl restart toko-api`.
+- **Verify:** `journalctl -u toko-api --since '10 min ago' -o cat | grep -c 'traces export'` prints `0`.
+- **Roll back:** remove the variable and restart.

@@ -1,3 +1,4 @@
+# Production runs on one host with systemd (docs/ops/RUNBOOK.md). This is a starting point for Kubernetes; nothing deploys it.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -16,6 +17,7 @@ spec:
       terminationGracePeriodSeconds: 45
       securityContext:
         runAsNonRoot: true
+        runAsUser: 10001 # the user of the Dockerfile; Kubernetes cannot check a name
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -31,8 +33,8 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-          # Web push: put PUSH_VAPID_PUBLIC_KEY/PUSH_VAPID_PRIVATE_KEY in the
-          # secret (both or neither; neither boots with push disabled).
+          # The variables of .env.example: secret values in the Secret, the rest in the
+          # ConfigMap. TRUSTED_PROXIES must name the ingress, or all shoppers count as one.
           envFrom:
             - secretRef:
                 name: backend-toko-secrets

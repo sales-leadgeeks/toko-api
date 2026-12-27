@@ -2,34 +2,41 @@ groups:
   - name: queue-breaker
     rules:
       - alert: HighQueueFailureRate
-        expr: sum by (kind) (rate(queue_processed_total{status!="success"}[5m])) / sum by (kind) (rate(queue_processed_total[5m])) > 0.05
+        expr: >-
+          sum by (kind) (rate(queue_processed_total{status!="success"}[5m]))
+          / sum by (kind) (rate(queue_processed_total[5m])) > 0.05
         for: 10m
         labels:
           severity: warning
         annotations:
           summary: "High queue failure rate"
-          description: "More than 5% of processed jobs for {{ $labels.kind }} are failing or retrying."
+          description: "More than 5 % of the attempts of {{ $labels.kind }} tasks fail."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#queues-and-dead-letters"
+      # Only the worker keeps this number current; the API sets it when staff look at a queue.
       - alert: DLQSizeHighWarn
-        expr: sum(max by (kind) (queue_dlq_size)) > 50
+        expr: sum(max by (kind) (queue_dlq_size and on (instance) worker_job_interval_seconds{job="outbox_relay"})) > 50
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "DLQ size elevated"
-          description: "Queue DLQ contains over 50 items across all kinds."
+          summary: "Many dead letters"
+          description: "More than 50 tasks failed in all attempts and wait for somebody."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#queues-and-dead-letters"
       - alert: DLQSizeHighCrit
-        expr: sum(max by (kind) (queue_dlq_size)) > 200
+        expr: sum(max by (kind) (queue_dlq_size and on (instance) worker_job_interval_seconds{job="outbox_relay"})) > 200
         for: 10m
         labels:
           severity: critical
         annotations:
-          summary: "DLQ size critical"
-          description: "Queue DLQ contains over 200 items; investigate stalled workers or downstream outages."
+          summary: "Very many dead letters"
+          description: "More than 200 tasks failed in all attempts: mails or pushes do not reach customers."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#queues-and-dead-letters"
       - alert: BreakerOpenTooLong
         expr: breaker_state != 0
         for: 15m
         labels:
           severity: warning
         annotations:
-          summary: "Circuit breaker open"
-          description: "Breaker {{ $labels.target }} has not closed for more than 15 minutes."
+          summary: "Circuit breaker {{ $labels.target }} open"
+          description: "{{ $labels.target }} has not answered reliably for more than 15 minutes."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#circuit-breakers"

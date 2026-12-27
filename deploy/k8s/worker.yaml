@@ -1,3 +1,4 @@
+# Production runs on one host with systemd (docs/ops/RUNBOOK.md). This is a starting point for Kubernetes; nothing deploys it.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -16,6 +17,7 @@ spec:
       terminationGracePeriodSeconds: 45
       securityContext:
         runAsNonRoot: true
+        runAsUser: 10001 # the user of the Dockerfile; Kubernetes cannot check a name
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -30,17 +32,14 @@ spec:
             capabilities:
               drop: ["ALL"]
           env:
-            # Periodic jobs (checkout expiry, shipment tracking) stay off until
-            # every API pod runs the release whose payment webhook guards PAID
-            # against EXPIRED orders. See docs/ops/RUNBOOK.md "Periodic jobs".
+            # Without the periodic jobs unpaid orders keep their stock. The jobs take a
+            # lock, so several replicas are safe (docs/ops/RUNBOOK.md, "Periodic jobs").
             - name: WORKER_JOBS_ENABLED
-              value: "false"
+              value: "true"
             # Metrics and liveness, for the cluster only.
             - name: WORKER_METRICS_ADDR
               value: ":8081"
-          # The worker sends order/payment/shipment email and web push, so it
-          # needs the same SMTP_* and PUSH_VAPID_PUBLIC_KEY/PUSH_VAPID_PRIVATE_KEY
-          # (secret) and PUSH_VAPID_SUBJECT (config) values as the API.
+          # The same values as the API: the worker sends the mail, pushes and webhooks.
           envFrom:
             - secretRef:
                 name: backend-toko-secrets

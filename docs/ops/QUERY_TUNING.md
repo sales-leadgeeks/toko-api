@@ -1,21 +1,20 @@
-# Query Tuning
+# Query tuning
 
-Target the following expensive flows when investigating latency regressions:
+How to find a slow query, and what was measured last.
 
-1. Product listing (filters & sorts).
-2. Product search (full-text lookups).
-3. Related products (category recommendations).
-4. Live tenant-scoped analytics/report aggregates (`internal/db/queries/analytics.sql`, `admin_reports.sql`).
-5. Orders listing (admin dashboard).
-
-For each query:
-- Capture the current plan: `EXPLAIN (ANALYZE, BUFFERS)` in staging with production-like data.
-- Record the baseline plan, duration, and buffers in this document or the incident ticket.
-- Apply index, statistics, or rewrite changes. Regenerate SQLC artifacts if query definitions change.
-- Re-run `EXPLAIN (ANALYZE, BUFFERS)` and document improvements.
-- Validate with load tests (`perf/k6`) before promoting to production.
-
-Document owner: Backend Oncall. Update whenever indexes/migrations related to these queries are modified.
+1. Find the route: alert `HighLatencyP95...`, or the panel "Top Slow Routes" of the dashboard "API
+   Latency & Errors".
+2. Find the query. `pg_stat_statements` must be in `shared_preload_libraries` and created with
+   `CREATE EXTENSION pg_stat_statements;`:
+   ```sql
+   SELECT calls, round(mean_exec_time::numeric, 1) AS mean_ms, left(query, 100) AS query
+   FROM pg_stat_statements ORDER BY mean_exec_time DESC LIMIT 20;
+   ```
+3. Look at its plan with `EXPLAIN (ANALYZE, BUFFERS)` in a copy with as much data as production, not in
+   production: `ANALYZE` runs the statement.
+4. Change the query in `internal/db/queries` (then `make sqlc`) or add an index in a migration, built
+   `CONCURRENTLY` in a file of its own.
+5. Measure again, first alone and then under load with `perf/k6`, and add the result below.
 
 ## Measured in December 2026
 
@@ -31,7 +30,8 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f perf/seed_large.sql
 k6 run -e BASE_URL=http://localhost:8080 -e CUSTOMER_TOKEN=... -e STAFF_TOKEN=... perf/k6/store_mix.js
 ```
 
-Then read `pg_stat_statements` by `mean_exec_time` and look at the plan of what is on top.
+The API needs limits above the load, for example `RATE_LIMIT_GLOBAL_MAX=1000000`,
+`RATE_LIMIT_IP_MAX=1000000` and `RATE_LIMIT_USER_MAX=1000000`.
 
 One request at a time, before and after:
 

@@ -32,13 +32,14 @@ The times are targets. Replace them with measured ones after each restore drill.
 
 Secrets that cannot be recreated without consequences:
 
-- `JWT_SECRET`: a new value signs everybody out. Nothing else is lost.
+- `JWT_SECRET`: a new value signs everybody out, and unsubscribe links in newsletter mail that was
+  already sent stop working.
 - `PUSH_VAPID_PUBLIC_KEY` and `PUSH_VAPID_PRIVATE_KEY`: a new pair makes every browser
   subscription useless; customers have to subscribe again.
 - `SHIPPING_WEBHOOK_SECRET` and `XENDIT_CALLBACK_TOKEN`: change them here and at the
   courier or provider at the same time.
 - `TWO_FACTOR_ENCRYPTION_KEY`: without it no staff member with two-factor sign-in can
-  sign in, until their second factor is removed ([runbook](RUNBOOK.md)).
+  sign in, until their second factor is removed ([runbook](RUNBOOK.md#two-factor-sign-in-and-sessions)).
 - Payment, SMTP, storage and courier keys: create new ones in the provider's dashboard.
 - `DEPLOY_SSH_KEY` (GitHub): create a new pair and install the public key.
 
@@ -48,7 +49,7 @@ Secrets that cannot be recreated without consequences:
 BACKUP_DIR=/var/backups/toko scripts/ops/backup.sh
 ```
 
-`backup.sh` reads `DATABASE_URL`, or takes it from `/opt/toko-api/.env`. It writes
+`backup.sh` reads `DATABASE_URL`, or takes it from the file `ENV_FILE` (`/opt/toko-api/.env`). It writes
 three files per backup:
 
 - `toko-<UTC time>.dump`: `pg_dump` custom format, one consistent snapshot. The shop
@@ -60,16 +61,21 @@ three files per backup:
 It reads the dump back before it reports success, and keeps the newest
 `BACKUP_KEEP` (14) sets. Use client tools of the server's major version or newer.
 
-Run it every night with a systemd timer (or cron), as a user that owns only the
-backup directory:
+The deploy does not copy the scripts. Copy them once, and again when they change:
+`scp -r scripts/ops <user>@<host>:/opt/toko-api/`.
+
+Run the backup every night with a systemd timer, as a user of its own that owns the backup directory.
+Put `DATABASE_URL` and `BACKUP_PUBLIC_KEY` (below) into `/etc/toko-backup.env`, readable by root only;
+systemd passes them on:
 
 ```ini
 # /etc/systemd/system/toko-backup.service
 [Service]
 Type=oneshot
 User=toko-backup
+EnvironmentFile=/etc/toko-backup.env
 Environment=BACKUP_DIR=/var/backups/toko
-ExecStart=/opt/toko-api/scripts/ops/backup.sh
+ExecStart=/opt/toko-api/ops/backup.sh
 ExecStartPost=/usr/local/bin/toko-backup-offsite
 
 # /etc/systemd/system/toko-backup.timer
@@ -80,6 +86,9 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 ```
+
+`sudo systemctl enable --now toko-backup.timer` switches it on, `sudo systemctl start toko-backup`
+runs it once, and `systemctl list-timers toko-backup.timer` shows the next run.
 
 `toko-backup-offsite` is yours to write: it copies the newest set to storage in
 another account and region. The dump holds names, addresses and orders, so
@@ -147,8 +156,8 @@ For a database of many gigabytes one transaction is slow. Then use
 
 Do these in order. Step 3 is about money.
 
-1. Run the migrations of the release you start: `./bin/migrate up`. A dump can be
-   older than the binaries.
+1. Run the migrations of the release you start: `./bin/migrate up` in `/opt/toko-api`. A dump can
+   be older than the programs.
 2. Set `WORKER_JOBS_ENABLED=false` and start the API only. With the jobs on, orders
    whose payment is missing in the restored data would be expired and their stock
    sold again.
@@ -178,15 +187,16 @@ Redis holds nothing that must be restored. When its data is lost:
 | Idempotency keys, replay markers | A request or callback repeated within 10 minutes is handled again. Checkout is not affected: it keeps its key on the order. Payment callbacks are safe to repeat. |
 | Rate limits, caches, locks | Rebuilt by themselves. |
 
-Persistence is still worth having, because it saves the queue: `appendonly yes` and
-`appendfsync everysec`. Set `maxmemory-policy noeviction`: any other policy may evict
-queued tasks.
+Persistence is still worth having, because it saves the queue: `appendonly yes`, with
+`maxmemory-policy noeviction`, since any other policy may evict queued tasks. OP-20 in
+[OPERATOR_TODO.md](../OPERATOR_TODO.md) has the commands; do not switch it on by a restart.
 
 What the API does while Redis is away is in the [runbook](RUNBOOK.md#redis-outage).
 
 ## Host lost
 
-1. Create a host with PostgreSQL 16 client tools, Redis 7, the units and the proxy.
+1. Create a host with PostgreSQL 16, Redis 7, the systemd units, the sudo rules of the deploy user
+   and the proxy.
 2. Create `/opt/toko-api/bin` and `/opt/toko-api/.env` (from the secret store) for the
    deploy user.
 3. Restore the database (above), or point `DATABASE_URL` to the one that survived.
@@ -205,9 +215,10 @@ nothing in production.
    not the production host.
 2. `createdb toko_drill`, then run `restore.sh` into it. It must end with
    `restored N tables`.
-3. Start the API of the same release against it, with its own Redis and test keys
-   only (`PAYMENT_PROVIDER=stub`, `NOTIFY_EMAIL_ENABLED=false`, no `SMTP_HOST`):
-   `/health/ready` answers 200, a product page and an old order can be read.
+3. Start the API of the same release against it, without the worker, with its own Redis and without
+   any real key, so that no provider and no customer notices: `APP_ENV=staging`,
+   `PAYMENT_PROVIDER=stub`, `SHIPPING_PROVIDER=rajaongkir-mock`, `NOTIFY_EMAIL_ENABLED=false`, no
+   `SMTP_HOST`. `/health/ready` answers 200, a product page and an old order can be read.
 4. With WAL archiving: recover to a time you choose, and check that the last order
    before it is there.
 5. Drop the database and delete the files: they hold customer data.
