@@ -73,6 +73,10 @@ var expectedAdminRoutes = map[string]string{
 	"POST /api/v1/admin/support/tickets/{ticketId}/read":     "support:write",
 	"PATCH /api/v1/admin/support/tickets/{ticketId}":         "support:write",
 	"POST /api/v1/admin/support/tickets/{ticketId}/messages": "support:write",
+	"GET /api/v1/admin/features":                             "settings:read",
+	"PUT /api/v1/admin/features/{key}":                       "settings:write",
+	"GET /api/v1/admin/experiments":                          "settings:read",
+	"PUT /api/v1/admin/experiments/{key}":                    "settings:write",
 	"GET /api/v1/admin/settings":                             "settings:read",
 	"PATCH /api/v1/admin/settings":                           "settings:write",
 	"POST /api/v1/admin/onboarding":                          "settings:write",
@@ -183,7 +187,7 @@ func TestAdminRoutesAreGuarded(t *testing.T) {
 	got, problems := collectGuards(buildAdminRouter(testDeps()))
 	assert.Empty(t, problems)
 	assert.Equal(t, expectedAdminRoutes, got)
-	assert.Len(t, got, 98)
+	assert.Len(t, got, 102)
 }
 
 func TestAdminRouteGuardDetectsUnwrappedRoute(t *testing.T) {

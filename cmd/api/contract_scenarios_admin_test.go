@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/noah-isme/backend-toko/internal/testutil/mediafixture"
+
+	"github.com/stretchr/testify/require"
 )
 
 // staffOrders covers the staff's reads of the orders shopping left behind.
@@ -180,6 +182,51 @@ func (c *contract) store() {
 
 	c.call(request{op: "POST /api/v1/newsletter/subscribe", want: 200, body: obj{"email": "list-" + c.run + "@example.test"}})
 	c.call(request{op: "GET /api/v1/admin/newsletter/subscribers", as: c.owner, want: 200})
+}
+
+// experiments covers feature flags and experiments, for staff and for visitors.
+func (c *contract) experiments() {
+	flag := request{op: "PUT /api/v1/admin/features/{key}", path: []string{"new-card"}, as: c.owner, want: 200, body: obj{"enabled": true, "rolloutBps": 5000, "description": "New card"}}
+	c.call(flag)
+	flag.want, flag.body = 400, obj{"enabled": true}
+	c.call(flag)
+	manager := c.register("flag-manager")
+	c.exec(`UPDATE tenant_memberships SET role = 'MANAGER' WHERE user_id = $1`, manager.id)
+	flag.as, flag.want = manager, 403 // may read the settings only
+	c.call(flag)
+	c.call(request{op: "GET /api/v1/admin/features", as: manager, want: 200})
+
+	variants := list{obj{"key": "a", "weight": 50}, obj{"key": "b", "weight": 50}}
+	experiment := request{op: "PUT /api/v1/admin/experiments/{key}", path: []string{"checkout-cta"}, as: c.owner, want: 200, body: obj{"status": "running", "description": "CTA", "variants": variants}}
+	c.call(experiment)
+
+	visitor := "visitor-" + c.run
+	variant := c.call(request{op: "GET /api/v1/features", query: "anonId=" + visitor, want: 200}).str("data.experiments.checkout-cta.variant")
+	c.call(request{op: "GET /api/v1/features", as: c.customer, want: 200}).str("data.experiments.checkout-cta.variant")
+	c.call(request{op: "GET /api/v1/features", query: "anonId=" + strings.Repeat("x", 129), want: 400})
+	exposure := request{op: "POST /api/v1/experiments/{key}/exposure", path: []string{"checkout-cta"}, want: 204, body: obj{"variant": variant, "anonId": visitor}}
+	c.call(exposure)
+	c.call(exposure)
+	exposure.want, exposure.body = 409, obj{"variant": "forged", "anonId": visitor}
+	c.call(exposure)
+	exposure.want, exposure.body = 400, obj{"variant": variant}
+	c.call(exposure)
+	exposure.want, exposure.path = 404, []string{"unknown"}
+	exposure.body = obj{"variant": variant, "anonId": visitor}
+	c.call(exposure)
+	exposure.as = c.customer
+	for range 60 {
+		c.call(exposure)
+	}
+	exposure.want = 429
+	c.call(exposure)
+
+	c.call(request{op: "GET /api/v1/admin/experiments", as: c.owner, want: 200})
+	experiment.want, experiment.body = 409, obj{"status": "running", "variants": list{obj{"key": "a", "weight": 40}, obj{"key": "b", "weight": 60}}}
+	c.call(experiment)
+	experiment.want, experiment.body = 400, obj{"status": "running", "variants": list{}}
+	c.call(experiment)
+	require.Equal(c.t, "running", c.db.Str(`SELECT metadata->>'status' FROM audit_logs WHERE path LIKE '%/admin/experiments/checkout-cta' AND status = 200 AND user_agent = $1`, "contract-"+c.run), "staff changes are audited")
 }
 
 // platformOperations covers what only a platform administrator may use:

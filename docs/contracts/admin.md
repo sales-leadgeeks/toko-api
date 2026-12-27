@@ -1605,8 +1605,8 @@ FEATURE_DISABLED` while `LOYALTY_PROGRAM_ENABLED` is off and for stores that
 | `POST /admin/vouchers`, `PUT /admin/vouchers/{code}`, `DELETE /admin/vouchers/{code}`, `POST /admin/flash-sales`, `PATCH /admin/flash-sales/{id}` | `promotions:write` |
 | `GET /admin/analytics/overview`, `GET /admin/reports/sales-by-category`, `GET /admin/reports/sales-by-product`, `GET /admin/reports/conversion`, `GET /admin/reports/customers` | `analytics:read` |
 | `GET /analytics/sales`, `GET /analytics/top-products`, `GET /analytics/overview` | `analytics:read` |
-| `GET /admin/settings`, `GET /admin/loyalty/program` | `settings:read` |
-| `PATCH /admin/settings`, `POST /admin/onboarding`, `PUT /admin/loyalty/program` | `settings:write` |
+| `GET /admin/settings`, `GET /admin/loyalty/program`, `GET /admin/features`, `GET /admin/experiments` ([experiments.md](experiments.md)) | `settings:read` |
+| `PATCH /admin/settings`, `POST /admin/onboarding`, `PUT /admin/loyalty/program`, `PUT /admin/features/{key}`, `PUT /admin/experiments/{key}` | `settings:write` |
 | `GET /admin/roles`, `GET /admin/staff` | `staff:read` |
 | `POST /admin/staff`, `PATCH /admin/staff/{userId}`, `DELETE /admin/staff/{userId}` | `staff:manage` |
 | `POST/GET /admin/webhooks`, `PUT/DELETE /admin/webhooks/{id}`, `GET /admin/webhook-deliveries`, `POST /admin/webhook-deliveries/{id}/replay`, `GET /admin/queue/dlq`, `POST /admin/queue/dlq/replay`, `GET /admin/queue/stats`, `GET /admin/audit-logs` | **platform-admin** |

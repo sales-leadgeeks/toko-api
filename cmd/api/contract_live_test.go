@@ -51,6 +51,7 @@ func TestOpenAPIContract(t *testing.T) {
 		{"shopping", (*contract).shopping},
 		{"staff catalog", (*contract).staffCatalog},
 		{"store", (*contract).store},
+		{"experiments", (*contract).experiments},
 		{"platform operations", (*contract).platformOperations},
 		{"empty store", (*contract).emptyStore},
 		{"access", (*contract).access},
@@ -180,6 +181,7 @@ func newContract(t *testing.T, overrides ...string) *contract {
 		"PUSH_VAPID_PUBLIC_KEY":       vapidPublic,
 		"PUSH_VAPID_PRIVATE_KEY":      vapidPrivate,
 		"RECOMMENDATIONS_V2_ENABLED":  "true",
+		"EXPERIMENTS_ENABLED":         "true",
 	} {
 		t.Setenv(k, v)
 	}
@@ -278,6 +280,9 @@ func (c *contract) deleteStore(tenant string) {
 		`DELETE FROM categories WHERE tenant_id = $1`,
 		`DELETE FROM brands WHERE tenant_id = $1`,
 		`DELETE FROM webhook_endpoints WHERE tenant_id = $1`,
+		`DELETE FROM saved_searches WHERE tenant_id = $1`, // a customer may have 50
+		`DELETE FROM feature_flags WHERE tenant_id = $1`,
+		`DELETE FROM experiments WHERE tenant_id = $1`,
 	} {
 		c.exec(stmt, tenant)
 	}

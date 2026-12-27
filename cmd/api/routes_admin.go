@@ -10,6 +10,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/audit"
 	"github.com/noah-isme/backend-toko/internal/bundles"
 	"github.com/noah-isme/backend-toko/internal/campaign"
+	"github.com/noah-isme/backend-toko/internal/experiments"
 	"github.com/noah-isme/backend-toko/internal/features"
 	"github.com/noah-isme/backend-toko/internal/invoice"
 	"github.com/noah-isme/backend-toko/internal/loyalty"
@@ -53,6 +54,7 @@ type adminDeps struct {
 	Platform       *platform.Handler
 	Support        *support.Handler
 	Bundles        *bundles.Handler
+	Experiments    *experiments.Handler
 	Features       features.Set
 	Catalog        *admin.CatalogHandler
 	AdminOrders    *admin.OrdersHandler
@@ -178,6 +180,10 @@ func registerAdminRoutes(a chi.Router, d adminDeps) {
 	a.Method(post, "/onboarding", rbac.Require(rbac.PermSettingsWrite, d.Platform.Onboarding))
 	a.Method(get, "/loyalty/program", rbac.Require(rbac.PermSettingsRead, d.Loyalty.AdminGetProgram))
 	a.Method(put, "/loyalty/program", rbac.Require(rbac.PermSettingsWrite, d.Loyalty.AdminSaveProgram))
+	a.Method(get, "/features", rbac.Require(rbac.PermSettingsRead, features.Only(d.Features.Experiments, d.Experiments.AdminFlags)))
+	a.Method(put, "/features/{key}", rbac.Require(rbac.PermSettingsWrite, features.Only(d.Features.Experiments, d.Experiments.AdminSaveFlag)))
+	a.Method(get, "/experiments", rbac.Require(rbac.PermSettingsRead, features.Only(d.Features.Experiments, d.Experiments.AdminExperiments)))
+	a.Method(put, "/experiments/{key}", rbac.Require(rbac.PermSettingsWrite, features.Only(d.Features.Experiments, d.Experiments.AdminSaveExperiment)))
 
 	// Catalog management. The static catalog-ops paths are registered before
 	// "/products/{id}" so chi does not treat them as ids. The CSV import can

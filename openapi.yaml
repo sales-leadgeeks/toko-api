@@ -4048,6 +4048,88 @@ paths:
                     required: [serverTime]
                     properties:
                       serverTime: { type: string, format: date-time, description: Correct a countdown with it }
+  /api/v1/features:
+    get:
+      summary: Feature flags and experiment variants of the visitor
+      description: |
+        Load it once per session (`EXPERIMENTS_ENABLED`). The same visitor always gets the same
+        answer: a signed-in customer by account, whatever the `anonId`, and a guest by `anonId`.
+
+        Without either, or with an expired token, the answer has only the flags that are the
+        same for everybody. Read a missing flag as false and a missing experiment as "use the
+        default".
+      parameters:
+        - in: query
+          name: anonId
+          required: false
+          description: The visitor id of a guest
+          schema: { type: string, maxLength: 128 }
+      responses:
+        '200':
+          description: The flags and the variants of running experiments; never cached
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/VisitorFeatures' }
+        '400':
+          description: '`VALIDATION_ERROR` or `MISSING_TENANT`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '404':
+          description: '`FEATURE_DISABLED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/experiments/{key}/exposure:
+    post:
+      summary: Record that the visitor saw their variant
+      description: |
+        Send it when the variant is first shown (`EXPERIMENTS_ENABLED`). A visitor counts once
+        per experiment, so sending it again changes nothing. Only the variant that
+        `GET /features` answers for this visitor is accepted.
+      parameters:
+        - name: key
+          in: path
+          required: true
+          description: Lower-case letters and digits, separated by `-`, `_` or `.`; at most 64 characters
+          schema: { type: string, maxLength: 64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [variant]
+              properties:
+                variant: { type: string }
+                anonId: { type: string, maxLength: 128, description: Required for a guest }
+      responses:
+        '204':
+          description: Recorded, now or before
+        '400':
+          description: '`INVALID_BODY`, `VALIDATION_ERROR` or `MISSING_TENANT`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '404':
+          description: '`NOT_FOUND`: no running experiment has this key, or `FEATURE_DISABLED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '409':
+          description: '`VARIANT_MISMATCH`: the visitor has another variant, for example since signing in. Load `GET /features` again.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`: more than 60 exposures in a minute'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/storefront/config:
     get:
       summary: How the store looks and which optional features are on
@@ -7046,6 +7128,138 @@ paths:
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
         '404': { description: Ticket not found }
+  /api/v1/admin/features:
+    get:
+      x-permission: settings:read
+      summary: List the feature flags of the store
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Flags by key
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/FeatureFlag' } }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: '`FEATURE_DISABLED` while `EXPERIMENTS_ENABLED` is off' }
+  /api/v1/admin/features/{key}:
+    put:
+      x-permission: settings:write
+      summary: Create or replace a feature flag
+      description: |
+        The key is public: `GET /features` shows it to every visitor. A larger `rolloutBps`
+        keeps everybody who had the flag, a smaller one takes it from the last ones added.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: key
+          in: path
+          required: true
+          description: Lower-case letters and digits, separated by `-`, `_` or `.`; at most 64 characters
+          schema: { type: string, maxLength: 64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled, rolloutBps]
+              properties:
+                enabled: { type: boolean }
+                rolloutBps: { type: integer, minimum: 0, maximum: 10000, description: Share of the visitors in basis points }
+                description: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: The flag
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/FeatureFlag' }
+        '400':
+          description: '`INVALID_BODY` or `VALIDATION_ERROR` with `details.field`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: '`FEATURE_DISABLED` while `EXPERIMENTS_ENABLED` is off' }
+  /api/v1/admin/experiments:
+    get:
+      x-permission: settings:read
+      summary: List the experiments of the store with their exposures
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Experiments by key
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/Experiment' } }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: '`FEATURE_DISABLED` while `EXPERIMENTS_ENABLED` is off' }
+  /api/v1/admin/experiments/{key}:
+    put:
+      x-permission: settings:write
+      summary: Create or replace an experiment
+      description: |
+        Visitors get a variant while the status is `running`. The variants (keys, weights and
+        order) cannot change while the experiment is running, or once a visitor was counted:
+        that would move visitors to another variant. Status and description can.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: key
+          in: path
+          required: true
+          description: Lower-case letters and digits, separated by `-`, `_` or `.`; at most 64 characters
+          schema: { type: string, maxLength: 64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status, variants]
+              properties:
+                status: { type: string, enum: [draft, running, stopped] }
+                description: { type: string, maxLength: 500 }
+                variants:
+                  type: array
+                  minItems: 2
+                  maxItems: 10
+                  items: { $ref: '#/components/schemas/ExperimentVariant' }
+      responses:
+        '200':
+          description: The experiment
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Experiment' }
+        '400':
+          description: '`INVALID_BODY` or `VALIDATION_ERROR` with `details.field`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: '`FEATURE_DISABLED` while `EXPERIMENTS_ENABLED` is off' }
+        '409':
+          description: '`EXPERIMENT_LOCKED`: other variants while the experiment is running or after visitors were counted. Create one with another key.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/admin/settings:
     get:
       x-permission: settings:read
@@ -7731,6 +7945,55 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/FlashSaleItem' }
+    VisitorFeatures:
+      type: object
+      required: [flags, experiments]
+      properties:
+        flags:
+          type: object
+          additionalProperties: { type: boolean }
+          example: { new-product-card: true }
+        experiments:
+          type: object
+          additionalProperties:
+            type: object
+            required: [variant]
+            properties:
+              variant: { type: string }
+          example: { checkout-cta: { variant: b } }
+    FeatureFlag:
+      type: object
+      required: [key, enabled, rolloutBps, description, updatedAt]
+      properties:
+        key: { type: string }
+        enabled: { type: boolean }
+        rolloutBps: { type: integer }
+        description: { type: string }
+        updatedAt: { type: string, format: date-time }
+    ExperimentVariant:
+      type: object
+      required: [key, weight]
+      properties:
+        key: { type: string, maxLength: 64 }
+        weight: { type: integer, minimum: 1, maximum: 10000, description: Share of the visitors relative to the other weights }
+    Experiment:
+      type: object
+      required: [key, status, description, variants, createdAt, updatedAt]
+      properties:
+        key: { type: string }
+        status: { type: string, enum: [draft, running, stopped] }
+        description: { type: string }
+        variants:
+          type: array
+          items:
+            type: object
+            required: [key, weight, exposures]
+            properties:
+              key: { type: string }
+              weight: { type: integer }
+              exposures: { type: integer, format: int64, description: Visitors who saw this variant first }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
     StorefrontConfig:
       type: object
       required: [tenant, branding, contact, social, locale, features]

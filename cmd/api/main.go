@@ -38,6 +38,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/config"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
+	"github.com/noah-isme/backend-toko/internal/experiments"
 	"github.com/noah-isme/backend-toko/internal/favorites"
 	"github.com/noah-isme/backend-toko/internal/features"
 	"github.com/noah-isme/backend-toko/internal/health"
@@ -691,6 +692,10 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	recommendationsHandler := recommendations.NewHandler(recommendations.HandlerConfig{Service: recommender})
 	productViews := &recommendations.Views{Q: queries, VisitorKey: []byte("product-view-visitor:" + cfg.JWTSecret), Consent: privacySvc.AllowsAnalytics}
 
+	experimentsHandler := &experiments.Handler{Svc: &experiments.Service{
+		Pool: pool, Q: queries, SubjectKey: []byte("experiment-subject:" + cfg.JWTSecret), Enabled: cfg.Features.Experiments,
+	}}
+
 	loyaltySvc := &loyalty.Service{Q: queries, Pool: pool, Features: cfg.Features, Stores: cfg.LoyaltyStores, StorefrontURL: cfg.PublicBaseURL}
 	if cfg.Features.Referrals {
 		authHandler.RecordReferral = loyaltySvc.RecordReferral
@@ -858,6 +863,15 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		},
 		OnError: rateLimitErr,
 	}.Middleware
+	exposureLimiter := ratelimit.Handler{
+		Limiter: limiter,
+		Config: ratelimit.Config{
+			Key:    func(r *http.Request) string { return "exposure:" + customerOrAddress(r) },
+			Window: time.Duration(envInt("RATE_LIMIT_EXPOSURE_WINDOW_SEC", 60)) * time.Second,
+			Max:    envInt("RATE_LIMIT_EXPOSURE_MAX", 60),
+		},
+		OnError: rateLimitErr,
+	}.Middleware
 	loginLimiter := ratelimit.Handler{
 		Limiter: limiter,
 		Config: ratelimit.Config{
@@ -1018,6 +1032,13 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		v.Get("/products/{id}/frequently-bought-together", recommendationsHandler.FrequentlyBoughtTogether)
 		v.Get("/products/{id}/also-viewed", recommendationsHandler.CustomersAlsoViewed)
 		v.With(features.Require(cfg.Features.RecommendationsV2), authMiddleware.Authenticate, productViewLimiter).Post("/events/product-view", productViews.Record)
+
+		// Feature flags and experiments
+		v.Group(func(e chi.Router) {
+			e.Use(features.Require(cfg.Features.Experiments), authMiddleware.Authenticate)
+			e.Get("/features", experimentsHandler.Features)
+			e.With(exposureLimiter).Post("/experiments/{key}/exposure", experimentsHandler.Expose)
+		})
 
 		// Reviews
 		v.With(authMiddleware.Authenticate).Get("/products/{id}/reviews", reviewsHandler.List)
@@ -1204,6 +1225,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 			Platform:       platformHandler,
 			Support:        supportHandler,
 			Bundles:        &bundles.Handler{Q: queries, Pool: pool},
+			Experiments:    experimentsHandler,
 			Features:       cfg.Features,
 			Catalog:        adminCatalog,
 			AdminOrders:    adminOrders,

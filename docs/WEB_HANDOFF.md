@@ -997,7 +997,7 @@ product.
 
 ### WEB-43 Feature flags and experiments
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** public; `settings:read` and `settings:write` for admin
 - **Flag:** `EXPERIMENTS_ENABLED`
 
@@ -1018,14 +1018,38 @@ product.
 ```
 
 The same visitor always gets the same variant: signed-in shoppers by account,
-guests by `anonId`. An experiment missing from the answer means "use the default".
+guests by `anonId` (at most 128 characters, the same one as in WEB-42). An experiment missing from
+the answer means "use the default", a missing flag means `false`. Without a token and an `anonId`,
+or with an expired token, only the flags that are the same for everybody are there.
+
+A visitor counts once per experiment, so sending an exposure again is harmless. Only the
+variant from `GET /features` is accepted. A guest who signs in can get another variant.
+
+| Error of the exposure | When |
+|---|---|
+| `400 VALIDATION_ERROR` | no `variant`, or no `anonId` for a guest |
+| `404 NOT_FOUND` | the experiment is not running (any more) |
+| `409 VARIANT_MISMATCH` | the visitor has another variant: load `GET /features` again |
+| `429 RATE_LIMIT_EXCEEDED` | more than 60 a minute |
 
 Admin bodies: a flag is `{"enabled": true, "rolloutBps": 10000, "description"}`.
 An experiment is `{"status": "draft" | "running" | "stopped", "description",
-"variants": [{"key": "a", "weight": 50}, {"key": "b", "weight": 50}]}`.
+"variants": [{"key": "a", "weight": 50}, {"key": "b", "weight": 50}]}`. Everything but
+`description` is required.
 
-**UI:** load once per session, and record an exposure when the variant is first
-shown.
+- Lists answer `{"data": [...]}`, a `PUT` `{"data": {...}}` with status `200` for new and
+  existing keys. Both add `key` and `updatedAt`; an experiment also `createdAt`, and
+  `exposures` in each variant.
+- Keys, also of variants: at most 64 lower-case letters and digits, separated by `-`, `_` or `.`.
+  They are public. 2 to 10 variants, weights 1 to 10000, `description` at most 500 characters.
+  Otherwise `400 VALIDATION_ERROR` with `details.field`.
+- `409 EXPERIMENT_LOCKED`: the variants (keys, weights and order) cannot change while the
+  experiment is running, or once a visitor was counted. Status and description can. Offer
+  "copy to a new key" instead.
+- There is no delete: switch a flag off, or stop an experiment.
+
+**UI:** load once per session and again after a sign-in or sign-out, and record an exposure when
+the variant is first shown. Ignore failed exposures.
 
 ### WEB-44 Cart reminders and alert preferences
 

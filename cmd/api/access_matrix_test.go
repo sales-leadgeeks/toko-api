@@ -500,7 +500,7 @@ var worldNames = world{
 	"address": unknownID, "alert": unknownID, "approvedReturn": unknownID, "brand": unknownID, "bundle": unknownID, "variant2": unknownID, "campaign": unknownID,
 	"captured": unknownID, "cart": unknownID, "category": unknownID, "colleague": unknownID, "delivery": unknownID,
 	"guestCart": unknownID, "image": unknownID, "proof": unknownID, "savedSearch": unknownID, "item": unknownID, "memberEmail": "nobody@example.test", "notification": unknownID,
-	"order": unknownID, "paid": unknownID, "pending": unknownID, "product": unknownID, "question": unknownID,
+	"experiment": "NO-SUCH-NAME", "flag": "NO-SUCH-NAME", "order": unknownID, "paid": unknownID, "pending": unknownID, "product": unknownID, "question": unknownID,
 	"return": unknownID, "review": unknownID, "reviewed": unknownID, "sku": "NO-SUCH-NAME", "slug": "NO-SUCH-NAME",
 	"spareBrand": unknownID, "spareCategory": unknownID, "spareProduct": unknownID, "ticket": unknownID,
 	"variant": unknownID, "voucher": "NO-SUCH-NAME", "webhook": unknownID,
@@ -584,6 +584,10 @@ func (m *matrix) newWorld() world {
 		"referral": {"enabled": true, "rewardPoints": 250, "minOrderAmount": 50000, "holdDays": 14, "limit": 20}}')
 		ON CONFLICT (tenant_id) DO UPDATE SET enabled = true, config = EXCLUDED.config`, store)
 	m.exec(`INSERT INTO referral_codes(tenant_id, user_id, code) VALUES ($1, $2, $3) ON CONFLICT (tenant_id, user_id) DO NOTHING`, store, user, strings.ToUpper(suffix[:8]))
+
+	w["flag"], w["experiment"] = "flag-"+suffix, "experiment-"+suffix
+	m.exec(`INSERT INTO feature_flags(tenant_id, key, enabled) VALUES ($1, $2, true)`, store, w["flag"])
+	m.exec(`INSERT INTO experiments(tenant_id, key, status, variants) VALUES ($1, $2, 'running', '[{"key":"a","weight":1},{"key":"b","weight":0}]')`, store, w["experiment"])
 
 	w["webhook"] = insert(`INSERT INTO webhook_endpoints(name, url, secret, topics, tenant_id) VALUES ('ERP', 'https://erp.example.test/hook', 's', '{}', $1)`, store)
 	event := insert(`INSERT INTO domain_events(topic, aggregate_id, payload, tenant_id) VALUES ('order.paid', $1, '{}', $2)`, delivered.ID, store)

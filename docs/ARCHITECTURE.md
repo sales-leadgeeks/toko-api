@@ -57,6 +57,7 @@ internal/
 ├── favorites/      # Wishlist / favorites
 ├── health/         # Liveness and readiness probes
 ├── http/           # HTTP-layer helpers
+├── experiments/    # Feature flags and experiments: assignment by hash, exposures, admin
 ├── httpserver/     # Server timeouts, ordered shutdown, deadlines of streams
 ├── jobs/           # Worker periodic jobs: runner, checkout expiry, shipment tracking
 ├── lock/           # Distributed locking (Redis)

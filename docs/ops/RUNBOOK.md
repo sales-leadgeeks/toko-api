@@ -290,6 +290,8 @@ Their stock stays reserved until the window closes (at most 24 h after the deplo
 
 **Recommendations.** `recommendation_pairs` counts every store again in batches of 500 products, each in its own short transaction, and writes only what changed. `batches_deferred` counts batches that met a product being deleted; the next run repeats them. `surplus_views_deleted` means that a store got more than 500,000 guest views in 30 days: look for one address in the access log. A store with 230,000 orders and 860,000 views took 25 seconds. A run that needs more than 90 % of `JOB_LOCK_TTL_SEC` is cancelled and reports an error; the next one starts with other stores. Metrics: `recommendations_served_total` by `list` and `reason` (`none` counts empty lists), `product_views_total` by `viewer` and `result` (`stored`, `no_consent`, `no_visitor`, `unknown_product`).
 
+**Experiments.** They need no job. `experiment_exposures_total` by `result` counts what the storefront sends: `recorded`, `repeated`, `wrong_variant` (`409`; many of them mean that the storefront keeps the answer of `GET /features` after a sign-in) and `not_running` (`404`). After `JWT_SECRET` is rotated everybody keeps their variant, but a visitor who comes back is counted a second time.
+
 **Reservation anomaly.** A `reservation_anomaly` warning / `reservations_anomalous` counter means expired `RESERVED` reservations exist on orders that are `PAID` or later. They are left untouched; investigate the order's settlement (`payment_events`, webhook logs).
 
 ## Loyalty points
