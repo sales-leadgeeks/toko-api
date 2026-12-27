@@ -94,8 +94,8 @@ type settlementResult struct {
 	orderCanceled   bool
 	refundEventOnly bool
 	// superseded: a FAILED/EXPIRED callback for a payment the order does not
-	// depend on (a newer payment exists, or the order is paid). The payment
-	// changes, but the customer is not notified.
+	// depend on (a newer payment or a transfer proof exists, or the order is
+	// paid). The payment changes, but the customer is not notified.
 	superseded       bool
 	slugs            []string
 	notCommittedRows int
@@ -275,11 +275,17 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 }
 
 // callbackPayment picks the payment a callback applies to: the one created
-// with ref at that provider, or the latest one when the provider only names
-// the order. payments is ordered newest first.
+// with ref at that provider, or the provider's latest one when it only names
+// the order. A payment without a provider counts as anybody's; a transfer that
+// staff confirmed ("manual") is nobody's. payments is ordered newest first.
 func callbackPayment(payments []dbgen.Payment, provider, ref string) (dbgen.Payment, bool) {
 	for _, p := range payments {
-		if ref == "" || (p.IntentToken.String == ref && p.Provider.String == provider) {
+		if p.Provider.String == provider && (ref == "" || p.IntentToken.String == ref) {
+			return p, true
+		}
+	}
+	for _, p := range payments {
+		if ref == "" && p.Provider.String == "" {
 			return p, true
 		}
 	}
@@ -409,7 +415,16 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 			paid := anotherPaymentIn(payments, payment.ID, dbgen.PaymentStatusPAID, dbgen.PaymentStatusPARTIALLYREFUNDED)
 			open := anotherPaymentIn(payments, payment.ID, dbgen.PaymentStatusPENDING)
 			res.superseded = !latest || paid || orderReachedPaid(order.Status)
-			if latest && !paid && !open && order.Status == dbgen.OrderStatusPENDINGPAYMENT {
+			var proofs int64
+			if order.Status == dbgen.OrderStatusPENDINGPAYMENT {
+				// The customer paid by transfer instead and waits for staff to look at
+				// the proof. The checkout-expiry job ends the order if nobody does.
+				if proofs, err = q.CountPaymentProofs(ctx, order.ID); err != nil {
+					return res, fmt.Errorf("count payment proofs: %w", err)
+				}
+				res.superseded = res.superseded || proofs > 0
+			}
+			if latest && !paid && !open && proofs == 0 && order.Status == dbgen.OrderStatusPENDINGPAYMENT {
 				target := dbgen.OrderStatusCANCELLED
 				if newStatus == dbgen.PaymentStatusEXPIRED {
 					target = dbgen.OrderStatusEXPIRED

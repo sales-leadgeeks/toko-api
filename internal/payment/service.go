@@ -471,7 +471,7 @@ func inferProviderName(p Provider) string {
 // ones have a metric of their own.
 func channelLabel(channel string) string {
 	switch channel = normaliseLabel(channel); channel {
-	case "unknown", "snap", "bank_transfer", "virtual_account", "ewallet", "qris", "credit_card", "card", "invoice", "manual":
+	case "unknown", "snap", "manual", "bank_transfer", "virtual_account", "credit_card", "ewallet_gopay", "ewallet_ovo", "ewallet_dana":
 		return channel
 	}
 	return "other"

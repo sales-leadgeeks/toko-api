@@ -141,12 +141,14 @@ func (p Pricer) afterEdit(ctx context.Context, q *dbgen.Queries, cartID, itemID 
 }
 
 func (p Pricer) refreshBundles(ctx context.Context, q *dbgen.Queries, cartID pgtype.UUID) ([]BundleChange, error) {
-	if !p.Bundles {
-		return nil, nil
-	}
 	chosen, err := loadBundles(ctx, q, cartID)
 	if err != nil || len(chosen) == 0 {
 		return nil, err
+	}
+	if !p.Bundles { // switched off since: they save nothing, which the shopper has to see
+		for i := range chosen {
+			chosen[i].Wanted = 0
+		}
 	}
 	items, err := q.ListCartItems(ctx, cartID)
 	if err != nil {
@@ -247,7 +249,7 @@ func (s *Service) AddBundle(ctx context.Context, cartID, bundleID string, qty in
 	if err != nil {
 		return invalidInput("invalid bundle id")
 	}
-	return s.edit(ctx, cartID, ownerOnly, func(s *Service, cart dbgen.Cart) error {
+	return s.edit(ctx, cartID, strict, func(s *Service, cart dbgen.Cart) error {
 		items, err := s.Q.GetBundleForSale(ctx, dbgen.GetBundleForSaleParams{ID: id, TenantID: cart.TenantID})
 		if err != nil {
 			return fmt.Errorf("load bundle: %w", err)

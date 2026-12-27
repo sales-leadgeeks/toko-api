@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
 )
@@ -152,8 +154,9 @@ func (s *Service) AppendEventOpts(ctx context.Context, orderID pgtype.UUID, stat
 	var announced dbgen.DomainEvent
 	run := func(q queryProvider, store events.Inserter) error {
 		var err error
-		if event, shipment, err = s.appendEvent(ctx, q, orderID, arg, opts); err != nil || opts.Silent {
-			return err
+		var moved bool
+		if event, shipment, moved, err = s.appendEvent(ctx, q, orderID, arg, opts); err != nil || opts.Silent || !moved {
+			return err // one more scan on the same leg is no news
 		}
 		announced, err = s.record(ctx, q, store, orderID, shipment.ID, status, payload)
 		return err
@@ -181,10 +184,10 @@ func (s *Service) AppendEventOpts(ctx context.Context, orderID pgtype.UUID, stat
 	return event, shipment, nil
 }
 
-func (s *Service) appendEvent(ctx context.Context, q queryProvider, orderID pgtype.UUID, arg dbgen.InsertShipmentEventParams, opts AppendOptions) (dbgen.ShipmentEvent, dbgen.Shipment, error) {
+func (s *Service) appendEvent(ctx context.Context, q queryProvider, orderID pgtype.UUID, arg dbgen.InsertShipmentEventParams, opts AppendOptions) (ev dbgen.ShipmentEvent, updated dbgen.Shipment, moved bool, err error) {
 	row, err := q.GetShipmentByOrder(ctx, orderID)
 	if err != nil {
-		return dbgen.ShipmentEvent{}, dbgen.Shipment{}, err
+		return ev, updated, false, err
 	}
 	shipment := dbgen.Shipment{
 		ID:             row.ID,
@@ -201,15 +204,15 @@ func (s *Service) appendEvent(ctx context.Context, q queryProvider, orderID pgty
 		current = shipment.LastStatus.ShipmentStatus
 	}
 	if !allowedShipmentTransition(current, arg.Status) || (opts.RequireForward && current == arg.Status) {
-		return dbgen.ShipmentEvent{}, dbgen.Shipment{}, ErrInvalidShipmentTransition
+		return ev, updated, false, ErrInvalidShipmentTransition
 	}
 	arg.ShipmentID = shipment.ID
 	event, err := q.InsertShipmentEvent(ctx, arg)
 	if err != nil {
-		return event, shipment, fmt.Errorf("insert shipment event: %w", err)
+		return event, shipment, false, fmt.Errorf("insert shipment event: %w", err)
 	}
 	if _, err := q.UpdateShipmentStatus(ctx, dbgen.UpdateShipmentStatusParams{ID: shipment.ID, Status: arg.Status}); err != nil {
-		return event, shipment, fmt.Errorf("update shipment: %w", err)
+		return event, shipment, false, fmt.Errorf("update shipment: %w", err)
 	}
 	shipment.Status = arg.Status
 	shipment.LastStatus = dbgen.NullShipmentStatus{ShipmentStatus: arg.Status, Valid: true}
@@ -217,7 +220,7 @@ func (s *Service) appendEvent(ctx context.Context, q queryProvider, orderID pgty
 	if arg.OccurredAt.Valid {
 		shipment.LastEventAt = arg.OccurredAt
 	}
-	return event, shipment, syncOrderStatus(ctx, q, orderID, arg.Status)
+	return event, shipment, current != arg.Status, syncOrderStatus(ctx, q, orderID, arg.Status)
 }
 
 func syncOrderStatus(ctx context.Context, q queryProvider, orderID pgtype.UUID, status dbgen.ShipmentStatus) error {
@@ -310,20 +313,45 @@ func shipmentTopic(status dbgen.ShipmentStatus) (string, bool) {
 	}
 }
 
+// shipmentRank orders the way of a parcel. Couriers leave steps out, so a shipment may
+// move forward by more than one, but never back.
+var shipmentRank = map[dbgen.ShipmentStatus]int{
+	dbgen.ShipmentStatusPENDING:        0,
+	dbgen.ShipmentStatusPICKED:         1,
+	dbgen.ShipmentStatusSHIPPED:        2,
+	dbgen.ShipmentStatusINTRANSIT:      2,
+	dbgen.ShipmentStatusOUTFORDELIVERY: 3,
+	dbgen.ShipmentStatusDELIVERED:      4,
+}
+
 func allowedShipmentTransition(current, next dbgen.ShipmentStatus) bool {
-	if current == next {
-		return true
+	from, known := shipmentRank[current]
+	to, valid := shipmentRank[next]
+	return known && valid && to >= from
+}
+
+var orderToShipment = map[dbgen.OrderStatus]dbgen.ShipmentStatus{
+	dbgen.OrderStatusSHIPPED:        dbgen.ShipmentStatusSHIPPED,
+	dbgen.OrderStatusOUTFORDELIVERY: dbgen.ShipmentStatusOUTFORDELIVERY,
+	dbgen.OrderStatusDELIVERED:      dbgen.ShipmentStatusDELIVERED,
+}
+
+// Advance moves the shipment of an order when staff move the order, so that the
+// customer is told and later courier callbacks fit. It reports false for an order
+// without a shipment.
+func (s *Service) Advance(ctx context.Context, orderID pgtype.UUID, to dbgen.OrderStatus) (bool, error) {
+	status, ok := orderToShipment[to]
+	if !ok {
+		return false, nil
 	}
-	switch current {
-	case dbgen.ShipmentStatusPENDING:
-		return next == dbgen.ShipmentStatusSHIPPED
-	case dbgen.ShipmentStatusSHIPPED:
-		return next == dbgen.ShipmentStatusOUTFORDELIVERY || next == dbgen.ShipmentStatusDELIVERED
-	case dbgen.ShipmentStatusOUTFORDELIVERY:
-		return next == dbgen.ShipmentStatusDELIVERED
-	default:
-		return false
+	_, _, err := s.AppendEvent(ctx, orderID, status, nil, nil, nil, []byte(`{"source":"admin"}`))
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case errors.Is(err, ErrInvalidShipmentTransition):
+		return false, common.NewAppError("INVALID_STATE", "the shipment is further along already", http.StatusConflict, err)
 	}
+	return err == nil, err
 }
 
 func shipmentToOrderStatus(status dbgen.ShipmentStatus) (dbgen.OrderStatus, bool) {

@@ -283,6 +283,7 @@ func (w *wiring) buying(h *handlers) error {
 
 	shipments := &shipping.Service{Q: w.queries, Pool: w.Pool, Provider: tracker, Events: w.delivery.Bus}
 	h.Shipping = &shipping.Handler{Svc: shipments, Q: w.queries}
+	h.Orders.Shipments = shipments
 	h.ShippingWebhook = shipping.Webhook{
 		Svc:       shipments,
 		Replay:    w.Redis,

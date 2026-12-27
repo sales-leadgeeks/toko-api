@@ -63,7 +63,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "cart service not configured", nil)
 		return
 	}
-	cart, err := h.Svc.cartFor(r.Context(), chi.URLParam(r, "id"), ownerOrNoToken)
+	cart, err := h.Svc.cartFor(r.Context(), chi.URLParam(r, "id"), lenient)
 	if err != nil {
 		common.WriteError(w, r, err, "load cart")
 		return
@@ -95,7 +95,7 @@ func (h *Handler) change(w http.ResponseWriter, r *http.Request, action string, 
 		if err := f(svc, cartID); err != nil {
 			return err
 		}
-		cart, err := svc.cartFor(r.Context(), cartID, ownerOnly)
+		cart, err := svc.cartFor(r.Context(), cartID, strict)
 		if err != nil {
 			return err
 		}
@@ -166,24 +166,31 @@ func (h *Handler) view(ctx context.Context, svc *Service, cart dbgen.Cart) (map[
 	}, nil
 }
 
-// GetActive resolves the current active cart for the user or anon ID.
+// GetActive returns the open cart of a guest (anonId), or with owner=me that of the
+// signed-in customer. The token alone does not choose the customer's cart: a client that
+// keeps the id of a guest cart would replace it and lose what is in there.
 func (h *Handler) GetActive(w http.ResponseWriter, r *http.Request) {
 	if h.Svc == nil {
 		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "cart service not configured", nil)
 		return
 	}
 	ctx := r.Context()
-
-	// Try to resolve user ID first
-	var userID *string
-	if uID, ok := common.UserID(ctx); ok && strings.TrimSpace(uID) != "" {
-		userID = &uID
-	}
-
-	// Try to resolve anon ID from query param
-	var anonID *string
-	if aID := r.URL.Query().Get("anonId"); strings.TrimSpace(aID) != "" {
-		anonID = &aID
+	var userID, anonID *string
+	switch owner := r.URL.Query().Get("owner"); owner {
+	case "":
+		if id := strings.TrimSpace(r.URL.Query().Get("anonId")); id != "" {
+			anonID = &id
+		}
+	case "me":
+		id, ok := common.UserID(ctx)
+		if !ok {
+			common.WriteError(w, r, common.ErrUnauthorized(), "load active cart")
+			return
+		}
+		userID = &id
+	default:
+		common.WriteError(w, r, common.ErrValidation("owner", "owner must be me"), "load active cart")
+		return
 	}
 
 	if userID == nil && anonID == nil {
@@ -384,7 +391,7 @@ func (h *Handler) QuoteShipping(w http.ResponseWriter, r *http.Request) {
 	}
 	weight := 0
 	if h.Svc != nil {
-		cart, err := h.Svc.cartFor(r.Context(), cartID, ownerOnly)
+		cart, err := h.Svc.cartFor(r.Context(), cartID, strict)
 		if err != nil {
 			common.WriteError(w, r, err, "load cart")
 			return
@@ -417,7 +424,7 @@ func (h *Handler) QuoteTax(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "cart service not configured", nil)
 		return
 	}
-	cart, err := h.Svc.cartFor(r.Context(), chi.URLParam(r, "id"), ownerOnly)
+	cart, err := h.Svc.cartFor(r.Context(), chi.URLParam(r, "id"), strict)
 	if err != nil {
 		common.WriteError(w, r, err, "load cart")
 		return

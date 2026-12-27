@@ -40,6 +40,10 @@ type AdminHandler struct {
 	Pool *pgxpool.Pool
 	// Events announces a cancellation. Optional: nil skips the event.
 	Events *events.Bus
+	// Shipments moves the shipment of an order together with the order. Optional.
+	Shipments interface {
+		Advance(ctx context.Context, orderID pgtype.UUID, to dbgen.OrderStatus) (bool, error)
+	}
 }
 
 var errOrderStatusChanged = errors.New("order status changed concurrently")
@@ -99,6 +103,13 @@ func (h *AdminHandler) changeStatus(ctx context.Context, tenantID, orderID pgtyp
 	if !isAllowedTransition(current, target) {
 		return common.NewAppError("INVALID_STATE", "cannot transition to equal or previous state", http.StatusConflict, nil)
 	}
+	if h.Shipments != nil {
+		if moved, err := h.Shipments.Advance(ctx, orderID, target); err != nil {
+			return fmt.Errorf("advance shipment: %w", err)
+		} else if moved {
+			return nil
+		}
+	}
 	if target == dbgen.OrderStatusCANCELLED && h.Pool != nil {
 		// Cancelling also gives back the stock and flash-sale quota the order
 		// holds and expires its pending payments, in one transaction.
@@ -151,7 +162,7 @@ func (h *AdminHandler) cancelPending(ctx context.Context, tenantID, orderID pgty
 		if ord.Status != dbgen.OrderStatusPENDINGPAYMENT {
 			return errOrderStatusChanged
 		}
-		if err := expirePendingPayments(ctx, qtx, orderID); err != nil {
+		if err := expirePendingPayments(ctx, qtx, orderID, "admin"); err != nil {
 			return err
 		}
 		if _, err := qtx.AdminUpdateOrderStatusIfAllowed(ctx, dbgen.AdminUpdateOrderStatusIfAllowedParams{ID: orderID, TenantID: tenantID, Status: dbgen.OrderStatusCANCELLED}); err != nil {
@@ -213,7 +224,7 @@ func (h *AdminHandler) cancelPaid(ctx context.Context, tenantID, orderID pgtype.
 				captured = append(captured, p)
 			}
 		}
-		if err := expirePendingPayments(ctx, qtx, orderID); err != nil {
+		if err := expirePendingPayments(ctx, qtx, orderID, "admin"); err != nil {
 			return err
 		}
 		if _, err := qtx.AdminUpdateOrderStatusIfAllowed(ctx, dbgen.AdminUpdateOrderStatusIfAllowedParams{ID: orderID, TenantID: tenantID, Status: dbgen.OrderStatusCANCELLED}); err != nil {
@@ -247,12 +258,12 @@ func (h *AdminHandler) cancelPaid(ctx context.Context, tenantID, orderID pgtype.
 
 // expirePendingPayments expires the order's open intents, each with a payment
 // event, so none of them is reused for an order that is being cancelled.
-func expirePendingPayments(ctx context.Context, qtx *dbgen.Queries, orderID pgtype.UUID) error {
+func expirePendingPayments(ctx context.Context, qtx *dbgen.Queries, orderID pgtype.UUID, source string) error {
 	paymentIDs, err := qtx.ExpirePendingPaymentsByOrder(ctx, orderID)
 	if err != nil {
 		return fmt.Errorf("expire payments: %w", err)
 	}
-	eventPayload, _ := json.Marshal(map[string]any{"source": "admin", "reason": "order_cancelled"})
+	eventPayload, _ := json.Marshal(map[string]any{"source": source, "reason": "order_cancelled"})
 	for _, pid := range paymentIDs {
 		if err := qtx.InsertPaymentEvent(ctx, dbgen.InsertPaymentEventParams{PaymentID: pid, Status: dbgen.PaymentStatusEXPIRED, Payload: eventPayload}); err != nil {
 			return fmt.Errorf("insert payment event: %w", err)

@@ -29,7 +29,9 @@ func TestCheckoutNeverChargesMoreThanTheCartShowed(t *testing.T) {
 	e.requireNoOrder(t)
 	require.Equal(t, 10, e.d.Stock(e.variant))
 
-	// The cart has the new price now, so the shopper can agree by sending it again.
+	// The shopper agrees after having seen the draft.
+	_, err = e.svc.CreateDraft(e.ctx, &e.user, e.input(nil))
+	require.NoError(t, err)
 	out, err := e.svc.Create(e.ctx, &e.user, e.input(nil))
 	require.NoError(t, err)
 	require.Equal(t, 12000, e.paidPrice())
@@ -71,13 +73,17 @@ func TestFlashSaleEndsWhileInTheCart(t *testing.T) {
 	e.exec(t, `UPDATE flash_sale_items SET sold_count = 1 WHERE campaign_id = $1`, campaign)
 	_, err = e.svc.Create(e.ctx, &e.user, e.input(nil))
 	requireAppError(t, err, http.StatusConflict, "PRICE_CHANGED")
-	require.Zero(t, e.d.Int(`SELECT count(*) FROM cart_items WHERE cart_id = $1 AND campaign_id IS NOT NULL`, e.cart), "too few are left at the sale price")
+	draft, err = e.svc.CreateDraft(e.ctx, &e.user, e.input(nil))
+	require.NoError(t, err)
+	require.Equal(t, int64(2*10000), draft.Totals.Subtotal, "too few are left at the sale price")
 
 	e.exec(t, `UPDATE flash_sale_items SET sold_count = 0 WHERE campaign_id = $1`, campaign)
 	sale()
 	e.exec(t, `UPDATE flash_sale_campaigns SET ends_at = now() - interval '1 second' WHERE id = $1`, campaign)
 	_, err = e.svc.Create(e.ctx, &e.user, e.input(nil))
 	requireAppError(t, err, http.StatusConflict, "PRICE_CHANGED")
+	_, err = e.svc.CreateDraft(e.ctx, &e.user, e.input(nil))
+	require.NoError(t, err)
 	_, err = e.svc.Create(e.ctx, &e.user, e.input(nil))
 	require.NoError(t, err)
 	require.Equal(t, 10000, e.paidPrice())

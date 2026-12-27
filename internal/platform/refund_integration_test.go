@@ -695,6 +695,38 @@ func TestAdminRefundUnsupportedProvider(t *testing.T) {
 	require.Equal(t, 0, e.refundCount(s.ret))
 }
 
+// The customer paid by transfer, so staff transfer the money back and record it.
+func TestAdminRefundByHand(t *testing.T) {
+	e := newRTest(t)
+	s := e.seed(e.tenA, e.userA, "manual")
+	require.Equal(t, http.StatusBadRequest, e.refund(e.tenA, s.ret, map[string]any{"method": "cash"}).Status)
+	res := e.refund(e.tenA, s.ret, map[string]any{"method": "manual", "amount": 1000, "reason": "BCA 123"})
+	require.Equal(t, http.StatusOK, res.Status, res.Raw)
+	require.Zero(t, e.gw.callCount(), "no gateway is asked")
+	row := e.refundRow(s.ret)
+	require.Equal(t, "SUCCEEDED", row.status)
+	require.Equal(t, "manual", row.providerStatus)
+	require.Equal(t, "REFUNDED", e.returnStatus(s.ret))
+	status, refunded := e.paymentRow(s.payment)
+	require.Equal(t, "PARTIALLY_REFUNDED", status)
+	require.EqualValues(t, 1000, refunded)
+	require.Equal(t, "REFUND_ALREADY_ISSUED", e.refund(e.tenA, s.ret, map[string]any{"method": "manual"}).errCode())
+
+	// The gateway refused the refund for good: the same return can be paid back by hand.
+	s = e.seed(e.tenA, e.userA, "fake")
+	e.gw.set(payment.RefundResult{}, &payment.RefundError{Definite: true, Code: "NOT_SUPPORTED", Message: "channel"})
+	require.Equal(t, http.StatusBadGateway, e.refund(e.tenA, s.ret, nil).Status)
+	require.Equal(t, http.StatusOK, e.refund(e.tenA, s.ret, map[string]any{"method": "manual"}).Status)
+
+	// But not while the gateway may still pay: the customer would get it twice.
+	s = e.seed(e.tenA, e.userA, "fake")
+	e.gw.set(payment.RefundResult{}, context.DeadlineExceeded)
+	require.Equal(t, http.StatusBadGateway, e.refund(e.tenA, s.ret, nil).Status)
+	res = e.refund(e.tenA, s.ret, map[string]any{"method": "manual"})
+	require.Equal(t, http.StatusConflict, res.Status)
+	require.Equal(t, "REFUND_IN_PROGRESS", res.errCode())
+}
+
 func TestAdminRefundDefiniteFailureRotatesKey(t *testing.T) {
 	e := newRTest(t)
 	s := e.seed(e.tenA, e.userA, "fake")
@@ -1263,12 +1295,12 @@ func TestWebhookSettlementDoesNotRegressRefundedPayment(t *testing.T) {
 			s := e.seed(e.tenA, e.userA, "fake")
 			e.exec(`UPDATE payments SET status=$2::payment_status, refunded_amount=$3 WHERE id=$1`, s.payment, refundedStatus, orderTotal/2)
 			wh := payment.Webhook{Q: dbgen.New(e.pool), Pool: e.pool, Providers: map[string]payment.Provider{
-				"wh": webhookProvider{orderID: s.order, status: "PAID"},
+				"fake": webhookProvider{orderID: s.order, status: "PAID"},
 			}}
 			r := chi.NewRouter()
 			r.Post("/webhooks/{provider}", wh.Handle)
 			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/webhooks/wh", strings.NewReader(`{"transaction_status":"settlement"}`)))
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/webhooks/fake", strings.NewReader(`{"transaction_status":"settlement"}`)))
 			require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 			status, refunded := e.paymentRow(s.payment)
 			require.Equal(t, refundedStatus, status)

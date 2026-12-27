@@ -4,7 +4,7 @@
 -- The bundles a shopper chose with their items, in the order they were chosen.
 -- running is false for a bundle that is over; it saves nothing.
 SELECT cb.bundle_id, b.name, b.price, cb.qty AS wanted, cb.shown_discount, bi.variant_id, bi.qty AS item_qty,
-       (b.active AND (b.starts_at IS NULL OR b.starts_at <= now()) AND (b.ends_at IS NULL OR b.ends_at > now()))::boolean AS running
+       (b.active AND b.deleted_at IS NULL AND (b.starts_at IS NULL OR b.starts_at <= now()) AND (b.ends_at IS NULL OR b.ends_at > now()))::boolean AS running
 FROM cart_bundles cb
 JOIN carts c ON c.id = cb.cart_id
 JOIN bundles b ON b.id = cb.bundle_id AND b.tenant_id = c.tenant_id
@@ -45,7 +45,7 @@ FROM bundles b
 JOIN bundle_items bi ON bi.bundle_id = b.id
 JOIN product_variants v ON v.id = bi.variant_id
 JOIN products p ON p.id = v.product_id AND p.tenant_id = b.tenant_id
-WHERE b.id = sqlc.arg(id) AND b.tenant_id = sqlc.arg(tenant_id)
+WHERE b.id = sqlc.arg(id) AND b.tenant_id = sqlc.arg(tenant_id) AND b.deleted_at IS NULL
 ORDER BY bi.position, bi.variant_id;
 
 -- name: ListBundlesOfProduct :many
@@ -56,7 +56,7 @@ FROM bundles b
 JOIN bundle_items bi ON bi.bundle_id = b.id
 JOIN product_variants v ON v.id = bi.variant_id
 JOIN products p ON p.id = v.product_id AND p.tenant_id = b.tenant_id
-WHERE b.tenant_id = sqlc.arg(tenant_id) AND b.active
+WHERE b.tenant_id = sqlc.arg(tenant_id) AND b.active AND b.deleted_at IS NULL
   AND (b.starts_at IS NULL OR b.starts_at <= now()) AND (b.ends_at IS NULL OR b.ends_at > now())
   AND EXISTS (SELECT 1 FROM bundle_items own JOIN product_variants ov ON ov.id = own.variant_id WHERE own.bundle_id = b.id AND ov.product_id = sqlc.arg(product_id))
   AND NOT EXISTS (SELECT 1 FROM bundle_items x JOIN product_variants xv ON xv.id = x.variant_id JOIN products xp ON xp.id = xv.product_id

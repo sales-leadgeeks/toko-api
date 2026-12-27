@@ -384,6 +384,7 @@ type Bundle struct {
 	EndsAt    pgtype.Timestamptz `json:"ends_at"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt pgtype.Timestamptz `json:"deleted_at"`
 }
 
 type BundleItem struct {

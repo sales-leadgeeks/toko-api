@@ -1,11 +1,13 @@
 package admin
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -15,6 +17,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/catalog"
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/db/txretry"
 	"github.com/noah-isme/backend-toko/internal/events"
 )
 
@@ -113,6 +116,13 @@ type variantPayload struct {
 	Attributes json.RawMessage `json:"attributes"`
 	// WeightGram: null clears it, a missing key leaves it unchanged.
 	WeightGram weightField `json:"weightGram"`
+}
+
+func (v variantPayload) lockOrder() string {
+	if v.ID == nil || strings.TrimSpace(*v.ID) == "" {
+		return "~" // after every id
+	}
+	return strings.ToLower(strings.TrimSpace(*v.ID))
 }
 
 type productPayload struct {
@@ -803,7 +813,11 @@ func writeChildRows(ctx context.Context, q dbgen.Querier, id pgtype.UUID, payloa
 			}
 		}
 	}
-	for _, variant := range payload.Variants {
+	// Ascending by id, like every transaction that locks variants (internal/reservation).
+	// New ones, which nobody else can lock, keep their order at the end.
+	variants := slices.Clone(payload.Variants)
+	slices.SortStableFunc(variants, func(a, b variantPayload) int { return cmp.Compare(a.lockOrder(), b.lockOrder()) })
+	for _, variant := range variants {
 		if string(variant.Attributes) == "null" {
 			variant.Attributes = nil
 		}
@@ -861,15 +875,17 @@ func (h *CatalogHandler) inTx(ctx context.Context, f func(dbgen.Querier) error) 
 	if h.Pool == nil {
 		return f(h.Q)
 	}
-	tx, err := h.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := f(dbgen.New(tx)); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
+		tx, err := h.Pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if err := f(dbgen.New(tx)); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	})
 }
 
 func productWriteError(err error) error {

@@ -69,6 +69,7 @@ type Querier interface {
 	AdminCreateCategory(ctx context.Context, arg AdminCreateCategoryParams) (AdminCreateCategoryRow, error)
 	AdminCreateProduct(ctx context.Context, arg AdminCreateProductParams) (pgtype.UUID, error)
 	AdminDeleteBrand(ctx context.Context, arg AdminDeleteBrandParams) (int64, error)
+	// It stays for the carts that refer to it; the checkout tells them that it is over.
 	AdminDeleteBundle(ctx context.Context, arg AdminDeleteBundleParams) (int64, error)
 	AdminDeleteCategory(ctx context.Context, arg AdminDeleteCategoryParams) (int64, error)
 	AdminDeleteProduct(ctx context.Context, arg AdminDeleteProductParams) (int64, error)

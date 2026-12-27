@@ -3,17 +3,17 @@
 -- name: AdminListBundles :many
 SELECT b.id, b.name, b.price, b.active, b.starts_at, b.ends_at, b.created_at, b.updated_at, count(*) OVER () AS total
 FROM bundles b
-WHERE b.tenant_id = sqlc.arg(tenant_id)
+WHERE b.tenant_id = sqlc.arg(tenant_id) AND b.deleted_at IS NULL
 ORDER BY b.created_at DESC, b.id
 LIMIT sqlc.arg(limit_value) OFFSET sqlc.arg(offset_value);
 
 -- name: AdminGetBundle :one
 SELECT id, name, price, active, starts_at, ends_at, created_at, updated_at FROM bundles
-WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id);
+WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id) AND deleted_at IS NULL;
 
 -- name: AdminLockBundle :one
 SELECT id, name, price, active, starts_at, ends_at, created_at, updated_at FROM bundles
-WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id) FOR UPDATE;
+WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id) AND deleted_at IS NULL FOR UPDATE;
 
 -- name: AdminListBundleItems :many
 SELECT bi.bundle_id, bi.variant_id, bi.qty, v.sku, v.price, v.stock, v.product_id, p.title, p.slug, p.status
@@ -32,10 +32,12 @@ RETURNING id;
 -- name: AdminUpdateBundle :exec
 UPDATE bundles SET name = sqlc.arg(name), price = sqlc.arg(price), active = sqlc.arg(active),
     starts_at = sqlc.narg(starts_at), ends_at = sqlc.narg(ends_at), updated_at = now()
-WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id);
+WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id) AND deleted_at IS NULL;
 
 -- name: AdminDeleteBundle :execrows
-DELETE FROM bundles WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id);
+-- It stays for the carts that refer to it; the checkout tells them that it is over.
+UPDATE bundles SET deleted_at = now(), active = false
+WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id) AND deleted_at IS NULL;
 
 -- name: AdminClearBundleItems :exec
 DELETE FROM bundle_items bi USING bundles b

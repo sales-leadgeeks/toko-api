@@ -92,6 +92,9 @@ func (h *Handler) record(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		user, signedIn := common.UserUUID(r)
 		visitor := common.ClientIP(r)
+		if common.TokenRejected(r.Context()) {
+			visitor = "" // a customer whose consent is not known
+		}
 		if signedIn {
 			visitor = user.String()
 			// Without consent a search goes to the customer's own history only.

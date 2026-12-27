@@ -127,10 +127,44 @@ func TestAppendEventOptsSilentEmitsNothing(t *testing.T) {
 	require.Equal(t, dbgen.OrderStatusDELIVERED, queries.orders[orderID.String()].Status)
 	require.Empty(t, store.topics)
 
-	// Otherwise the event is announced (a repeated status is allowed).
 	_, _, err = svc.AppendEvent(ctx, toPGUUID(orderID), dbgen.ShipmentStatusDELIVERED, nil, nil, nil, []byte(`{}`))
 	require.NoError(t, err)
-	require.Equal(t, []string{events.TopicShipmentDelivered}, store.topics)
+	require.Empty(t, store.topics, "the parcel had arrived already")
+}
+
+// Couriers leave steps out and send one callback per hub.
+func TestShipmentsMoveForwardOnly(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	orderID := uuid.New()
+	queries := newMockQueries()
+	queries.addOrder(dbgen.Order{ID: toPGUUID(orderID), UserID: toPGUUID(uuid.New()), Status: dbgen.OrderStatusPACKED}, "buyer@example.com")
+	queries.storeShipment(dbgen.Shipment{ID: toPGUUID(uuid.New()), OrderID: toPGUUID(orderID), Status: dbgen.ShipmentStatusPENDING})
+	store := &recordingEventStore{}
+	svc := &shipping.Service{Q: queries, Events: &events.Bus{Store: store}}
+	for i, step := range []struct {
+		status dbgen.ShipmentStatus
+		ok     bool
+		order  dbgen.OrderStatus
+	}{
+		{dbgen.ShipmentStatusPICKED, true, dbgen.OrderStatusPACKED},
+		{dbgen.ShipmentStatusSHIPPED, true, dbgen.OrderStatusSHIPPED},
+		{dbgen.ShipmentStatusSHIPPED, true, dbgen.OrderStatusSHIPPED},
+		{dbgen.ShipmentStatusSHIPPED, true, dbgen.OrderStatusSHIPPED},
+		{dbgen.ShipmentStatusPICKED, false, dbgen.OrderStatusSHIPPED},
+		{dbgen.ShipmentStatusDELIVERED, true, dbgen.OrderStatusDELIVERED},
+		{dbgen.ShipmentStatusSHIPPED, false, dbgen.OrderStatusDELIVERED},
+	} {
+		_, _, err := svc.AppendEvent(ctx, toPGUUID(orderID), step.status, nil, nil, nil, []byte(`{}`))
+		if step.ok {
+			require.NoError(t, err, i)
+		} else {
+			require.ErrorIs(t, err, shipping.ErrInvalidShipmentTransition, i)
+		}
+		require.Equal(t, step.order, queries.orders[orderID.String()].Status, i)
+	}
+	require.Equal(t, []string{events.TopicShipmentShipped, events.TopicShipmentDelivered}, store.topics, "one mail per step, not per scan")
+	require.Len(t, queries.events, 5)
 }
 
 type recordingEventStore struct {

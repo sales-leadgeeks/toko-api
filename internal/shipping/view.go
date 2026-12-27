@@ -65,7 +65,7 @@ func newTrackingView(order dbgen.Order, shipment dbgen.GetShipmentByOrderRow, ev
 		Service:        option.Service,
 		Tracking:       make([]TrackingEvent, 0, len(events)),
 	}
-	view.Status, view.StatusLabel = customerStatus(resolveStatus(shipment.Status, shipment.LastStatus))
+	view.Status, view.StatusLabel = customerStatus(furthest(resolveStatus(shipment.Status, shipment.LastStatus), order.Status))
 	for _, ev := range events {
 		status, _ := customerStatus(ev.Status)
 		view.Tracking = append(view.Tracking, TrackingEvent{
@@ -85,6 +85,16 @@ func newTrackingView(order dbgen.Order, shipment dbgen.GetShipmentByOrderRow, ev
 		view.EstimatedDelivery = &at
 	}
 	return view
+}
+
+// furthest is the status of the shipment, or that of the order when staff moved only the
+// order.
+func furthest(shipment dbgen.ShipmentStatus, order dbgen.OrderStatus) dbgen.ShipmentStatus {
+	byOrder, ok := orderToShipment[order]
+	if from, known := shipmentRank[shipment]; ok && known && shipmentRank[byOrder] > from {
+		return byOrder
+	}
+	return shipment
 }
 
 var numbers = regexp.MustCompile(`\d+`)

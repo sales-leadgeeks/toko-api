@@ -318,6 +318,9 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 			}
 			return err
 		}
+		if err := expirePendingPayments(ctx, qtx, ord.ID, "customer"); err != nil {
+			return err
+		}
 		if _, err := reservation.ReleaseOrder(ctx, qtx, ord.ID, dbgen.InventoryReservationStatusRELEASED); err != nil {
 			return err
 		}

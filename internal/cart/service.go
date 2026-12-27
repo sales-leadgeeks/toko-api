@@ -61,15 +61,17 @@ func validQty(qty int) error {
 type access int
 
 const (
-	// ownerOnly carts need the token of their customer.
-	ownerOnly access = iota
-	// ownerOrNoToken also serves requests without a signed-in customer, because
-	// clients read a cart by id and change its voucher without sending a token.
-	ownerOrNoToken
+	// strict answers 401 when the token is no longer valid, so that the client gets a
+	// new one instead of changing the cart as a guest.
+	strict access = iota
+	// lenient serves such a request like one without a token.
+	lenient
 )
 
 // cartFor loads a cart of the request's tenant that the caller may use. Another
-// customer's cart is reported like one that does not exist.
+// customer's cart is reported like one that does not exist. Without a token the id is
+// enough: the storefront keeps the id of a customer's cart after the session ended, and
+// sends no token when it changes a voucher (docs/WEB_HANDOFF.md WEB-25).
 func (s *Service) cartFor(ctx context.Context, cartID string, who access) (dbgen.Cart, error) {
 	if s == nil || s.Q == nil {
 		return dbgen.Cart{}, errors.New("cart service not configured")
@@ -99,10 +101,10 @@ func (s *Service) cartFor(ctx context.Context, cartID string, who access) (dbgen
 		return cart, nil
 	case signedIn:
 		return dbgen.Cart{}, notFound("cart not found")
-	case who == ownerOrNoToken:
-		return cart, nil
-	default:
+	case who == strict && common.TokenRejected(ctx):
 		return dbgen.Cart{}, common.ErrUnauthorized()
+	default:
+		return cart, nil
 	}
 }
 
@@ -258,7 +260,7 @@ func (s *Service) addItem(ctx context.Context, cartID string, productID string, 
 			return invalidInput("invalid variant id")
 		}
 	}
-	return s.edit(ctx, cartID, ownerOnly, func(s *Service, cart dbgen.Cart) error {
+	return s.edit(ctx, cartID, strict, func(s *Service, cart dbgen.Cart) error {
 		return s.addLine(ctx, cart, pID, vID, qty, campaignID)
 	})
 }
@@ -415,7 +417,7 @@ func (s *Service) UpdateQty(ctx context.Context, cartID, itemID string, qty int)
 	if err != nil {
 		return invalidInput("invalid item id")
 	}
-	return s.edit(ctx, cartID, ownerOnly, func(s *Service, cart dbgen.Cart) error {
+	return s.edit(ctx, cartID, strict, func(s *Service, cart dbgen.Cart) error {
 		item, err := s.Q.GetCartItem(ctx, dbgen.GetCartItemParams{ID: id, CartID: cart.ID})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return notFound("cart item not found")
@@ -434,7 +436,7 @@ func (s *Service) RemoveItem(ctx context.Context, cartID string, itemID string) 
 	if err != nil {
 		return invalidInput("invalid item id")
 	}
-	return s.edit(ctx, cartID, ownerOnly, func(s *Service, cart dbgen.Cart) error {
+	return s.edit(ctx, cartID, strict, func(s *Service, cart dbgen.Cart) error {
 		if err := s.Q.DeleteCartItem(ctx, dbgen.DeleteCartItemParams{ID: id, CartID: cart.ID}); err != nil {
 			return fmt.Errorf("delete cart item: %w", err)
 		}
@@ -456,7 +458,7 @@ func (s *Service) ApplyVoucher(ctx context.Context, cartID string, code string) 
 		return AppliedVoucher{}, invalidInput("voucher code required")
 	}
 	var applied AppliedVoucher
-	err := s.edit(ctx, cartID, ownerOrNoToken, func(s *Service, cart dbgen.Cart) error {
+	err := s.edit(ctx, cartID, lenient, func(s *Service, cart dbgen.Cart) error {
 		var err error
 		if applied, err = s.evaluateVoucher(ctx, cart, code); err != nil {
 			return err
@@ -468,7 +470,7 @@ func (s *Service) ApplyVoucher(ctx context.Context, cartID string, code string) 
 
 // RemoveVoucher clears an applied voucher.
 func (s *Service) RemoveVoucher(ctx context.Context, cartID string) error {
-	return s.edit(ctx, cartID, ownerOrNoToken, func(s *Service, cart dbgen.Cart) error {
+	return s.edit(ctx, cartID, lenient, func(s *Service, cart dbgen.Cart) error {
 		return s.setVoucher(ctx, cart, pgtype.Text{})
 	})
 }
@@ -490,7 +492,7 @@ func (s *Service) Merge(ctx context.Context, guestCartID string, userID string) 
 	ctx = common.WithUserID(ctx, userID)
 	var merged string
 	err = s.InTx(ctx, func(s *Service) error {
-		guestCart, err := s.cartFor(ctx, guestCartID, ownerOnly)
+		guestCart, err := s.cartFor(ctx, guestCartID, strict)
 		if err != nil {
 			return err
 		}

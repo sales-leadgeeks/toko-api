@@ -22,7 +22,7 @@ func (m Middleware) Authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, err := m.authenticateRequest(r)
 		if err != nil && !errors.Is(err, errNoToken) {
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, r.WithContext(common.WithRejectedToken(r.Context())))
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))

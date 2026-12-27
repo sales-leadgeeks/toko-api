@@ -331,20 +331,53 @@ func TestWebhookIntegration_AdminConfirmPaymentSettlesManualTransfer(t *testing.
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	require.Equal(t, "PAID", body.Data["orderStatus"])
 	require.Equal(t, "PAID", body.Data["paymentStatus"])
-	require.Equal(t, fx.UUIDString(o.PaymentID), body.Data["paymentId"])
 
 	require.Equal(t, "PAID", e.d.OrderStatus(o.ID))
-	require.Equal(t, "PAID", e.d.PaymentStatus(o.PaymentID))
+	require.Equal(t, "manual PAID 10000", e.d.Str(`SELECT provider || ' ' || status || ' ' || amount FROM payments WHERE id = $1`, body.Data["paymentId"]))
+	require.Equal(t, "EXPIRED", e.d.PaymentStatus(o.PaymentID), "the provider got nothing")
 	require.Equal(t, "COMMITTED", e.d.ReservationStatus(o.ReservationIDs[0]))
 	require.Equal(t, "COMMITTED", e.d.Str(`SELECT status FROM flash_sale_order_items WHERE order_id = $1`, o.ID))
 	require.Equal(t, 8, e.d.Stock(e.variant))
-	require.Equal(t, "admin", e.d.Str(`SELECT payload->>'source' FROM payment_events WHERE payment_id = $1 AND status = 'PAID'`, o.PaymentID))
+	require.Equal(t, "admin", e.d.Str(`SELECT payload->>'source' FROM payment_events WHERE payment_id = $1 AND status = 'PAID'`, body.Data["paymentId"]))
 	require.Equal(t, 1, e.d.Events(o.ID, events.TopicOrderPaid))
-
-	// Confirming again, or confirming a provider PAID afterwards, changes nothing.
 	require.Equal(t, http.StatusConflict, e.confirm(t, o.ID, e.tenant, ``).Code)
+
+	// The customer pays the link as well: staff have to pay it back.
 	require.Equal(t, http.StatusNoContent, e.post(t, o.ID, "PAID", 1))
 	require.Equal(t, 1, e.d.Events(o.ID, events.TopicOrderPaid))
+	require.Equal(t, 1, e.d.Events(o.ID, events.TopicPaymentLate))
+	require.Equal(t, fx.UUIDString(o.PaymentID), e.d.Str(`SELECT payment_id::text FROM payment_events WHERE payload->>'event' = $1 AND payment_id = $2`, payment.DuplicateCaptureEvent, o.PaymentID))
+	require.Equal(t, 8, e.d.Stock(e.variant))
+}
+
+// The money came through the provider, whose callback did not settle the order.
+func TestWebhookIntegration_AdminConfirmsAGatewayPayment(t *testing.T) {
+	e := newWebhookEnv(t)
+	o := e.order(dbgen.OrderStatusPENDINGPAYMENT, dbgen.PaymentStatusPENDING, dbgen.InventoryReservationStatusRESERVED)
+	require.Equal(t, http.StatusBadRequest, e.confirm(t, o.ID, e.tenant, `{"method":"cash"}`).Code)
+	require.Equal(t, http.StatusOK, e.confirm(t, o.ID, e.tenant, `{"method":"gateway"}`).Code)
+	require.Equal(t, "PAID", e.d.PaymentStatus(o.PaymentID))
+	require.Equal(t, http.StatusNoContent, e.post(t, o.ID, "PAID", 1), "the late callback is the same money")
+	require.Equal(t, 1, e.d.Events(o.ID, events.TopicOrderPaid))
+	require.Zero(t, e.d.Events(o.ID, events.TopicPaymentLate))
+}
+
+// The customer paid by transfer and uploaded a proof; then the provider's link ends.
+func TestWebhookIntegration_ProofKeepsTheOrder(t *testing.T) {
+	for _, status := range []string{"EXPIRED", "FAILED"} {
+		t.Run(status, func(t *testing.T) {
+			e := newWebhookEnv(t)
+			o := e.order(dbgen.OrderStatusPENDINGPAYMENT, dbgen.PaymentStatusPENDING, dbgen.InventoryReservationStatusRESERVED)
+			e.d.Proof(o.ID, e.user, time.Now())
+			require.Equal(t, http.StatusNoContent, e.post(t, o.ID, status, 1))
+			require.Equal(t, status, e.d.PaymentStatus(o.PaymentID))
+			require.Equal(t, "PENDING_PAYMENT", e.d.OrderStatus(o.ID))
+			require.Equal(t, "RESERVED", e.d.ReservationStatus(o.ReservationIDs[0]))
+			require.Zero(t, e.d.AllEvents(o.ID), "the customer is not told that nothing arrived")
+			require.Equal(t, http.StatusOK, e.confirm(t, o.ID, e.tenant, ``).Code)
+			require.Equal(t, "PAID", e.d.OrderStatus(o.ID))
+		})
+	}
 }
 
 func TestWebhookIntegration_AdminConfirmPaymentRejectsExpiredAndForeignOrders(t *testing.T) {

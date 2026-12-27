@@ -86,7 +86,8 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 			obs.ShippingWebhookTotal.WithLabelValues(courierLabel, outcome).Inc()
 		}
 	}()
-	key := fmt.Sprintf("shwh:%s:%s", courier, common.Sha256Hex(string(body)))
+	// Some couriers send everything in the query and no body.
+	key := fmt.Sprintf("shwh:%s:%s", courier, common.Sha256Hex(r.URL.RawQuery+"\n"+string(body)))
 	ok, err := h.Replay.SetNX(r.Context(), key, "1", h.ReplayTTL).Result()
 	if err != nil {
 		span.RecordError(err)

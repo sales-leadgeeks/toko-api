@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -52,6 +53,8 @@ type Input struct {
 	ShippingCost      *int64  `json:"shippingCost"`
 	PaymentMethod     string  `json:"paymentMethod"`
 	Notes             *string `json:"notes"`
+	// ExpectedTotal is the total the shopper agreed to. A higher one is refused.
+	ExpectedTotal *int64 `json:"expectedTotal"`
 	// IdempotencyKey is the Idempotency-Key header; it names one checkout attempt.
 	IdempotencyKey string `json:"-"`
 }
@@ -95,6 +98,8 @@ type DraftOutput struct {
 	Voucher *DraftVoucher `json:"voucher,omitempty"`
 	// Bundles are part of the discount in Totals.
 	Bundles []cart.Bundle `json:"bundles"`
+	// PriceChanges are the lines that changed since the shopper last saw the cart.
+	PriceChanges []cart.PriceChange `json:"priceChanges"`
 }
 
 // DraftVoucher tells the review page whether the cart's voucher applies.
@@ -336,8 +341,8 @@ var errCartChanged = &common.AppError{
 	Details:    map[string]any{"retryable": true},
 }
 
-// errPriceChanged asks the shopper to look at the new prices, which the cart
-// already has. A price that fell is simply charged.
+// errPriceChanged asks the shopper to look at the new prices, which reading the cart or
+// the draft shows. A price that fell is simply charged.
 func errPriceChanged(changes cart.Changes) error {
 	details := map[string]any{"items": changes.Lines, "retryable": true}
 	if len(changes.Bundles) > 0 {
@@ -347,6 +352,16 @@ func errPriceChanged(changes cart.Changes) error {
 		HTTPStatus: http.StatusConflict, Code: "PRICE_CHANGED",
 		Message: "prices in the cart have changed, please check the new total",
 		Details: details,
+	}
+}
+
+// errTotalRose is errPriceChanged for a total that rose without a line having changed,
+// such as when staff lowered a voucher.
+func errTotalRose(total int64) error {
+	return &common.AppError{
+		HTTPStatus: http.StatusConflict, Code: "PRICE_CHANGED",
+		Message: "the total has changed, please check it",
+		Details: map[string]any{"items": []cart.PriceChange{}, "total": total, "retryable": true},
 	}
 }
 
@@ -369,18 +384,8 @@ type placed struct {
 // when the cart's weight or voucher changed after it was priced.
 func (s *Service) placeOrder(ctx context.Context, att attempt, cartID pgtype.UUID, in Input, city string, shippingAddress []byte) (placed, error) {
 	for try := 1; ; try++ {
-		// Outside the transaction, so that the new prices stay when the order is
-		// refused.
-		var changes cart.Changes
-		err := txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) (err error) {
-			changes, err = s.Pricer.Refresh(ctx, s.Q, cartID)
-			return err
-		})
-		if err != nil {
+		if err := s.currentPrices(ctx, cartID); err != nil {
 			return placed{}, err
-		}
-		if changes.CostMore() {
-			return placed{}, errPriceChanged(changes)
 		}
 		// The provider is asked outside the transaction: no lock is held while
 		// waiting for it.
@@ -419,6 +424,21 @@ func (s *Service) placeOrder(ctx context.Context, att attempt, cartID pgtype.UUI
 		}
 		return placed{}, err
 	}
+}
+
+// currentPrices gives the cart its current prices. When something costs more than the
+// shopper last saw it changes nothing and returns PRICE_CHANGED: the same request is
+// refused again until the shopper has read the cart or the draft.
+func (s *Service) currentPrices(ctx context.Context, cartID pgtype.UUID) error {
+	return txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
+		return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+			changes, err := s.Pricer.Refresh(ctx, s.Q.WithTx(tx), cartID)
+			if err == nil && changes.CostMore() {
+				err = errPriceChanged(changes)
+			}
+			return err
+		})
+	})
 }
 
 // createOrderTx creates the order, its items and its reservations in one
@@ -503,6 +523,9 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	if summary.Total <= 0 {
 		return placed{}, errOrderTotalNotPayable(summary.Total)
 	}
+	if in.ExpectedTotal != nil && int64(summary.Total) > *in.ExpectedTotal {
+		return placed{}, errTotalRose(int64(summary.Total))
+	}
 
 	key, fingerprint := att.columns()
 	order, err := qtx.CreateOrder(ctx, dbgen.CreateOrderParams{
@@ -563,7 +586,9 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	}
 	reservationExpiry := time.Now().Add(reservationTTL)
 	byVariant := sortedByVariant(items)
-	for _, it := range byVariant {
+	// A variant can have two lines, one of them at a sale price, and two variants can
+	// share the quota of their product.
+	for _, it := range addUp(byVariant, func(it dbgen.ListCartItemsRow) any { return it.VariantID }) {
 		if _, err := qtx.ReserveVariantStock(ctx, dbgen.ReserveVariantStockParams{ID: it.VariantID, Qty: it.Qty}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return placed{}, errOutOfStock("insufficient stock for "+it.Title, it)
@@ -582,25 +607,20 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 		}
 	}
 
-	var campaignIDs, productIDs []pgtype.UUID
-	for _, it := range byVariant {
-		if it.CampaignID.Valid {
-			campaignIDs = append(campaignIDs, it.CampaignID)
-			productIDs = append(productIDs, it.ProductID)
+	onSale := addUp(
+		slices.DeleteFunc(byVariant, func(it dbgen.ListCartItemsRow) bool { return !it.CampaignID.Valid }),
+		func(it dbgen.ListCartItemsRow) any { return [2]pgtype.UUID{it.CampaignID, it.ProductID} },
+	)
+	if len(onSale) > 0 {
+		lock := dbgen.LockFlashSaleItemsForCampaignProductsParams{}
+		for _, it := range onSale {
+			lock.CampaignIds, lock.ProductIds = append(lock.CampaignIds, it.CampaignID), append(lock.ProductIds, it.ProductID)
 		}
-	}
-	if len(campaignIDs) > 0 {
-		if _, err := qtx.LockFlashSaleItemsForCampaignProducts(ctx, dbgen.LockFlashSaleItemsForCampaignProductsParams{
-			CampaignIds: campaignIDs,
-			ProductIds:  productIDs,
-		}); err != nil {
+		if _, err := qtx.LockFlashSaleItemsForCampaignProducts(ctx, lock); err != nil {
 			return placed{}, err
 		}
 	}
-	for _, it := range byVariant {
-		if !it.CampaignID.Valid {
-			continue
-		}
+	for _, it := range onSale {
 		if _, err := qtx.ReserveFlashSaleItem(ctx, dbgen.ReserveFlashSaleItemParams{
 			OrderID:    order.ID,
 			CampaignID: it.CampaignID,
@@ -672,6 +692,22 @@ func clearOrderedLines(ctx context.Context, q *dbgen.Queries, cartID pgtype.UUID
 	return nil
 }
 
+// addUp returns one line per key with the quantity of all of them, in their order.
+func addUp(lines []dbgen.ListCartItemsRow, key func(dbgen.ListCartItemsRow) any) []dbgen.ListCartItemsRow {
+	var out []dbgen.ListCartItemsRow
+	at := map[any]int{}
+	for _, it := range lines {
+		i, seen := at[key(it)]
+		if !seen {
+			at[key(it)] = len(out)
+			out = append(out, it)
+			continue
+		}
+		out[i].Qty += it.Qty
+	}
+	return out
+}
+
 // sortedByVariant returns the cart items ordered by variant id (bytewise, the
 // same order PostgreSQL uses for uuid), so stock rows are locked in ascending
 // variant_id like every release path.
@@ -740,7 +776,8 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 	if err != nil {
 		return DraftOutput{}, err
 	}
-	if _, err := s.Pricer.Refresh(ctx, s.Q, cID); err != nil {
+	changes, err := s.Pricer.Refresh(ctx, s.Q, cID)
+	if err != nil {
 		return DraftOutput{}, err
 	}
 	priced, err := s.Pricer.Load(ctx, s.Q, cID)
@@ -797,8 +834,9 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 			Shipping: int64(summary.Shipping),
 			Total:    int64(summary.Total),
 		},
-		Voucher: draftVoucher(cartRow.AppliedVoucherCode, applied, rejection),
-		Bundles: priced.Bundles,
+		Voucher:      draftVoucher(cartRow.AppliedVoucherCode, applied, rejection),
+		Bundles:      priced.Bundles,
+		PriceChanges: changes.Lines,
 	}, nil
 }
 

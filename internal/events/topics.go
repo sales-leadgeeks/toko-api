@@ -70,8 +70,8 @@ func DefaultTopics() []string {
 }
 
 // RelayTopics are the topics the outbox relay re-dispatches: DefaultTopics
-// without the alert topics, plus the catalog (product.*) topics, whose only
-// consumers are tenant-scoped webhook endpoints. Alert events are inserted by internal/alerts in
+// without the alert topics, plus the topics whose only consumers are the webhook
+// endpoints of the store: payment.late, payment.proof_unreviewed and product.*. Alert events are inserted by internal/alerts in
 // its own transaction and delivered through their own durable outbox
 // (product_alert_deliveries) on a bus with only the email notifier; the
 // relay's bus would also schedule webhooks (alert payloads carry customer
@@ -84,7 +84,7 @@ func RelayTopics() []string {
 		}
 		out = append(out, topic)
 	}
-	return append(out, TopicProductPriceChanged, TopicProductStockChanged, TopicProductStatusChanged)
+	return append(out, TopicPaymentLate, TopicPaymentProofUnreviewed, TopicProductPriceChanged, TopicProductStockChanged, TopicProductStatusChanged)
 }
 
 // IsCustomerOnly reports whether a topic is a message to one customer and nothing

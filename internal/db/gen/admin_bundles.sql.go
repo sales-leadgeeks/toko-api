@@ -88,7 +88,8 @@ func (q *Queries) AdminCreateBundle(ctx context.Context, arg AdminCreateBundlePa
 }
 
 const adminDeleteBundle = `-- name: AdminDeleteBundle :execrows
-DELETE FROM bundles WHERE id = $1 AND tenant_id = $2
+UPDATE bundles SET deleted_at = now(), active = false
+WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL
 `
 
 type AdminDeleteBundleParams struct {
@@ -96,6 +97,7 @@ type AdminDeleteBundleParams struct {
 	TenantID pgtype.UUID `json:"tenant_id"`
 }
 
+// It stays for the carts that refer to it; the checkout tells them that it is over.
 func (q *Queries) AdminDeleteBundle(ctx context.Context, arg AdminDeleteBundleParams) (int64, error) {
 	result, err := q.db.Exec(ctx, adminDeleteBundle, arg.ID, arg.TenantID)
 	if err != nil {
@@ -106,7 +108,7 @@ func (q *Queries) AdminDeleteBundle(ctx context.Context, arg AdminDeleteBundlePa
 
 const adminGetBundle = `-- name: AdminGetBundle :one
 SELECT id, name, price, active, starts_at, ends_at, created_at, updated_at FROM bundles
-WHERE id = $1 AND tenant_id = $2
+WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL
 `
 
 type AdminGetBundleParams struct {
@@ -204,7 +206,7 @@ const adminListBundles = `-- name: AdminListBundles :many
 
 SELECT b.id, b.name, b.price, b.active, b.starts_at, b.ends_at, b.created_at, b.updated_at, count(*) OVER () AS total
 FROM bundles b
-WHERE b.tenant_id = $1
+WHERE b.tenant_id = $1 AND b.deleted_at IS NULL
 ORDER BY b.created_at DESC, b.id
 LIMIT $3 OFFSET $2
 `
@@ -260,7 +262,7 @@ func (q *Queries) AdminListBundles(ctx context.Context, arg AdminListBundlesPara
 
 const adminLockBundle = `-- name: AdminLockBundle :one
 SELECT id, name, price, active, starts_at, ends_at, created_at, updated_at FROM bundles
-WHERE id = $1 AND tenant_id = $2 FOR UPDATE
+WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL FOR UPDATE
 `
 
 type AdminLockBundleParams struct {
@@ -298,7 +300,7 @@ func (q *Queries) AdminLockBundle(ctx context.Context, arg AdminLockBundleParams
 const adminUpdateBundle = `-- name: AdminUpdateBundle :exec
 UPDATE bundles SET name = $1, price = $2, active = $3,
     starts_at = $4, ends_at = $5, updated_at = now()
-WHERE id = $6 AND tenant_id = $7
+WHERE id = $6 AND tenant_id = $7 AND deleted_at IS NULL
 `
 
 type AdminUpdateBundleParams struct {

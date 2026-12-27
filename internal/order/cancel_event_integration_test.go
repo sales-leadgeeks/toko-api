@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/rbac"
 	fx "github.com/noah-isme/backend-toko/internal/testutil/pgfixture"
@@ -23,13 +25,14 @@ func TestCustomerCancelEmitsEvent(t *testing.T) {
 	r.Post("/orders/{orderId}/cancel", h.Cancel)
 	store := d.Tenant()
 	user, email := d.User()
-	order := d.Order(fx.OrderOpts{TenantID: store, UserID: user})
+	order := d.Order(fx.OrderOpts{TenantID: store, UserID: user, PaymentStatus: dbgen.PaymentStatusPENDING, PaymentExpiresAt: time.Now().Add(time.Hour)})
 	cancel := func() int {
 		return web.Do(t, r, web.Caller{Tenant: store, User: user, Role: rbac.RoleCustomer}, http.MethodPost, "/orders/"+fx.UUIDString(order.ID)+"/cancel", "").Status
 	}
 
 	require.Equal(t, http.StatusOK, cancel())
 	require.Equal(t, http.StatusBadRequest, cancel())
+	require.Equal(t, "EXPIRED", d.PaymentStatus(order.PaymentID), "the order no longer offers the payment link")
 	require.Equal(t, 1, d.AllEvents(order.ID))
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal([]byte(d.Str(

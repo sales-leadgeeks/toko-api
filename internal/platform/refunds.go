@@ -61,7 +61,12 @@ const (
 type refundInput struct {
 	Amount *int64  `json:"amount"`
 	Reason *string `json:"reason"`
+	// Method "manual" records a refund that staff paid past the gateway, for a payment
+	// the gateway did not take or cannot return. The default is "gateway".
+	Method string `json:"method"`
 }
+
+const manualRefund = "manual"
 
 type refundMode int
 
@@ -87,7 +92,7 @@ type refundAttempt struct {
 	providerRef    string
 	providerStatus string
 	status         string
-	gateway        payment.RefundProvider
+	gateway        payment.RefundProvider // nil for a manual refund
 }
 
 func (a refundAttempt) key() string {
@@ -143,6 +148,9 @@ func decodeRefundInput(r *http.Request) (refundInput, *apiError) {
 	if input.Amount != nil && *input.Amount <= 0 {
 		return input, &apiError{status: 400, code: "BAD_REQUEST", message: "amount must be a positive integer"}
 	}
+	if input.Method != "" && input.Method != "gateway" && input.Method != manualRefund {
+		return input, &apiError{status: 400, code: "BAD_REQUEST", message: "method must be gateway or manual"}
+	}
 	if input.Reason != nil && utf8.RuneCountInString(strings.TrimSpace(*input.Reason)) > maxRefundReasonRunes {
 		return input, &apiError{status: 400, code: "BAD_REQUEST", message: "reason must be at most 500 characters"}
 	}
@@ -184,7 +192,11 @@ func (h *Handler) AdminRefund(w http.ResponseWriter, r *http.Request) {
 		Int64("amount", att.amount).
 		Logger()
 
-	if att.mode != refundModeReconcile {
+	switch {
+	case att.mode == refundModeReconcile:
+	case att.gateway == nil:
+		att.providerRef, att.providerStatus, att.status = att.key(), manualRefund, payment.RefundStatusSucceeded
+	default:
 		res, gwErr := h.callRefundGateway(r, att)
 		if gwErr != nil {
 			h.recordGatewayFailure(r, &log, att, gwErr)
@@ -371,17 +383,19 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 		}
 		return att, internalError(ctx, err, "failed to load payment")
 	}
+	if input.Method == manualRefund {
+		att.provider = manualRefund
+	} else {
+		refundGateway, supports := h.Providers[strings.ToLower(att.provider)].(payment.RefundProvider)
+		if !supports {
+			return att, &apiError{status: 409, code: "REFUND_UNSUPPORTED", message: "the payment provider cannot refund this payment; pay the customer back yourself and record it with method manual"}
+		}
+		att.gateway = refundGateway
+	}
 	if att.mode == refundModeRetrySameKey && rowProvider != "" && !strings.EqualFold(rowProvider, att.provider) {
-		return att, &apiError{status: 409, code: "REFUND_IN_PROGRESS", message: "refund state requires reconciliation by an operator",
+		return att, &apiError{status: 409, code: "REFUND_IN_PROGRESS", message: "the outcome of an earlier refund attempt is not known; repeat it the same way",
 			details: map[string]any{"refundId": cart.UUIDString(att.refundID)}}
 	}
-
-	gateway, exists := h.Providers[strings.ToLower(att.provider)]
-	refundGateway, supports := gateway.(payment.RefundProvider)
-	if !exists || !supports {
-		return att, &apiError{status: 409, code: "REFUND_UNSUPPORTED", message: "payment provider does not support refunds"}
-	}
-	att.gateway = refundGateway
 
 	// Refunds of other returns that may still move money (in flight, unknown
 	// outcome, or accepted but not recorded) are already promised to the

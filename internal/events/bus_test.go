@@ -254,7 +254,9 @@ func TestRelayTopicsExcludeAlertTopics(t *testing.T) {
 	require.NotContains(t, topics, events.TopicAlertPriceDrop)
 	require.Contains(t, topics, events.TopicOrderPaid)
 	require.Contains(t, topics, events.TopicProductStockChanged)
-	require.Len(t, topics, len(events.DefaultTopics())-2+3)
+	require.Contains(t, topics, events.TopicPaymentLate)
+	require.Contains(t, topics, events.TopicPaymentProofUnreviewed)
+	require.Len(t, topics, len(events.DefaultTopics())-2+5)
 }
 
 func TestEmitForTenantStampsTenant(t *testing.T) {

@@ -25,7 +25,15 @@ const maxConfirmNoteLen = 500
 
 type confirmPaymentRequest struct {
 	Note string `json:"note"`
+	// Method tells how the money came: "transfer" (the default) past the payment
+	// provider, or "gateway" through it, when its callback did not settle the order.
+	Method string `json:"method"`
 }
+
+const (
+	methodTransfer = "transfer"
+	methodGateway  = "gateway"
+)
 
 type confirmPaymentResponse struct {
 	OrderID       string `json:"orderId"`
@@ -39,7 +47,9 @@ type confirmPaymentResponse struct {
 // It is the recovery path for manual bank transfers: after an admin has
 // verified the customer's transfer (usually from an uploaded payment proof),
 // the order is settled exactly like a PAID provider callback, under the same
-// order row lock: payment PAID with a payment_events row (source "admin"),
+// order row lock: a payment of its own, PAID with a payment_events row (source
+// "admin"), so that a payment through the provider's link, which stays open, is
+// noticed as a second one;
 // status guard PENDING_PAYMENT->PAID, reservations and flash-sale quota
 // committed, voucher settled, order.paid emitted. Only PENDING_PAYMENT orders
 // of the caller's tenant can be confirmed; EXPIRED or CANCELLED orders return
@@ -80,13 +90,21 @@ func (h Webhook) AdminConfirmPayment(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "VALIDATION_ERROR", fmt.Sprintf("note must be at most %d characters", maxConfirmNoteLen), nil)
 		return
 	}
+	switch req.Method {
+	case "":
+		req.Method = methodTransfer
+	case methodTransfer, methodGateway:
+	default:
+		common.WriteError(w, r, common.ErrValidation("method", "method must be transfer or gateway"), "confirm payment")
+		return
+	}
 	actorID, _ := common.UserID(ctx)
-	eventPayload, _ := json.Marshal(map[string]any{"source": "admin", "reason": "manual_confirmation", "actorId": actorID, "note": req.Note})
+	eventPayload, _ := json.Marshal(map[string]any{"source": "admin", "reason": "manual_confirmation", "actorId": actorID, "note": req.Note, "method": req.Method})
 
 	var res settlementResult
 	err = txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
 		var txErr error
-		res, txErr = h.confirmManualPayment(ctx, tenantID, orderID, eventPayload)
+		res, txErr = h.confirmManualPayment(ctx, tenantID, orderID, req.Method, eventPayload)
 		return txErr
 	})
 	if err != nil {
@@ -133,7 +151,7 @@ func paymentToConfirm(payments []dbgen.Payment) (dbgen.Payment, error) {
 	return payments[0], nil
 }
 
-func (h Webhook) confirmManualPayment(ctx context.Context, tenantID, orderID pgtype.UUID, eventPayload []byte) (settlementResult, error) {
+func (h Webhook) confirmManualPayment(ctx context.Context, tenantID, orderID pgtype.UUID, method string, eventPayload []byte) (settlementResult, error) {
 	res := settlementResult{newStatus: dbgen.PaymentStatusPAID}
 	tx, err := h.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -164,6 +182,13 @@ func (h Webhook) confirmManualPayment(ctx context.Context, tenantID, orderID pgt
 	payment, err := paymentToConfirm(payments)
 	if err != nil {
 		return res, err
+	}
+	if method == methodTransfer && payment.Status != dbgen.PaymentStatusPAID {
+		// The provider got nothing. Its intent is over, but its link may still work.
+		if err := expireOpenPayments(ctx, q, orderID, eventPayload); err != nil {
+			return res, err
+		}
+		payment = dbgen.Payment{}
 	}
 	switch {
 	case !payment.ID.Valid:
@@ -205,4 +230,18 @@ func (h Webhook) confirmManualPayment(ctx context.Context, tenantID, orderID pgt
 		return res, fmt.Errorf("commit: %w", err)
 	}
 	return res, nil
+}
+
+// expireOpenPayments ends the open intents of an order, each with a payment event.
+func expireOpenPayments(ctx context.Context, q *dbgen.Queries, orderID pgtype.UUID, eventPayload []byte) error {
+	ids, err := q.ExpirePendingPaymentsByOrder(ctx, orderID)
+	if err != nil {
+		return fmt.Errorf("expire open payments: %w", err)
+	}
+	for _, id := range ids {
+		if err := q.InsertPaymentEvent(ctx, dbgen.InsertPaymentEventParams{PaymentID: id, Status: dbgen.PaymentStatusEXPIRED, Payload: eventPayload}); err != nil {
+			return fmt.Errorf("insert payment event: %w", err)
+		}
+	}
+	return nil
 }

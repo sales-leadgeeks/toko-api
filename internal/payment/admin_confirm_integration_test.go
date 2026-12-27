@@ -84,8 +84,8 @@ func TestAdminConfirmPayment_CreatesManualPayment(t *testing.T) {
 	require.Equal(t, "PAID", e.d.OrderStatus(o.ID))
 }
 
-// An admin confirmation and a provider callback race for one order: it is
-// settled once.
+// An admin confirms a transfer while the provider reports a payment: the order is
+// settled once, and when both are recorded the second is to be paid back.
 func TestAdminConfirmPayment_RacesWithCallback(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		e := newWebhookEnv(t)
@@ -98,7 +98,9 @@ func TestAdminConfirmPayment_RacesWithCallback(t *testing.T) {
 		}
 		wg.Wait()
 		require.Equal(t, "PAID", e.d.OrderStatus(o.ID))
-		require.Equal(t, 1, e.d.Int(`SELECT count(*) FROM payments WHERE order_id = $1 AND status = 'PAID'`, o.ID))
+		paid := e.d.Int(`SELECT count(*) FROM payments WHERE order_id = $1 AND status = 'PAID'`, o.ID)
+		require.Contains(t, []int{1, 2}, paid)
+		require.Equal(t, paid-1, e.d.Events(o.ID, events.TopicPaymentLate))
 		require.Equal(t, 1, e.d.Events(o.ID, events.TopicOrderPaid))
 		require.Equal(t, 8, e.d.Stock(e.variant))
 	}
