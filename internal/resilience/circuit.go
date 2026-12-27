@@ -26,7 +26,7 @@ const (
 	Closed State = iota
 	// Open rejects requests until the cool-off period expires.
 	Open
-	// HalfOpen allows a limited number of probes to determine recovery.
+	// HalfOpen lets one probe through at a time to determine recovery.
 	HalfOpen
 )
 
@@ -53,8 +53,11 @@ type Breaker struct {
 	failureRatio float64
 	openedAt     time.Time
 	openFor      time.Duration
-	target       string
-	logger       *zerolog.Logger
+	// probeAt is when the half-open probe was let through; zero means none is
+	// under way.
+	probeAt time.Time
+	target  string
+	logger  *zerolog.Logger
 }
 
 // NewBreaker constructs a breaker that opens when the rolling failure ratio
@@ -83,7 +86,11 @@ func NewBreaker(minRequests int, failureRatio float64, openFor time.Duration) *B
 
 // Allow reports whether a request is permitted in the current state. When the
 // breaker is open it only permits a request after the cool-off period and moves
-// into half-open to sample the downstream dependency.
+// into half-open to sample the downstream dependency. Half-open lets one probe
+// through at a time, so callers do not all wait for a dependency that is still
+// down. A probe that never reports is given up after the cool-off period.
+//
+// Every permitted request must end in Report or Release.
 func (b *Breaker) Allow(ctx context.Context) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -92,12 +99,27 @@ func (b *Breaker) Allow(ctx context.Context) bool {
 	case Open:
 		if time.Since(b.openedAt) >= b.openFor {
 			b.changeStateLocked(ctx, HalfOpen)
+			b.probeAt = time.Now()
 			return true
 		}
 		return false
+	case HalfOpen:
+		if !b.probeAt.IsZero() && time.Since(b.probeAt) < b.openFor {
+			return false
+		}
+		b.probeAt = time.Now()
+		return true
 	default:
 		return true
 	}
+}
+
+// Release ends a permitted request that says nothing about the dependency (for
+// example the caller went away), so that another probe can run.
+func (b *Breaker) Release() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.probeAt = time.Time{}
 }
 
 // Report records the outcome of a request and transitions the state machine
@@ -189,6 +211,7 @@ func (b *Breaker) changeStateLocked(ctx context.Context, next State) {
 	}
 	b.failures = 0
 	b.successes = 0
+	b.probeAt = time.Time{}
 	b.recordStateLocked()
 	b.recordTransition(ctx, prev, next)
 }
