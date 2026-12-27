@@ -85,7 +85,7 @@ turned into Go by sqlc; a few that are built at run time use pgx directly.
 |---|---|
 | Stores | `tenants`, `tenant_settings`, `tenant_memberships` |
 | Accounts | `users`, `sessions`, `session_used_tokens`, `password_resets`, `email_verifications`, `user_two_factor`, `user_recovery_codes`, `addresses`, `user_privacy_preferences`, `privacy_preference_changes` |
-| Catalog | `products`, `product_variants`, `product_images`, `product_specs`, `categories`, `brands`, `product_sales`, `product_price_tiers`, `bundles`, `bundle_items`, `media_deletions` |
+| Catalog | `products`, `product_variants`, `product_images`, `product_specs`, `categories`, `brands`, `product_sales`, `product_ratings`, `product_price_tiers`, `bundles`, `bundle_items`, `media_deletions` |
 | Buying | `carts`, `cart_items`, `cart_bundles`, `vouchers`, `voucher_usages`, `flash_sale_campaigns`, `flash_sale_items`, `flash_sale_order_items`, `inventory_reservations` |
 | Orders | `orders`, `order_items`, `order_bundles`, `order_number_counters`, `order_invoices`, `invoice_counters`, `payments`, `payment_events`, `payment_proofs`, `shipments`, `shipment_events`, `returns`, `refunds` |
 | Customers | `favorites`, `reviews`, `review_votes`, `review_photos`, `product_questions`, `question_votes`, `support_tickets`, `support_messages`, `saved_searches`, `search_history`, `product_alert_subscriptions`, `newsletter_subscribers`, `marketing_messages`, `loyalty_*`, `referral_codes`, `referrals` |
