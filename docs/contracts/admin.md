@@ -538,7 +538,8 @@ Authorization: Bearer <admin_token>
 Marks a `PENDING_PAYMENT` order as paid after an admin has verified a manual bank transfer
 (usually from the customer's uploaded payment proof). It settles the order exactly like a provider
 `PAID` callback, under the order row lock: the latest payment becomes `PAID` (a `manual` payment is
-created when the order has none) with a `payment_events` row
+created when the order has none; when one of the order's payments is already `PAID`, that one is used
+and no second capture is recorded) with a `payment_events` row
 `{source: "admin", reason: "manual_confirmation", actorId, note}`, the order moves
 `PENDING_PAYMENT` → `PAID` through the status guard, reservations and flash-sale quota are
 committed, the voucher is settled and `order.paid` is emitted (customer email, in-app
@@ -573,8 +574,8 @@ audit-logged like other admin routes. Only orders of the caller's tenant can be 
   `400 TENANT_REQUIRED` — no tenant resolved.
 - `404 NOT_FOUND` — order does not exist or belongs to another tenant.
 - `409 INVALID_STATE` — the order is not `PENDING_PAYMENT` (e.g. already `PAID`, `CANCELLED` or
-  `EXPIRED`; expired orders have had their stock released and cannot be revived), or the latest
-  payment was refunded.
+  `EXPIRED`; expired orders have had their stock released and cannot be revived), the latest
+  payment was refunded, or a payment of the order was partially refunded.
 - `401 UNAUTHORIZED`, `403 FORBIDDEN`, `500 INTERNAL`.
 
 ---

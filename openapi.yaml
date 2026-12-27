@@ -2112,7 +2112,8 @@ paths:
       description: |
         Settles a PENDING_PAYMENT order after an admin verified a manual bank transfer, exactly like a
         provider PAID callback under the order row lock: latest payment PAID (a "manual" payment is
-        created when none exists) with a payment_events row {source: admin, reason: manual_confirmation,
+        created when none exists; a payment that is already PAID is used instead, so no second capture is
+        recorded) with a payment_events row {source: admin, reason: manual_confirmation,
         actorId, note}, order PAID via the status guard, reservations and flash-sale quota committed,
         voucher settled, order.paid emitted. Admin role required; audit-logged. Tenant-scoped.
       security:
@@ -2153,7 +2154,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '409':
-          description: INVALID_STATE - the order is not PENDING_PAYMENT (paid, cancelled or expired) or its latest payment was refunded
+          description: INVALID_STATE - the order is not PENDING_PAYMENT (paid, cancelled or expired), its latest payment was refunded, or one of its payments was partially refunded
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
