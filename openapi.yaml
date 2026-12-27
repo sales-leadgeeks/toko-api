@@ -2015,21 +2015,18 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
         '429':
-          description: Rate limit exceeded. Carries `Retry-After` and `X-RateLimit-*` headers.
+          description: '`RATE_LIMIT_EXCEEDED`'
           headers:
             Retry-After:
               description: Seconds until the next call is allowed.
               schema:
                 type: integer
           content:
-            text/plain:
-              schema:
-                type: string
-                example: rate limit exceeded
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '500':
           description: |
-            Subscriptions could not be loaded (`PUSH_SEND_FAILED`, no details), or
-            the token's user id is not a UUID (`INVALID_USER_ID`).
+            `PUSH_SEND_FAILED`: the subscriptions could not be loaded.
           content:
             application/json:
               schema:
@@ -2106,8 +2103,7 @@ paths:
             `MISSING_FIELDS` (endpoint or keys empty), `INVALID_BODY` (malformed JSON,
             endpoint > 2048 bytes or a key > 512 bytes) or `INVALID_ENDPOINT`
             (endpoint is not an https URL of an allowlisted push service;
-            `error.details` is the validation reason, e.g.
-            `push: invalid subscription endpoint: scheme must be https`).
+            `error.details` is `{field, reason}`, e.g. `scheme must be https`).
           content:
             application/json:
               schema:
@@ -2153,7 +2149,7 @@ paths:
         - bearerAuth: []
       responses:
         '200':
-          description: Push preferences
+          description: The preferences; all `true` until the user saves a choice
           content:
             application/json:
               schema:
@@ -2163,6 +2159,9 @@ paths:
         '403': { $ref: '#/components/responses/TenantForbidden' }
     patch:
       summary: Update push notification preferences
+      description: >-
+        Send all four values: a value that is left out is stored as `true` and does not keep the
+        earlier choice.
       security:
         - bearerAuth: []
       requestBody:
@@ -2184,6 +2183,8 @@ paths:
                     stock_updates:
                       type: boolean
       responses:
+        '400':
+          description: '`INVALID_BODY`'
         '200':
           description: Preferences updated
           content:
@@ -2196,6 +2197,7 @@ paths:
   /api/v1/favorites:
     get:
       summary: List user favorites
+      description: The latest first, without paging. The answer is a plain array.
       security:
         - bearerAuth: []
       responses:
@@ -2214,6 +2216,7 @@ paths:
           description: Server error
     post:
       summary: Toggle favorite for a product
+      description: Adds the product, or removes it when it is a favorite already.
       security:
         - bearerAuth: []
       requestBody:
@@ -2230,7 +2233,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/FavoriteToggleResponse'
         '400':
-          description: Invalid request
+          description: '`INVALID_BODY` or `INVALID_PRODUCT_ID`'
         '401':
           description: Unauthorized
         '403': { $ref: '#/components/responses/TenantForbidden' }
@@ -2248,16 +2251,17 @@ paths:
           required: true
           schema:
             type: string
-          description: Product id or slug
+            format: uuid
+          description: Product id
       responses:
         '200':
-          description: Favorite status
+          description: Whether it is a favorite; `false` for an unknown product
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/FavoriteToggleResponse'
         '400':
-          description: Invalid product ID
+          description: '`INVALID_PRODUCT_ID`: not a UUID'
         '401':
           description: Unauthorized
         '403': { $ref: '#/components/responses/TenantForbidden' }
@@ -4190,7 +4194,7 @@ paths:
         whether it is subscribed or not, and the address gets a mail with a
         confirmation link. Asking again sends a new link, which replaces the earlier
         one. A subscriber gets a mail that says so. Without the flag the address is
-        `SUBSCRIBED` at once.
+        `SUBSCRIBED` at once and gets a welcome mail.
       requestBody:
         required: true
         content:
@@ -4313,6 +4317,7 @@ paths:
     get:
       x-permission: customers:read
       summary: List newsletter subscribers
+      description: Every address with its status. `meta.total` counts only the subscribed ones.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: limit, in: query, schema: { type: integer, default: 20 } }
@@ -4937,6 +4942,7 @@ paths:
           schema:
             type: integer
             default: 20
+            maximum: 100
           description: Page size
       responses:
         '200':
@@ -4985,7 +4991,7 @@ paths:
   /api/v1/notifications/{id}/read:
     post:
       summary: Mark a notification as read
-      description: Idempotent. Marks the notification as read for the authenticated user.
+      description: Answers the same for a notification that is already read, unknown or somebody else's.
       security:
         - bearerAuth: []
       parameters:
@@ -5004,7 +5010,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/MarkReadResponse'
         '400':
-          description: Invalid notification ID
+          description: '`INVALID_ID`: not a UUID'
         '401':
           description: Unauthorized
         '403': { $ref: '#/components/responses/TenantForbidden' }
@@ -9333,15 +9339,19 @@ components:
       properties:
         enabled:
           type: boolean
+          description: Every push, and product alerts
         types:
           type: object
           properties:
             order_update:
               type: boolean
+              description: Orders, payments and shipments
             promo_updates:
               type: boolean
+              description: Reminders of a cart
             stock_updates:
               type: boolean
+              description: Product alerts, in the app and by mail
     PushPreferencesUpdated:
       allOf:
         - $ref: '#/components/schemas/PushPreferences'
@@ -11250,7 +11260,7 @@ components:
           format: uuid
         type:
           type: string
-          description: Machine-readable notification kind
+          description: Machine-readable kind, listed in `docs/contracts/notifications.md`. New kinds can be added.
         title:
           type: string
         body:
