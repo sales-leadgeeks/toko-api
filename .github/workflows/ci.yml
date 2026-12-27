@@ -8,12 +8,15 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go mod tidy
+      - run: go mod tidy -diff
       - run: go build ./...
       - run: go test ./... -v
 
@@ -21,12 +24,15 @@ jobs:
     # Same command as `make lint`. The version is pinned so a new linter release
     # cannot fail an unrelated change; bump it here together with local installs.
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.14.0
 
@@ -42,6 +48,7 @@ jobs:
     # run under plain `go test ./...` / `make test` whenever TEST_DATABASE_URL is
     # set. The build job does not set it, so there they skip.
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/toko?sslmode=disable
       TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/toko?sslmode=disable
@@ -70,8 +77,10 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - run: go run ./cmd/migrate up
@@ -91,13 +100,42 @@ jobs:
       # rather than a package list, so new DB-backed packages are covered.
       - run: go test -tags integration ./... -count=1 -p 1
 
+  ops:
+    # Shell scripts that run on the production host, and the alert rules. The
+    # scripts' behaviour is tested by `go test` (deploy/, scripts/ops/).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PROMETHEUS_VERSION: 3.17.0
+      PROMETHEUS_SHA256: 9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck deploy/release.sh scripts/ops/*.sh
+      - name: Install promtool
+        run: |
+          set -euo pipefail
+          name="prometheus-${PROMETHEUS_VERSION}.linux-amd64"
+          curl -fsSL --retry 3 -o /tmp/prometheus.tar.gz \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/${name}.tar.gz"
+          echo "${PROMETHEUS_SHA256}  /tmp/prometheus.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/prometheus.tar.gz -C /tmp --strip-components=1 "${name}/promtool"
+      - run: /tmp/promtool check rules alerts.yml alerts_jobs.yml alerts_queue_breaker.yml
+        working-directory: deploy/prometheus
+      - run: /tmp/promtool test rules alerts_test.yml
+        working-directory: deploy/prometheus
+
   image:
     # The Dockerfile is the deploy path; nothing else here exercises it, which is
     # how it went unnoticed that it did not parse at all. Building it on every
     # change keeps the image buildable.
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build image
         run: docker build -t backend-toko:ci .
       - name: Verify entrypoints are present
