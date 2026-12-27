@@ -328,7 +328,7 @@ type Querier interface {
 	GetLoyaltyRedemptionByKey(ctx context.Context, arg GetLoyaltyRedemptionByKeyParams) (GetLoyaltyRedemptionByKeyRow, error)
 	GetLoyaltyTransactionCount(ctx context.Context, arg GetLoyaltyTransactionCountParams) (int64, error)
 	GetLoyaltyTransactions(ctx context.Context, arg GetLoyaltyTransactionsParams) ([]GetLoyaltyTransactionsRow, error)
-	GetNewsletterSubscriber(ctx context.Context, arg GetNewsletterSubscriberParams) (NewsletterSubscriber, error)
+	GetNewsletterSubscriber(ctx context.Context, arg GetNewsletterSubscriberParams) (GetNewsletterSubscriberRow, error)
 	GetOrderByID(ctx context.Context, id pgtype.UUID) (Order, error)
 	// Settlement writers (payment webhook, admin payment confirmation, checkout
 	// expiry, customer cancel, payment intent creation) lock the order row first;
@@ -476,7 +476,7 @@ type Querier interface {
 	ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]ListImagesByProductRow, error)
 	ListInventoryReservationsByOrder(ctx context.Context, orderID pgtype.UUID) ([]InventoryReservation, error)
 	ListInvoiceItems(ctx context.Context, arg ListInvoiceItemsParams) ([]ListInvoiceItemsRow, error)
-	ListNewsletterSubscribers(ctx context.Context, arg ListNewsletterSubscribersParams) ([]NewsletterSubscriber, error)
+	ListNewsletterSubscribers(ctx context.Context, arg ListNewsletterSubscribersParams) ([]ListNewsletterSubscribersRow, error)
 	ListNotifications(ctx context.Context, arg ListNotificationsParams) ([]Notification, error)
 	ListOrderItemsByOrder(ctx context.Context, orderID pgtype.UUID) ([]OrderItem, error)
 	ListOrderItemsForStock(ctx context.Context, orderID pgtype.UUID) ([]ListOrderItemsForStockRow, error)
@@ -674,7 +674,7 @@ type Querier interface {
 	StartTwoFactorSetup(ctx context.Context, arg StartTwoFactorSetupParams) (pgtype.UUID, error)
 	// Stops polling shipments whose last carrier event is older than the max age.
 	StopTrackingStaleShipments(ctx context.Context, arg StopTrackingStaleShipmentsParams) (int64, error)
-	SubscribeNewsletter(ctx context.Context, arg SubscribeNewsletterParams) (NewsletterSubscriber, error)
+	SubscribeNewsletter(ctx context.Context, arg SubscribeNewsletterParams) (SubscribeNewsletterRow, error)
 	SuggestBrands(ctx context.Context, arg SuggestBrandsParams) ([]SuggestBrandsRow, error)
 	SuggestCategories(ctx context.Context, arg SuggestCategoriesParams) ([]SuggestCategoriesRow, error)
 	// Cold path ("did you mean"): only runs after both FTS and fuzzy found nothing, inside the

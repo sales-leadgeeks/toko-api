@@ -36,9 +36,18 @@ type GetNewsletterSubscriberParams struct {
 	Email    string      `json:"email"`
 }
 
-func (q *Queries) GetNewsletterSubscriber(ctx context.Context, arg GetNewsletterSubscriberParams) (NewsletterSubscriber, error) {
+type GetNewsletterSubscriberRow struct {
+	ID        pgtype.UUID        `json:"id"`
+	TenantID  pgtype.UUID        `json:"tenant_id"`
+	Email     string             `json:"email"`
+	Status    string             `json:"status"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) GetNewsletterSubscriber(ctx context.Context, arg GetNewsletterSubscriberParams) (GetNewsletterSubscriberRow, error) {
 	row := q.db.QueryRow(ctx, getNewsletterSubscriber, arg.TenantID, arg.Email)
-	var i NewsletterSubscriber
+	var i GetNewsletterSubscriberRow
 	err := row.Scan(
 		&i.ID,
 		&i.TenantID,
@@ -64,15 +73,24 @@ type ListNewsletterSubscribersParams struct {
 	Offset   int32       `json:"offset"`
 }
 
-func (q *Queries) ListNewsletterSubscribers(ctx context.Context, arg ListNewsletterSubscribersParams) ([]NewsletterSubscriber, error) {
+type ListNewsletterSubscribersRow struct {
+	ID        pgtype.UUID        `json:"id"`
+	TenantID  pgtype.UUID        `json:"tenant_id"`
+	Email     string             `json:"email"`
+	Status    string             `json:"status"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) ListNewsletterSubscribers(ctx context.Context, arg ListNewsletterSubscribersParams) ([]ListNewsletterSubscribersRow, error) {
 	rows, err := q.db.Query(ctx, listNewsletterSubscribers, arg.TenantID, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []NewsletterSubscriber
+	var items []ListNewsletterSubscribersRow
 	for rows.Next() {
-		var i NewsletterSubscriber
+		var i ListNewsletterSubscribersRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.TenantID,
@@ -105,9 +123,18 @@ type SubscribeNewsletterParams struct {
 	Email    string      `json:"email"`
 }
 
-func (q *Queries) SubscribeNewsletter(ctx context.Context, arg SubscribeNewsletterParams) (NewsletterSubscriber, error) {
+type SubscribeNewsletterRow struct {
+	ID        pgtype.UUID        `json:"id"`
+	TenantID  pgtype.UUID        `json:"tenant_id"`
+	Email     string             `json:"email"`
+	Status    string             `json:"status"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) SubscribeNewsletter(ctx context.Context, arg SubscribeNewsletterParams) (SubscribeNewsletterRow, error) {
 	row := q.db.QueryRow(ctx, subscribeNewsletter, arg.TenantID, arg.Email)
-	var i NewsletterSubscriber
+	var i SubscribeNewsletterRow
 	err := row.Scan(
 		&i.ID,
 		&i.TenantID,

@@ -487,6 +487,13 @@ type InvoiceCounter struct {
 	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
 }
 
+type LowStockAlert struct {
+	VariantID pgtype.UUID        `json:"variant_id"`
+	TenantID  pgtype.UUID        `json:"tenant_id"`
+	Stock     int32              `json:"stock"`
+	AlertedAt pgtype.Timestamptz `json:"alerted_at"`
+}
+
 type LoyaltyProfile struct {
 	UserID            pgtype.UUID        `json:"user_id"`
 	Points            int32              `json:"points"`
@@ -528,12 +535,17 @@ type MediaDeletion struct {
 }
 
 type NewsletterSubscriber struct {
-	ID        pgtype.UUID        `json:"id"`
-	TenantID  pgtype.UUID        `json:"tenant_id"`
-	Email     string             `json:"email"`
-	Status    string             `json:"status"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	ID               pgtype.UUID        `json:"id"`
+	TenantID         pgtype.UUID        `json:"tenant_id"`
+	Email            string             `json:"email"`
+	Status           string             `json:"status"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	Locale           string             `json:"locale"`
+	ConfirmTokenHash pgtype.Text        `json:"confirm_token_hash"`
+	ConfirmExpiresAt pgtype.Timestamptz `json:"confirm_expires_at"`
+	ConfirmedAt      pgtype.Timestamptz `json:"confirmed_at"`
+	UnsubscribedAt   pgtype.Timestamptz `json:"unsubscribed_at"`
 }
 
 type Notification struct {
@@ -1037,6 +1049,7 @@ type User struct {
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 	Phone           pgtype.Text        `json:"phone"`
 	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
+	Locale          string             `json:"locale"`
 }
 
 type UserPrivacyPreference struct {
