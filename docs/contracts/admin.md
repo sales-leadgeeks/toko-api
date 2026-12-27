@@ -341,8 +341,8 @@ Creates a new voucher rule.
 
 - `code` — required, unique voucher code
 - `kind` — required, either `fixed_amount` or `percent`
-- `value` — discount value in IDR (used when `kind` is `fixed_amount`)
-- `percentBps` — basis points (e.g. `2000` = 20%) when `kind` is `percent`
+- `value` — discount value in IDR; must be above `0` when `kind` is `fixed_amount`, unused for `percent`
+- `percentBps` — basis points (e.g. `2000` = 20%); must be from `1` to `10000` when `kind` is `percent`
 - `minSpend` — minimum cart total to apply the voucher
 - `usageLimit` — global usage cap (optional)
 - `perUserLimit` — usage cap per user (optional)
@@ -379,7 +379,22 @@ Creates a new voucher rule.
 }
 ```
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `CONFLICT` (this tenant already has a voucher with this code; codes are unique per tenant, so another tenant's codes never conflict), `INTERNAL`.
+An unusable discount returns `400 VALIDATION_ERROR` and names the field to correct:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "percentBps must be from 1 to 10000 for a percent voucher",
+    "details": { "field": "percentBps" }
+  }
+}
+```
+
+`details.field` is `percentBps` for a `percent` voucher and `value` for a `fixed_amount` one. Other
+invalid input (malformed body, missing `code`, unknown `kind`, invalid ids) returns `400 BAD_REQUEST`.
+
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `VALIDATION_ERROR`, `CONFLICT` (this tenant already has a voucher with this code; codes are unique per tenant, so another tenant's codes never conflict), `INTERNAL`.
 
 ---
 
@@ -391,7 +406,7 @@ Content-Type: application/json
 Authorization: Bearer <admin_token>
 ```
 
-Updates the voucher identified by its `code`. The request body uses the same shape as creation.
+Replaces the voucher identified by its `code`. The request body uses the same shape as creation: a field that is left out gets the same default as on create, and the discount is validated as in 6.5 (`400 VALIDATION_ERROR` with `details.field`). The `code` itself cannot be changed.
 
 **Response:** `200 OK`
 
@@ -401,7 +416,7 @@ Updates the voucher identified by its `code`. The request body uses the same sha
 }
 ```
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_FOUND`, `INTERNAL`.
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `VALIDATION_ERROR`, `NOT_FOUND`, `INTERNAL`.
 
 ---
 
