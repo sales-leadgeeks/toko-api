@@ -405,6 +405,7 @@ func TestIntegrationBulkPrice(t *testing.T) {
 
 	// Cart charges the new variant price.
 	userID := e.user
+	ctx = common.WithUserID(ctx, userID) // carts belong to the signed-in customer
 	c, err := cartSvc.EnsureCart(ctx, &userID, nil)
 	require.NoError(t, err)
 	cartID := cart.UUIDString(c.ID)
@@ -543,6 +544,7 @@ func TestIntegrationCatalogLocksFollowCheckoutOrder(t *testing.T) {
 	tctx := tenant.WithTenant(bg, e.tenA)
 	userID := e.user
 	cartSvc := &cart.Service{Q: e.q, Pool: e.pool}
+	tctx = common.WithUserID(tctx, userID) // carts belong to the signed-in customer
 	c, err := cartSvc.EnsureCart(tctx, &userID, nil)
 	require.NoError(t, err)
 
@@ -637,6 +639,7 @@ func TestIntegrationBulkStatusHidesProduct(t *testing.T) {
 
 	userID := e.user
 	cartSvc := &cart.Service{Q: e.q, Pool: e.pool}
+	ctx = common.WithUserID(ctx, userID) // carts belong to the signed-in customer
 	c, err := cartSvc.EnsureCart(ctx, &userID, nil)
 	require.NoError(t, err)
 	cartID := cart.UUIDString(c.ID)

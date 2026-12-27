@@ -129,15 +129,20 @@ func (q *Queries) FindCartItemByProductVariant(ctx context.Context, arg FindCart
 	return i, err
 }
 
-const getCartItemByID = `-- name: GetCartItemByID :one
+const getCartItem = `-- name: GetCartItem :one
 SELECT id, cart_id, product_id, variant_id, title, slug, qty, unit_price, subtotal, campaign_id
 FROM cart_items
 WHERE id = $1
-LIMIT 1
+  AND cart_id = $2
 `
 
-func (q *Queries) GetCartItemByID(ctx context.Context, id pgtype.UUID) (CartItem, error) {
-	row := q.db.QueryRow(ctx, getCartItemByID, id)
+type GetCartItemParams struct {
+	ID     pgtype.UUID `json:"id"`
+	CartID pgtype.UUID `json:"cart_id"`
+}
+
+func (q *Queries) GetCartItem(ctx context.Context, arg GetCartItemParams) (CartItem, error) {
+	row := q.db.QueryRow(ctx, getCartItem, arg.ID, arg.CartID)
 	var i CartItem
 	err := row.Scan(
 		&i.ID,
@@ -250,20 +255,27 @@ func (q *Queries) LockCartItems(ctx context.Context, cartID pgtype.UUID) ([]pgty
 
 const updateCartItemQty = `-- name: UpdateCartItemQty :one
 UPDATE cart_items
-SET qty = $2,
-    subtotal = $3
-WHERE id = $1
+SET qty = $1,
+    subtotal = $2
+WHERE id = $3
+  AND cart_id = $4
 RETURNING id, cart_id, product_id, variant_id, title, slug, qty, unit_price, subtotal, campaign_id
 `
 
 type UpdateCartItemQtyParams struct {
-	ID       pgtype.UUID `json:"id"`
 	Qty      int32       `json:"qty"`
 	Subtotal int64       `json:"subtotal"`
+	ID       pgtype.UUID `json:"id"`
+	CartID   pgtype.UUID `json:"cart_id"`
 }
 
 func (q *Queries) UpdateCartItemQty(ctx context.Context, arg UpdateCartItemQtyParams) (CartItem, error) {
-	row := q.db.QueryRow(ctx, updateCartItemQty, arg.ID, arg.Qty, arg.Subtotal)
+	row := q.db.QueryRow(ctx, updateCartItemQty,
+		arg.Qty,
+		arg.Subtotal,
+		arg.ID,
+		arg.CartID,
+	)
 	var i CartItem
 	err := row.Scan(
 		&i.ID,

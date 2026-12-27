@@ -264,7 +264,7 @@ type Querier interface {
 	// Checkout locks the cart first, so two checkouts of one cart run one after the
 	// other. Carts come before orders in the lock order of internal/reservation.
 	GetCartByIDForUpdate(ctx context.Context, arg GetCartByIDForUpdateParams) (Cart, error)
-	GetCartItemByID(ctx context.Context, id pgtype.UUID) (CartItem, error)
+	GetCartItem(ctx context.Context, arg GetCartItemParams) (CartItem, error)
 	GetCategoryByID(ctx context.Context, arg GetCategoryByIDParams) (GetCategoryByIDRow, error)
 	GetCategoryBySlug(ctx context.Context, arg GetCategoryBySlugParams) (GetCategoryBySlugRow, error)
 	// The payment that describes the order to people: a captured payment (PAID or
@@ -585,6 +585,7 @@ type Querier interface {
 	// titles (~100 ms at 20k products; see RUNBOOK scaling limits).
 	SuggestProductTitles(ctx context.Context, arg SuggestProductTitlesParams) ([]SuggestProductTitlesRow, error)
 	TouchCart(ctx context.Context, arg TouchCartParams) error
+	// Gives a guest cart to the customer it was merged for.
 	TransferCartToUser(ctx context.Context, arg TransferCartToUserParams) error
 	TransitionInventoryReservation(ctx context.Context, arg TransitionInventoryReservationParams) (InventoryReservation, error)
 	// Keeps the $2 most recently (re)subscribed subscriptions of a user and

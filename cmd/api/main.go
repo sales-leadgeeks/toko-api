@@ -405,7 +405,6 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		CacheTTL:          cfg.ShippingQuoteCacheTTL,
 	}
 	cartHandler := &cart.Handler{
-		Q:        queries,
 		Svc:      cartSvc,
 		Quoter:   shippingQuoter,
 		TaxBps:   cfg.PricingTaxRateBPS,
@@ -1019,7 +1018,10 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		})
 
 		v.Route("/carts", func(c chi.Router) {
-			c.With(authMiddleware.Authenticate).Get("/", cartHandler.GetActive)
+			// Guests use carts too, so a token is read when there is one: it
+			// decides which customer's cart the request may use.
+			c.Use(authMiddleware.Authenticate)
+			c.Get("/", cartHandler.GetActive)
 			c.Get("/{id}", cartHandler.Get)
 			c.Group(func(g chi.Router) {
 				g.Use(idem.Middleware)

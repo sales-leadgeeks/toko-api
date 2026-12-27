@@ -213,7 +213,20 @@ func (c *contract) exec(sql string, args ...any) {
 // deleteEverything removes what the scenarios created, from this tenant and
 // from the tables shared by all tenants.
 func (c *contract) deleteEverything() {
-	users := `(SELECT id FROM users WHERE email LIKE '%-' || $1::text || '@example.test')`
+	c.deleteStore(c.tenant)
+	for _, stmt := range []string{
+		`DELETE FROM audit_logs WHERE user_agent = 'contract-' || $1::text`,
+		`DELETE FROM queue_dlq WHERE kind = 'contract-' || $1::text`,
+		`DELETE FROM loyalty_rewards WHERE name = 'contract-' || $1::text`,
+		`DELETE FROM tenants WHERE slug LIKE 'contract-' || $1::text || '%' OR slug LIKE $1::text || '-%'`,
+		`DELETE FROM users WHERE email LIKE '%-' || $1::text || '@example.test'`,
+	} {
+		c.exec(stmt, c.run)
+	}
+}
+
+// deleteStore removes the rows of one tenant that the fixture does not know.
+func (c *contract) deleteStore(tenant string) {
 	for _, stmt := range []string{
 		`DELETE FROM domain_events WHERE tenant_id = $1`,
 		`DELETE FROM product_alert_events WHERE tenant_id = $1`,
@@ -227,16 +240,7 @@ func (c *contract) deleteEverything() {
 		`DELETE FROM brands WHERE tenant_id = $1`,
 		`DELETE FROM webhook_endpoints WHERE tenant_id = $1`,
 	} {
-		c.exec(stmt, c.tenant)
-	}
-	for _, stmt := range []string{
-		`DELETE FROM audit_logs WHERE user_agent = 'contract-' || $1::text`,
-		`DELETE FROM queue_dlq WHERE kind = 'contract-' || $1::text`,
-		`DELETE FROM loyalty_rewards WHERE name = 'contract-' || $1::text`,
-		`DELETE FROM tenants WHERE slug = 'contract-' || $1::text`,
-		`DELETE FROM users WHERE id IN ` + users,
-	} {
-		c.exec(stmt, c.run)
+		c.exec(stmt, tenant)
 	}
 }
 
@@ -265,6 +269,8 @@ type request struct {
 type response struct {
 	t       *testing.T
 	op      string
+	request string // path and body
+	status  int
 	header  http.Header
 	raw     []byte
 	cookies []*http.Cookie
@@ -316,6 +322,7 @@ func (c *contract) call(r request) response {
 	raw, err := io.ReadAll(res.Body)
 	require.NoError(c.t, err)
 
+	require.NotEmpty(c.t, res.Header.Get("X-Request-Id"), "%s has no request id", r.op)
 	if err := c.spec.CheckResponse(r.op, res.StatusCode, res.Header, raw); err != nil {
 		c.report(r.op, fmt.Sprintf("%s %s -> %d: %v\nbody: %s", method, path, res.StatusCode, err, raw))
 	}
@@ -328,7 +335,7 @@ func (c *contract) call(r request) response {
 	if r.want != 0 && res.StatusCode != r.want {
 		c.t.Fatalf("%s %s -> %d, want %d: %s", method, path, res.StatusCode, r.want, raw)
 	}
-	return response{t: c.t, op: r.op, header: res.Header, raw: raw, cookies: res.Cookies()}
+	return response{t: c.t, op: r.op, request: path + "\n" + string(body), status: res.StatusCode, header: res.Header, raw: raw, cookies: res.Cookies()}
 }
 
 func (c *contract) report(op, msg string) {

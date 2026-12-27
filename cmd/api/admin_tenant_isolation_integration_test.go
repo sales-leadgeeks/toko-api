@@ -334,7 +334,7 @@ func TestIntegrationVoucherOfOtherTenantNotRedeemable(t *testing.T) {
 	tenB, err := cart.ToUUID(e.tenB)
 	require.NoError(t, err)
 	cartSvc := &cart.Service{Q: e.q, Pool: e.pool, DefaultTenantID: tenB}
-	cartHandler := &cart.Handler{Q: e.q, Svc: cartSvc}
+	cartHandler := &cart.Handler{Svc: cartSvc}
 	r := chi.NewRouter()
 	r.Post("/carts/{id}/apply-voucher", cartHandler.ApplyVoucher)
 
