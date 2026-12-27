@@ -1,32 +1,30 @@
 # Testing & Development Info
 
-## Test Credentials
+> **Last Updated:** 2026-12-27
 
-**Test User:**
-```
-Email: test@example.com
-Password: Test123!
-```
+`go run ./cmd/tools/seeder` fills a development database with a store, products, vouchers and accounts.
+Its accounts and their password are in [`cmd/tools/seeder/main.go`](../../cmd/tools/seeder/main.go). Never run it on
+a production database.
 
-**Test Admin:**
-```
-Email: admin@example.com
-Password: Admin123!
-```
+## Payments
 
-## Test Payment (Sandbox)
+`PAYMENT_PROVIDER=stub` creates payment links without a provider and needs no key. With Midtrans and
+`PAYMENT_SANDBOX=true`, this card works:
 
-**Test Card:**
 ```
 Card Number: 4811 1111 1111 1114
 CVV: 123
-Expiry: 12/25
+Expiry: any month in the future
 ```
 
-## Test Vouchers
+## Vouchers of the seeder
 
-```
-DISC10 - 10% discount, min spend 50k
-DISC20 - 20% discount, min spend 100k (percent vouchers have no cap)
-FREE50K - 50k fixed discount, min spend 200k
-```
+| Code | Discount | Minimum spend |
+|---|---|---|
+| `DISC10` | 10%, no maximum | 50,000 |
+| `DISC20` | 20%, no maximum | 100,000 |
+| `FREE50K` | 50,000 | 200,000 |
+
+## Requests without a token
+
+A `curl` call without a bearer token needs a [CSRF token](README.md#csrf-token). `verify_all.sh` shows how to send it.

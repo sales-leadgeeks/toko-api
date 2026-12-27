@@ -1,70 +1,113 @@
-# Documentation API Contract - Toko API
+# API Contract
 
 **Version:** 0.3.0  
-**Base URL:** `https://api.toko.com/api/v1` (production) | `http://localhost:8080/api/v1` (development)  
+**Base URL:** `https://<API host>/api/v1`, in development `http://localhost:8080/api/v1`  
 **Last Updated:** 2026-12-27
 
-`openapi.yaml` is the source of truth; where a contract document and the spec disagree, the spec wins.
+[`openapi.yaml`](../../openapi.yaml) is the source of truth for paths, fields and status codes. These documents
+explain what it cannot show: rules, limits and the order of steps. Where the two disagree, the spec wins.
 
-## 📋 Table of Contents
+## Contents
 
 - [Authentication](auth.md)
+- [Profile & Addresses](user.md)
+- [Privacy & Account](privacy.md)
 - [Catalog](catalog.md)
 - [Search](search.md)
 - [Cart](cart.md)
 - [Checkout](checkout.md)
 - [Orders](orders.md)
 - [Payment](payment.md)
-- [Promotions](promotions.md)
-- [Notifications](notifications.md)
-- [Newsletter](newsletter.md)
-- [User Addresses](user.md)
-- [Privacy & Account](privacy.md)
+- [Promotions](promotions.md) (vouchers, flash sales, bundles, quantity prices)
 - [Returns & Support](customer-operations.md)
 - [Live Updates](realtime.md) (order status and support chat)
-- [Tenant Operations](operations.md)
+- [Notifications](notifications.md)
+- [Web Push](push.md)
+- [Newsletter](newsletter.md)
 - [Reviews](reviews.md)
 - [Product Q&A](qa.md)
-- [Loyalty](loyalty.md)
-- [Web Push](push.md)
 - [Favorites](favorites.md)
 - [Product Alerts](alerts.md)
+- [Loyalty](loyalty.md)
 - [Feature Flags & Experiments](experiments.md)
-- [Analytics](analytics.md) (revenue rule, tenant timezone, admin reports and CSV export)
+- [Tenant Operations](operations.md) (the store itself: configuration, onboarding, settings)
 - [Admin](admin.md)
+- [Analytics](analytics.md) (revenue rule, store timezone, admin reports and CSV export)
 - [Webhooks](webhooks.md)
 - [Testing & Development](testing.md)
 - [Frontend Guides](guides.md)
 
 ---
 
-## Authentication
+## Every request
 
-### Bearer Token
-Gunakan token JWT di header untuk endpoint yang memerlukan autentikasi:
+### The store
+
+`X-Tenant-ID: <id of the store>` names the store. Send it with every request. Without it the request
+goes to the default store of the server. `GET /storefront/config` answers with the id and the name of
+the store in use.
+
+### Access token
 
 ```http
-Authorization: Bearer <access_token>
+Authorization: Bearer <access token>
 ```
 
-### Refresh Token
-Refresh token disimpan dalam **HTTP-only cookie** dengan nama `refresh_token`.
+An access token lives for 15 minutes (`ACCESS_TOKEN_TTL`). The refresh token lives for 30 days
+(`REFRESH_TOKEN_TTL`) in the HTTP-only cookie `rt` (`REFRESH_COOKIE_NAME`), which is sent only to
+`/api/v1/auth`. See [auth.md](auth.md).
 
-**Access Token TTL:** 15 menit  
-**Refresh Token TTL:** 30 hari
+A public endpoint ignores a token that is not valid and treats the caller as a guest. The endpoints that
+need a token answer `401 UNAUTHORIZED`.
 
-### Roles & Permissions
-Endpoint admin diotorisasi berdasarkan role anggota di tenant aktif (`owner`,
-`admin`, `manager`, `catalog`, `fulfillment`, `support`, `analyst`) dan daftar
-`permissions` dari `GET /auth/me`. Matriks lengkap, aturan platform-admin, dan
-urutan error: [auth.md 1.12](auth.md#112-roles--permissions). Izin per endpoint:
+### CSRF token
+
+A `POST`, `PUT`, `PATCH` or `DELETE` without a bearer token needs a CSRF token. This includes login,
+register, refresh and the cart of a guest. Every `GET` sets the cookie `X-CSRF-Token` when the browser has none; send its
+value back in the header `X-CSRF-Token`. Otherwise the answer is `403 CSRF_FAILED`: do a `GET`, then send
+the request again. The cookie lives for one day. Webhooks and `POST /newsletter/unsubscribe` need no token.
+
+### Roles and permissions
+
+Admin endpoints check the role of the caller in the store. Roles, permissions and the order of the
+checks: [auth.md 1.12](auth.md#112-roles--permissions). Permission of each endpoint:
 [admin.md](admin.md#permissions-per-endpoint).
+
+### Feature switches
+
+Optional features are off by default, and `GET /storefront/config` (`features`) tells which are on.
+An endpoint of a feature that is off answers `404 FEATURE_DISABLED`.
+
+### Idempotency-Key
+
+Cart changes, `POST /checkout/draft`, `POST /payments/intent`, `POST /orders/{orderId}/cancel`,
+`POST /orders/{orderId}/returns` and `POST /admin/returns/{returnId}/refund` accept the header
+`Idempotency-Key`, a new UUID for each action. The server keeps a key for 10 minutes (`IDEMPOTENCY_TTL_SEC`):
+
+- A second request with the key gets `409 IDEMPOTENT_REPLAY` while the first one runs and after it succeeded.
+  Nothing happens twice, and the first answer is not repeated.
+- When the first request fails (status 400 or higher), the key is free again.
+- A key counts for one store, customer, method and path.
+- Without Redis the server handles the request as if it had no key.
+
+`POST /checkout` has stronger rules: it keeps the key with the order and repeats the answer
+([checkout.md](checkout.md#idempotency-key)).
+
+### Request size
+
+A body may have 1 MiB (`SECURITY_BODY_LIMIT_BYTES`). The uploads of payment proofs, review photos, product
+images and CSV files have their own limits. Above the limit the answer is `413 PAYLOAD_TOO_LARGE`.
+
+### Caching
+
+An answer to a request with an `Authorization` header, and every answer under `/auth`, has
+`Cache-Control: no-store`.
 
 ---
 
-## Error Handling
+## Errors
 
-Semua error response menggunakan format standar, termasuk endpoint yang tidak ada (`404`), method yang salah (`405`), CSRF (`403`), dan panic (`500`):
+Every error has the same form, also for an unknown path or a server failure:
 
 ```json
 {
@@ -75,6 +118,8 @@ Semua error response menggunakan format standar, termasuk endpoint yang tidak ad
   }
 }
 ```
+
+Decide by `code`, not by `message`. `details` is left out when there is nothing to add.
 
 ### Request ID
 
@@ -92,109 +137,95 @@ A resource of another customer or another store is answered exactly like one tha
 does not exist: `404`, or the `400` of an unknown id when the id is in the body.
 Routes that need a signed-in user answer `403 TENANT_FORBIDDEN` when the user is
 not a member of the store in `X-Tenant-ID`. Orders, favorites, notifications,
-alerts, returns, tickets and the data export hold only the data of that store.
-Addresses, the profile, sessions, privacy and push settings belong to the
-account and are the same in every store.
+alerts, returns and tickets hold only the data of that store. Addresses, the
+profile, sessions, privacy and push settings belong to the account and are the
+same in every store. The data export holds the data of every store.
 
-### Common Error Codes
+### Common error codes
 
-| Code | HTTP Status | Description |
-|------|------------|-------------|
-| `UNAUTHORIZED` | 401 | Token tidak valid atau expired |
-| `FORBIDDEN` | 403 | Tidak memiliki akses ke resource |
-| `NOT_FOUND` | 404 | Resource tidak ditemukan |
-| `BAD_REQUEST` | 400 | Request payload tidak valid |
-| `VALIDATION_ERROR` | 422 | Validasi input gagal |
-| `INTERNAL` | 500 | Server error |
-| `UNAVAILABLE` | 503 | Service sementara tidak tersedia |
-| `CART_EXPIRED` | 404 | Cart sudah expired |
-| `OUT_OF_STOCK` | 400 | Stok tidak cukup saat checkout (`details: {productId, slug}`) |
-| `METHOD_NOT_ALLOWED` | 405 | Method tidak didukung; lihat header `Allow` |
-| `CSRF_FAILED` | 403 | Token CSRF tidak ada atau tidak cocok; ambil cookie baru lalu ulangi |
-| `REQUEST_TIMEOUT` | 408 | Request dibatalkan sebelum dilayani |
-| `TOKEN_INVALID` | 400 | Tautan buletin tidak dikenal atau kedaluwarsa ([newsletter](newsletter.md)) |
-| `VOUCHER_INVALID` | 400 | Voucher tidak valid atau expired |
-| `VOUCHER_MIN_SPEND` | 400 | Tidak memenuhi minimum belanja |
+| HTTP | Code | Meaning |
+|------|------|---------|
+| 400 | `BAD_REQUEST` | The request is malformed or a value is wrong |
+| 400 | `INVALID_BODY` | The body is not valid JSON (some endpoints answer `BAD_REQUEST`) |
+| 400 | `VALIDATION_ERROR` | A field is wrong; `details.field` often names it |
+| 400 | `MISSING_TENANT` | `X-Tenant-ID` is not the id of a store. Some reports answer `TENANT_REQUIRED` |
+| 401 | `UNAUTHORIZED` | The token is missing, wrong or expired: refresh it |
+| 403 | `TENANT_FORBIDDEN` | The user is not a member of the store |
+| 403 | `FORBIDDEN` | The role lacks a permission (`details.required`) |
+| 403 | `CSRF_FAILED` | The CSRF token is missing or wrong |
+| 404 | `NOT_FOUND` | No such resource or endpoint |
+| 404 | `FEATURE_DISABLED` | The feature is off on this server |
+| 405 | `METHOD_NOT_ALLOWED` | The header `Allow` lists the methods of the endpoint |
+| 408 | `REQUEST_TIMEOUT` | The request was cancelled before the server started it |
+| 409 | `IDEMPOTENT_REPLAY` | The `Idempotency-Key` was already used |
+| 413 | `PAYLOAD_TOO_LARGE` | The body is too large |
+| 429 | `RATE_LIMIT_EXCEEDED` | Too many requests, see [Rate limits](#rate-limits) |
+| 500 | `INTERNAL` | The server failed. A few endpoints use a code of their own |
+
+The other codes are in the document of their endpoint.
 
 ---
 
 ## Pagination
 
-Request dengan pagination menggunakan query parameters:
-
-```
-?page=1&limit=20
-```
-
-Response:
+`?page=1&limit=20` selects a page. Values that are not positive numbers count as absent. The default is 20
+rows, and a limit above the maximum counts as the maximum: 100 for the catalog and most other lists. Lists that differ say so.
 
 ```json
 {
-  "data": [...],
-  "pagination": {
-    "page": 1,
-    "perPage": 20,
-    "totalItems": 150
-  }
+  "data": [],
+  "pagination": { "page": 1, "perPage": 20, "totalItems": 150 }
 }
 ```
 
-**Limits:**
-- Default: `20` items per page
-- Maximum: `100` items per page
+The lists of support tickets and the staff lists of customers and inventory answer in full without `page` and
+`limit`. With one of them they use a default of 50, a maximum of 200, and answer with
+`"meta": {"page", "limit", "total"}`.
 
 ---
 
-## Health & Monitoring
+## Rate limits
 
-### 7.1 Liveness Probe
+| Limit | Requests | Setting |
+|---|---|---|
+| All callers together | 1200 in 60 s | `RATE_LIMIT_GLOBAL` |
+| One IP address | 240 in 60 s | `RATE_LIMIT_IP` |
+| One signed-in user, or one address of guests | 120 in 60 s | `RATE_LIMIT_USER` |
+| Login, password reset, email resend and two-factor together, per address | 10 in 300 s | `RATE_LIMIT_LOGIN` |
+| Login, per account | 20 in 900 s | `RATE_LIMIT_LOGIN_ACCOUNT` |
+| Newsletter, per address | 30 in 300 s | `RATE_LIMIT_NEWSLETTER` |
+| Newsletter subscription, per email address | 5 in 3600 s | `RATE_LIMIT_NEWSLETTER_ADDRESS` |
+| Test push, per user | 5 in 60 s | `RATE_LIMIT_PUSH_TEST` |
+| Helpful votes, per user | 30 in 60 s | `RATE_LIMIT_VOTE` |
+| Product views, per user or address | 60 in 60 s | `RATE_LIMIT_PRODUCT_VIEW` |
+| Experiment exposures, per user or address | 60 in 60 s | `RATE_LIMIT_EXPOSURE` |
 
-```http
-GET /health/live
-```
+These are the defaults. `<setting>_MAX` and `<setting>_WINDOW_SEC` change them. Every request counts
+towards the first three. Admin endpoints have no limit of their own. Without Redis nothing is limited.
 
-**Response:** `200 OK`, teks `ok`.
+The headers `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (Unix seconds) describe the
+last limit that was checked. A browser on another origin can read only `Retry-After`.
 
-### 7.2 Readiness Probe
+`429 Too Many Requests` has the header `Retry-After` in seconds and:
 
-```http
-GET /health/ready
-```
-
-**Response:** `200 OK` (service ready) atau `503 Service Unavailable` bila salah satunya `unavailable`
-```json
-{ "db": "ok", "redis": "ok" }
-```
-Nilai selain `ok` adalah `unavailable`. Tanpa database jawabannya `503`. Tanpa Redis jawabannya tetap `200`,
-karena katalog dan checkout masih dilayani. Saat proses sedang berhenti jawabannya `503` dengan kode `UNAVAILABLE`.
-
-While the process starts or stops the answer is `503` with the error code `UNAVAILABLE`.
-
----
-
-## Rate Limiting
-
-**Rate Limits:**
-- **Public endpoints:** 100 requests per minute per IP
-- **Authenticated endpoints:** 500 requests per minute per user
-- **Admin endpoints:** 1000 requests per minute per admin
-
-**Headers:**
-```
-X-RateLimit-Limit: 100
-X-RateLimit-Remaining: 95
-X-RateLimit-Reset: 1733600000
-```
-
-**Error Response (429 Too Many Requests):**
 ```json
 {
   "error": {
     "code": "RATE_LIMIT_EXCEEDED",
-    "message": "Too many requests, please try again later",
-    "details": {
-      "retryAfter": 60
-    }
+    "message": "too many requests, please try again later",
+    "details": { "retryAfter": 60 }
   }
 }
 ```
+
+---
+
+## Health
+
+`GET /health/live` and `GET /health/ready` are outside `/api/v1`.
+
+- `live` answers `200` with the text `ok`.
+- `ready` answers `200` with `{ "db": "ok", "redis": "ok" }`. A dependency that does not answer is `unavailable`.
+  Without the database the status is `503`. Without Redis it stays `200`, because the catalog and the
+  checkout still work.
+- While the process starts or stops, `ready` answers `503 UNAVAILABLE` in the error form.
