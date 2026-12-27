@@ -1,3 +1,4 @@
+# Production runs on one host with systemd (docs/ops/RUNBOOK.md). This is a starting point for Kubernetes; nothing deploys it.
 # Schema migration job.
 #
 # Run this to completion BEFORE rolling out the API and worker Deployments:
@@ -17,16 +18,11 @@
 # The image must be the same tag being deployed: it carries the migrations
 # embedded in the binary, so image tag and schema version move together.
 #
-# Rollback: roll the API/worker Deployments back to the previous image first,
-# then run `migrate down`. 000047 adds columns the new binaries write (and
-# 000048 the index their ON CONFLICT clause needs), so running `down` under the
-# new binaries breaks event inserts. Rolling back also strands queued
-# email-delivery/push-delivery tasks and undispatched domain_events (the old
-# worker neither consumes those kinds nor runs the outbox relay): drain them
-# first or accept the loss (docs/ops/RUNBOOK.md, "Migrations 000047 / 000048").
+# Rollback: go back to the previous image and leave the schema as it is
+# (docs/ops/RUNBOOK.md, "Release and rollback").
 #
-# A failed 000047 or 000048 leaves the version dirty, so Job retries fail with
-# "Dirty database version"; recover with `migrate force <version-1>` + `up`.
+# After a failure every retry says "Dirty database version": see "When a migration
+# fails" in the same section.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -45,6 +41,7 @@ spec:
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true
+        runAsUser: 10001 # the user of the Dockerfile; Kubernetes cannot check a name
         seccompProfile:
           type: RuntimeDefault
       containers:
