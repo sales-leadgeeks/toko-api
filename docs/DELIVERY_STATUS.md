@@ -64,7 +64,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | A6 | Loyalty rules, tiers and referrals | done | `LOYALTY_PROGRAM_ENABLED`, `REFERRALS_ENABLED` (off), `LOYALTY_PROGRAM_STORES`; `internal/loyalty` (ledger and referral limit tested under concurrency), worker job `loyalty`; WEB-45, OP-25 |
 | A7 | Bundles and quantity pricing | done | `BUNDLES_ENABLED`, `QUANTITY_PRICING_ENABLED` (off); `internal/cart/pricer.go`, `internal/pricing/bundles_test.go`, `internal/checkout/bundles_test.go`; WEB-46, OP-24 |
 | A8 | Tenant branding and settings | done | `internal/storefront`, `internal/features`; WEB-47 |
-| Q1 | Performance evidence | todo | |
+| Q1 | Performance evidence | done | `docs/ops/QUERY_TUNING.md`, `perf/seed_large.sql`, `perf/k6/store_mix.js`, `perf/k6/mixed_checkout.js`; migrations 96-99; WEB-27 |
 | Q2 | Test coverage targets | todo | |
 | Q3 | Wiring in `internal/app`, dead code, docs | todo | |
 | Q4 | Two clean audits in a row | todo | |

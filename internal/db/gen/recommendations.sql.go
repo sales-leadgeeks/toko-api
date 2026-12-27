@@ -458,7 +458,7 @@ WITH rated AS (
   FROM reviews r
   WHERE r.tenant_id = $1
   GROUP BY r.product_id
-), top AS (
+), best AS (
   SELECT p.id, COALESCE(rated.rating, 0)::float8 AS rating, COALESCE(rated.reviews, 0)::int AS review_count
   FROM products p
   LEFT JOIN rated ON rated.product_id = p.id
@@ -468,13 +468,13 @@ WITH rated AS (
 )
 SELECT p.id, p.title, p.slug, p.price, p.compare_at, p.in_stock, p.thumbnail, p.badges, p.created_at,
        c.id AS category_id, c.name AS category_name, b.id AS brand_id, b.name AS brand_name,
-       top.rating, top.review_count,
+       best.rating, best.review_count,
        COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
-FROM top
-JOIN products p ON p.id = top.id
+FROM best
+JOIN products p ON p.id = best.id
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
-ORDER BY top.rating DESC, p.created_at DESC
+ORDER BY best.rating DESC, p.created_at DESC
 `
 
 type GetTrendingProductsParams struct {

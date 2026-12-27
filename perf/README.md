@@ -1,10 +1,13 @@
 # k6 Load Tests
 
-This folder contains reusable k6 scenarios to measure key SLOs.
+This folder contains reusable k6 scenarios to measure key SLOs, and `perf/seed_large.sql`, which
+fills an empty database with the volume of a store after two years. `docs/ops/QUERY_TUNING.md` has
+the last results.
 
 ## Scenarios
 - `perf/k6/read_heavy.js` – catalogue listing & detail read-through.
-- `perf/k6/mixed_checkout.js` – cart, add item, checkout mix.
+- `perf/k6/store_mix.js` – visitors, customers and staff on all important routes; the target counts for each route.
+- `perf/k6/mixed_checkout.js` – shoppers with an account each buy the same few products: add to cart, draft, checkout.
 - `perf/k6/webhook_burst.js` – webhook delivery burst throughput.
 
 Each scenario honours the following environment variables:
