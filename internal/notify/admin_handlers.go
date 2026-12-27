@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/rs/zerolog"
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
@@ -236,6 +237,13 @@ func (h *AdminHandler) ReplayDelivery(w http.ResponseWriter, r *http.Request) {
 	_ = h.Store.DeleteDlqByDelivery(r.Context(), id)
 	if h.Disp != nil && h.Disp.Replay != nil {
 		_ = h.Disp.Replay.Release(r.Context(), replayKey(delivery.EndpointID, delivery.EventID))
+	}
+	if h.Disp != nil {
+		if err := h.Disp.EnqueueDelivery(r.Context(), uuidFrom(delivery.ID), 0, int(delivery.MaxAttempt)); err != nil {
+			zerolog.Ctx(r.Context()).Error().Err(err).Msg("queue replayed webhook delivery")
+			common.JSONError(w, http.StatusServiceUnavailable, "QUEUE_UNAVAILABLE", "delivery was reset but could not be queued; try again", nil)
+			return
+		}
 	}
 	common.JSON(w, http.StatusOK, delivery)
 }
