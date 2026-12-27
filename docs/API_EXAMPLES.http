@@ -314,7 +314,7 @@ Content-Type: application/json
   "status": "PACKED"
 }
 
-### Create a shipment for a packed order
+### Create a shipment for a paid or packed order
 POST {{baseUrl}}/api/v1/admin/orders/{{paidOrderId}}/shipment
 Authorization: Bearer {{adminToken}}
 Content-Type: application/json
