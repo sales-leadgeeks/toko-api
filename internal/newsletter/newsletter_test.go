@@ -41,17 +41,17 @@ func (m *mockMailer) Send(to, subject, body string) error {
 
 type fakeQuerier struct {
 	dbgen.Querier
-	subscribers map[string]dbgen.NewsletterSubscriber
+	subscribers map[string]dbgen.SubscribeNewsletterRow
 }
 
 func newFakeQuerier() *fakeQuerier {
 	return &fakeQuerier{
-		subscribers: make(map[string]dbgen.NewsletterSubscriber),
+		subscribers: make(map[string]dbgen.SubscribeNewsletterRow),
 	}
 }
 
-func (f *fakeQuerier) SubscribeNewsletter(ctx context.Context, arg dbgen.SubscribeNewsletterParams) (dbgen.NewsletterSubscriber, error) {
-	sub := dbgen.NewsletterSubscriber{
+func (f *fakeQuerier) SubscribeNewsletter(ctx context.Context, arg dbgen.SubscribeNewsletterParams) (dbgen.SubscribeNewsletterRow, error) {
+	sub := dbgen.SubscribeNewsletterRow{
 		ID:        pgtype.UUID{Bytes: uuid.New(), Valid: true},
 		TenantID:  arg.TenantID,
 		Email:     arg.Email,
@@ -67,10 +67,10 @@ func (f *fakeQuerier) CountNewsletterSubscribers(ctx context.Context, tenantID p
 	return int64(len(f.subscribers)), nil
 }
 
-func (f *fakeQuerier) ListNewsletterSubscribers(ctx context.Context, arg dbgen.ListNewsletterSubscribersParams) ([]dbgen.NewsletterSubscriber, error) {
-	var list []dbgen.NewsletterSubscriber
+func (f *fakeQuerier) ListNewsletterSubscribers(ctx context.Context, arg dbgen.ListNewsletterSubscribersParams) ([]dbgen.ListNewsletterSubscribersRow, error) {
+	var list []dbgen.ListNewsletterSubscribersRow
 	for _, s := range f.subscribers {
-		list = append(list, s)
+		list = append(list, dbgen.ListNewsletterSubscribersRow(s))
 	}
 	return list, nil
 }
