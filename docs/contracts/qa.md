@@ -1,8 +1,9 @@
 # Product Q&A Endpoints
 
-> **Last Updated:** 2026-08-07
+> **Last Updated:** 2026-12-27
 
-All Q&A routes are scoped to a product. The `{id}` path parameter is the product UUID or slug. A question is only reachable through its own product and store; anything else is `404 NOT_FOUND`.
+`{id}` is the id or the slug of the product. A question can be reached only through its own product and store; anything
+else is `404 NOT_FOUND`. Only the list has a `data` envelope; the fields are in `snake_case`.
 
 ## 1. List Product Questions
 
@@ -10,13 +11,14 @@ All Q&A routes are scoped to a product. The `{id}` path parameter is the product
 GET /api/v1/products/{id}/questions?page=1&limit=10&sort=recent
 ```
 
-Public endpoint. Returns questions for the product ordered by newest first.
+Public.
 
 **Query parameters:**
 
 - `page` — page number (default: 1)
 - `limit` — page size (default: 10, maximum: 50)
-- `sort` — `recent` (default, newest first), `popular` (most helpful first), `unanswered` (unanswered first)
+- `sort` — `recent` (default, newest first), `popular` (most helpful first), `unanswered` (unanswered first); any other value
+  counts as `recent`
 
 With a valid token, `my_vote` is `"up"` or `null` for the caller. Guests always get `null`.
 
@@ -62,7 +64,7 @@ Content-Type: application/json
 Authorization: Bearer <token>
 ```
 
-Requires authentication.
+Any signed-in customer of the store can ask.
 
 **Request:**
 
@@ -96,7 +98,7 @@ Requires authentication.
 
 ---
 
-## 3. Answer a Question (Admin)
+## 3. Answer a Question (Staff)
 
 ```http
 POST /api/v1/products/{id}/questions/{questionId}/answer
@@ -118,7 +120,7 @@ Requires a staff role with `support:write` or `catalog:write` in the store; othe
 
 **Response:** `200 OK`
 
-Returns the updated `ProductQuestion` object with `status: "answered"`.
+The question with `status: "answered"`. A second answer replaces the first one.
 
 ---
 
@@ -129,8 +131,6 @@ POST /api/v1/products/{id}/questions/{questionId}/vote
 Content-Type: application/json
 Authorization: Bearer <token>
 ```
-
-Requires authentication. Marks the question as helpful (upvote) or clears the vote.
 
 **Request:**
 
@@ -157,11 +157,12 @@ One vote per customer and question; repeating a vote changes nothing. Limited to
 
 ## Error Codes
 
-| Code                | HTTP Status | Description                      |
-| ------------------- | ----------- | -------------------------------- |
-| `UNAUTHORIZED`      | 401         | Token tidak valid atau expired   |
-| `NOT_FOUND`         | 404         | Product atau question tidak ada  |
-| `FORBIDDEN`         | 403         | Bukan staf dengan izin menjawab  |
-| `INVALID_BODY`      | 400         | JSON tidak valid                 |
-| `VALIDATION_ERROR`  | 400         | Validasi input gagal (`details.field`) |
-| `RATE_LIMIT_EXCEEDED` | 429       | Terlalu banyak vote              |
+| HTTP | Code | Meaning |
+|---|---|---|
+| 400 | `INVALID_BODY` | The body is not valid JSON |
+| 400 | `VALIDATION_ERROR` | A field is wrong (`details.field`) |
+| 401 | `UNAUTHORIZED` | No valid token |
+| 403 | `TENANT_FORBIDDEN` | The caller is not a member of the store |
+| 403 | `FORBIDDEN` | The caller may not answer questions |
+| 404 | `NOT_FOUND` | No such product or question |
+| 429 | `RATE_LIMIT_EXCEEDED` | Too many votes |
