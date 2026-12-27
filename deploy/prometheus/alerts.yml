@@ -73,8 +73,24 @@ groups:
         annotations:
           summary: "Redis command errors spike"
           description: "Redis errors above 0.1/s."
+      - alert: RedisUnavailable
+        expr: breaker_state{target="redis"} != 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The API runs without Redis"
+          description: "Rate limits, idempotency keys and caches are off, payment callbacks are answered with 500 and emails wait. See RUNBOOK 'Redis outage'."
+      - alert: PaymentCircuitOpen
+        expr: breaker_state{target=~"payment-.*"} != 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Payment provider unreachable ({{ $labels.target }})"
+          description: "Calls to the provider fail and are refused. Orders are still created, without a payment link. The state changes with the next call that succeeds. Follow RUNBOOK 'P1 -- Payment Failover'."
       - alert: DBPoolSaturationWarning
-        expr: db_pool_in_use_ratio > 0.75
+        expr: toko_db_pool_in_use_ratio > 0.75
         for: 5m
         labels:
           severity: warning
@@ -82,7 +98,7 @@ groups:
           summary: "DB pool saturation"
           description: "DB pool in-use ratio above 75%."
       - alert: DBPoolSaturationCritical
-        expr: db_pool_in_use_ratio > 0.9
+        expr: toko_db_pool_in_use_ratio > 0.9
         for: 2m
         labels:
           severity: critical

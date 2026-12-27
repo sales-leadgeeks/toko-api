@@ -1,0 +1,129 @@
+# Unit tests of the alert rules: promtool test rules deploy/prometheus/alerts_test.yml
+rule_files:
+  - alerts.yml
+  - alerts_queue_breaker.yml
+  - alerts_jobs.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: a job that stops succeeding is reported, one that moved to another replica is not
+    interval: 1m
+    input_series:
+      - series: 'worker_job_interval_seconds{job="checkout_expiry", instance="a"}'
+        values: '60x60'
+      - series: 'worker_job_interval_seconds{job="outbox_relay", instance="a"}'
+        values: '15x60'
+      - series: 'worker_job_interval_seconds{job="outbox_relay", instance="b"}'
+        values: '15x60'
+      # Last success at minute 5.
+      - series: 'worker_job_last_success_timestamp_seconds{job="checkout_expiry", instance="a"}'
+        values: '0+60x5 300x54'
+      # Replica a stopped at minute 5, b goes on.
+      - series: 'worker_job_last_success_timestamp_seconds{job="outbox_relay", instance="a"}'
+        values: '0+60x5 300x54'
+      - series: 'worker_job_last_success_timestamp_seconds{job="outbox_relay", instance="b"}'
+        values: '0+60x59'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PeriodicJobStalled
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PeriodicJobStalled
+        exp_alerts:
+          - exp_labels: {severity: critical, job: checkout_expiry}
+            exp_annotations:
+              summary: "Periodic job checkout_expiry has stopped succeeding"
+              description: "checkout_expiry has not succeeded for more than five of its intervals. See RUNBOOK 'Periodic jobs'."
+      - eval_time: 30m
+        alertname: PeriodicJobsMissing
+        exp_alerts: []
+
+  - name: a job that never succeeds is reported although the worker restarts
+    interval: 1m
+    start_timestamp: 2026-01-01T00:00:00Z
+    input_series:
+      - series: 'worker_job_interval_seconds{job="checkout_expiry"}'
+        values: '60x20'
+      - series: 'worker_job_last_success_timestamp_seconds{job="checkout_expiry"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PeriodicJobStalled
+        exp_alerts:
+          - exp_labels: {severity: critical, job: checkout_expiry}
+            exp_annotations:
+              summary: "Periodic job checkout_expiry has stopped succeeding"
+              description: "checkout_expiry has not succeeded for more than five of its intervals. See RUNBOOK 'Periodic jobs'."
+
+  - name: periodic jobs that are switched off are reported
+    interval: 1m
+    input_series:
+      - series: 'worker_job_interval_seconds{job="outbox_relay"}'
+        values: '15x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PeriodicJobsMissing
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PeriodicJobsMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: checkout_expiry}
+            exp_annotations:
+              summary: "No worker runs the periodic jobs"
+              description: "Unpaid orders are not expired and keep their stock. The worker is down, is not scraped, or runs with WORKER_JOBS_ENABLED=false."
+
+  - name: outages of dependencies
+    interval: 1m
+    input_series:
+      # Open and half-open in turn, as during an outage with traffic.
+      - series: 'breaker_state{target="redis"}'
+        values: '0 1 2 1 2 1 2 1'
+      - series: 'breaker_state{target="payment-midtrans"}'
+        values: '0 1 1 1 1 1 1 0'
+      - series: 'breaker_state{target="shipping-rates"}'
+        values: '0 1 0 1 0 1 0 1'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RedisUnavailable
+        exp_alerts:
+          - exp_labels: {severity: critical, target: redis}
+            exp_annotations:
+              summary: "The API runs without Redis"
+              description: "Rate limits, idempotency keys and caches are off, payment callbacks are answered with 500 and emails wait. See RUNBOOK 'Redis outage'."
+      - eval_time: 4m
+        alertname: PaymentCircuitOpen
+        exp_alerts:
+          - exp_labels: {severity: critical, target: payment-midtrans}
+            exp_annotations:
+              summary: "Payment provider unreachable (payment-midtrans)"
+              description: "Calls to the provider fail and are refused. Orders are still created, without a payment link. The state changes with the next call that succeeds. Follow RUNBOOK 'P1 -- Payment Failover'."
+      - eval_time: 7m
+        alertname: PaymentCircuitOpen
+        exp_alerts: []
+
+  - name: dead letters are counted once although every replica reports them
+    interval: 1m
+    input_series:
+      - series: 'queue_dlq_size{kind="email-delivery", instance="a"}'
+        values: '30x20'
+      - series: 'queue_dlq_size{kind="email-delivery", instance="b"}'
+        values: '30x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: DLQSizeHighWarn
+        exp_alerts: []
+
+  - name: database pool saturation
+    interval: 1m
+    input_series:
+      - series: 'toko_db_pool_in_use_ratio{instance="api"}'
+        values: '0.95x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: DBPoolSaturationCritical
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: api}
+            exp_annotations:
+              summary: "DB pool saturation critical"
+              description: "DB pool in-use ratio above 90%."

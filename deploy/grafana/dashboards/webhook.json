@@ -26,7 +26,7 @@
       "datasource": {"type": "prometheus", "uid": "$ds"},
       "targets": [
         {
-          "expr": "rate(webhook_deliveries_total[$__interval])",
+          "expr": "rate(toko_webhook_deliveries_total[$__interval])",
           "legendFormat": "attempts/s"
         }
       ],
@@ -39,15 +39,15 @@
       "datasource": {"type": "prometheus", "uid": "$ds"},
       "targets": [
         {
-          "expr": "rate(webhook_deliveries_total{result='success'}[$__interval])",
+          "expr": "rate(toko_webhook_deliveries_total{result='delivered'}[$__interval])",
           "legendFormat": "success"
         },
         {
-          "expr": "rate(webhook_deliveries_total{result='failed'}[$__interval])",
+          "expr": "rate(toko_webhook_deliveries_total{result='failed'}[$__interval])",
           "legendFormat": "failed"
         },
         {
-          "expr": "rate(webhook_dispatch_dlq_total[$__interval])",
+          "expr": "rate(toko_webhook_dispatch_dlq_total[$__interval])",
           "legendFormat": "dlq"
         }
       ],
@@ -61,11 +61,11 @@
       "fieldConfig": {"defaults": {"unit": "ms"}},
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum(rate(webhook_attempt_duration_ms_bucket[$__interval])) by (le))",
+          "expr": "histogram_quantile(0.95, sum(rate(toko_webhook_attempt_duration_ms_bucket[$__interval])) by (le))",
           "legendFormat": "p95"
         },
         {
-          "expr": "histogram_quantile(0.99, sum(rate(webhook_attempt_duration_ms_bucket[$__interval])) by (le))",
+          "expr": "histogram_quantile(0.99, sum(rate(toko_webhook_attempt_duration_ms_bucket[$__interval])) by (le))",
           "legendFormat": "p99"
         }
       ],
