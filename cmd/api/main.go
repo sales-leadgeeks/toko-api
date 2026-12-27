@@ -689,7 +689,10 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	privacyHandler := &privacy.Handler{Svc: privacySvc}
 	searchHandler := &search.Handler{Svc: &search.Service{Q: queries, VisitorKey: []byte("search-visitor:" + cfg.JWTSecret), Consent: privacySvc.AllowsAnalytics}}
 
-	loyaltySvc := &loyalty.Service{Q: queries}
+	loyaltySvc := &loyalty.Service{Q: queries, Pool: pool, Features: cfg.Features, Stores: cfg.LoyaltyStores, StorefrontURL: cfg.PublicBaseURL}
+	if cfg.Features.Referrals {
+		authHandler.RecordReferral = loyaltySvc.RecordReferral
+	}
 	loyaltyHandler := &loyalty.Handler{Svc: loyaltySvc}
 
 	favoritesSvc := &favorites.Service{Q: queries}
@@ -1028,11 +1031,14 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		})
 
 		v.Route("/loyalty", func(l chi.Router) {
-			l.Use(authMiddleware.RequireAuth)
-			l.Use(tenantMembership)
-			l.Get("/profile", loyaltyHandler.GetProfile)
-			l.Get("/transactions", loyaltyHandler.GetTransactions)
-			l.Post("/redeem", loyaltyHandler.RedeemReward)
+			l.With(features.Require(cfg.Features.LoyaltyProgram)).Get("/program", loyaltyHandler.GetProgram)
+			l.Group(func(m chi.Router) {
+				m.Use(authMiddleware.RequireAuth, tenantMembership)
+				m.Get("/profile", loyaltyHandler.GetProfile)
+				m.Get("/transactions", loyaltyHandler.GetTransactions)
+				m.Post("/redeem", loyaltyHandler.RedeemReward)
+				m.With(features.Require(cfg.Features.Referrals)).Get("/referral", loyaltyHandler.GetReferral)
+			})
 		})
 
 		// Web Push
@@ -1198,6 +1204,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 			Reviews:        reviewsHandler,
 			ListExports:    &admin.ListExporter{Pool: pool, Q: queries},
 			Newsletter:     newsletterHandler,
+			Loyalty:        loyaltyHandler,
 			Analytics:      analyticsHandler,
 			Staff:          staffHandler,
 		}

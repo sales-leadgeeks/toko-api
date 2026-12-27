@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -33,6 +34,10 @@ type Handler struct {
 	// LoginAttempts limits sign-in attempts per account, on top of the limit per
 	// address. It writes the answer and returns false when the limit is reached.
 	LoginAttempts func(w http.ResponseWriter, r *http.Request, email string) bool
+
+	// RecordReferral, when set, remembers the referral code of a new account. It
+	// reports nothing, so a wrong code changes neither the outcome nor the answer.
+	RecordReferral func(ctx context.Context, tenantID, userID pgtype.UUID, code string)
 }
 
 type registerRequest struct {
@@ -40,6 +45,8 @@ type registerRequest struct {
 	Email    string  `json:"email"`
 	Password string  `json:"password"`
 	Locale   *string `json:"locale"`
+	// ReferralCode takes any type: a malformed code must not stop the registration.
+	ReferralCode any `json:"referralCode"`
 }
 
 type loginRequest struct {
@@ -90,6 +97,9 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		if _, err := h.MembershipPool.Exec(r.Context(), `INSERT INTO tenant_memberships(tenant_id,user_id,role,status) VALUES($1,$2,'CUSTOMER','ACTIVE') ON CONFLICT(tenant_id,user_id) DO NOTHING`, tenantUUID, userUUID); err != nil {
 			common.JSONError(w, http.StatusInternalServerError, "MEMBERSHIP_FAILED", "failed to provision tenant membership", nil)
 			return
+		}
+		if code, ok := req.ReferralCode.(string); ok && h.RecordReferral != nil {
+			h.RecordReferral(r.Context(), tenantUUID, userUUID, code)
 		}
 	}
 	common.JSON(w, http.StatusCreated, map[string]any{"data": user})

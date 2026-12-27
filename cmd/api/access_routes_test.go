@@ -100,7 +100,10 @@ func accessRoutes() []route {
 		{op: "GET /api/v1/notifications/unread-count", access: member, want: 200},
 		{op: "POST /api/v1/notifications/read-all", access: member, want: 204},
 		{op: "POST /api/v1/notifications/{id}/read", access: member, path: id("$notification"), want: 200, foreign: 200, owned: true},
-		{op: "GET /api/v1/loyalty/profile", access: member, want: 404, account: true},
+		// The program of store A runs, and store B may not have one.
+		{op: "GET /api/v1/loyalty/program", want: 200},
+		{op: "GET /api/v1/loyalty/referral", access: member, want: 200, foreign: 404},
+		{op: "GET /api/v1/loyalty/profile", access: member, want: 200, foreign: 404, account: true},
 		{op: "GET /api/v1/loyalty/transactions", access: member, want: 200, account: true},
 		{op: "POST /api/v1/loyalty/redeem", access: member, body: obj{"reward_id": "unknown"}, want: 400, account: true},
 		{op: "GET /api/v1/push/vapid-key", access: member, want: 200, account: true},
@@ -242,6 +245,11 @@ func staffRoutes() []route {
 		{op: "GET /api/v1/admin/settings", want: 200},
 		{op: "PATCH /api/v1/admin/settings", body: obj{"theme": "dark"}, want: 200},
 		{op: "POST /api/v1/admin/onboarding", body: obj{"step": "done"}, want: 200},
+		{op: "GET /api/v1/admin/loyalty/program", want: 200, foreign: 404},
+		{
+			op: "PUT /api/v1/admin/loyalty/program", want: 200, foreign: 404,
+			body: obj{"enabled": false, "earning": obj{"pointsPerAmount": 1, "amount": 1000}, "tiers": list{obj{"name": "bronze", "minLifetimePoints": 0, "multiplierBps": 10000}}},
+		},
 		{op: "GET /api/v1/admin/roles", want: 200},
 		{op: "GET /api/v1/admin/staff", want: 200},
 		{op: "POST /api/v1/admin/staff", body: obj{"email": "$memberEmail", "role": "support"}, want: 201},

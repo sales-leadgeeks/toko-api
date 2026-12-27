@@ -134,6 +134,7 @@ func newContract(t *testing.T) *contract {
 	run := pgfixture.RandSuffix()
 	bucket := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})) // takes every file
 	t.Cleanup(bucket.Close)
+	tenant := pgfixture.UUIDString(db.Tenant())
 	vapidPrivate, vapidPublic, err := webpush.GenerateVAPIDKeys()
 	require.NoError(t, err)
 	for k, v := range map[string]string{
@@ -156,6 +157,9 @@ func newContract(t *testing.T) *contract {
 		"SUPPORT_CHAT_ENABLED":        "true",
 		"BUNDLES_ENABLED":             "true",
 		"QUANTITY_PRICING_ENABLED":    "true",
+		"LOYALTY_PROGRAM_ENABLED":     "true",
+		"LOYALTY_PROGRAM_STORES":      tenant,
+		"REFERRALS_ENABLED":           "true",
 		"MEDIA_STORAGE_ENABLED":       "true",
 		"MEDIA_S3_ENDPOINT":           bucket.URL,
 		"MEDIA_S3_BUCKET":             "media",
@@ -200,7 +204,7 @@ func newContract(t *testing.T) *contract {
 
 	c := &contract{
 		t: t, spec: loadSpec(t), router: app.Router, db: db, mail: mail, run: run,
-		tenant:    pgfixture.UUIDString(db.Tenant()),
+		tenant:    tenant,
 		exercised: map[string]bool{},
 		mismatch:  map[string]string{},
 	}
@@ -426,8 +430,8 @@ func (c *contract) emptyStore() {
 			continue
 		}
 		want := http.StatusOK
-		if op == "GET /api/v1/loyalty/profile" {
-			want = 0 // a customer without points may have no profile
+		if strings.HasSuffix(op, "/loyalty/profile") || strings.HasSuffix(op, "/loyalty/referral") || strings.HasSuffix(op, "/admin/loyalty/program") {
+			want = 0 // the store may not have a loyalty program
 		}
 		c.call(request{op: op, query: query[op], as: admin, want: want})
 	}

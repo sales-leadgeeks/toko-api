@@ -223,6 +223,8 @@ type Querier interface {
 	// products never appear in results, counts, facets or suggestions.
 	CountProductsPublic(ctx context.Context, arg CountProductsPublicParams) (int64, error)
 	CountRecoveryCodes(ctx context.Context, userID pgtype.UUID) (int64, error)
+	// A pending referral of a deleted account can never be rewarded.
+	CountReferrals(ctx context.Context, arg CountReferralsParams) (CountReferralsRow, error)
 	CountTenantOwners(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountTenantStaff(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountUnreadNotifications(ctx context.Context, arg CountUnreadNotificationsParams) (int64, error)
@@ -255,6 +257,9 @@ type Querier interface {
 	// Every statement is scoped to the tenant and the product. Votes belong to a
 	// question, so they are only changed after LockQuestion found it.
 	CreateQuestion(ctx context.Context, arg CreateQuestionParams) (ProductQuestion, error)
+	CreateReferral(ctx context.Context, arg CreateReferralParams) (int64, error)
+	// No row means that the customer got a code meanwhile, or that the code is taken.
+	CreateReferralCode(ctx context.Context, arg CreateReferralCodeParams) (string, error)
 	CreateReview(ctx context.Context, arg CreateReviewParams) (Review, error)
 	// No row means the customer is at the limit.
 	CreateSavedSearch(ctx context.Context, arg CreateSavedSearchParams) (SavedSearch, error)
@@ -306,6 +311,7 @@ type Querier interface {
 	// subscription check and its commit, so the drainer re-evaluates it.
 	EnqueueAlertEvent(ctx context.Context, arg EnqueueAlertEventParams) error
 	EnqueueDelivery(ctx context.Context, arg EnqueueDeliveryParams) (WebhookDelivery, error)
+	EnsureLoyaltyProfile(ctx context.Context, userID pgtype.UUID) error
 	// Expires every still-pending intent of an order (superseded intents
 	// included). Callers hold the order row lock.
 	ExpirePendingPaymentsByOrder(ctx context.Context, orderID pgtype.UUID) ([]pgtype.UUID, error)
@@ -356,12 +362,21 @@ type Querier interface {
 	// subqueries of the admin order, export and invoice queries use the same rule.
 	GetCurrentPaymentByOrder(ctx context.Context, orderID pgtype.UUID) (Payment, error)
 	GetCustomersAlsoViewed(ctx context.Context, arg GetCustomersAlsoViewedParams) ([]GetCustomersAlsoViewedRow, error)
+	// goods is what the customer paid for the goods: no shipping, no tax.
+	GetDeliveredOrderGoods(ctx context.Context, arg GetDeliveredOrderGoodsParams) (GetDeliveredOrderGoodsRow, error)
 	GetDeliveryByEndpointEvent(ctx context.Context, arg GetDeliveryByEndpointEventParams) (WebhookDelivery, error)
 	GetDeliveryByID(ctx context.Context, id pgtype.UUID) (WebhookDelivery, error)
 	GetDomainEvent(ctx context.Context, id pgtype.UUID) (DomainEvent, error)
 	GetFrequentlyBoughtTogether(ctx context.Context, arg GetFrequentlyBoughtTogetherParams) ([]GetFrequentlyBoughtTogetherRow, error)
 	GetLatestPaymentByOrder(ctx context.Context, orderID pgtype.UUID) (Payment, error)
 	GetLoyaltyProfile(ctx context.Context, userID pgtype.UUID) (GetLoyaltyProfileRow, error)
+	// How a store gives points (internal/loyalty). The rules are per store, the
+	// balance is per user (ADR-012), so the queries on one customer's points name the
+	// user and the ones on rules, orders and referrals name the store.
+	//
+	// Lock order: users (KEY SHARE), loyalty_profiles, referrals. Every change of a
+	// balance or of loyalty_order_points happens under the lock of the profile.
+	GetLoyaltyProgram(ctx context.Context, tenantID pgtype.UUID) (GetLoyaltyProgramRow, error)
 	GetLoyaltyRedemptionByKey(ctx context.Context, arg GetLoyaltyRedemptionByKeyParams) (GetLoyaltyRedemptionByKeyRow, error)
 	GetLoyaltyTransactionCount(ctx context.Context, arg GetLoyaltyTransactionCountParams) (int64, error)
 	GetLoyaltyTransactions(ctx context.Context, arg GetLoyaltyTransactionsParams) ([]GetLoyaltyTransactionsRow, error)
@@ -407,6 +422,8 @@ type Querier interface {
 	GetPushPreferences(ctx context.Context, userID pgtype.UUID) (PushPreference, error)
 	GetPushSubscription(ctx context.Context, arg GetPushSubscriptionParams) (PushSubscription, error)
 	GetPushSubscriptionsByUser(ctx context.Context, userID pgtype.UUID) ([]PushSubscription, error)
+	GetReferralCode(ctx context.Context, arg GetReferralCodeParams) (string, error)
+	GetReferralPerson(ctx context.Context, userID pgtype.UUID) (GetReferralPersonRow, error)
 	GetReturnForMail(ctx context.Context, arg GetReturnForMailParams) (GetReturnForMailRow, error)
 	GetReviewStats(ctx context.Context, arg GetReviewStatsParams) (GetReviewStatsRow, error)
 	// Revenue rule (docs/contracts/analytics.md "Revenue rule"), shared by every
@@ -468,12 +485,15 @@ type Querier interface {
 	// outbox relay restores it so a re-dispatch reaches only that tenant's
 	// webhook endpoints.
 	InsertDomainEvent(ctx context.Context, arg InsertDomainEventParams) (DomainEvent, error)
+	// No row means that the order already got its points.
+	InsertLoyaltyOrderPoints(ctx context.Context, arg InsertLoyaltyOrderPointsParams) (int64, error)
 	InsertOrderInvoice(ctx context.Context, arg InsertOrderInvoiceParams) (InsertOrderInvoiceRow, error)
 	InsertPaymentEvent(ctx context.Context, arg InsertPaymentEventParams) error
 	InsertRecoveryCodes(ctx context.Context, arg InsertRecoveryCodesParams) error
 	InsertShipmentEvent(ctx context.Context, arg InsertShipmentEventParams) (ShipmentEvent, error)
 	InsertVoucherUsage(ctx context.Context, arg InsertVoucherUsageParams) error
 	InsertWebhookDlq(ctx context.Context, arg InsertWebhookDlqParams) (WebhookDlq, error)
+	IsDefaultStore(ctx context.Context, tenantID pgtype.UUID) (bool, error)
 	// Whether this token confirmed an address that is still subscribed.
 	IsNewsletterConfirmed(ctx context.Context, arg IsNewsletterConfirmedParams) (bool, error)
 	KeepMediaObjects(ctx context.Context, objectKeys []string) (int64, error)
@@ -509,6 +529,19 @@ type Querier interface {
 	// the customer came back.
 	ListCartsToRemind(ctx context.Context, arg ListCartsToRemindParams) ([]ListCartsToRemindRow, error)
 	ListCategories(ctx context.Context, tenantID pgtype.UUID) ([]ListCategoriesRow, error)
+	// Refunds and points. A refund counts once it is settled; the admin refund of a
+	// return is the only way money of a delivered order goes back in our books.
+	// mark-refunded takes a delivered order only for a second payment of the same
+	// order, which never earned points. An order keeps points in proportion to the
+	// goods money that stays with the store, rounded down:
+	//   lost = earned - earned * (goods - refunded) / goods
+	// The target covers all refunds of the order at once, so repeating it changes
+	// nothing. The next two queries hold the same formula.
+	ListCustomersWithRefundedPoints(ctx context.Context, arg ListCustomersWithRefundedPointsParams) ([]pgtype.UUID, error)
+	// DELIVERED is the last status of an order, so updated_at is the time it was
+	// delivered. Only the deletion of the account touches it later, and that clears
+	// user_id.
+	ListDeliveredOrdersWithoutPoints(ctx context.Context, arg ListDeliveredOrdersWithoutPointsParams) ([]ListDeliveredOrdersWithoutPointsRow, error)
 	// Like every query here, it lists all domain_events columns in table order so
 	// sqlc maps rows onto dbgen.DomainEvent.
 	ListDomainEventsByTopic(ctx context.Context, arg ListDomainEventsByTopicParams) ([]DomainEvent, error)
@@ -533,6 +566,13 @@ type Querier interface {
 	ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]ListImagesByProductRow, error)
 	ListInventoryReservationsByOrder(ctx context.Context, orderID pgtype.UUID) ([]InventoryReservation, error)
 	ListInvoiceItems(ctx context.Context, arg ListInvoiceItemsParams) ([]ListInvoiceItemsRow, error)
+	// The orders of a customer, in every store, that owe points: lost is what the
+	// refunds cost, reversed what was already taken from the lifetime points, and
+	// taken what was already taken from the balance. The balance never goes below
+	// zero, so taken can lag behind; the rest is taken from the next points. An order
+	// that earned points always has its 'earned' row in the ledger.
+	ListLoyaltyOrdersToSettle(ctx context.Context, userID pgtype.UUID) ([]ListLoyaltyOrdersToSettleRow, error)
+	ListLoyaltyPrograms(ctx context.Context) ([]LoyaltyProgram, error)
 	ListNewsletterSubscribers(ctx context.Context, arg ListNewsletterSubscribersParams) ([]ListNewsletterSubscribersRow, error)
 	ListNotifications(ctx context.Context, arg ListNotificationsParams) ([]Notification, error)
 	ListOrderItemsByOrder(ctx context.Context, orderID pgtype.UUID) ([]OrderItem, error)
@@ -580,10 +620,16 @@ type Querier interface {
 	ListProductScopes(ctx context.Context, arg ListProductScopesParams) ([]ListProductScopesRow, error)
 	ListProductsByTenant(ctx context.Context, arg ListProductsByTenantParams) ([]ListProductsByTenantRow, error)
 	ListProductsPublic(ctx context.Context, arg ListProductsPublicParams) ([]ListProductsPublicRow, error)
+	// Pending referrals with the first order of the new customer that counts: it was
+	// delivered hold_days ago, no return is open, and the goods that were not refunded
+	// are worth at least min_amount. With an id it looks at that referral only.
+	ListReferralsToSettle(ctx context.Context, arg ListReferralsToSettleParams) ([]ListReferralsToSettleRow, error)
 	ListRelatedByCategory(ctx context.Context, arg ListRelatedByCategoryParams) ([]ListRelatedByCategoryRow, error)
 	// Reserved stock of one order, locked in ascending variant_id. Callers hold
 	// the order row lock (GetOrderByIDForUpdate) first.
 	ListReservedInventoryByOrderForUpdate(ctx context.Context, orderID pgtype.UUID) ([]InventoryReservation, error)
+	// Who already brought this referrer a reward.
+	ListRewardedReferees(ctx context.Context, arg ListRewardedRefereesParams) ([]ListRewardedRefereesRow, error)
 	ListSavedSearches(ctx context.Context, arg ListSavedSearchesParams) ([]SavedSearch, error)
 	ListSavedSearchesDueForAlert(ctx context.Context, arg ListSavedSearchesDueForAlertParams) ([]pgtype.UUID, error)
 	ListSearchHistory(ctx context.Context, arg ListSearchHistoryParams) ([]string, error)
@@ -610,6 +656,8 @@ type Querier interface {
 	// window let the planner use idx_domain_events_topic_time (topic, occurred_at)
 	// as a bounded range scan per topic instead of scanning the append-only table.
 	ListUndispatchedDomainEvents(ctx context.Context, arg ListUndispatchedDomainEventsParams) ([]DomainEvent, error)
+	// The saved addresses of a customer and the ones of their orders in this store.
+	ListUsedAddresses(ctx context.Context, arg ListUsedAddressesParams) ([]ListUsedAddressesRow, error)
 	ListVariantsByProduct(ctx context.Context, productID pgtype.UUID) ([]ProductVariant, error)
 	ListWebhookDeliveries(ctx context.Context, arg ListWebhookDeliveriesParams) ([]ListWebhookDeliveriesRow, error)
 	ListWebhookEndpoints(ctx context.Context, arg ListWebhookEndpointsParams) ([]WebhookEndpoint, error)
@@ -628,6 +676,9 @@ type Querier interface {
 	// Upserts the tenant's counter row and takes its row lock, serializing invoice
 	// number assignment per tenant for the rest of the transaction.
 	LockInvoiceCounter(ctx context.Context, tenantID pgtype.UUID) (int64, error)
+	// Taken first, so that the deletion of the account waits for us or we see it done.
+	LockLoyaltyCustomer(ctx context.Context, userID pgtype.UUID) (pgtype.UUID, error)
+	LockLoyaltyProfile(ctx context.Context, userID pgtype.UUID) (LockLoyaltyProfileRow, error)
 	// The order a customer uploads a transfer proof for.
 	LockOrderForProof(ctx context.Context, arg LockOrderForProofParams) (OrderStatus, error)
 	// Phase B re-check under the order row lock. ErrNoRows means the order is
@@ -635,6 +686,7 @@ type Querier interface {
 	// uses the same rule as ListExpiredUnpaidOrderCandidates (NULL without
 	// payments).
 	LockPendingOrderForExpiry(ctx context.Context, arg LockPendingOrderForExpiryParams) (LockPendingOrderForExpiryRow, error)
+	LockPendingReferral(ctx context.Context, arg LockPendingReferralParams) (pgtype.UUID, error)
 	// Every change of the images of a product takes this lock first.
 	LockProductForImages(ctx context.Context, arg LockProductForImagesParams) (LockProductForImagesRow, error)
 	LockProductForTiers(ctx context.Context, arg LockProductForTiersParams) (LockProductForTiersRow, error)
@@ -678,6 +730,8 @@ type Querier interface {
 	MatchNewProducts(ctx context.Context, arg MatchNewProductsParams) ([]MatchNewProductsRow, error)
 	// For the merge of a guest cart: the larger number of sets wins, as for the lines.
 	MoveCartBundles(ctx context.Context, arg MoveCartBundlesParams) error
+	// The only way the program changes a balance: the ledger row is written with it.
+	MoveLoyaltyPoints(ctx context.Context, arg MoveLoyaltyPointsParams) (int32, error)
 	MoveToDLQ(ctx context.Context, arg MoveToDLQParams) error
 	// Next number of the day. No row means the day has no counter yet: call
 	// StartOrderNumbers.
@@ -754,17 +808,23 @@ type Querier interface {
 	// Exchanges a refresh token for the next one. It is one statement, so of two
 	// requests with the same token only one gets a row. The old token is remembered.
 	RotateSessionToken(ctx context.Context, arg RotateSessionTokenParams) (RotateSessionTokenRow, error)
+	// enabledAt is when the program was last switched on. Orders delivered before it
+	// earn nothing, so it only moves when a program that was off is switched on.
+	SaveLoyaltyProgram(ctx context.Context, arg SaveLoyaltyProgramParams) (SaveLoyaltyProgramRow, error)
+	SaveLoyaltyStanding(ctx context.Context, arg SaveLoyaltyStandingParams) error
 	SavePrivacyPreferences(ctx context.Context, arg SavePrivacyPreferencesParams) error
 	SetCartBundleDiscount(ctx context.Context, arg SetCartBundleDiscountParams) error
 	// Transaction-local (is_local => true, i.e. SET LOCAL) pg_trgm threshold; only call it inside
 	// a transaction so pooled connections never keep the setting.
 	SetLocalWordSimilarityThreshold(ctx context.Context, threshold string) error
+	SetLoyaltyOrderReversed(ctx context.Context, arg SetLoyaltyOrderReversedParams) error
 	SetProductImageOrder(ctx context.Context, arg SetProductImageOrderParams) error
 	SetProductImageText(ctx context.Context, arg SetProductImageTextParams) error
 	SetProductThumbnail(ctx context.Context, arg SetProductThumbnailParams) error
 	// Switching an alert on starts looking from now.
 	SetSavedSearchAlert(ctx context.Context, arg SetSavedSearchAlertParams) (SavedSearch, error)
 	SetSupportTicketStatus(ctx context.Context, arg SetSupportTicketStatusParams) (int64, error)
+	SettleReferral(ctx context.Context, arg SettleReferralParams) error
 	// Creates the day's counter after the highest number already used that day. When
 	// another checkout created it first, it takes the next number instead.
 	StartOrderNumbers(ctx context.Context, arg StartOrderNumbersParams) (int64, error)

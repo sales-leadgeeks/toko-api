@@ -61,7 +61,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | A3 | Recommendations | todo | |
 | A4 | Feature flags and experiments | todo | |
 | A5 | Cart, stock and price notifications | done | `CART_REMINDERS_ENABLED` (off); `internal/marketing/reminders_test.go`; WEB-44, OP-23 |
-| A6 | Loyalty rules, tiers and referrals | todo | |
+| A6 | Loyalty rules, tiers and referrals | done | `LOYALTY_PROGRAM_ENABLED`, `REFERRALS_ENABLED` (off), `LOYALTY_PROGRAM_STORES`; `internal/loyalty` (ledger and referral limit tested under concurrency), worker job `loyalty`; WEB-45, OP-25 |
 | A7 | Bundles and quantity pricing | done | `BUNDLES_ENABLED`, `QUANTITY_PRICING_ENABLED` (off); `internal/cart/pricer.go`, `internal/pricing/bundles_test.go`, `internal/checkout/bundles_test.go`; WEB-46, OP-24 |
 | A8 | Tenant branding and settings | done | `internal/storefront`, `internal/features`; WEB-47 |
 | Q1 | Performance evidence | todo | |
@@ -156,3 +156,8 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   shipping weight, returns and reports work as before.
 - 2026-12-27: Bundle savings come off before a voucher. Otherwise a percentage voucher
   would give a discount on money nobody pays.
+- 2026-12-27: Loyalty points are given and taken back by a job that compares orders and
+  refunds with what was booked, not by the code that changes an order. It sees every path
+  and catches up after a pause.
+- 2026-12-27: Only the stores in `LOYALTY_PROGRAM_STORES` (default: the default store) can
+  run a loyalty program while the balance is shared by all stores (ADR-012, OP-08).

@@ -23,6 +23,10 @@ Content-Type: application/json
 Anything else is `400 VALIDATION_ERROR` with `details.field: "locale"`. Change it later
 with `PATCH /users/me`.
 
+`referralCode` is optional: the code of the customer who sent the link
+([Loyalty](loyalty.md#7-referrals)). A code that does not work is ignored, and the answer
+is the same with and without it.
+
 **Response:** `201 Created`
 ```json
 {

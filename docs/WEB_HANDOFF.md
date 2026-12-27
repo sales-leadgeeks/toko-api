@@ -1031,7 +1031,7 @@ notification and email to `/cart`.
 
 ### WEB-45 Loyalty program and referrals
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** see each row
 - **Flag:** `LOYALTY_PROGRAM_ENABLED`, `REFERRALS_ENABLED`
 
@@ -1055,16 +1055,65 @@ notification and email to `/cart`.
 }
 ```
 
-Points are added when an order is delivered, and taken back when it is refunded.
+- A store without a saved program answers `enabled: false` with default rules.
+  `description` can be `null`. `404 FEATURE_DISABLED` while the switch is off.
+- The new endpoints are camelCase. `profile`, `transactions` and `redeem` stay
+  snake_case.
+- Tier names are `bronze`, `silver`, `gold` and `platinum`. A store can have fewer
+  than four.
+- Points are added some minutes after an order is delivered, and taken back when it is
+  refunded. Both show in `GET /loyalty/transactions`: `earned` and `adjusted` with
+  `reference_type: "order"`. The balance never goes below zero; points that were already
+  spent are taken from the next ones.
+- `GET /loyalty/profile` keeps its shape. While the store runs a program, the tier and
+  the next threshold follow its rules, and a new customer gets an empty profile instead
+  of `404`.
 
-`GET /loyalty/referral` answers `{"data": {"code": "BUDI7K2", "url": "https://.../register?ref=BUDI7K2",
-"rewardPoints": 250, "pending": 1, "rewarded": 3, "limit": 20}}`.
-`POST /auth/register` accepts an optional `referralCode`; an unknown code is
-ignored. The reward is given after the new customer's first delivered order.
+The admin endpoints use the same object with two more fields: `updatedAt` (`null` until
+something is saved) and `referral`. They answer `404 FEATURE_DISABLED` also for a store
+that may not run a program: hide the page then. `PUT` takes `enabled`, `earning`, `tiers` and
+optionally `referral`, and replaces them:
+
+```json
+{
+  "enabled": true,
+  "earning": { "pointsPerAmount": 1, "amount": 1000 },
+  "tiers": [{ "name": "bronze", "minLifetimePoints": 0, "multiplierBps": 10000 }],
+  "referral": { "enabled": true, "rewardPoints": 250, "minOrderAmount": 50000, "holdDays": 14, "limit": 20 }
+}
+```
+
+A wrong value is `400 VALIDATION_ERROR` with `details.field`, for example
+`tiers.1.minLifetimePoints`. The limits are in `openapi.yaml`.
+
+`GET /loyalty/referral` answers:
+
+```json
+{
+  "data": {
+    "code": "K7MPQ2XA", "url": "https://.../register?ref=K7MPQ2XA",
+    "rewardPoints": 250, "minOrderAmount": 50000, "holdDays": 14,
+    "pending": 1, "rewarded": 3, "limit": 20
+  }
+}
+```
+
+It answers `404 FEATURE_DISABLED` also when this store gives no referral rewards: hide
+the card then. `POST /auth/register` accepts an optional `referralCode`; a code that
+does not work is ignored and the answer does not tell. The reward goes to the customer
+who shared the code, `holdDays` after the delivery of the new customer's first order
+with goods for at least `minOrderAmount`. `pending` also counts referrals that will not
+be rewarded, so do not promise points for them.
+
+New notification types: `loyalty_points_earned` (`data: {"orderId", "points"}`) and
+`loyalty_referral_reward` (`data: {"points"}`).
 
 **UI:** replace `TIER_BENEFITS` thresholds and `REWARD_CATALOG` costs with this
 data, and send the reward's `id` as `reward_id`. Keep `ref` from the URL until
-registration. Add a "Share" card on the loyalty page.
+registration. Add a "Share" card on the loyalty page that names the conditions, and a
+settings page for staff.
+Show the earning rules only while `enabled` is `true`: the feature switch is per
+server, `enabled` is per store.
 
 ### WEB-46 Bundles and quantity pricing
 

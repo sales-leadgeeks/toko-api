@@ -355,3 +355,22 @@ to verify and how to roll back.
   in a cart shows `pricing.bundleDiscount`, and the draft has the same total.
 - **Roll back:** set the variables to `false` and restart. Carts return to normal prices
   and shoppers are told once. Orders keep what they paid.
+
+## OP-25 Switch on the loyalty program and referrals
+
+- **What:** `LOYALTY_PROGRAM_ENABLED=true`, and later `REFERRALS_ENABLED=true`, in the
+  environment of `toko-api` and `toko-worker`. Set `LOYALTY_PROGRAM_STORES` (tenant ids) if
+  the program is not for the default store.
+- **Why:** customers then earn points for delivered orders, and for friends they bring.
+- **When:** after the storefront has released WEB-45, and with `WORKER_JOBS_ENABLED=true`
+  (OP-02). Name only stores you run yourself: a customer has one balance in all stores
+  until OP-08 is decided.
+- **How:** set the variables and run `sudo systemctl restart toko-api toko-worker`. Then the
+  store saves its rules with `PUT /api/v1/admin/loyalty/program`. Orders delivered before
+  that earn nothing. Make `referral.holdDays` longer than the time customers have to send
+  goods back.
+- **Verify:** `GET /api/v1/loyalty/program` answers `enabled: true`. After a delivery
+  `worker_job_items_total{job="loyalty",action="orders_credited"}` grows and the customer sees
+  the points.
+- **Roll back:** for one store, `PUT` the program with `enabled: false`; refunds still take
+  points back. For all, set the flag to `false` and restart both. Points already given stay.

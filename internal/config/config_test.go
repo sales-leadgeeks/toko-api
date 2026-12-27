@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 )
 
 // testVAPIDKeys returns a valid key pair encoded like `make vapid-keys` does.
@@ -486,4 +489,27 @@ func TestLoadServerTimeouts(t *testing.T) {
 	if cfg.APIShutdownDrain != 0 || cfg.APIMaxShutdownGrace != 30*time.Second {
 		t.Errorf("development: drain %s, grace %s", cfg.APIShutdownDrain, cfg.APIMaxShutdownGrace)
 	}
+}
+
+func TestLoyaltyStores(t *testing.T) {
+	const a, b = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	load := func(env map[string]string) (*Config, error) {
+		env["JWT_SECRET"], env["DATABASE_URL"], env["REDIS_URL"] = "x", "postgres://localhost/x", "redis://localhost"
+		return LoadForTests(env)
+	}
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want []uuid.UUID
+	}{
+		"default store":              {map[string]string{}, nil},
+		"configured default store":   {map[string]string{"TENANT_DEFAULT_ID": a}, []uuid.UUID{uuid.MustParse(a)}},
+		"named stores":               {map[string]string{"LOYALTY_PROGRAM_STORES": a + ", " + b}, []uuid.UUID{uuid.MustParse(a), uuid.MustParse(b)}},
+		"the names replace the rest": {map[string]string{"LOYALTY_PROGRAM_STORES": b, "TENANT_DEFAULT_ID": a}, []uuid.UUID{uuid.MustParse(b)}},
+	} {
+		cfg, err := load(tc.env)
+		require.NoError(t, err, name)
+		require.Equal(t, tc.want, cfg.LoyaltyStores, name)
+	}
+	_, err := load(map[string]string{"LOYALTY_PROGRAM_STORES": "default"})
+	require.ErrorContains(t, err, "LOYALTY_PROGRAM_STORES")
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 	"github.com/knadh/koanf/providers/env"
 	"github.com/knadh/koanf/v2"
@@ -60,11 +61,15 @@ type Config struct {
 	MetricsToken string
 	// StaffTwoFactorEnabled lets staff protect their account with an
 	// authenticator app (STAFF_2FA_ENABLED); it needs TwoFactorEncryptionKey.
-	StaffTwoFactorEnabled     bool
-	TwoFactorEncryptionKey    string       // TWO_FACTOR_ENCRYPTION_KEY: 32 random bytes in base64
-	TwoFactorIssuer           string       // TWO_FACTOR_ISSUER: the name an authenticator app shows
-	Features                  features.Set // the *_ENABLED switches of optional features
-	MarketingMaxPerWeek       int          // MARKETING_MAX_PER_WEEK, see MarketingPerWeek
+	StaffTwoFactorEnabled  bool
+	TwoFactorEncryptionKey string       // TWO_FACTOR_ENCRYPTION_KEY: 32 random bytes in base64
+	TwoFactorIssuer        string       // TWO_FACTOR_ISSUER: the name an authenticator app shows
+	Features               features.Set // the *_ENABLED switches of optional features
+	// LoyaltyStores are the stores that may run a loyalty program
+	// (LOYALTY_PROGRAM_STORES, comma-separated tenant ids). Empty means the default
+	// store.
+	LoyaltyStores             []uuid.UUID
+	MarketingMaxPerWeek       int // MARKETING_MAX_PER_WEEK, see MarketingPerWeek
 	MidtransServerKey         string
 	MidtransClientKey         string
 	MidtransBaseURL           string
@@ -421,6 +426,13 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	cfg.TrustedProxies = trusted
+	for _, id := range splitAndTrim(valueOrDefault(k.String("LOYALTY_PROGRAM_STORES"), k.String("TENANT_DEFAULT_ID"))) {
+		store, err := uuid.Parse(id)
+		if err != nil {
+			return nil, fmt.Errorf("LOYALTY_PROGRAM_STORES: %q is not a tenant id", id)
+		}
+		cfg.LoyaltyStores = append(cfg.LoyaltyStores, store)
+	}
 
 	// LOCK_TTL_SEC=0 parses as 0, which Locker treats as "pick a default";
 	// keep the documented 45 s instead of a silent 30 s.

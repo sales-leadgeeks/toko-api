@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/base32"
 	"errors"
+	"maps"
+	"net/http"
 	"regexp"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +19,7 @@ import (
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/mail"
 	"github.com/noah-isme/backend-toko/internal/testutil/pgfixture"
+	"github.com/noah-isme/backend-toko/internal/testutil/web"
 )
 
 const testPassword = "Correct-horse-1"
@@ -458,4 +462,38 @@ func TestTwoFactorIntegration(t *testing.T) {
 		_, err := f.svc.Login(ctx, f.email, "Brand-new-pass-1", "", "")
 		requireCode(t, err, "TWO_FACTOR_REQUIRED")
 	})
+}
+
+// A referral code never changes the outcome or the answer of a registration.
+func TestRegisterWithReferralCode(t *testing.T) {
+	f := newAuthFixture(t)
+	store := f.db.Tenant()
+	type call struct {
+		tenant, user pgtype.UUID
+		code         string
+	}
+	var got []call
+	h := &Handler{Service: f.svc, MembershipPool: f.db.Pool, RecordReferral: func(_ context.Context, tenantID, userID pgtype.UUID, code string) {
+		got = append(got, call{tenantID, userID, code})
+	}}
+	register := func(field string) web.Response {
+		email := "auth-" + pgfixture.RandSuffix() + "@example.test"
+		t.Cleanup(func() { _, _ = f.db.Pool.Exec(context.Background(), `DELETE FROM users WHERE email = $1`, email) })
+		res := web.Do(t, http.HandlerFunc(h.Register), web.Caller{Tenant: store}, http.MethodPost, "/auth/register", `{"name":"New","email":"`+email+`","password":"`+testPassword+`"`+field+`}`)
+		require.Equal(t, http.StatusCreated, res.Status, field+": "+res.Raw)
+		return res
+	}
+	plain := register("").Get(t, "data").(map[string]any)
+	require.Empty(t, got)
+	res := register(`,"referralCode":"ABCDEFGH"`).Get(t, "data").(map[string]any)
+	require.Len(t, got, 1)
+	require.Equal(t, call{store, got[0].user, "ABCDEFGH"}, got[0])
+	require.Equal(t, res["id"], got[0].user.String())
+	require.Equal(t, slices.Sorted(maps.Keys(plain)), slices.Sorted(maps.Keys(res)), "the answer says nothing about the code")
+	for _, malformed := range []string{`123`, `null`, `["ABCDEFGH"]`, `{"a":1}`, `true`} {
+		register(`,"referralCode":` + malformed)
+	}
+	require.Len(t, got, 1)
+	h.RecordReferral = nil
+	register(`,"referralCode":"ABCDEFGH"`)
 }

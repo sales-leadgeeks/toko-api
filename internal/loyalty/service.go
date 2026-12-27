@@ -6,18 +6,31 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/features"
 )
 
 const redemptionKeyConstraint = "uq_loyalty_transactions_user_idempotency_key"
 
+// Service reads and changes the points of customers. Without Features only the
+// balance, the ledger and redemptions work.
 type Service struct {
-	Q *dbgen.Queries
+	Q        *dbgen.Queries
+	Pool     *pgxpool.Pool
+	Features features.Set
+	// Stores may run a program; empty means the default store. The balance of a
+	// customer is shared by all stores, and anybody can open a store: without this
+	// list the owner of a new one could give points that others have to pay for.
+	Stores []uuid.UUID
+	// StorefrontURL is where the links with a referral code point to.
+	StorefrontURL string
 }
 
 // Profile is the API shape of a loyalty profile. The next tier is left out for a
@@ -47,6 +60,35 @@ type Redemption struct {
 func (s *Service) GetProfile(ctx context.Context, userID pgtype.UUID) (Profile, error) {
 	row, err := s.Q.GetLoyaltyProfile(ctx, userID)
 	return Profile(row), err
+}
+
+// GetProfileIn returns the profile with the tier it has under the program of a
+// store. A customer of a store with a running program always has a profile.
+func (s *Service) GetProfileIn(ctx context.Context, tenantID, userID pgtype.UUID) (Profile, error) {
+	if !s.Features.LoyaltyProgram || !tenantID.Valid {
+		return s.GetProfile(ctx, userID)
+	}
+	p, _, err := s.program(ctx, tenantID)
+	if err != nil {
+		return Profile{}, err
+	}
+	if !p.Enabled {
+		return s.GetProfile(ctx, userID)
+	}
+	profile, err := s.GetProfile(ctx, userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if err := s.Q.EnsureLoyaltyProfile(ctx, userID); err != nil {
+			return Profile{}, fmt.Errorf("create loyalty profile: %w", err)
+		}
+		profile, err = s.GetProfile(ctx, userID)
+	}
+	if err != nil {
+		return Profile{}, err
+	}
+	st := p.standing(profile.LifetimePoints)
+	profile.Tier, profile.TierProgress = st.tier, st.progress
+	profile.NextTierName, profile.NextTierThreshold = st.nextTier, st.nextThreshold
+	return profile, nil
 }
 
 func (s *Service) CreateOrUpdateProfile(ctx context.Context, userID pgtype.UUID, points, tierProgress, lifetimePoints int32, tier string) (dbgen.CreateOrUpdateLoyaltyProfileRow, error) {
@@ -90,6 +132,9 @@ func (s *Service) Redeem(ctx context.Context, userID pgtype.UUID, rewardRef, key
 	}
 	reward, err := s.activeReward(ctx, rewardRef)
 	if err != nil {
+		return Redemption{}, err
+	}
+	if err := s.settleBeforeSpending(ctx, userID); err != nil {
 		return Redemption{}, err
 	}
 	row, err := s.Q.RedeemLoyaltyPoints(ctx, dbgen.RedeemLoyaltyPointsParams{

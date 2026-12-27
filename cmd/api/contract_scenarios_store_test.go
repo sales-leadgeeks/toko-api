@@ -146,6 +146,7 @@ func (c *contract) engagement() {
 	c.call(request{op: "POST /api/v1/loyalty/redeem", as: c.customer, want: 200, body: obj{"reward_id": reward}})
 	c.call(request{op: "POST /api/v1/loyalty/redeem", as: c.customer, want: 400, body: obj{"reward_id": ""}})
 	c.call(request{op: "GET /api/v1/loyalty/transactions", as: c.customer, want: 200})
+	c.loyaltyProgram()
 
 	c.call(request{op: "GET /api/v1/push/vapid-key", as: c.customer, want: 200})
 	c.call(request{op: "GET /api/v1/push/preferences", as: c.customer, want: 200})
@@ -178,6 +179,34 @@ func (c *contract) engagement() {
 	}
 	c.call(request{op: "PATCH /api/v1/admin/support/tickets/{ticketId}", path: []string{ticket}, as: c.owner, want: 200, body: obj{"status": "RESOLVED"}})
 	c.call(request{op: "PATCH /api/v1/admin/support/tickets/{ticketId}", path: []string{ticket}, as: c.owner, want: 400, body: obj{"status": "x"}})
+}
+
+// loyaltyProgram covers the rules of the store and a referral.
+func (c *contract) loyaltyProgram() {
+	c.call(request{op: "GET /api/v1/loyalty/program", want: 200}) // the defaults
+	c.call(request{op: "GET /api/v1/admin/loyalty/program", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/loyalty/referral", as: c.customer, want: 404})
+	program := obj{
+		"enabled": true, "earning": obj{"pointsPerAmount": 1, "amount": 1000},
+		"tiers":    list{obj{"name": "bronze", "minLifetimePoints": 0, "multiplierBps": 10000}, obj{"name": "silver", "minLifetimePoints": 4000, "multiplierBps": 12500}},
+		"referral": obj{"enabled": true, "rewardPoints": 250, "minOrderAmount": 50000, "holdDays": 14, "limit": 20},
+	}
+	c.call(request{op: "PUT /api/v1/admin/loyalty/program", as: c.owner, want: 200, body: program})
+	require.Equal(c.t, "1000", c.db.Str(`SELECT metadata->'after'->'earning'->>'amount' FROM audit_logs
+		WHERE user_agent = 'contract-' || $1 AND path = '/api/v1/admin/loyalty/program' AND method = 'PUT' AND metadata->>'tenantId' = $2`, c.run, c.tenant))
+	program["earning"] = obj{"pointsPerAmount": 1, "amount": 0}
+	require.Equal(c.t, "earning.amount", c.call(request{op: "PUT /api/v1/admin/loyalty/program", as: c.owner, want: 400, body: program}).str("error.details.field"))
+	c.call(request{op: "GET /api/v1/admin/loyalty/program", as: c.owner, want: 200})
+	require.Equal(c.t, true, c.call(request{op: "GET /api/v1/loyalty/program", want: 200}).at("data.enabled"))
+	require.Equal(c.t, "silver", c.call(request{op: "GET /api/v1/loyalty/profile", as: c.customer, want: 200}).str("tier"))
+
+	code := c.call(request{op: "GET /api/v1/loyalty/referral", as: c.customer, want: 200}).str("data.code")
+	for name, code := range map[string]string{"friend": code, "stranger": "ZZZZZZZZ"} {
+		c.call(request{op: "POST /api/v1/auth/register", want: 201, body: obj{
+			"name": "Contract " + name, "email": name + "-" + c.run + "@example.test", "password": "Contract-pass-1", "referralCode": code,
+		}})
+	}
+	require.EqualValues(c.t, 1, c.call(request{op: "GET /api/v1/loyalty/referral", as: c.customer, want: 200}).at("data.pending"))
 }
 
 const unknownID = "00000000-0000-4000-8000-00000000ffff"

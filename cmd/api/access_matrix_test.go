@@ -579,6 +579,11 @@ func (m *matrix) newWorld() world {
 	w["bundle"] = insert(`INSERT INTO bundles(tenant_id, name, price) VALUES ($1, 'Set', 15000)`, store)
 	m.exec(`INSERT INTO bundle_items(bundle_id, variant_id, qty) VALUES ($1, $2, 1), ($1, $3, 1)`, w["bundle"], variant, reviewedVariant)
 	m.exec(`INSERT INTO product_price_tiers(product_id, tenant_id, min_qty, unit_price) VALUES ($1, $2, 5, 9000)`, product, store)
+	m.exec(`INSERT INTO loyalty_programs(tenant_id, enabled, config) VALUES ($1, true, '{
+		"earning": {"pointsPerAmount": 1, "amount": 1000}, "tiers": [{"name": "bronze", "minLifetimePoints": 0, "multiplierBps": 10000}],
+		"referral": {"enabled": true, "rewardPoints": 250, "minOrderAmount": 50000, "holdDays": 14, "limit": 20}}')
+		ON CONFLICT (tenant_id) DO UPDATE SET enabled = true, config = EXCLUDED.config`, store)
+	m.exec(`INSERT INTO referral_codes(tenant_id, user_id, code) VALUES ($1, $2, $3) ON CONFLICT (tenant_id, user_id) DO NOTHING`, store, user, strings.ToUpper(suffix[:8]))
 
 	w["webhook"] = insert(`INSERT INTO webhook_endpoints(name, url, secret, topics, tenant_id) VALUES ('ERP', 'https://erp.example.test/hook', 's', '{}', $1)`, store)
 	event := insert(`INSERT INTO domain_events(topic, aggregate_id, payload, tenant_id) VALUES ('order.paid', $1, '{}', $2)`, delivered.ID, store)

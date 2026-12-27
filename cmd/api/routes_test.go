@@ -76,6 +76,8 @@ var expectedAdminRoutes = map[string]string{
 	"GET /api/v1/admin/settings":                             "settings:read",
 	"PATCH /api/v1/admin/settings":                           "settings:write",
 	"POST /api/v1/admin/onboarding":                          "settings:write",
+	"GET /api/v1/admin/loyalty/program":                      "settings:read",
+	"PUT /api/v1/admin/loyalty/program":                      "settings:write",
 	"GET /api/v1/admin/products":                             "catalog:read",
 	"POST /api/v1/admin/products":                            "catalog:write",
 	"GET /api/v1/admin/products/{id}":                        "catalog:read",
@@ -181,7 +183,7 @@ func TestAdminRoutesAreGuarded(t *testing.T) {
 	got, problems := collectGuards(buildAdminRouter(testDeps()))
 	assert.Empty(t, problems)
 	assert.Equal(t, expectedAdminRoutes, got)
-	assert.Len(t, got, 96)
+	assert.Len(t, got, 98)
 }
 
 func TestAdminRouteGuardDetectsUnwrappedRoute(t *testing.T) {
@@ -264,4 +266,16 @@ func staffRoleWithout(t *testing.T, guard string) rbac.Role {
 	}
 	t.Fatalf("every staff role holds %s", guard)
 	return ""
+}
+
+// Features are off by default, and their endpoints say so.
+func TestLoyaltyProgramIsOffByDefault(t *testing.T) {
+	router := offlineRouter(t)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/loyalty/program", nil))
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Contains(t, rec.Body.String(), "FEATURE_DISABLED")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/loyalty/referral", nil))
+	assert.Equal(t, http.StatusUnauthorized, rec.Code, "sign-in comes first")
 }

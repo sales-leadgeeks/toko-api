@@ -11,6 +11,7 @@ import (
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/lock"
+	"github.com/noah-isme/backend-toko/internal/loyalty"
 	"github.com/noah-isme/backend-toko/internal/marketing"
 	"github.com/noah-isme/backend-toko/internal/media"
 	"github.com/noah-isme/backend-toko/internal/resilience"
@@ -37,7 +38,7 @@ const trackingJitter = 0.2
 
 // Names lists the jobs New schedules.
 func Names() []string {
-	return []string{CheckoutExpiryJobName, ShipmentTrackingJobName, SearchAlertsJobName, LowStockJobName, CartRemindersJobName, HousekeepingJobName}
+	return []string{CheckoutExpiryJobName, ShipmentTrackingJobName, SearchAlertsJobName, LowStockJobName, CartRemindersJobName, LoyaltyJobName, HousekeepingJobName}
 }
 
 // New builds the periodic job runner with the jobs of Names.
@@ -111,6 +112,7 @@ func New(d Deps) (*Runner, error) {
 			{Job: &CartRemindersJob{Enabled: cfg.Features.CartReminders, Reminders: &marketing.Reminders{
 				Pool: d.Pool, Q: d.Queries, Events: d.Events, After: cfg.CartReminderAfter, PerWeek: cfg.MarketingPerWeek(),
 			}}, Interval: cfg.JobCartRemindersInterval},
+			{Job: &LoyaltyJob{Points: &loyalty.Service{Pool: d.Pool, Q: d.Queries, Features: cfg.Features, Stores: cfg.LoyaltyStores}}, Interval: cfg.JobLoyaltyInterval},
 			{Job: &HousekeepingJob{Q: d.Queries, AuditRetention: cfg.AuditLogRetention, Media: media.New(cfg, d.Pool, d.Queries)}, Interval: cfg.JobHousekeepingInterval},
 		},
 	}, nil

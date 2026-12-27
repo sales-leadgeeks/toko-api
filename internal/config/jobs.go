@@ -24,6 +24,8 @@ type JobsConfig struct {
 	JobSearchAlertsInterval time.Duration
 	// JobLowStockInterval is how often staff are told about low stock.
 	JobLowStockInterval time.Duration
+	// JobLoyaltyInterval is how often points are given and taken back.
+	JobLoyaltyInterval time.Duration
 	// JobHousekeepingInterval is how often expired sessions and tokens are deleted.
 	JobHousekeepingInterval time.Duration
 	// AuditLogRetention is how long audit logs are kept; zero keeps them.
@@ -67,6 +69,7 @@ func loadJobsConfig(k *koanf.Koanf) JobsConfig {
 		JobCheckoutExpiryInterval:    sec("JOB_CHECKOUT_EXPIRY_INTERVAL_SEC", 60),
 		JobSearchAlertsInterval:      sec("JOB_SEARCH_ALERTS_INTERVAL_SEC", 900),
 		JobLowStockInterval:          sec("JOB_LOW_STOCK_INTERVAL_SEC", 300),
+		JobLoyaltyInterval:           sec("JOB_LOYALTY_INTERVAL_SEC", 300),
 		JobHousekeepingInterval:      sec("JOB_HOUSEKEEPING_INTERVAL_SEC", 3600),
 		JobCartRemindersInterval:     sec("JOB_CART_REMINDERS_INTERVAL_SEC", 600),
 		CartReminderAfter:            max(hours("CART_REMINDER_AFTER_HOURS", 4), time.Hour),
@@ -96,6 +99,9 @@ func loadJobsConfig(k *koanf.Koanf) JobsConfig {
 	}
 	if c.JobLowStockInterval < minJobInterval {
 		c.JobLowStockInterval = minJobInterval
+	}
+	if c.JobLoyaltyInterval < minJobInterval {
+		c.JobLoyaltyInterval = minJobInterval
 	}
 	if c.JobHousekeepingInterval < minJobInterval {
 		c.JobHousekeepingInterval = minJobInterval

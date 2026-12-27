@@ -52,3 +52,24 @@ Option A is recommended when section 2 of the report is empty, otherwise option 
 - **Negative:** Until step 3, code has to handle rows without a tenant.
 - The earning rules, tiers and referrals of item A6 store their tenant from the
   start, so they need no later change.
+
+## Until the data step
+
+The loyalty program (`LOYALTY_PROGRAM_ENABLED`) works with the balances as they are:
+one per person, shared by all stores. Its rules, the points of each order
+(`loyalty_order_points`), referral codes and referrals belong to a store. That means:
+
+- An order earns by the rules of the store that delivered it. The points go to the one
+  balance and can be spent in every store.
+- Lifetime points add up over all stores, so buying in one store raises the tier in
+  another. Each store applies its own thresholds to that number.
+- A refund in one store takes its points from the shared balance. Points that were
+  already spent are owed, and are taken from the next points of any store.
+- The limit on referral rewards counts per store.
+- Every ledger row the program writes names its order or referral, and so its store.
+  Option B can move these rows without a guess.
+
+Because one store could give points that another has to pay for, only the stores in
+`LOYALTY_PROGRAM_STORES` can run a program; without that setting it is the default store.
+With one such store none of the above is visible. Finish the data step (OP-08) before
+adding a store that does not belong to the same owner.

@@ -17,6 +17,8 @@ It is not legal advice: have a lawyer confirm the periods and texts below.
 | Reviews, questions, votes | `reviews`, `product_questions`, `review_votes`, `question_votes` | public content | the account is deleted |
 | Support tickets | `support_tickets`, `support_messages` | answering the customer | the account is deleted |
 | Loyalty | `loyalty_profiles`, `loyalty_transactions` | points | the account is deleted |
+| Points of an order | `loyalty_order_points` | taking points back after a refund | not deleted; the user is removed with the account |
+| Referrals | `referral_codes`, `referrals` | rewards and their limit | the account of the person who invited is deleted; the invited person is removed with their account |
 | Notifications, alerts, push devices | `notifications`, `product_alert_subscriptions`, `push_subscriptions` | service | the account is deleted |
 | Recent and saved searches | `search_history`, `saved_searches` | convenience | the customer clears them, 180 days (history), or the account is deleted |
 | Popular searches | `search_query_visitors` | statistics | 30 days; the visitor is a keyed hash |
