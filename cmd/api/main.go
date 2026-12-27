@@ -673,7 +673,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	analyticsHandler := &analytics.Handler{Svc: analyticsSvc}
 
 	adminOrders := &admin.OrdersHandler{Q: queries, Pool: pool}
-	adminAnalytics := &admin.AnalyticsHandler{Q: queries}
+	adminAnalytics := &admin.AnalyticsHandler{Q: queries, Cache: catalogCache}
 	adminReports := &admin.ReportsHandler{Q: queries}
 	staffHandler := &rbac.StaffHandler{Pool: pool, Q: queries}
 

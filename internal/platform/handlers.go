@@ -24,6 +24,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/cart"
 	"github.com/noah-isme/backend-toko/internal/catalog"
 	"github.com/noah-isme/backend-toko/internal/common"
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/payment"
 	"github.com/noah-isme/backend-toko/internal/storefront"
@@ -212,37 +213,43 @@ func (h *Handler) InventoryList(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "load inventory settings")
 		return
 	}
-	rows, err := h.Pool.Query(ctx, `SELECT v.id,v.product_id,v.sku,v.price,v.stock,p.title,p.low_stock_threshold FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.tenant_id=$1 ORDER BY p.title,v.sku`, tenantID)
+	q, page := dbgen.New(h.Pool), common.OptionalPage(r)
+	limit, offset := page.Bounds()
+	search, status := common.SearchText(r), pgtype.Text{String: filter, Valid: filter != ""}
+	rows, err := q.AdminListInventory(ctx, dbgen.AdminListInventoryParams{
+		TenantID: tenantID, DefaultThreshold: tenantDefault, Search: search, StockStatus: status, LimitValue: limit, OffsetValue: offset,
+	})
 	if err != nil {
 		common.WriteError(w, r, err, "list inventory")
 		return
 	}
-	defer rows.Close()
-	items := make([]map[string]any, 0)
-	for rows.Next() {
-		var id, pid pgtype.UUID
-		var sku pgtype.Text
-		var price int64
-		var stock int32
-		var title string
-		var override pgtype.Int4
-		if err := rows.Scan(&id, &pid, &sku, &price, &stock, &title, &override); err != nil {
-			common.WriteError(w, r, err, "read inventory")
+	items := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, map[string]any{
+			"variantId": cart.UUIDString(row.ID), "productId": cart.UUIDString(row.ProductID), "sku": nullableText(row.Sku), "productTitle": row.Title,
+			"price": row.Price, "stock": row.Stock, "stockStatus": row.StockStatus, "lowStockThreshold": row.Threshold,
+		})
+	}
+	h.writePage(w, r, items, page, func() (int64, error) {
+		return q.AdminCountInventory(ctx, dbgen.AdminCountInventoryParams{TenantID: tenantID, DefaultThreshold: tenantDefault, Search: search, StockStatus: status})
+	})
+}
+
+// writePage answers with a list, and with its place in the whole one when the
+// request asked for a page.
+func (h *Handler) writePage(w http.ResponseWriter, r *http.Request, items any, page common.Page, count func() (int64, error)) {
+	body := map[string]any{"data": items}
+	if !page.All {
+		total, err := count()
+		if err != nil {
+			common.WriteError(w, r, err, "count the list")
 			return
 		}
-		threshold := catalog.EffectiveThreshold(override, tenantDefault)
-		status := catalog.StockStatus(1, stock, threshold, true)
-		if filter != "" && status != filter {
-			continue
-		}
-		items = append(items, map[string]any{"variantId": cart.UUIDString(id), "productId": cart.UUIDString(pid), "sku": nullableText(sku), "productTitle": title, "price": price, "stock": stock, "stockStatus": status, "lowStockThreshold": threshold})
+		body["meta"] = page.Meta(total)
 	}
-	if err := rows.Err(); err != nil {
-		common.WriteError(w, r, err, "read inventory")
-		return
-	}
-	common.JSON(w, 200, map[string]any{"data": items})
+	common.JSON(w, http.StatusOK, body)
 }
+
 func (h *Handler) InventoryUpdate(w http.ResponseWriter, r *http.Request) {
 	tenantID, _, ok := h.identity(w, r)
 	if !ok {
@@ -325,28 +332,21 @@ func (h *Handler) Customers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := h.Pool.Query(r.Context(), `SELECT DISTINCT u.id,u.name,u.email,u.created_at FROM users u JOIN orders o ON o.user_id=u.id WHERE o.tenant_id=$1 ORDER BY u.created_at DESC`, tenantID)
+	q, page := dbgen.New(h.Pool), common.OptionalPage(r)
+	limit, offset := page.Bounds()
+	search := common.SearchText(r)
+	rows, err := q.AdminListCustomers(r.Context(), dbgen.AdminListCustomersParams{TenantID: tenantID, Search: search, LimitValue: limit, OffsetValue: offset})
 	if err != nil {
 		common.WriteError(w, r, err, "list customers")
 		return
 	}
-	defer rows.Close()
-	items := make([]map[string]any, 0)
-	for rows.Next() {
-		var id pgtype.UUID
-		var name, email string
-		var created time.Time
-		if err := rows.Scan(&id, &name, &email, &created); err != nil {
-			common.WriteError(w, r, err, "read customers")
-			return
-		}
-		items = append(items, map[string]any{"id": cart.UUIDString(id), "name": name, "email": email, "createdAt": created})
+	items := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, map[string]any{"id": cart.UUIDString(row.ID), "name": row.Name, "email": row.Email, "createdAt": row.CreatedAt.Time})
 	}
-	if err := rows.Err(); err != nil {
-		common.WriteError(w, r, err, "list customers")
-		return
-	}
-	common.JSON(w, 200, map[string]any{"data": items})
+	h.writePage(w, r, items, page, func() (int64, error) {
+		return q.AdminCountOrderingCustomers(r.Context(), dbgen.AdminCountOrderingCustomersParams{TenantID: tenantID, Search: search})
+	})
 }
 
 func (h *Handler) Tenant(w http.ResponseWriter, r *http.Request) {

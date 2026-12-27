@@ -169,6 +169,9 @@ func (c *contract) engagement() {
 	c.call(request{op: "POST /api/v1/support/tickets/{ticketId}/messages", path: []string{unknownID}, as: c.customer, want: 404, body: obj{"message": "Halo?"}})
 	c.call(request{op: "GET /api/v1/support/tickets/{ticketId}/messages", path: []string{ticket}, as: c.customer, want: 200})
 	c.call(request{op: "GET /api/v1/admin/support/tickets", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/support/tickets", query: "status=PENDING_AGENT&page=1&limit=5", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/support/tickets", query: "status=x", as: c.owner, want: 400})
+	c.call(request{op: "GET /api/v1/support/tickets", query: "limit=1", as: c.customer, want: 200})
 	c.call(request{op: "GET /api/v1/admin/support/tickets/{ticketId}/messages", path: []string{ticket}, as: c.owner, want: 200})
 	c.call(request{op: "POST /api/v1/admin/support/tickets/{ticketId}/messages", path: []string{ticket}, as: c.owner, want: 201, body: obj{"message": "Besok"}})
 	for prefix, reader := range map[string]account{"/api/v1/support/tickets/{ticketId}": c.customer, "/api/v1/admin/support/tickets/{ticketId}": c.owner} {

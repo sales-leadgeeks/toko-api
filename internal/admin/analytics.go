@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +17,8 @@ import (
 // AnalyticsHandler serves the dashboard overview cards and top-product table.
 type AnalyticsHandler struct {
 	Q dbgen.Querier
+	// Cache, when set, keeps the top products of the overview.
+	Cache *catalog.Cache
 }
 
 type analyticsTopProductDTO struct {
@@ -97,7 +100,7 @@ func (h *AnalyticsHandler) Overview(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "count products")
 		return
 	}
-	topRows, err := h.Q.AdminTopProductsByRevenue(ctx, dbgen.AdminTopProductsByRevenueParams{
+	top, err := h.topProducts(ctx, label, dbgen.AdminTopProductsByRevenueParams{
 		TenantID:   tenantID,
 		StartAt:    startAt,
 		EndAt:      endAt,
@@ -111,16 +114,6 @@ func (h *AnalyticsHandler) Overview(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		common.WriteError(w, r, err, "count low-stock products")
 		return
-	}
-	top := make([]analyticsTopProductDTO, 0, len(topRows))
-	for _, row := range topRows {
-		top = append(top, analyticsTopProductDTO{
-			ProductID: uuidString(row.ProductID),
-			Title:     row.Title,
-			Slug:      row.Slug,
-			UnitsSold: row.UnitsSold,
-			Revenue:   row.Revenue,
-		})
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": analyticsOverviewDTO{
 		Range:             label,
@@ -141,6 +134,28 @@ func (h *AnalyticsHandler) Overview(w http.ResponseWriter, r *http.Request) {
 		LowStockProducts:   stockCounts.LowStock,
 		OutOfStockProducts: stockCounts.OutOfStock,
 	}})
+}
+
+// topProducts adds up every order line of the window, which is most of the work of
+// the overview, so the result is cached for a moment. The counters are not.
+func (h *AnalyticsHandler) topProducts(ctx context.Context, label string, arg dbgen.AdminTopProductsByRevenueParams) ([]analyticsTopProductDTO, error) {
+	key := h.Cache.AdminTopProductsKey(uuidString(arg.TenantID), label)
+	var top []analyticsTopProductDTO
+	if found, err := h.Cache.GetJSON(ctx, key, &top); err == nil && found {
+		return top, nil
+	}
+	rows, err := h.Q.AdminTopProductsByRevenue(ctx, arg)
+	if err != nil {
+		return nil, err
+	}
+	top = make([]analyticsTopProductDTO, 0, len(rows))
+	for _, row := range rows {
+		top = append(top, analyticsTopProductDTO{
+			ProductID: uuidString(row.ProductID), Title: row.Title, Slug: row.Slug, UnitsSold: row.UnitsSold, Revenue: row.Revenue,
+		})
+	}
+	_ = h.Cache.SetJSON(ctx, key, top)
+	return top, nil
 }
 
 // stockStatusCounts counts the tenant's low and out-of-stock products with the

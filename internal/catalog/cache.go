@@ -60,6 +60,12 @@ func (c *Cache) ProductDetailKeyForTenant(tenantID, slug string) string {
 	return c.key("tenant", tenantID, "catalog", "products", "detail", slug)
 }
 
+// AdminTopProductsKey returns the cache key of the best sellers in a time range of the
+// admin overview.
+func (c *Cache) AdminTopProductsKey(tenantID, timeRange string) string {
+	return c.key("tenant", tenantID, "admin", "top-products", timeRange)
+}
+
 // GetJSON unmarshals a cached JSON payload into dst. It reports whether the key existed.
 func (c *Cache) GetJSON(ctx context.Context, key string, dst any) (bool, error) {
 	if c == nil || c.client == nil || key == "" {

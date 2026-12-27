@@ -6364,6 +6364,10 @@ paths:
     get:
       summary: List customer support tickets
       security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/SupportTicketStatus' } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 }, description: With `page` or `limit` the answer is one page and has `meta`; without both it is the whole list }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
       responses:
         '200':
           description: Support tickets, latest activity first
@@ -6373,9 +6377,11 @@ paths:
                 type: object
                 required: [data]
                 properties:
+                  meta: { $ref: '#/components/schemas/PageMeta' }
                   data:
                     type: array
                     items: { $ref: '#/components/schemas/SupportTicket' }
+        '400': { description: '`VALIDATION_ERROR`: unknown status' }
         '401': { description: Unauthorized }
         '403': { $ref: '#/components/responses/TenantForbidden' }
     post:
@@ -6488,6 +6494,10 @@ paths:
       x-permission: customers:read
       summary: List customers for the current tenant
       security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: q, in: query, schema: { type: string }, description: Part of the name or email }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 }, description: With `page` or `limit` the answer is one page and has `meta`; without both it is the whole list }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
       responses:
         '200':
           description: Customers with an order in this tenant, newest first
@@ -6497,6 +6507,7 @@ paths:
                 type: object
                 required: [data]
                 properties:
+                  meta: { $ref: '#/components/schemas/PageMeta' }
                   data:
                     type: array
                     items: { $ref: '#/components/schemas/AdminCustomer' }
@@ -6515,6 +6526,9 @@ paths:
       parameters:
         - { name: stockStatus, in: query, schema: { type: string, enum: [in, low, out] } }
         - { name: lowStock, in: query, description: 'true is an alias for stockStatus=low', schema: { type: boolean } }
+        - { name: q, in: query, schema: { type: string }, description: Part of the product title or SKU }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 }, description: With `page` or `limit` the answer is one page and has `meta`; without both it is the whole list }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
       responses:
         '200':
           description: Inventory list
@@ -6522,7 +6536,9 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [data]
                 properties:
+                  meta: { $ref: '#/components/schemas/PageMeta' }
                   data:
                     type: array
                     items:
@@ -6870,6 +6886,10 @@ paths:
       x-permission: support:read
       summary: List tenant support tickets
       security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/SupportTicketStatus' } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 }, description: With `page` or `limit` the answer is one page and has `meta`; without both it is the whole list }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
       responses:
         '200':
           description: Support tickets, latest activity first
@@ -6879,9 +6899,11 @@ paths:
                 type: object
                 required: [data]
                 properties:
+                  meta: { $ref: '#/components/schemas/PageMeta' }
                   data:
                     type: array
                     items: { $ref: '#/components/schemas/SupportTicket' }
+        '400': { description: '`VALIDATION_ERROR`: unknown status' }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
   /api/v1/admin/support/tickets/{ticketId}:
@@ -7890,6 +7912,13 @@ components:
         unreadCount: { type: integer, description: Messages of the other side since the reader's side last wrote or marked the ticket as read }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    PageMeta:
+      type: object
+      required: [page, limit, total]
+      properties:
+        page: { type: integer }
+        limit: { type: integer }
+        total: { type: integer, format: int64, description: Rows on all pages }
     SupportTicketStatus:
       type: string
       enum: [OPEN, PENDING_CUSTOMER, PENDING_AGENT, RESOLVED, CLOSED]

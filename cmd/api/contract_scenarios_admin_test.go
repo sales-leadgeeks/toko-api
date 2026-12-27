@@ -26,6 +26,7 @@ func (c *contract) staffOrders(order string) {
 	c.call(request{op: "GET /api/v1/admin/orders/{id}", path: []string{order}, as: c.owner, want: 200})
 	c.call(request{op: "GET /api/v1/admin/orders/{id}", path: []string{unknownID}, as: c.owner, want: 404})
 	c.call(request{op: "GET /api/v1/admin/customers", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/customers", query: "page=1&q=a", as: c.owner, want: 200})
 
 	c.call(request{op: "GET /api/v1/admin/analytics/overview", as: c.owner, want: 200})
 	for _, report := range []string{
@@ -92,6 +93,7 @@ func (c *contract) staffCatalog() {
 	}
 
 	c.call(request{op: "GET /api/v1/admin/inventory", as: c.owner, want: 200})
+	c.call(request{op: "GET /api/v1/admin/inventory", query: "page=1&limit=2&q=a", as: c.owner, want: 200})
 	c.call(request{op: "GET /api/v1/admin/inventory", query: "stockStatus=x", as: c.owner, want: 400})
 	c.call(request{op: "PATCH /api/v1/admin/inventory/{variantId}", path: []string{item.variant}, as: c.owner, want: 200, body: obj{"stock": 20}})
 	c.call(request{op: "PATCH /api/v1/admin/inventory/{variantId}", path: []string{item.variant}, as: c.owner, want: 200, body: obj{"delta": -5}})

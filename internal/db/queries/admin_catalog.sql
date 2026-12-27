@@ -203,53 +203,25 @@ LEFT JOIN product_variants v ON v.product_id = pg.id
 ORDER BY pg.created_at DESC, pg.id DESC, v.id;
 
 -- name: AdminStockStatusCounts :one
-WITH base AS (
-    SELECT p.id,
-           p.title,
-           p.slug,
-           p.status,
-           p.price,
-           p.compare_at,
-           p.in_stock,
-           p.low_stock_threshold,
-           p.thumbnail,
-           p.badges,
-           p.description,
-           p.created_at,
-           p.updated_at,
-           c.id   AS category_id,
-           c.name AS category_name,
-           c.slug AS category_slug,
-           b.id   AS brand_id,
-           b.name AS brand_name,
-           b.slug AS brand_slug,
-           COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS total_stock,
-           COALESCE((SELECT COUNT(*) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS variant_count,
-           (SELECT v.sku FROM product_variants v WHERE v.product_id = p.id ORDER BY v.sku NULLS LAST LIMIT 1) AS primary_sku
-    FROM products p
-    LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
-    LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
-    WHERE p.tenant_id = sqlc.arg(tenant_id)
-      AND (sqlc.narg(search)::text IS NULL
-           OR p.title ILIKE '%' || sqlc.narg(search)::text || '%'
-           OR p.slug ILIKE '%' || sqlc.narg(search)::text || '%')
-      AND (sqlc.narg(category_slug)::text IS NULL OR c.slug = sqlc.narg(category_slug)::text)
-      AND (sqlc.narg(brand_slug)::text IS NULL OR b.slug = sqlc.narg(brand_slug)::text)
-      AND (sqlc.narg(in_stock)::boolean IS NULL OR p.in_stock = sqlc.narg(in_stock)::boolean)
-      AND (sqlc.narg(status)::text IS NULL OR p.status = sqlc.narg(status)::text)
-),
-classified AS (
-    SELECT base.*,
-           (CASE
-                WHEN base.variant_count = 0 THEN CASE WHEN base.in_stock THEN 'in' ELSE 'out' END
-                WHEN base.total_stock <= 0 THEN 'out'
-                WHEN base.total_stock <= COALESCE(base.low_stock_threshold, sqlc.arg(default_threshold)::int) THEN 'low'
+-- The classification of AdminListProducts, without what the list shows besides.
+WITH variants AS (
+    SELECT v.product_id, SUM(v.stock) AS stock
+    FROM product_variants v
+    WHERE v.tenant_id = sqlc.arg(tenant_id)
+    GROUP BY v.product_id
+), classified AS (
+    SELECT (CASE
+                WHEN v.product_id IS NULL THEN CASE WHEN p.in_stock THEN 'in' ELSE 'out' END
+                WHEN v.stock <= 0 THEN 'out'
+                WHEN v.stock <= COALESCE(p.low_stock_threshold, sqlc.arg(default_threshold)::int) THEN 'low'
                 ELSE 'in'
-            END)::text AS stock_status
-    FROM base
+            END) AS stock_status
+    FROM products p
+    LEFT JOIN variants v ON v.product_id = p.id
+    WHERE p.tenant_id = sqlc.arg(tenant_id)
 )
-SELECT COUNT(*) FILTER (WHERE classified.stock_status = 'low')::bigint AS low_stock,
-       COUNT(*) FILTER (WHERE classified.stock_status = 'out')::bigint AS out_of_stock
+SELECT COUNT(*) FILTER (WHERE stock_status = 'low')::bigint AS low_stock,
+       COUNT(*) FILTER (WHERE stock_status = 'out')::bigint AS out_of_stock
 FROM classified;
 
 -- name: AdminGetProduct :one
@@ -459,3 +431,36 @@ RETURNING id, name, slug, created_at, updated_at;
 
 -- name: AdminDeleteBrand :execrows
 DELETE FROM brands WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id);
+
+-- name: AdminListInventory :many
+-- Every variant with its stock status (catalog.StockStatus). Without a limit it
+-- lists all of them, as clients from before the paging expect.
+SELECT i.*
+FROM (
+    SELECT v.id, v.product_id, v.sku, v.price, v.stock, p.title,
+           COALESCE(p.low_stock_threshold, sqlc.arg(default_threshold)::int)::int AS threshold,
+           (CASE
+                WHEN v.stock <= 0 THEN 'out'
+                WHEN v.stock <= COALESCE(p.low_stock_threshold, sqlc.arg(default_threshold)::int) THEN 'low'
+                ELSE 'in'
+            END)::text AS stock_status
+    FROM product_variants v
+    JOIN products p ON p.id = v.product_id
+    WHERE p.tenant_id = sqlc.arg(tenant_id)
+      AND (sqlc.narg(search)::text IS NULL OR p.title ILIKE '%' || sqlc.narg(search)::text || '%' OR v.sku ILIKE '%' || sqlc.narg(search)::text || '%')
+) i
+WHERE sqlc.narg(stock_status)::text IS NULL OR i.stock_status = sqlc.narg(stock_status)::text
+ORDER BY i.title, i.sku, i.id
+LIMIT sqlc.narg(limit_value)::int OFFSET sqlc.arg(offset_value)::int;
+
+-- name: AdminCountInventory :one
+SELECT COUNT(*)
+FROM product_variants v
+JOIN products p ON p.id = v.product_id
+WHERE p.tenant_id = sqlc.arg(tenant_id)
+  AND (sqlc.narg(search)::text IS NULL OR p.title ILIKE '%' || sqlc.narg(search)::text || '%' OR v.sku ILIKE '%' || sqlc.narg(search)::text || '%')
+  AND (sqlc.narg(stock_status)::text IS NULL OR sqlc.narg(stock_status)::text = (CASE
+        WHEN v.stock <= 0 THEN 'out'
+        WHEN v.stock <= COALESCE(p.low_stock_threshold, sqlc.arg(default_threshold)::int) THEN 'low'
+        ELSE 'in'
+    END));

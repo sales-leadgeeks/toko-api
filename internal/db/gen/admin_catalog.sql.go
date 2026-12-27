@@ -11,6 +11,38 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const adminCountInventory = `-- name: AdminCountInventory :one
+SELECT COUNT(*)
+FROM product_variants v
+JOIN products p ON p.id = v.product_id
+WHERE p.tenant_id = $1
+  AND ($2::text IS NULL OR p.title ILIKE '%' || $2::text || '%' OR v.sku ILIKE '%' || $2::text || '%')
+  AND ($3::text IS NULL OR $3::text = (CASE
+        WHEN v.stock <= 0 THEN 'out'
+        WHEN v.stock <= COALESCE(p.low_stock_threshold, $4::int) THEN 'low'
+        ELSE 'in'
+    END))
+`
+
+type AdminCountInventoryParams struct {
+	TenantID         pgtype.UUID `json:"tenant_id"`
+	Search           pgtype.Text `json:"search"`
+	StockStatus      pgtype.Text `json:"stock_status"`
+	DefaultThreshold int32       `json:"default_threshold"`
+}
+
+func (q *Queries) AdminCountInventory(ctx context.Context, arg AdminCountInventoryParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminCountInventory,
+		arg.TenantID,
+		arg.Search,
+		arg.StockStatus,
+		arg.DefaultThreshold,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const adminCountProducts = `-- name: AdminCountProducts :one
 
 
@@ -819,6 +851,84 @@ func (q *Queries) AdminListCategories(ctx context.Context, tenantID pgtype.UUID)
 	return items, nil
 }
 
+const adminListInventory = `-- name: AdminListInventory :many
+SELECT i.id, i.product_id, i.sku, i.price, i.stock, i.title, i.threshold, i.stock_status
+FROM (
+    SELECT v.id, v.product_id, v.sku, v.price, v.stock, p.title,
+           COALESCE(p.low_stock_threshold, $1::int)::int AS threshold,
+           (CASE
+                WHEN v.stock <= 0 THEN 'out'
+                WHEN v.stock <= COALESCE(p.low_stock_threshold, $1::int) THEN 'low'
+                ELSE 'in'
+            END)::text AS stock_status
+    FROM product_variants v
+    JOIN products p ON p.id = v.product_id
+    WHERE p.tenant_id = $2
+      AND ($3::text IS NULL OR p.title ILIKE '%' || $3::text || '%' OR v.sku ILIKE '%' || $3::text || '%')
+) i
+WHERE $4::text IS NULL OR i.stock_status = $4::text
+ORDER BY i.title, i.sku, i.id
+LIMIT $6::int OFFSET $5::int
+`
+
+type AdminListInventoryParams struct {
+	DefaultThreshold int32       `json:"default_threshold"`
+	TenantID         pgtype.UUID `json:"tenant_id"`
+	Search           pgtype.Text `json:"search"`
+	StockStatus      pgtype.Text `json:"stock_status"`
+	OffsetValue      int32       `json:"offset_value"`
+	LimitValue       pgtype.Int4 `json:"limit_value"`
+}
+
+type AdminListInventoryRow struct {
+	ID          pgtype.UUID `json:"id"`
+	ProductID   pgtype.UUID `json:"product_id"`
+	Sku         pgtype.Text `json:"sku"`
+	Price       int64       `json:"price"`
+	Stock       int32       `json:"stock"`
+	Title       string      `json:"title"`
+	Threshold   int32       `json:"threshold"`
+	StockStatus string      `json:"stock_status"`
+}
+
+// Every variant with its stock status (catalog.StockStatus). Without a limit it
+// lists all of them, as clients from before the paging expect.
+func (q *Queries) AdminListInventory(ctx context.Context, arg AdminListInventoryParams) ([]AdminListInventoryRow, error) {
+	rows, err := q.db.Query(ctx, adminListInventory,
+		arg.DefaultThreshold,
+		arg.TenantID,
+		arg.Search,
+		arg.StockStatus,
+		arg.OffsetValue,
+		arg.LimitValue,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminListInventoryRow
+	for rows.Next() {
+		var i AdminListInventoryRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProductID,
+			&i.Sku,
+			&i.Price,
+			&i.Stock,
+			&i.Title,
+			&i.Threshold,
+			&i.StockStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const adminListProducts = `-- name: AdminListProducts :many
 WITH base AS (
     SELECT p.id,
@@ -1014,63 +1124,29 @@ func (q *Queries) AdminSetProductStockFlag(ctx context.Context, arg AdminSetProd
 }
 
 const adminStockStatusCounts = `-- name: AdminStockStatusCounts :one
-WITH base AS (
-    SELECT p.id,
-           p.title,
-           p.slug,
-           p.status,
-           p.price,
-           p.compare_at,
-           p.in_stock,
-           p.low_stock_threshold,
-           p.thumbnail,
-           p.badges,
-           p.description,
-           p.created_at,
-           p.updated_at,
-           c.id   AS category_id,
-           c.name AS category_name,
-           c.slug AS category_slug,
-           b.id   AS brand_id,
-           b.name AS brand_name,
-           b.slug AS brand_slug,
-           COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS total_stock,
-           COALESCE((SELECT COUNT(*) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS variant_count,
-           (SELECT v.sku FROM product_variants v WHERE v.product_id = p.id ORDER BY v.sku NULLS LAST LIMIT 1) AS primary_sku
-    FROM products p
-    LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
-    LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
-    WHERE p.tenant_id = $1
-      AND ($2::text IS NULL
-           OR p.title ILIKE '%' || $2::text || '%'
-           OR p.slug ILIKE '%' || $2::text || '%')
-      AND ($3::text IS NULL OR c.slug = $3::text)
-      AND ($4::text IS NULL OR b.slug = $4::text)
-      AND ($5::boolean IS NULL OR p.in_stock = $5::boolean)
-      AND ($6::text IS NULL OR p.status = $6::text)
-),
-classified AS (
-    SELECT base.id, base.title, base.slug, base.status, base.price, base.compare_at, base.in_stock, base.low_stock_threshold, base.thumbnail, base.badges, base.description, base.created_at, base.updated_at, base.category_id, base.category_name, base.category_slug, base.brand_id, base.brand_name, base.brand_slug, base.total_stock, base.variant_count, base.primary_sku,
-           (CASE
-                WHEN base.variant_count = 0 THEN CASE WHEN base.in_stock THEN 'in' ELSE 'out' END
-                WHEN base.total_stock <= 0 THEN 'out'
-                WHEN base.total_stock <= COALESCE(base.low_stock_threshold, $7::int) THEN 'low'
+WITH variants AS (
+    SELECT v.product_id, SUM(v.stock) AS stock
+    FROM product_variants v
+    WHERE v.tenant_id = $1
+    GROUP BY v.product_id
+), classified AS (
+    SELECT (CASE
+                WHEN v.product_id IS NULL THEN CASE WHEN p.in_stock THEN 'in' ELSE 'out' END
+                WHEN v.stock <= 0 THEN 'out'
+                WHEN v.stock <= COALESCE(p.low_stock_threshold, $2::int) THEN 'low'
                 ELSE 'in'
-            END)::text AS stock_status
-    FROM base
+            END) AS stock_status
+    FROM products p
+    LEFT JOIN variants v ON v.product_id = p.id
+    WHERE p.tenant_id = $1
 )
-SELECT COUNT(*) FILTER (WHERE classified.stock_status = 'low')::bigint AS low_stock,
-       COUNT(*) FILTER (WHERE classified.stock_status = 'out')::bigint AS out_of_stock
+SELECT COUNT(*) FILTER (WHERE stock_status = 'low')::bigint AS low_stock,
+       COUNT(*) FILTER (WHERE stock_status = 'out')::bigint AS out_of_stock
 FROM classified
 `
 
 type AdminStockStatusCountsParams struct {
 	TenantID         pgtype.UUID `json:"tenant_id"`
-	Search           pgtype.Text `json:"search"`
-	CategorySlug     pgtype.Text `json:"category_slug"`
-	BrandSlug        pgtype.Text `json:"brand_slug"`
-	InStock          pgtype.Bool `json:"in_stock"`
-	Status           pgtype.Text `json:"status"`
 	DefaultThreshold int32       `json:"default_threshold"`
 }
 
@@ -1079,16 +1155,9 @@ type AdminStockStatusCountsRow struct {
 	OutOfStock int64 `json:"out_of_stock"`
 }
 
+// The classification of AdminListProducts, without what the list shows besides.
 func (q *Queries) AdminStockStatusCounts(ctx context.Context, arg AdminStockStatusCountsParams) (AdminStockStatusCountsRow, error) {
-	row := q.db.QueryRow(ctx, adminStockStatusCounts,
-		arg.TenantID,
-		arg.Search,
-		arg.CategorySlug,
-		arg.BrandSlug,
-		arg.InStock,
-		arg.Status,
-		arg.DefaultThreshold,
-	)
+	row := q.db.QueryRow(ctx, adminStockStatusCounts, arg.TenantID, arg.DefaultThreshold)
 	var i AdminStockStatusCountsRow
 	err := row.Scan(&i.LowStock, &i.OutOfStock)
 	return i, err

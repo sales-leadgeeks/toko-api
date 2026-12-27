@@ -59,6 +59,7 @@ release, so its state stays `planned`.
 | [WEB-24](#web-24-account-data-and-deletion) | Account data and deletion | planned | 3 |
 | [WEB-25](#web-25-cart-and-checkout-answers) | Cart and checkout answers | planned | 3 |
 | [WEB-26](#web-26-current-prices-in-the-cart) | Current prices in the cart | planned | 4 |
+| [WEB-27](#web-27-pages-for-long-admin-lists) | Pages for long admin lists (admin) | planned | 6 |
 | [WEB-29](#web-29-review-moderation) | Review moderation (admin) | planned | 4 |
 | [WEB-30](#web-30-product-images) | Product images (admin) | planned | 4 |
 | [WEB-31](#web-31-search-facets-and-corrections) | Search facets and corrections | planned | 4 |
@@ -804,6 +805,26 @@ Each return gains `refund`, which is `null` until a refund starts:
 `limit` it still returns every row.
 
 **UI:** show the refund step and amount on the customer's return page.
+
+### WEB-27 Pages for long admin lists
+
+- **State:** planned. **Built**, waits for its release.
+- **Endpoints:** `GET /admin/inventory`, `GET /admin/customers`, `GET /admin/support/tickets`,
+  `GET /support/tickets`
+- **Role:** as today
+- **Flag:** none
+
+These lists answer with every row, which is slow and large in a store with many
+products or customers. They now take `page` and `limit` (default 50, at most 200). With
+one of them the answer is one page and has `meta: {"page", "limit", "total"}`. Without
+both nothing changes.
+
+- `q` searches the product title and SKU (inventory), or the name and email (customers).
+- `status` filters tickets, for example `PENDING_AGENT`. An unknown one is
+  `400 VALIDATION_ERROR`.
+
+**UI:** ask for pages, and let the server search and filter instead of the browser.
+Once this is live in the storefront, the full lists without `page` and `limit` can go.
 
 ### WEB-29 Review moderation
 

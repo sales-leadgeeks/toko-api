@@ -1,0 +1,11 @@
+-- The orders of a customer, newest first, and the customers of a store.
+--
+-- This file must contain exactly one statement: CREATE INDEX CONCURRENTLY refuses
+-- to run inside a transaction block.
+--
+-- Recovery: if the build is interrupted, golang-migrate marks version 97 dirty and
+-- Postgres may leave an INVALID index behind. Fix with:
+--   migrate force 96
+--   psql -c 'DROP INDEX CONCURRENTLY IF EXISTS idx_orders_customer;'
+--   migrate up
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_customer ON orders (tenant_id, user_id, created_at DESC);

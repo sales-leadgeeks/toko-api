@@ -22,7 +22,14 @@ CROSS JOIN LATERAL (
   FROM support_messages x WHERE x.ticket_id = t.id
 ) m
 WHERE t.tenant_id = sqlc.arg(tenant_id) AND (sqlc.arg(is_staff)::boolean OR t.user_id = sqlc.arg(user_id))
-ORDER BY t.updated_at DESC;
+  AND (sqlc.narg(status)::text IS NULL OR t.status = sqlc.narg(status)::text)
+ORDER BY t.updated_at DESC, t.id
+LIMIT sqlc.narg(limit_value)::int OFFSET sqlc.arg(offset_value)::int;
+
+-- name: CountSupportTickets :one
+SELECT COUNT(*) FROM support_tickets t
+WHERE t.tenant_id = sqlc.arg(tenant_id) AND (sqlc.arg(is_staff)::boolean OR t.user_id = sqlc.arg(user_id))
+  AND (sqlc.narg(status)::text IS NULL OR t.status = sqlc.narg(status)::text);
 
 -- name: GetSupportTicket :one
 SELECT id, user_id, status FROM support_tickets

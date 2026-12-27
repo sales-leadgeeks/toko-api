@@ -30,6 +30,31 @@ func (q *Queries) AddSupportMessage(ctx context.Context, arg AddSupportMessagePa
 	return id, err
 }
 
+const countSupportTickets = `-- name: CountSupportTickets :one
+SELECT COUNT(*) FROM support_tickets t
+WHERE t.tenant_id = $1 AND ($2::boolean OR t.user_id = $3)
+  AND ($4::text IS NULL OR t.status = $4::text)
+`
+
+type CountSupportTicketsParams struct {
+	TenantID pgtype.UUID `json:"tenant_id"`
+	IsStaff  bool        `json:"is_staff"`
+	UserID   pgtype.UUID `json:"user_id"`
+	Status   pgtype.Text `json:"status"`
+}
+
+func (q *Queries) CountSupportTickets(ctx context.Context, arg CountSupportTicketsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countSupportTickets,
+		arg.TenantID,
+		arg.IsStaff,
+		arg.UserID,
+		arg.Status,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createSupportTicket = `-- name: CreateSupportTicket :one
 
 INSERT INTO support_tickets (tenant_id, user_id, order_id, subject)
@@ -155,13 +180,18 @@ CROSS JOIN LATERAL (
   FROM support_messages x WHERE x.ticket_id = t.id
 ) m
 WHERE t.tenant_id = $2 AND ($1::boolean OR t.user_id = $3)
-ORDER BY t.updated_at DESC
+  AND ($4::text IS NULL OR t.status = $4::text)
+ORDER BY t.updated_at DESC, t.id
+LIMIT $6::int OFFSET $5::int
 `
 
 type ListSupportTicketsParams struct {
-	IsStaff  bool        `json:"is_staff"`
-	TenantID pgtype.UUID `json:"tenant_id"`
-	UserID   pgtype.UUID `json:"user_id"`
+	IsStaff     bool        `json:"is_staff"`
+	TenantID    pgtype.UUID `json:"tenant_id"`
+	UserID      pgtype.UUID `json:"user_id"`
+	Status      pgtype.Text `json:"status"`
+	OffsetValue int32       `json:"offset_value"`
+	LimitValue  pgtype.Int4 `json:"limit_value"`
 }
 
 type ListSupportTicketsRow struct {
@@ -179,7 +209,14 @@ type ListSupportTicketsRow struct {
 // unread counts the messages of the other side after the last sign that this side
 // read the ticket: it said so, or it wrote.
 func (q *Queries) ListSupportTickets(ctx context.Context, arg ListSupportTicketsParams) ([]ListSupportTicketsRow, error) {
-	rows, err := q.db.Query(ctx, listSupportTickets, arg.IsStaff, arg.TenantID, arg.UserID)
+	rows, err := q.db.Query(ctx, listSupportTickets,
+		arg.IsStaff,
+		arg.TenantID,
+		arg.UserID,
+		arg.Status,
+		arg.OffsetValue,
+		arg.LimitValue,
+	)
 	if err != nil {
 		return nil, err
 	}

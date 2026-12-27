@@ -1,0 +1,11 @@
+-- Orders by status in the admin, and unpaid orders with a payment to give back.
+--
+-- This file must contain exactly one statement: CREATE INDEX CONCURRENTLY refuses
+-- to run inside a transaction block.
+--
+-- Recovery: if the build is interrupted, golang-migrate marks version 98 dirty and
+-- Postgres may leave an INVALID index behind. Fix with:
+--   migrate force 97
+--   psql -c 'DROP INDEX CONCURRENTLY IF EXISTS idx_orders_tenant_status_created;'
+--   migrate up
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_tenant_status_created ON orders (tenant_id, status, created_at DESC);

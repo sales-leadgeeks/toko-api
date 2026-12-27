@@ -36,7 +36,10 @@ type Querier interface {
 	AdminBulkUpdateProductPrice(ctx context.Context, arg AdminBulkUpdateProductPriceParams) (AdminBulkUpdateProductPriceRow, error)
 	AdminCategoryBelongsToTenant(ctx context.Context, arg AdminCategoryBelongsToTenantParams) (bool, error)
 	AdminClearBundleItems(ctx context.Context, arg AdminClearBundleItemsParams) error
+	// A user has one membership per store.
 	AdminCountCustomers(ctx context.Context, tenantID pgtype.UUID) (int64, error)
+	AdminCountInventory(ctx context.Context, arg AdminCountInventoryParams) (int64, error)
+	AdminCountOrderingCustomers(ctx context.Context, arg AdminCountOrderingCustomersParams) (int64, error)
 	// Admin order and voucher management queries. These power the admin dashboard
 	// list/detail views, which need cross-user visibility that the customer-facing
 	// order queries deliberately do not provide.
@@ -57,6 +60,8 @@ type Querier interface {
 	// because another payment had already settled the order. The webhook records
 	// the second case with a payment_events row whose payload "event" is
 	// payment.DuplicateCaptureEvent. All three queries use the same predicate.
+	// The money of an order that is not paid, and second payments of a paid order. Two
+	// small sets with an index each, instead of a look at every payment.
 	AdminCountRefundNeededPayments(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	AdminCountVouchers(ctx context.Context, arg AdminCountVouchersParams) (int64, error)
 	AdminCreateBrand(ctx context.Context, arg AdminCreateBrandParams) (AdminCreateBrandRow, error)
@@ -108,6 +113,12 @@ type Querier interface {
 	// Bundles as staff manage them.
 	AdminListBundles(ctx context.Context, arg AdminListBundlesParams) ([]AdminListBundlesRow, error)
 	AdminListCategories(ctx context.Context, tenantID pgtype.UUID) ([]AdminListCategoriesRow, error)
+	// Customers with an order in the store, newest first. Without a limit it lists all
+	// of them, as clients from before the paging expect.
+	AdminListCustomers(ctx context.Context, arg AdminListCustomersParams) ([]AdminListCustomersRow, error)
+	// Every variant with its stock status (catalog.StockStatus). Without a limit it
+	// lists all of them, as clients from before the paging expect.
+	AdminListInventory(ctx context.Context, arg AdminListInventoryParams) ([]AdminListInventoryRow, error)
 	AdminListOrders(ctx context.Context, arg AdminListOrdersParams) ([]AdminListOrdersRow, error)
 	AdminListProducts(ctx context.Context, arg AdminListProductsParams) ([]AdminListProductsRow, error)
 	// amount is what is still to be returned.
@@ -166,8 +177,10 @@ type Querier interface {
 	AdminSetProductStockFlag(ctx context.Context, arg AdminSetProductStockFlagParams) error
 	AdminSetVariantPrice(ctx context.Context, arg AdminSetVariantPriceParams) (AdminSetVariantPriceRow, error)
 	AdminSetVariantStock(ctx context.Context, arg AdminSetVariantStockParams) (AdminSetVariantStockRow, error)
+	// The classification of AdminListProducts, without what the list shows besides.
 	AdminStockStatusCounts(ctx context.Context, arg AdminStockStatusCountsParams) (AdminStockStatusCountsRow, error)
 	// Item-level gross subtotal of revenue orders (fully refunded orders excluded).
+	// The names are looked up for the winners only.
 	AdminTopProductsByRevenue(ctx context.Context, arg AdminTopProductsByRevenueParams) ([]AdminTopProductsByRevenueRow, error)
 	AdminUpdateBrand(ctx context.Context, arg AdminUpdateBrandParams) (AdminUpdateBrandRow, error)
 	AdminUpdateBundle(ctx context.Context, arg AdminUpdateBundleParams) error
@@ -225,6 +238,7 @@ type Querier interface {
 	CountRecoveryCodes(ctx context.Context, userID pgtype.UUID) (int64, error)
 	// A pending referral of a deleted account can never be rewarded.
 	CountReferrals(ctx context.Context, arg CountReferralsParams) (CountReferralsRow, error)
+	CountSupportTickets(ctx context.Context, arg CountSupportTicketsParams) (int64, error)
 	CountTenantOwners(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountTenantStaff(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountUnreadNotifications(ctx context.Context, arg CountUnreadNotificationsParams) (int64, error)

@@ -52,21 +52,27 @@ SELECT 'Pelanggan ' || n, 'c' || n || '@example.test', '$argon2id$v=19$m=65536,t
 FROM generate_series(1, 50000) n;
 CREATE TEMP TABLE usr AS SELECT id, row_number() OVER (ORDER BY id) AS n FROM users WHERE email LIKE 'c%@example.test';
 CREATE UNIQUE INDEX ON usr(n);
+ANALYZE usr; -- autovacuum never sees temporary tables
 INSERT INTO tenant_memberships(tenant_id, user_id, role, status) SELECT pg_temp.store_of(n::int), id, 'CUSTOMER', 'ACTIVE' FROM usr;
 
 CREATE TEMP TABLE prd AS SELECT v.id AS variant_id, p.id AS product_id, p.tenant_id, p.title, p.slug, v.price, row_number() OVER (PARTITION BY p.tenant_id ORDER BY v.id) AS n, count(*) OVER (PARTITION BY p.tenant_id) AS total FROM product_variants v JOIN products p ON p.id = v.product_id;
 CREATE UNIQUE INDEX ON prd(tenant_id, n);
+ANALYZE prd;
+CREATE TEMP TABLE total AS SELECT tenant_id, max(total) AS total FROM prd GROUP BY 1;
 
 CREATE TEMP TABLE ord AS
 SELECT gen_random_uuid() AS id, u.id AS user_id, pg_temp.store_of(u.n::int) AS tenant_id, x.n, now() - (random() ^ 2) * interval '730 days' AS at,
        (CASE WHEN r < 0.80 THEN 'DELIVERED' WHEN r < 0.84 THEN 'SHIPPED' WHEN r < 0.87 THEN 'PAID' WHEN r < 0.88 THEN 'PACKED' WHEN r < 0.94 THEN 'EXPIRED' WHEN r < 0.995 THEN 'CANCELLED' ELSE 'PENDING_PAYMENT' END)::order_status AS status
 FROM (SELECT n, random() AS r, 1 + floor((random() ^ 2) * 49999)::bigint AS who FROM generate_series(1, 300000) n) x JOIN usr u ON u.n = x.who;
+ANALYZE ord;
 INSERT INTO orders(id, user_id, tenant_id, status, currency, pricing_subtotal, pricing_total, created_at, updated_at, order_number)
 SELECT id, user_id, tenant_id, status, 'IDR', 200000, 220000, at, at + interval '1 day', 'ORD-' || to_char(at, 'YYYYMMDD') || '-' || n FROM ord;
 INSERT INTO order_items(order_id, product_id, variant_id, title, slug, qty, unit_price, subtotal)
 SELECT o.id, p.product_id, p.variant_id, p.title, p.slug, 1, p.price, p.price
-FROM ord o CROSS JOIN generate_series(1, 2) i
-JOIN prd p ON p.tenant_id = o.tenant_id AND p.n = 1 + (abs(hashint8(o.n * 7 + i)) % (CASE WHEN o.n % 3 = 0 THEN 500 ELSE p.total END));
+FROM (SELECT ord.id, ord.tenant_id, 1 + abs(hashint8(ord.n * 7 + i)::bigint) % (CASE WHEN ord.n % 3 = 0 THEN 500 ELSE t.total END) AS pick
+      FROM ord CROSS JOIN generate_series(1, 2) i JOIN total t ON t.tenant_id = ord.tenant_id) o
+JOIN prd p ON p.tenant_id = o.tenant_id AND p.n = o.pick;
+ANALYZE order_items;
 INSERT INTO payments(order_id, tenant_id, provider, status, amount, channel, created_at, updated_at, expires_at)
 SELECT id, tenant_id, 'midtrans', (CASE status WHEN 'EXPIRED' THEN 'EXPIRED' WHEN 'CANCELLED' THEN 'FAILED' WHEN 'PENDING_PAYMENT' THEN 'PENDING' ELSE 'PAID' END)::payment_status, 220000, 'bank_transfer', at, at, at + interval '1 day' FROM ord;
 INSERT INTO inventory_reservations(tenant_id, order_id, product_id, variant_id, qty, status, expires_at, created_at)
@@ -78,11 +84,13 @@ INSERT INTO notifications(tenant_id, user_id, type, title, body, created_at, rea
 
 INSERT INTO reviews(product_id, user_id, rating, comment, tenant_id, created_at)
 SELECT DISTINCT ON (p.product_id, u.id) p.product_id, u.id, 1 + (random() * 4)::int, 'Bagus', p.tenant_id, now() - random() * interval '700 days'
-FROM generate_series(1, 100000) n JOIN usr u ON u.n = 1 + (n * 7919::bigint) % 50000 JOIN prd p ON p.tenant_id = pg_temp.store_of(n) AND p.n = 1 + (n * 31) % p.total ON CONFLICT DO NOTHING;
+FROM (SELECT x.n, t.tenant_id, 1 + (x.n * 31) % t.total AS pick FROM generate_series(1, 100000) x(n) JOIN total t ON t.tenant_id = pg_temp.store_of(x.n)) r
+JOIN usr u ON u.n = 1 + (r.n * 7919::bigint) % 50000 JOIN prd p ON p.tenant_id = r.tenant_id AND p.n = r.pick ON CONFLICT DO NOTHING;
 CREATE TEMP TABLE crt AS SELECT gen_random_uuid() AS id, u.id AS user_id, pg_temp.store_of(x.n) AS tenant_id, x.n, now() - random() * interval '60 days' AS at FROM generate_series(1, 100000) x(n) LEFT JOIN usr u ON u.n = x.n;
 INSERT INTO carts(id, user_id, anon_id, tenant_id, created_at, updated_at, expires_at) SELECT id, user_id, CASE WHEN user_id IS NULL THEN 'anon-' || n END, tenant_id, at, at, at + interval '7 days' FROM crt;
-INSERT INTO cart_items(cart_id, product_id, variant_id, title, slug, qty, unit_price, subtotal) SELECT c.id, p.product_id, p.variant_id, p.title, p.slug, 1, p.price, p.price FROM crt c JOIN prd p ON p.tenant_id = c.tenant_id AND p.n = 1 + c.n % p.total;
-INSERT INTO favorites(tenant_id, user_id, product_id) SELECT DISTINCT p.tenant_id, u.id, p.product_id FROM usr u JOIN prd p ON p.tenant_id = pg_temp.store_of(u.n::int) AND p.n = 1 + (u.n * 13) % p.total ON CONFLICT DO NOTHING;
+ANALYZE crt;
+INSERT INTO cart_items(cart_id, product_id, variant_id, title, slug, qty, unit_price, subtotal) SELECT c.id, p.product_id, p.variant_id, p.title, p.slug, 1, p.price, p.price FROM crt c JOIN total t ON t.tenant_id = c.tenant_id JOIN prd p ON p.tenant_id = c.tenant_id AND p.n = 1 + c.n % t.total;
+INSERT INTO favorites(tenant_id, user_id, product_id) SELECT DISTINCT p.tenant_id, u.id, p.product_id FROM usr u JOIN total t ON t.tenant_id = pg_temp.store_of(u.n::int) JOIN prd p ON p.tenant_id = t.tenant_id AND p.n = 1 + (u.n * 13) % t.total ON CONFLICT DO NOTHING;
 INSERT INTO user_privacy_preferences(user_id, cart_reminders) SELECT id, n % 4 = 0 FROM usr;
 
 SET session_replication_role = DEFAULT;

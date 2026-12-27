@@ -169,9 +169,24 @@ func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) { h.list(w, 
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request, staff bool) {
 	who, err := as(r, staff)
+	status := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
+	if err == nil && status != "" && !statuses[status] {
+		err = common.ErrValidation("status", "unsupported ticket status")
+	}
+	page := common.OptionalPage(r)
+	limit, offset := page.Bounds()
+	filter := pgtype.Text{String: status, Valid: status != ""}
 	var rows []dbgen.ListSupportTicketsRow
 	if err == nil {
-		rows, err = h.Q.ListSupportTickets(r.Context(), dbgen.ListSupportTicketsParams{IsStaff: staff, TenantID: who.tenant, UserID: who.user})
+		rows, err = h.Q.ListSupportTickets(r.Context(), dbgen.ListSupportTicketsParams{
+			IsStaff: staff, TenantID: who.tenant, UserID: who.user, Status: filter, LimitValue: limit, OffsetValue: offset,
+		})
+	}
+	body := map[string]any{}
+	if err == nil && !page.All {
+		var total int64
+		total, err = h.Q.CountSupportTickets(r.Context(), dbgen.CountSupportTicketsParams{IsStaff: staff, TenantID: who.tenant, UserID: who.user, Status: filter})
+		body["meta"] = page.Meta(total)
 	}
 	if err != nil {
 		common.WriteError(w, r, err, "list tickets")
@@ -188,7 +203,8 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, staff bool) {
 		}
 		items = append(items, item)
 	}
-	common.JSON(w, http.StatusOK, map[string]any{"data": items})
+	body["data"] = items
+	common.JSON(w, http.StatusOK, body)
 }
 
 // Messages handles GET /support/tickets/{ticketId}/messages, AdminMessages the same

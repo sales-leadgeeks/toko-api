@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS loyalty_order_points (
   updated_at timestamptz NOT NULL DEFAULT now(),
   CHECK (reversed BETWEEN 0 AND earned)
 );
+CREATE INDEX IF NOT EXISTS idx_loyalty_order_points_user ON loyalty_order_points (user_id);
 CREATE TABLE IF NOT EXISTS referral_codes (
   tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
