@@ -891,6 +891,7 @@ paths:
   /api/v1/categories:
     get:
       summary: List categories
+      description: All categories of the store, without paging. A category at the top has no `parentId`.
       responses:
         '200':
           description: All categories
@@ -906,6 +907,7 @@ paths:
   /api/v1/brands:
     get:
       summary: List brands
+      description: All brands of the store by name, without paging.
       responses:
         '200':
           description: All brands
@@ -1034,7 +1036,9 @@ paths:
                   facets:
                     $ref: '#/components/schemas/ProductFacets'
         '400':
-          description: Invalid filter (`q` longer than 200 characters, `page`, `limit`, `minPrice`, `maxPrice`, `price`, `inStock` or `include`); `error.details.field` names it.
+          description: >-
+            `BAD_REQUEST`: a filter is not valid; `error.details.field` names it (`price` when `minPrice` is above
+            `maxPrice`). A `limit` above the maximum counts as the maximum.
           content:
             application/json:
               schema:
@@ -1042,6 +1046,7 @@ paths:
   /api/v1/products/{slug}:
     get:
       summary: Get product detail by slug
+      description: Only published products. The answer is cached for up to 2 minutes, except `priceTiers` and `bundles`.
       parameters:
         - in: path
           name: slug
@@ -1067,6 +1072,8 @@ paths:
   /api/v1/products/{slug}/related:
     get:
       summary: List products related to a product
+      description: >-
+        Up to 8 products of the same category, newest first. `stock`, `rating` and `reviewCount` are always 0 here.
       parameters:
         - in: path
           name: slug
@@ -1167,12 +1174,6 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/RecommendedProduct'
-        '404':
-          description: Product not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
   /api/v1/products/{id}/also-viewed:
     get:
       summary: Get customers also viewed products
@@ -1199,12 +1200,6 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/RecommendedProduct'
-        '404':
-          description: Product not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
   /api/v1/events/product-view:
     post:
       summary: Record that a visitor looks at a product
@@ -1248,14 +1243,14 @@ paths:
   /api/v1/products/{id}/reviews:
     get:
       summary: List product reviews
+      description: Public. The answer is a plain array.
       parameters:
         - name: id
           in: path
           required: true
           schema:
             type: string
-            format: uuid
-          description: Product ID
+          description: Product id or slug
         - name: page
           in: query
           schema:
@@ -1267,6 +1262,7 @@ paths:
           schema:
             type: integer
             default: 10
+            maximum: 100
           description: Page size
         - name: sort
           in: query
@@ -1288,6 +1284,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
     post:
       summary: Create a product review
+      description: One review per customer and product; a purchase is not needed.
       security:
         - bearerAuth: []
       parameters:
@@ -1296,8 +1293,7 @@ paths:
           required: true
           schema:
             type: string
-            format: uuid
-          description: Product ID
+          description: Product id or slug
       requestBody:
         required: true
         content:
@@ -1367,18 +1363,15 @@ paths:
           required: true
           schema:
             type: string
-            format: uuid
-          description: Product ID
+          description: Product id or slug
       responses:
         '204':
           description: Review deleted
-        '400':
-          description: Invalid product ID
         '401':
           description: Unauthorized
         '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
-          description: Review not found
+          description: The customer has no review of this product, or there is no such product
         '500':
           description: Server error
   /api/v1/reviews/{id}/vote:
@@ -1412,7 +1405,7 @@ paths:
         '401':
           description: Unauthorized
         '403':
-          description: '`OWN_REVIEW`: customers cannot vote on their own review'
+          description: '`OWN_REVIEW`: customers cannot vote on their own review; or `TENANT_FORBIDDEN`'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -1435,8 +1428,7 @@ paths:
           required: true
           schema:
             type: string
-            format: uuid
-          description: Product ID
+          description: Product id or slug
       responses:
         '200':
           description: Review statistics
@@ -1511,7 +1503,7 @@ paths:
   /api/v1/products/{id}/questions/{questionId}/answer:
     post:
       summary: Answer a product question (staff)
-      description: Needs `support:write` or `catalog:write` in the store.
+      description: Needs `support:write` or `catalog:write` in the store. A second answer replaces the first one.
       security:
         - bearerAuth: []
       parameters:
@@ -1655,7 +1647,8 @@ paths:
       summary: Record a search
       description: >
         Sent once per search a visitor makes. With a token the query joins the customer's recent
-        queries. A query that matches a product counts towards suggestions and trending.
+        queries. A query that matches a product counts towards suggestions and trending; that of a
+        customer only with the consent in the privacy preferences.
       requestBody:
         required: true
         content:
@@ -1702,7 +1695,7 @@ paths:
               required: [name, filters]
               properties:
                 name: { type: string, minLength: 1, maxLength: 100 }
-                filters: { $ref: '#/components/schemas/SearchFilters' }
+                filters: { $ref: '#/components/schemas/SearchFilters', description: At most 4 KB }
                 alertEnabled: { type: boolean, default: false }
       responses:
         '201':
@@ -2255,8 +2248,7 @@ paths:
           required: true
           schema:
             type: string
-            format: uuid
-          description: Product ID
+          description: Product id or slug
       responses:
         '200':
           description: Favorite status
@@ -6411,7 +6403,7 @@ paths:
         '500': { description: INTERNAL }
   /api/v1/tenant:
     get:
-      summary: Get the current tenant context
+      summary: Get the store of the request
       security: [{ bearerAuth: [] }]
       responses:
         '200':
@@ -6428,7 +6420,8 @@ paths:
         '404': { description: Tenant not found }
   /api/v1/onboarding:
     post:
-      summary: Create a new store tenant for the authenticated user
+      summary: Create a new store
+      description: The caller becomes its owner. The caller must be a member of the store in the request, for example of the default one.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -6439,7 +6432,7 @@ paths:
               required: [name, slug]
               properties:
                 name: { type: string }
-                slug: { type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$' }
+                slug: { type: string, minLength: 2, maxLength: 63, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', description: Taken in any case and stored in lower case }
       responses:
         '201':
           description: Tenant created; its id is also in the `X-Tenant-ID` response header
@@ -6460,10 +6453,11 @@ paths:
         '400': { description: Missing name or invalid slug }
         '401': { description: Unauthorized }
         '403': { $ref: '#/components/responses/TenantForbidden' }
-        '409': { description: Tenant slug already exists }
+        '409': { description: '`TENANT_EXISTS`: the slug is already in use' }
   /api/v1/orders/{orderId}/returns:
     post:
-      summary: Request a return for an eligible order
+      summary: Request a return for an order
+      description: The order must be `PAID`, `SHIPPED` or `DELIVERED`, and may have one open return at a time.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: orderId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -6497,8 +6491,8 @@ paths:
         '404': { description: Order not found }
         '409':
           description: >
-            `RETURN_NOT_ALLOWED` (order is not eligible), `RETURN_EXISTS` (an active return
-            already exists) or `IDEMPOTENT_REPLAY` (same `Idempotency-Key` within the TTL).
+            `RETURN_NOT_ALLOWED` (the status of the order), `RETURN_EXISTS` (an open return
+            already exists) or `IDEMPOTENT_REPLAY` (the `Idempotency-Key` was already used).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -6586,10 +6580,10 @@ paths:
                       id: { type: string, format: uuid }
                       subject: { type: string }
                       status: { $ref: '#/components/schemas/SupportTicketStatus' }
-        '400': { description: Missing subject or message, or invalid orderId }
+        '400': { description: '`BAD_REQUEST`: missing subject or message, or invalid orderId; `VALIDATION_ERROR`: subject over 200 or message over 10,000 characters' }
         '401': { description: Unauthorized }
         '403': { $ref: '#/components/responses/TenantForbidden' }
-        '404': { description: Order not found }
+        '404': { description: Order not found, or not an order of the caller }
   /api/v1/support/tickets/{ticketId}/messages:
     get:
       summary: List messages for a customer support ticket
@@ -6612,6 +6606,7 @@ paths:
         '404': { description: Ticket not found }
     post:
       summary: Add a message to a support ticket
+      description: The ticket becomes `PENDING_AGENT`, also when it was resolved or closed.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: ticketId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -6911,7 +6906,7 @@ paths:
       parameters:
         - { name: status, in: query, schema: { type: string, description: A ReturnStatus in any case } }
         - { name: page, in: query, schema: { type: integer, minimum: 1 } }
-        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
       responses:
         '200':
           description: Return requests, each with its refund (null when none).
@@ -6971,7 +6966,8 @@ paths:
           description: >
             `RETURN_REFUND_PENDING`: the return has an unsettled refund; retry the refund first
             (details `{refundId, refundStatus}`). `REFUND_ALREADY_ISSUED`: the return is
-            `REFUNDED`; its status can no longer change.
+            `REFUNDED`; its status can no longer change. `RETURN_EXISTS`: the change would open
+            this return again, and the order has another open one.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -7035,15 +7031,15 @@ paths:
             since the unknown-outcome attempt, or no payment exists for an accepted refund): retrying
             does not help, an operator must reconcile it with the gateway);
             `REFUND_UNSUPPORTED` (the payment provider has no refund support);
-            `IDEMPOTENT_REPLAY` (same `Idempotency-Key` within the TTL after a 2xx/4xx response).
+            `IDEMPOTENT_REPLAY` (the first request with this `Idempotency-Key` is still running or succeeded).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '500':
           description: >
             `REFUND_RECORD_FAILED`: the gateway accepted the refund but local records could not be
-            finalised. Details `{refundId, providerRef}`. Retry the same request (same or new
-            `Idempotency-Key`; a 5xx releases the key) to complete it; the gateway is not called again.
+            finalised. Details `{refundId, providerRef}`. Send the same request again to complete it;
+            the gateway is not called again.
             `INTERNAL`: nothing was sent to the gateway.
           content:
             application/json:
@@ -7174,6 +7170,7 @@ paths:
     post:
       x-permission: support:write
       summary: Add an agent message to a ticket
+      description: The ticket becomes `PENDING_CUSTOMER`, also when it was resolved or closed.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: ticketId, in: path, required: true, schema: { type: string, format: uuid } }
