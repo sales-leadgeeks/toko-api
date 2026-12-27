@@ -583,21 +583,29 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	}
 	switch cfg.ShippingProvider {
 	case "rajaongkir", "":
-		shippingQuoter.Client = shipping.RajaOngkirClient{APIKey: cfg.RajaOngkirAPIKey, BaseURL: cfg.RajaOngkirBaseURL}
+		shippingQuoter.Client = shipping.RajaOngkirClient{APIKey: cfg.RajaOngkirAPIKey, BaseURL: cfg.RajaOngkirBaseURL,
+			HTTPClient: shipping.NewRateHTTPClient(resilience.NewBreaker(cfg.CircuitShippingMinReq, cfg.CircuitShippingFailureRate, cfg.CircuitShippingOpenFor).
+				WithTarget("shipping-rates").WithLogger(logger))}
 	case "rajaongkir-mock", "mock":
 		shippingQuoter.Client = shipping.MockClient{}
 	}
 
+	paymentClient := func(target string) *http.Client {
+		return payment.NewHTTPClient(resilience.NewBreaker(cfg.CircuitPaymentMinReq, cfg.CircuitPaymentFailureRate, cfg.CircuitPaymentOpenFor).
+			WithTarget(target).WithLogger(logger))
+	}
 	providers := map[string]payment.Provider{
 		"midtrans": payment.Midtrans{
-			ServerKey: cfg.MidtransServerKey,
-			BaseURL:   cfg.MidtransBaseURL,
-			Sandbox:   cfg.PaymentSandbox,
+			ServerKey:  cfg.MidtransServerKey,
+			BaseURL:    cfg.MidtransBaseURL,
+			Sandbox:    cfg.PaymentSandbox,
+			HTTPClient: paymentClient("payment-midtrans"),
 		},
 		"xendit": payment.Xendit{
 			SecretKey:     cfg.XenditSecretKey,
 			BaseURL:       cfg.XenditBaseURL,
 			CallbackToken: cfg.XenditCallbackToken,
+			HTTPClient:    paymentClient("payment-xendit"),
 		},
 		"stub": payment.Midtrans{Stub: true, Sandbox: true},
 	}
