@@ -507,6 +507,9 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	if err != nil {
 		return placed{}, err
 	}
+	if priced.SavesLess {
+		return placed{}, errCartChanged
+	}
 	items := priced.Items
 	if len(items) == 0 {
 		return placed{}, common.ErrBadRequest("cart is empty")

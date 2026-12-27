@@ -285,10 +285,15 @@ RETURNING id;
 -- name: AdminLockProductPrice :one
 SELECT price FROM products WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id) FOR NO KEY UPDATE;
 
+-- name: AdminSetProductSlug :exec
+-- Apart from AdminUpdateProduct: naming a column of a unique key locks the row against
+-- everybody who refers to it, such as a checkout.
+UPDATE products SET slug = sqlc.arg(slug), updated_at = now()
+WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id) AND slug <> sqlc.arg(slug);
+
 -- name: AdminUpdateProduct :one
 UPDATE products
 SET title       = COALESCE(sqlc.narg(title), title),
-    slug        = COALESCE(sqlc.narg(slug), slug),
     brand_id    = CASE WHEN sqlc.arg(set_brand)::boolean THEN sqlc.narg(brand_id) ELSE brand_id END,
     category_id = CASE WHEN sqlc.arg(set_category)::boolean THEN sqlc.narg(category_id) ELSE category_id END,
     price       = COALESCE(sqlc.narg(price), price),

@@ -70,6 +70,8 @@ type Priced struct {
 	Bundles []Bundle
 	// lineDiscount is the bundles' discount shared out over Items.
 	lineDiscount []int64
+	// SavesLess tells that staff have changed a bundle since Refresh compared it.
+	SavesLess bool
 }
 
 // BundleDiscount is what all bundles save.
@@ -191,6 +193,7 @@ func (p Pricer) Load(ctx context.Context, q *dbgen.Queries, cartID pgtype.UUID) 
 		if applied[i].Sets > 0 {
 			out.Bundles = append(out.Bundles, Bundle{BundleID: UUIDString(bundle.id), Name: bundle.name, Qty: applied[i].Sets, Discount: applied[i].Discount})
 		}
+		out.SavesLess = out.SavesLess || applied[i].Discount < bundle.shown
 	}
 	return out, nil
 }

@@ -1368,6 +1368,7 @@ open; until it knows the new key it opens the list.
 
 Each payment of `GET /admin/payments/refund-needed` has `reversed`. `true` means that the provider took the
 money back already: say "do not pay the customer" instead of "refund by hand", and offer `mark-refunded` only.
+The refund of a return of such an order answers `409 PAYMENT_REVERSED`; offer to reject the return.
 
 The conversion report has `expiredOrders`: orders that were never paid in time. They
 used to be missing; `cancelledOrders` are the cancelled ones only.

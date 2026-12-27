@@ -44,7 +44,7 @@ The `{provider}` path parameter is the payment provider key (`midtrans`, `xendit
 A Midtrans callback names the payment by `order_id`: the id of the order for its first payment link, and `<order id>-<suffix>`
 for every further one. `cancel` or `chargeback` for a payment that is already `PAID` changes nothing; it is recorded, and
 staff get the notification `payment.reversed`. `deny` does the same when staff had confirmed the payment; otherwise it is
-about an earlier try with another card and is ignored.
+about an earlier try with another card and is ignored, and so is every callback whose `transaction_id` is not the one that was paid.
 
 `signature_key = SHA512(order_id + status_code + gross_amount + ServerKey)`, a plain SHA-512 digest (not an HMAC) over the concatenated strings exactly as they appear in the body, encoded as lowercase hex. A mismatch returns `401 INVALID_SIGNATURE`.
 

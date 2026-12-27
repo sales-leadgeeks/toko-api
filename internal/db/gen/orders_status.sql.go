@@ -27,14 +27,13 @@ SELECT EXISTS (
   SELECT 1 FROM payments p
   JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'
   JOIN payment_events back ON back.payment_id = p.id AND back.status = 'FAILED' AND back.created_at > paid.created_at
-    AND (back.payload->>'transaction_status' IS DISTINCT FROM 'deny' OR paid.payload->>'source' = 'admin')
   WHERE p.order_id = $1 AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
     AND NOT EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = p.id AND e.payload->>'event' = 'webhook.duplicate_capture')
 )::boolean AS reversed
 `
 
-// The provider took back the payment of the goods after it was captured. A second payment
-// for the same order does not count, and a refused card only when staff had confirmed it.
+// The provider took back the payment of the goods after it was captured (webhook.go records
+// nothing about earlier tries). A second payment for the same order does not count.
 func (q *Queries) HasReversedPayment(ctx context.Context, orderID pgtype.UUID) (bool, error) {
 	row := q.db.QueryRow(ctx, hasReversedPayment, orderID)
 	var reversed bool
@@ -57,21 +56,40 @@ func (q *Queries) IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (boo
 	return refunded, err
 }
 
+const isPaymentReversed = `-- name: IsPaymentReversed :one
+SELECT EXISTS (
+  SELECT 1 FROM payment_events paid
+  JOIN payment_events back ON back.payment_id = paid.payment_id AND back.status = 'FAILED' AND back.created_at > paid.created_at
+  WHERE paid.payment_id = $1 AND paid.status = 'PAID'
+)::boolean AS reversed
+`
+
+func (q *Queries) IsPaymentReversed(ctx context.Context, paymentID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, isPaymentReversed, paymentID)
+	var reversed bool
+	err := row.Scan(&reversed)
+	return reversed, err
+}
+
 const paymentOrigin = `-- name: PaymentOrigin :one
 SELECT EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = $1 AND e.status = 'PAID' AND e.payload->>'source' = 'admin')::boolean AS by_staff,
-       EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = $1 AND e.payload->>'event' = 'webhook.duplicate_capture')::boolean AS is_second
+       EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = $1 AND e.payload->>'event' = 'webhook.duplicate_capture')::boolean AS is_second,
+       COALESCE((SELECT e.payload->>'transaction_id' FROM payment_events e
+                 WHERE e.payment_id = $1 AND e.status = 'PAID' AND e.payload ? 'transaction_id' ORDER BY e.created_at DESC LIMIT 1), '')::text AS transaction_id
 `
 
 type PaymentOriginRow struct {
-	ByStaff  bool `json:"by_staff"`
-	IsSecond bool `json:"is_second"`
+	ByStaff       bool   `json:"by_staff"`
+	IsSecond      bool   `json:"is_second"`
+	TransactionID string `json:"transaction_id"`
 }
 
 // by_staff: staff confirmed it. is_second: the order was paid by another payment.
+// transaction_id: the try that was paid, as the provider named it.
 func (q *Queries) PaymentOrigin(ctx context.Context, id pgtype.UUID) (PaymentOriginRow, error) {
 	row := q.db.QueryRow(ctx, paymentOrigin, id)
 	var i PaymentOriginRow
-	err := row.Scan(&i.ByStaff, &i.IsSecond)
+	err := row.Scan(&i.ByStaff, &i.IsSecond, &i.TransactionID)
 	return i, err
 }
 

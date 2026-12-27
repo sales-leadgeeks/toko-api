@@ -317,7 +317,7 @@ func (q *Queries) ListPriceTiers(ctx context.Context, arg ListPriceTiersParams) 
 }
 
 const lockProductForTiers = `-- name: LockProductForTiers :one
-SELECT id, slug, price FROM products WHERE id = $1 AND tenant_id = $2 FOR UPDATE
+SELECT id, slug, price FROM products WHERE id = $1 AND tenant_id = $2 FOR NO KEY UPDATE
 `
 
 type LockProductForTiersParams struct {

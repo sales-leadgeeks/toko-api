@@ -183,6 +183,9 @@ type Querier interface {
 	AdminReportSalesByCategory(ctx context.Context, arg AdminReportSalesByCategoryParams) ([]AdminReportSalesByCategoryRow, error)
 	AdminReportSalesByProduct(ctx context.Context, arg AdminReportSalesByProductParams) ([]AdminReportSalesByProductRow, error)
 	AdminReportSalesByProductCount(ctx context.Context, arg AdminReportSalesByProductCountParams) (int64, error)
+	// Apart from AdminUpdateProduct: naming a column of a unique key locks the row against
+	// everybody who refers to it, such as a checkout.
+	AdminSetProductSlug(ctx context.Context, arg AdminSetProductSlugParams) error
 	AdminSetProductStockFlag(ctx context.Context, arg AdminSetProductStockFlagParams) error
 	AdminSetVariantPrice(ctx context.Context, arg AdminSetVariantPriceParams) (AdminSetVariantPriceRow, error)
 	AdminSetVariantStock(ctx context.Context, arg AdminSetVariantStockParams) (AdminSetVariantStockRow, error)
@@ -534,8 +537,8 @@ type Querier interface {
 	GetVoucherByTenant(ctx context.Context, arg GetVoucherByTenantParams) (GetVoucherByTenantRow, error)
 	GetVoucherUsageByOrder(ctx context.Context, arg GetVoucherUsageByOrderParams) (VoucherUsage, error)
 	GetWebhookEndpoint(ctx context.Context, id pgtype.UUID) (WebhookEndpoint, error)
-	// The provider took back the payment of the goods after it was captured. A second payment
-	// for the same order does not count, and a refused card only when staff had confirmed it.
+	// The provider took back the payment of the goods after it was captured (webhook.go records
+	// nothing about earlier tries). A second payment for the same order does not count.
 	HasReversedPayment(ctx context.Context, orderID pgtype.UUID) (bool, error)
 	HasReviewed(ctx context.Context, arg HasReviewedParams) (bool, error)
 	// Whether the account is signed in from this address.
@@ -571,6 +574,7 @@ type Querier interface {
 	// Everything the customer paid for the goods was returned. A second payment for the same
 	// order is returned apart from that.
 	IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (bool, error)
+	IsPaymentReversed(ctx context.Context, paymentID pgtype.UUID) (bool, error)
 	KeepMediaObjects(ctx context.Context, objectKeys []string) (int64, error)
 	// System-level mailer (cross-tenant on purpose; each row carries tenant_id
 	// and follow-up writes filter by it). Leases a bounded batch of due rows by
@@ -827,6 +831,7 @@ type Querier interface {
 	// What the event streams watch. The streams checked whose orders these are.
 	OrderStates(ctx context.Context, ids []pgtype.UUID) ([]OrderStatesRow, error)
 	// by_staff: staff confirmed it. is_second: the order was paid by another payment.
+	// transaction_id: the try that was paid, as the provider named it.
 	PaymentOrigin(ctx context.Context, id pgtype.UUID) (PaymentOriginRow, error)
 	// Deletes what can no longer be used: expired sessions, and reset and
 	// verification tokens a week after they expired.
@@ -965,6 +970,8 @@ type Querier interface {
 	SuggestProductTitles(ctx context.Context, arg SuggestProductTitlesParams) ([]SuggestProductTitlesRow, error)
 	// Titles that start with the text first, then by units sold.
 	SuggestProducts(ctx context.Context, arg SuggestProductsParams) ([]SuggestProductsRow, error)
+	// All lines of the same goods. After a sale has ended there can be two.
+	SumCartItemQty(ctx context.Context, arg SumCartItemQtyParams) (int64, error)
 	SumOrderBundleDiscount(ctx context.Context, orderID pgtype.UUID) (int64, error)
 	SummarizePaymentProofs(ctx context.Context, orderID pgtype.UUID) (SummarizePaymentProofsRow, error)
 	SupportMessageExists(ctx context.Context, arg SupportMessageExistsParams) (bool, error)

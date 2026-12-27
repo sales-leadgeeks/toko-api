@@ -363,8 +363,14 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 		if origin, err = q.PaymentOrigin(ctx, payment.ID); err != nil {
 			return res, fmt.Errorf("load the origin of the payment: %w", err)
 		}
-		// The provider told that it was paid, so a refused card is an earlier try.
-		res.reversed = !result.Denied || origin.ByStaff
+		// The provider told that it was paid, so a refused card is an earlier try, and so is
+		// what happened to another transaction.
+		earlier := result.Denied && !origin.ByStaff ||
+			result.TransactionID != "" && origin.TransactionID != "" && result.TransactionID != origin.TransactionID
+		if earlier {
+			return res, nil
+		}
+		res.reversed = true
 	}
 	if (isRefundWebhookStatus(newStatus) || isRefundWebhookStatus(payment.Status)) && !res.reversed {
 		// Refund notifications, and any notification for a payment that has already

@@ -18,21 +18,23 @@ WHERE id = sqlc.arg(id)
 RETURNING id;
 
 -- name: HasReversedPayment :one
--- The provider took back the payment of the goods after it was captured. A second payment
--- for the same order does not count, and a refused card only when staff had confirmed it.
+-- The provider took back the payment of the goods after it was captured (webhook.go records
+-- nothing about earlier tries). A second payment for the same order does not count.
 SELECT EXISTS (
   SELECT 1 FROM payments p
   JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'
   JOIN payment_events back ON back.payment_id = p.id AND back.status = 'FAILED' AND back.created_at > paid.created_at
-    AND (back.payload->>'transaction_status' IS DISTINCT FROM 'deny' OR paid.payload->>'source' = 'admin')
   WHERE p.order_id = $1 AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
     AND NOT EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = p.id AND e.payload->>'event' = 'webhook.duplicate_capture')
 )::boolean AS reversed;
 
 -- name: PaymentOrigin :one
 -- by_staff: staff confirmed it. is_second: the order was paid by another payment.
+-- transaction_id: the try that was paid, as the provider named it.
 SELECT EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = sqlc.arg(id) AND e.status = 'PAID' AND e.payload->>'source' = 'admin')::boolean AS by_staff,
-       EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = sqlc.arg(id) AND e.payload->>'event' = 'webhook.duplicate_capture')::boolean AS is_second;
+       EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = sqlc.arg(id) AND e.payload->>'event' = 'webhook.duplicate_capture')::boolean AS is_second,
+       COALESCE((SELECT e.payload->>'transaction_id' FROM payment_events e
+                 WHERE e.payment_id = sqlc.arg(id) AND e.status = 'PAID' AND e.payload ? 'transaction_id' ORDER BY e.created_at DESC LIMIT 1), '')::text AS transaction_id;
 
 -- name: IsOrderRefunded :one
 -- Everything the customer paid for the goods was returned. A second payment for the same
@@ -40,3 +42,10 @@ SELECT EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = sqlc.arg(id) 
 SELECT (EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status = 'REFUNDED')
     AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
          AND NOT EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = p.id AND e.payload->>'event' = 'webhook.duplicate_capture')))::boolean AS refunded;
+
+-- name: IsPaymentReversed :one
+SELECT EXISTS (
+  SELECT 1 FROM payment_events paid
+  JOIN payment_events back ON back.payment_id = paid.payment_id AND back.status = 'FAILED' AND back.created_at > paid.created_at
+  WHERE paid.payment_id = $1 AND paid.status = 'PAID'
+)::boolean AS reversed;

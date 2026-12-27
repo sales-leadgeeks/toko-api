@@ -7187,6 +7187,7 @@ paths:
             `REFUND_NOT_ALLOWED` (return is not `APPROVED`/`RECEIVED`);
             `REFUND_ALREADY_ISSUED` (this return already has a recorded refund);
             `PAYMENT_NOT_REFUNDABLE` (no `PAID`/`PARTIALLY_REFUNDED` payment for the order);
+            `PAYMENT_REVERSED` (the provider took the payment back already: do not pay the customer, reject the return);
             `REFUND_EXCEEDS_REFUNDABLE` (`amount` larger than what is left, or nothing left; details
             `{requested, refundable, refunded, reserved}`: `refunded` was already returned, `reserved` is the
             total of other returns' refunds of the same payment that are still in progress, and `refundable`

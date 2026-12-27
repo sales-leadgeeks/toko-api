@@ -21,6 +21,10 @@ import (
 
 const uuidLength = 36
 
+// errReferenceTaken: the provider has a payment with this id already. Its answer did not
+// reach us, so nobody has the link.
+var errReferenceTaken = errors.New("payment: the reference is taken")
+
 // nextReference is the id of a further payment of an order at the provider. Midtrans
 // allows 50 characters.
 func nextReference(orderID string, now time.Time) string {
@@ -107,7 +111,11 @@ func (m Midtrans) CreateIntent(ctx context.Context, req IntentRequest) (IntentRe
 		return IntentResponse{}, fmt.Errorf("close midtrans response: %w", closeErr)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return IntentResponse{}, fmt.Errorf("midtrans create transaction: status %d: %s", response.StatusCode, strings.TrimSpace(string(responseBody)))
+		err := fmt.Errorf("midtrans create transaction: status %d: %s", response.StatusCode, strings.TrimSpace(string(responseBody)))
+		if response.StatusCode == http.StatusBadRequest && bytes.Contains(responseBody, []byte("order_id")) {
+			return IntentResponse{}, errors.Join(errReferenceTaken, err)
+		}
+		return IntentResponse{}, err
 	}
 	var result struct {
 		Token       string `json:"token"`
@@ -377,6 +385,7 @@ func (m Midtrans) VerifyWebhook(_ *http.Request, body []byte) (WebhookVerifyResu
 		SignatureKey      string `json:"signature_key"`
 		TransactionStatus string `json:"transaction_status"`
 		FraudStatus       string `json:"fraud_status"`
+		TransactionID     string `json:"transaction_id"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return WebhookVerifyResult{Valid: false, Err: err}, nil
@@ -407,6 +416,7 @@ func (m Midtrans) VerifyWebhook(_ *http.Request, body []byte) (WebhookVerifyResu
 		Valid:           true,
 		OrderID:         orderID,
 		Reference:       reference,
+		TransactionID:   strings.TrimSpace(payload.TransactionID),
 		Denied:          strings.EqualFold(strings.TrimSpace(payload.TransactionStatus), "deny"),
 		UnderReview:     strings.EqualFold(strings.TrimSpace(payload.FraudStatus), "challenge") && status == "PENDING",
 		Amount:          amount,

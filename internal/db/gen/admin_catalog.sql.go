@@ -1164,6 +1164,24 @@ func (q *Queries) AdminReplaceProductImages(ctx context.Context, arg AdminReplac
 	return err
 }
 
+const adminSetProductSlug = `-- name: AdminSetProductSlug :exec
+UPDATE products SET slug = $1, updated_at = now()
+WHERE id = $2 AND tenant_id = $3 AND slug <> $1
+`
+
+type AdminSetProductSlugParams struct {
+	Slug     string      `json:"slug"`
+	ID       pgtype.UUID `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+// Apart from AdminUpdateProduct: naming a column of a unique key locks the row against
+// everybody who refers to it, such as a checkout.
+func (q *Queries) AdminSetProductSlug(ctx context.Context, arg AdminSetProductSlugParams) error {
+	_, err := q.db.Exec(ctx, adminSetProductSlug, arg.Slug, arg.ID, arg.TenantID)
+	return err
+}
+
 const adminSetProductStockFlag = `-- name: AdminSetProductStockFlag :exec
 UPDATE products
 SET in_stock   = $1,
@@ -1354,27 +1372,25 @@ func (q *Queries) AdminUpdateCategory(ctx context.Context, arg AdminUpdateCatego
 const adminUpdateProduct = `-- name: AdminUpdateProduct :one
 UPDATE products
 SET title       = COALESCE($1, title),
-    slug        = COALESCE($2, slug),
-    brand_id    = CASE WHEN $3::boolean THEN $4 ELSE brand_id END,
-    category_id = CASE WHEN $5::boolean THEN $6 ELSE category_id END,
-    price       = COALESCE($7, price),
-    compare_at  = CASE WHEN $8::boolean THEN $9 ELSE compare_at END,
-    in_stock    = COALESCE($10, in_stock),
-    thumbnail   = CASE WHEN $11::boolean THEN $12 ELSE thumbnail END,
-    badges      = CASE WHEN $13::boolean THEN $14::text[] ELSE badges END,
-    description = CASE WHEN $15::boolean THEN $16 ELSE description END,
-    status      = COALESCE($17, status),
-    low_stock_threshold = CASE WHEN $18::boolean THEN $19 ELSE low_stock_threshold END,
-    weight_gram = CASE WHEN $20::boolean THEN $21::int ELSE weight_gram END,
+    brand_id    = CASE WHEN $2::boolean THEN $3 ELSE brand_id END,
+    category_id = CASE WHEN $4::boolean THEN $5 ELSE category_id END,
+    price       = COALESCE($6, price),
+    compare_at  = CASE WHEN $7::boolean THEN $8 ELSE compare_at END,
+    in_stock    = COALESCE($9, in_stock),
+    thumbnail   = CASE WHEN $10::boolean THEN $11 ELSE thumbnail END,
+    badges      = CASE WHEN $12::boolean THEN $13::text[] ELSE badges END,
+    description = CASE WHEN $14::boolean THEN $15 ELSE description END,
+    status      = COALESCE($16, status),
+    low_stock_threshold = CASE WHEN $17::boolean THEN $18 ELSE low_stock_threshold END,
+    weight_gram = CASE WHEN $19::boolean THEN $20::int ELSE weight_gram END,
     updated_at  = now()
-WHERE id = $22
-  AND tenant_id = $23
+WHERE id = $21
+  AND tenant_id = $22
 RETURNING id
 `
 
 type AdminUpdateProductParams struct {
 	Title                pgtype.Text `json:"title"`
-	Slug                 pgtype.Text `json:"slug"`
 	SetBrand             bool        `json:"set_brand"`
 	BrandID              pgtype.UUID `json:"brand_id"`
 	SetCategory          bool        `json:"set_category"`
@@ -1401,7 +1417,6 @@ type AdminUpdateProductParams struct {
 func (q *Queries) AdminUpdateProduct(ctx context.Context, arg AdminUpdateProductParams) (pgtype.UUID, error) {
 	row := q.db.QueryRow(ctx, adminUpdateProduct,
 		arg.Title,
-		arg.Slug,
 		arg.SetBrand,
 		arg.BrandID,
 		arg.SetCategory,

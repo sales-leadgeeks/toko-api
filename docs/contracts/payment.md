@@ -105,7 +105,8 @@ and do not change `status`; the admin refund flow (`POST /api/v1/admin/returns/{
 see [customer-operations.md](customer-operations.md#refunds)) owns `status` and the refunded amount.
 Once a payment is `PARTIALLY_REFUNDED` or `REFUNDED`, every later webhook for it (for example a
 re-delivered `settlement`) is likewise recorded as an event only: it never moves the payment back
-to `PAID` or re-settles the order. When a `PARTIALLY_REFUNDED` one is taken back, staff are told.
+to `PAID` or re-settles the order. When a `PARTIALLY_REFUNDED` one is taken back, staff are told. A payment that was taken back cannot be refunded any
+more (`409 PAYMENT_REVERSED`).
 
 **Errors:** `400 BAD_REQUEST` (invalid order id), `401 UNAUTHORIZED`, `403 TENANT_FORBIDDEN`, `404 NOT_FOUND`,
 `500 STATUS_ERROR` (the status could not be read; ask again).

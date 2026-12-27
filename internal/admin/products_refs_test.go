@@ -47,6 +47,10 @@ func (*refsStore) AdminLockProductPrice(context.Context, dbgen.AdminLockProductP
 	return 0, nil
 }
 
+func (*refsStore) AdminSetProductSlug(context.Context, dbgen.AdminSetProductSlugParams) error {
+	return nil
+}
+
 func (s *refsStore) AdminUpdateProduct(_ context.Context, arg dbgen.AdminUpdateProductParams) (pgtype.UUID, error) {
 	s.updated++
 	return arg.ID, nil

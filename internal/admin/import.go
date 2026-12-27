@@ -1024,7 +1024,6 @@ func (p *importPlan) planProducts() {
 			row.change("title", cur.Title, title)
 		}
 		if prod.newSlug != cur.Slug {
-			params.Slug = pgtype.Text{String: prod.newSlug, Valid: true}
 			row.change("slug", cur.Slug, prod.newSlug)
 		}
 		if row.status != "" && row.status != cur.Status {
@@ -1306,6 +1305,7 @@ func (p *importPlan) hasWrites(s importSummary) bool {
 type importWriter interface {
 	AdminCreateProduct(ctx context.Context, arg dbgen.AdminCreateProductParams) (pgtype.UUID, error)
 	AdminUpdateProduct(ctx context.Context, arg dbgen.AdminUpdateProductParams) (pgtype.UUID, error)
+	AdminSetProductSlug(ctx context.Context, arg dbgen.AdminSetProductSlugParams) error
 	AdminInsertProductVariant(ctx context.Context, arg dbgen.AdminInsertProductVariantParams) (pgtype.UUID, error)
 	AdminUpdateProductVariant(ctx context.Context, arg dbgen.AdminUpdateProductVariantParams) (dbgen.ProductVariant, error)
 	AdminRecomputeProductStockFlag(ctx context.Context, arg dbgen.AdminRecomputeProductStockFlagParams) (bool, error)
@@ -1322,6 +1322,11 @@ func (p *importPlan) apply(ctx context.Context, q importWriter) ([]catalog.Produ
 		if prod.update {
 			if _, err := q.AdminUpdateProduct(ctx, prod.params); err != nil {
 				return nil, nil, fmt.Errorf("update product: %w", err)
+			}
+			if prod.newSlug != prod.locked.Slug {
+				if err := q.AdminSetProductSlug(ctx, dbgen.AdminSetProductSlugParams{ID: prod.locked.ID, TenantID: prod.params.TenantID, Slug: prod.newSlug}); err != nil {
+					return nil, nil, fmt.Errorf("update product slug: %w", err)
+				}
 			}
 			events = append(events, prod.events...)
 			slugs = append(slugs, prod.locked.Slug, prod.newSlug)

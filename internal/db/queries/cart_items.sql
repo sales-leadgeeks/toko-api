@@ -103,6 +103,12 @@ WHERE cart_id = $1
 ORDER BY id
 FOR UPDATE;
 
+-- name: SumCartItemQty :one
+-- All lines of the same goods. After a sale has ended there can be two.
+SELECT COALESCE(sum(qty), 0)::bigint FROM cart_items
+WHERE cart_id = sqlc.arg(cart_id) AND product_id = sqlc.arg(product_id)
+  AND variant_id IS NOT DISTINCT FROM sqlc.arg(variant_id) AND campaign_id IS NOT DISTINCT FROM sqlc.arg(campaign_id);
+
 -- name: CountCartItems :one
 SELECT count(*) FROM cart_items WHERE cart_id = $1;
 

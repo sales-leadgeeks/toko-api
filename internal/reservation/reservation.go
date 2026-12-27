@@ -6,7 +6,7 @@
 // Lock order. Every transaction that touches settlement rows takes locks in
 // this order, so none of them can deadlock with another:
 //
-//  0. carts row (of a merge both, in ascending id), then its cart_items
+//  0. carts row (of a merge the guest's first), then its cart_items
 //  1. orders row (GetOrderByIDForUpdate / LockPendingOrderForExpiry)
 //  2. payments rows of that order
 //  3. inventory_reservations rows, ascending variant_id

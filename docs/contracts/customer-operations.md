@@ -142,6 +142,7 @@ Errors (`{"error": {"code", "message", "details"}}`):
 | 409 | `REFUND_NOT_ALLOWED` | return status is not `APPROVED`/`RECEIVED` |
 | 409 | `REFUND_ALREADY_ISSUED` | this return already has a recorded refund |
 | 409 | `PAYMENT_NOT_REFUNDABLE` | no `PAID`/`PARTIALLY_REFUNDED` payment for the order |
+| 409 | `PAYMENT_REVERSED` | the provider took the payment back already, for example after a chargeback: do not pay the customer, reject the return |
 | 409 | `REFUND_EXCEEDS_REFUNDABLE` | `amount` is more than what is left, or nothing is left. Details `{requested, refundable, refunded, reserved}` (see below) |
 | 409 | `REFUND_IN_PROGRESS` | another request for this return is calling the gateway (retry in about 60 s); or the previous attempt has an unknown outcome and the body `amount` differs from it (details `{refundId, pendingAmount}`: retry with that amount or without a body); or message "refund state requires reconciliation by an operator" (details `{refundId}`): the refunds row cannot be resolved by the API (payment provider changed since the unknown-outcome attempt, or no payment for an accepted refund); retrying does not help, an operator must reconcile it with the gateway |
 | 409 | `REFUND_UNSUPPORTED` | the payment provider has no refund support, or the money came by bank transfer. Pay the customer back by hand and send `method: "manual"` |

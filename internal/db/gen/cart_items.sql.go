@@ -395,6 +395,32 @@ func (q *Queries) RefreshCartPrices(ctx context.Context, arg RefreshCartPricesPa
 	return items, nil
 }
 
+const sumCartItemQty = `-- name: SumCartItemQty :one
+SELECT COALESCE(sum(qty), 0)::bigint FROM cart_items
+WHERE cart_id = $1 AND product_id = $2
+  AND variant_id IS NOT DISTINCT FROM $3 AND campaign_id IS NOT DISTINCT FROM $4
+`
+
+type SumCartItemQtyParams struct {
+	CartID     pgtype.UUID `json:"cart_id"`
+	ProductID  pgtype.UUID `json:"product_id"`
+	VariantID  pgtype.UUID `json:"variant_id"`
+	CampaignID pgtype.UUID `json:"campaign_id"`
+}
+
+// All lines of the same goods. After a sale has ended there can be two.
+func (q *Queries) SumCartItemQty(ctx context.Context, arg SumCartItemQtyParams) (int64, error) {
+	row := q.db.QueryRow(ctx, sumCartItemQty,
+		arg.CartID,
+		arg.ProductID,
+		arg.VariantID,
+		arg.CampaignID,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const updateCartItemQty = `-- name: UpdateCartItemQty :one
 UPDATE cart_items
 SET qty = $1::int,

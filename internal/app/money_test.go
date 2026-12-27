@@ -294,6 +294,60 @@ func TestRefusalOfAPaymentThatStaffConfirmed(t *testing.T) {
 	c.call(status)
 }
 
+// Midtrans has created the payment, but its answer got lost.
+func TestALostPaymentLinkIsReplaced(t *testing.T) {
+	taken := map[string]bool{}
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Details struct {
+				ID string `json:"order_id"`
+			} `json:"transaction_details"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if taken[in.Details.ID] {
+			w.WriteHeader(400)
+			_ = json.NewEncoder(w).Encode(obj{"error_messages": list{"transaction_details.order_id sudah digunakan"}})
+			return
+		}
+		taken[in.Details.ID] = true
+		if len(taken) == 1 {
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(201)
+		_ = json.NewEncoder(w).Encode(obj{"token": "t2", "redirect_url": "https://pay.test/t2"})
+	}))
+	defer gateway.Close()
+	c := newContract(t, "PAYMENT_PROVIDER=midtrans", "MIDTRANS_BASE_URL="+gateway.URL, "RETRY_MAX_ATTEMPTS=1")
+	item, address := c.seedCatalog("ll"), c.address()
+	cart := c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": c.cart(item)}}).str("data.cartId")
+	c.call(request{op: "POST /api/v1/checkout", as: c.customer, body: obj{"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}})
+	order := c.db.Str(`SELECT id::text FROM orders WHERE user_id = $1`, c.customer.id)
+	c.call(request{op: "POST /api/v1/payments/intent", as: c.customer, want: 200, body: obj{"orderId": order}})
+	require.Regexp(t, "^"+order+"-[0-9a-z]+$", c.db.Str(`SELECT provider_reference FROM payments WHERE order_id = $1`, order))
+}
+
+// The shop has the money of the try that was paid.
+func TestWhatHappensToAnEarlierTry(t *testing.T) {
+	c := newContract(t)
+	order := c.order(c.seedCatalog("et"), c.address())
+	send := func(status, transaction string) {
+		body := c.midtransCallback(order, status)
+		body["transaction_id"] = transaction
+		c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: body})
+	}
+	reversals := func() int {
+		return c.db.Int(`SELECT count(*) FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2`, c.owner.id, order)
+	}
+	send("settlement", "t-2")
+	send("cancel", "t-1")
+	require.Zero(t, reversals())
+	returned := c.approvedReturn(order)
+	send("cancel", "t-2")
+	require.Equal(t, 1, reversals())
+	refused := c.call(request{op: "POST /api/v1/admin/returns/{returnId}/refund", path: []string{returned}, as: c.owner, want: 409, body: obj{"method": "manual"}})
+	require.Equal(t, "PAYMENT_REVERSED", refused.str("error.code"))
+}
+
 // The order stays paid when only its second payment is taken back.
 func TestSecondPaymentTakenBack(t *testing.T) {
 	c := newContract(t)

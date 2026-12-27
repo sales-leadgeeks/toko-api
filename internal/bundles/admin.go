@@ -18,6 +18,7 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/db/txretry"
 )
 
 const (
@@ -209,7 +210,9 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) inTx(ctx context.Context, run func(*dbgen.Queries) error) error {
-	return pgx.BeginFunc(ctx, h.Pool, func(tx pgx.Tx) error { return run(h.Q.WithTx(tx)) })
+	return txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
+		return pgx.BeginFunc(ctx, h.Pool, func(tx pgx.Tx) error { return run(h.Q.WithTx(tx)) })
+	})
 }
 
 func target(r *http.Request) (tenant, id pgtype.UUID, err error) {

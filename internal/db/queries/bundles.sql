@@ -76,4 +76,4 @@ INSERT INTO product_price_tiers (product_id, tenant_id, min_qty, unit_price)
 VALUES (sqlc.arg(product_id), sqlc.arg(tenant_id), sqlc.arg(min_qty), sqlc.arg(unit_price));
 
 -- name: LockProductForTiers :one
-SELECT id, slug, price FROM products WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id) FOR UPDATE;
+SELECT id, slug, price FROM products WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id) FOR NO KEY UPDATE;

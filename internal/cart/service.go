@@ -641,8 +641,12 @@ func (s *Service) mergeLine(ctx context.Context, cartID pgtype.UUID, item dbgen.
 			CartID: cartID, ProductID: item.ProductID, VariantID: item.VariantID, CampaignID: item.CampaignID,
 			Title: item.Title, Slug: item.Slug, Qty: item.Qty, UnitPrice: item.UnitPrice, Subtotal: item.Subtotal,
 		})
-	case err == nil && existing.Qty < item.Qty:
-		_, err = s.Q.UpdateCartItemQty(ctx, dbgen.UpdateCartItemQtyParams{ID: existing.ID, CartID: cartID, Qty: item.Qty})
+	case err == nil:
+		var own int64
+		own, err = s.Q.SumCartItemQty(ctx, dbgen.SumCartItemQtyParams{CartID: cartID, ProductID: item.ProductID, VariantID: item.VariantID, CampaignID: item.CampaignID})
+		if more := int64(item.Qty) - own; err == nil && more > 0 {
+			_, err = s.Q.UpdateCartItemQty(ctx, dbgen.UpdateCartItemQtyParams{ID: existing.ID, CartID: cartID, Qty: existing.Qty + int32(more)})
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("merge cart line: %w", err)

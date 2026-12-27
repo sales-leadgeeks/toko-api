@@ -295,6 +295,10 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 		CallbackBaseURL: cbBase,
 	}
 	resp, err := s.Provider.CreateIntent(ctx, req)
+	if errors.Is(err, errReferenceTaken) {
+		req.Reference = nextReference(req.OrderID, time.Now())
+		resp, err = s.Provider.CreateIntent(ctx, req)
+	}
 	if err != nil {
 		span.RecordError(err)
 		return zero, err

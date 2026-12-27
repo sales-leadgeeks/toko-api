@@ -108,6 +108,19 @@ func TestMergingAtOnceForANewCustomer(t *testing.T) {
 	for own := range carts {
 		require.Equal(t, "1 5", e.d.Str(`SELECT count(*) || ' ' || sum(qty) FROM cart_items WHERE cart_id::text = $1`, own))
 	}
+
+	// The customer's cart can have two lines of them as well.
+	for own := range carts {
+		e.d.Str(`INSERT INTO cart_items(cart_id, product_id, variant_id, title, slug, qty, unit_price, subtotal)
+			SELECT cart_id, product_id, variant_id, title, slug, 2, unit_price, 2 * unit_price FROM cart_items WHERE cart_id::text = $1 RETURNING 'ok'`, own)
+		anon := "guest-4"
+		second, err := e.svc.EnsureCart(e.ctx, nil, &anon)
+		require.NoError(t, err)
+		require.NoError(t, e.svc.AddItem(e.ctx, second.ID.String(), product.String(), &id, 8))
+		_, err = e.svc.Merge(e.ctx, second.ID.String(), e.user)
+		require.NoError(t, err)
+		require.Equal(t, "8", e.d.Str(`SELECT sum(qty)::text FROM cart_items WHERE cart_id::text = $1`, own), "the larger quantity stays")
+	}
 }
 
 // A request that began before a merge must not take the ended guest cart for the customer's.

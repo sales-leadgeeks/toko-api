@@ -601,7 +601,6 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 	}
 	params := dbgen.AdminUpdateProductParams{
 		Title:          optionalText(payload.Title),
-		Slug:           slug,
 		SetBrand:       payload.has("brandId"),
 		BrandID:        brandID,
 		SetCategory:    payload.has("categoryId"),
@@ -649,6 +648,11 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, err := q.AdminUpdateProduct(ctx, params); err != nil {
 			return productWriteError(err)
+		}
+		if slug.Valid {
+			if err := q.AdminSetProductSlug(ctx, dbgen.AdminSetProductSlugParams{ID: id, TenantID: tenantID, Slug: slug.String}); err != nil {
+				return productWriteError(err)
+			}
 		}
 		if repriced {
 			if err := q.AdminFollowProductPrice(ctx, dbgen.AdminFollowProductPriceParams{ProductID: id, TenantID: tenantID, OldPrice: existing.Price, NewPrice: price}); err != nil {
