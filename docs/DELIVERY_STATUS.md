@@ -65,7 +65,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | A7 | Bundles and quantity pricing | done | `BUNDLES_ENABLED`, `QUANTITY_PRICING_ENABLED` (off); `internal/cart/pricer.go`, `internal/pricing/bundles_test.go`, `internal/checkout/bundles_test.go`; WEB-46, OP-24 |
 | A8 | Tenant branding and settings | done | `internal/storefront`, `internal/features`; WEB-47 |
 | Q1 | Performance evidence | done | `docs/ops/QUERY_TUNING.md`, `perf/seed_large.sql`, `perf/k6/store_mix.js`, `perf/k6/mixed_checkout.js`; migrations 96-99; WEB-27 |
-| Q2 | Test coverage targets | todo | |
+| Q2 | Test coverage targets | done | Statements covered by the tests of all packages: checkout 86 %, payment 85 %, order 86 %, voucher 84 %, refunds and returns (`internal/platform`) 87 %, auth 82 %. `TestDatabaseFaults` fails every query of every route once; what it found is fixed: a change happens completely or not at all, and domain events are stored in the transaction of their change. |
 | Q3 | Wiring in `internal/app`, dead code, docs | todo | |
 | Q4 | Two clean audits in a row | todo | |
 

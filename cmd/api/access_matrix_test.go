@@ -79,6 +79,8 @@ type route struct {
 	fresh bool
 	// anyOf lists the permissions of a member route that asks for one of them.
 	anyOf []rbac.Permission
+	// unchecked: the answer need not be in the document (TestDatabaseFaults).
+	unchecked bool
 }
 
 // namesResource reports whether the request holds an id of newWorld.
@@ -201,7 +203,7 @@ func (m *matrix) send(r route, w world, as account) response {
 	for i, p := range r.path {
 		path[i] = w.expand(m.t, p).(string)
 	}
-	req := request{op: r.op, path: path, as: as}
+	req := request{op: r.op, path: path, as: as, unchecked: r.unchecked}
 	if key, value, ok := strings.Cut(r.query, "="); ok {
 		req.query = key + "=" + w.expand(m.t, value).(string)
 	}
@@ -372,17 +374,21 @@ func (m *matrix) checkOwnership(r route) {
 		before = after
 	}
 
-	own := m.customer
+	res := m.send(r, w, m.rightful(r))
+	assert.Equal(m.t, r.want, res.status, "the person it belongs to: %s", res.raw)
+}
+
+// rightful is the person whose request succeeds.
+func (m *matrix) rightful(r route) account {
 	switch {
 	case r.fresh:
-		own = m.register("fresh-" + pgfixture.RandSuffix())
+		return m.register("fresh-" + pgfixture.RandSuffix())
 	case r.access == staff && expectedAdminRoutes[r.op] == platformGuard:
-		own = m.platform
+		return m.platform
 	case r.access == staff, len(r.anyOf) > 0:
-		own = m.owner
+		return m.owner
 	}
-	res := m.send(r, w, own)
-	assert.Equal(m.t, r.want, res.status, "the person it belongs to: %s", res.raw)
+	return m.customer
 }
 
 // answer is a response without the ids the request named.

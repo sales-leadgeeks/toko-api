@@ -82,6 +82,7 @@ type contract struct {
 	router chi.Router
 	db     *pgfixture.DB
 	mail   *mailbox
+	faults *faults
 	// run makes names and keys of this run unique.
 	run string
 
@@ -203,16 +204,16 @@ func newContract(t *testing.T, overrides ...string) *contract {
 		_ = rdb.Close()
 	})
 
-	mail := &mailbox{sent: map[string]string{}}
+	mail, failing := &mailbox{sent: map[string]string{}}, &faults{}
 	app, err := newAPI(context.Background(), apiDeps{
 		Config: cfg, Logger: zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.ErrorLevel),
-		Pool: db.Pool, Redis: rdb, Mailer: mail,
+		Pool: failing.pool(t, db), Redis: rdb, Mailer: mail,
 		MetricsNamespace: "toko", MetricsEnabled: true,
 	})
 	require.NoError(t, err)
 
 	c := &contract{
-		t: t, spec: loadSpec(t), router: app.Router, db: db, mail: mail, run: run,
+		t: t, spec: loadSpec(t), router: app.Router, db: db, mail: mail, faults: failing, run: run,
 		tenant:    tenant,
 		exercised: map[string]bool{},
 		mismatch:  map[string]string{},
@@ -308,6 +309,8 @@ type request struct {
 	cookies     []*http.Cookie
 	// want is the expected status; 0 accepts every documented one.
 	want int
+	// unchecked: the answer is not one the document promises, such as a 500.
+	unchecked bool
 }
 
 type response struct {
@@ -372,7 +375,7 @@ func (c *contract) call(r request) response {
 	require.NoError(c.t, err)
 
 	require.NotEmpty(c.t, res.Header.Get("X-Request-Id"), "%s has no request id", r.op)
-	if err := c.spec.CheckResponse(r.op, res.StatusCode, res.Header, raw); err != nil {
+	if err := c.spec.CheckResponse(r.op, res.StatusCode, res.Header, raw); err != nil && !r.unchecked {
 		c.report(r.op, fmt.Sprintf("%s %s -> %d: %v\nbody: %s", method, path, res.StatusCode, err, raw))
 	}
 	if res.StatusCode < 400 {

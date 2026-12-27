@@ -33,6 +33,8 @@
 - Use Go’s `testing` package (with `testify` where helpful).
 - Test files end with `*_test.go`, colocated with the package.
 - A type that wraps `http.ResponseWriter` needs an `Unwrap` method (checked by `internal/httpserver`), or streams behind it cannot flush or extend their deadline.
+- `TestDatabaseFaults` (`cmd/api/faults_test.go`) sends every route of the access matrix and fails each of its queries once. The answer must be a `500` with nothing changed. A query the request can do without is listed in `bestEffort`, a route whose repetition completes the change in `repeatable`, each with a reason.
+- Store a domain event with `events.Bus.Record` in the transaction of its change, and pass it to `DispatchLogged` after the commit.
 - Prefer table-driven tests for handlers/services; keep mocks in `_test.go`.
 - Postgres-backed integration tests (for example `internal/campaign/handlers_integration_test.go`) are opt-in: set `TEST_DATABASE_URL` to a migrated database (`make migrate-up` first) and run `go test ./internal/campaign/ -run Integration`; they skip when it is unset.
 - `openapi.yaml` is checked against the running router (`cmd/api/contract_*_test.go`). Without a database, `go test ./cmd/api -run TestOpenAPI` compares paths and lints the document. With `TEST_DATABASE_URL` (migrated) and `REDIS_URL` set, it also calls the API and validates every response against its schema. A new endpoint must be called in a `contract_scenarios_*_test.go` scenario (`c.call(request{op: "GET /api/v1/...", as: c.customer, want: 200})`) or be listed in `notExercised` with a reason.
