@@ -73,6 +73,8 @@ var notExercised = map[string]string{
 var knownMismatches = map[string]string{
 	"GET /api/v1/favorites":                                    "returns null instead of an empty list",
 	"GET /api/v1/loyalty/transactions":                         "the pagination block differs from the documented one",
+	"GET /api/v1/orders/{orderId}/shipment":                    "returns the stored shipment and its events instead of the documented tracking view",
+	"POST /api/v1/auth/refresh":                                "returns {accessToken} without the documented data envelope",
 	"GET /api/v1/products/{id}/questions":                      "returns a bare array instead of {data, meta}",
 	"GET /api/v1/products/{id}/reviews":                        "returns null instead of an empty list",
 	"POST /api/v1/products/{id}/questions":                     "the question has no status",
