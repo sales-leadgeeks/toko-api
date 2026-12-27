@@ -805,13 +805,14 @@ The operator switches the flag on after these pages are released.
 
 ### WEB-37 Language preference
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoints:** `POST /auth/register`, `PATCH /users/me`, `GET /auth/me`
 - **Role:** as today
 - **Flag:** none
 
 An optional `locale` (`"id"` or `"en"`, default `"id"`) decides the language of
-transactional email. `GET /auth/me` returns it.
+transactional email. `GET /auth/me` returns it, and so does every other answer with a
+user. Any other value is `400 VALIDATION_ERROR` with `details.field: "locale"`.
 
 **UI:** send the current language at registration, and `PATCH /users/me` with
 `{"locale": "en"}` when a signed-in shopper changes language.

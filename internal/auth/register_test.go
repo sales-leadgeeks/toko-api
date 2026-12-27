@@ -24,10 +24,10 @@ func TestRegisterDuplicateEmailReturnsConflict(t *testing.T) {
 		t.Fatalf("new service: %v", err)
 	}
 	ctx := context.Background()
-	if _, err := svc.Register(ctx, "Ana", "ana@example.com", "hunter2!!"); err != nil {
+	if _, err := svc.Register(ctx, "Ana", "ana@example.com", "hunter2!!", nil); err != nil {
 		t.Fatalf("first register: %v", err)
 	}
-	_, err = svc.Register(ctx, "Ana Lagi", " ANA@example.com", "hunter3!!")
+	_, err = svc.Register(ctx, "Ana Lagi", " ANA@example.com", "hunter3!!", nil)
 	var appErr *common.AppError
 	if !errors.As(err, &appErr) {
 		t.Fatalf("second register: want *common.AppError, got %T: %v", err, err)

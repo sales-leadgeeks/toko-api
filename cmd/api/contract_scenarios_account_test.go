@@ -59,6 +59,11 @@ func (c *contract) accounts() {
 	c.call(request{op: "GET /api/v1/auth/me", as: c.owner, want: 200})
 	c.call(request{op: "PATCH /api/v1/users/me", as: a, want: 200, body: obj{"name": "Renamed", "phone": "081234567890"}})
 	c.call(request{op: "PATCH /api/v1/users/me", as: a, want: 400, body: obj{}})
+	require.Equal(c.t, "id", c.call(request{op: "GET /api/v1/auth/me", as: a, want: 200}).str("data.locale"))
+	c.call(request{op: "PATCH /api/v1/users/me", as: a, want: 200, body: obj{"locale": "en"}})
+	c.call(request{op: "PATCH /api/v1/users/me", as: a, want: 400, body: obj{"locale": "fr"}})
+	require.Equal(c.t, "en", c.call(request{op: "GET /api/v1/auth/me", as: a, want: 200}).str("data.locale"))
+	c.call(request{op: "POST /api/v1/auth/register", want: 201, body: obj{"name": "English", "email": "english-" + c.run + "@example.test", "password": a.password, "locale": "en"}})
 	c.call(request{op: "GET /api/v1/auth/me", as: a, want: 200})
 	c.call(request{op: "GET /api/v1/auth/sessions", as: a, want: 200})
 

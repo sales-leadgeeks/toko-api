@@ -19,9 +19,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/lestrrat-go/jwx/v2/jwt"
+	"github.com/rs/zerolog"
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	db "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/mail"
 )
 
 const (
@@ -161,7 +163,17 @@ func (s *Service) EnableTwoFactor(ctx context.Context, userID, code string) ([]s
 	if err := s.checkTOTP(ctx, id, code); err != nil {
 		return nil, err
 	}
+	s.twoFactorNotice(ctx, id, mail.TwoFactorEnabled)
 	return s.newRecoveryCodes(ctx, id)
+}
+
+func (s *Service) twoFactorNotice(ctx context.Context, id pgtype.UUID, notice string) {
+	user, err := s.queries.GetUserByID(ctx, id)
+	if err != nil {
+		zerolog.Ctx(ctx).Error().Err(err).Str("mail", notice).Msg("auth: account not loaded, email not sent")
+		return
+	}
+	s.securityNotice(ctx, user.Name, user.Email, user.Locale, notice)
 }
 
 // RenewRecoveryCodes replaces all recovery codes.
@@ -188,7 +200,11 @@ func (s *Service) DisableTwoFactor(ctx context.Context, userID, password, code s
 	if err := s.checkCode(ctx, id, code); err != nil {
 		return err
 	}
-	return s.queries.DeleteTwoFactor(ctx, id)
+	if err := s.queries.DeleteTwoFactor(ctx, id); err != nil {
+		return err
+	}
+	s.twoFactorNotice(ctx, id, mail.TwoFactorDisabled)
+	return nil
 }
 
 func (s *Service) requireTwoFactor(ctx context.Context, userID string) (pgtype.UUID, error) {

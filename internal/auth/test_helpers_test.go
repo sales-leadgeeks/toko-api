@@ -170,6 +170,9 @@ func (f *fakeQueries) UpdateUserProfile(ctx context.Context, arg dbgen.UpdateUse
 	if arg.Phone.Valid {
 		user.Phone = arg.Phone
 	}
+	if arg.Locale.Valid {
+		user.Locale = arg.Locale.String
+	}
 	user.UpdatedAt = pgTimestamp(time.Now())
 	f.usersByID[key] = user
 	f.usersByEmail[strings.ToLower(user.Email)] = user
@@ -179,6 +182,7 @@ func (f *fakeQueries) UpdateUserProfile(ctx context.Context, arg dbgen.UpdateUse
 		Email:           user.Email,
 		Phone:           user.Phone,
 		Roles:           user.Roles,
+		Locale:          user.Locale,
 		EmailVerifiedAt: user.EmailVerifiedAt,
 		CreatedAt:       user.CreatedAt,
 		UpdatedAt:       user.UpdatedAt,
@@ -202,8 +206,12 @@ func (f *fakeQueries) CreateUser(ctx context.Context, arg dbgen.CreateUserParams
 		Email:        arg.Email,
 		PasswordHash: arg.PasswordHash,
 		Roles:        []string{"user"},
+		Locale:       "id",
 		CreatedAt:    pgTimestamp(now),
 		UpdatedAt:    pgTimestamp(now),
+	}
+	if arg.Locale.Valid {
+		user.Locale = arg.Locale.String
 	}
 	f.usersByEmail[strings.ToLower(arg.Email)] = user
 	f.usersByID[id.String()] = user
@@ -213,6 +221,7 @@ func (f *fakeQueries) CreateUser(ctx context.Context, arg dbgen.CreateUserParams
 		Name:      arg.Name,
 		Email:     arg.Email,
 		Roles:     user.Roles,
+		Locale:    user.Locale,
 		CreatedAt: pgTimestamp(now),
 		UpdatedAt: pgTimestamp(now),
 	}, nil
@@ -231,6 +240,7 @@ func (f *fakeQueries) GetUserByEmail(ctx context.Context, email string) (dbgen.G
 		Phone:           user.Phone,
 		PasswordHash:    user.PasswordHash,
 		Roles:           user.Roles,
+		Locale:          user.Locale,
 		EmailVerifiedAt: user.EmailVerifiedAt,
 		CreatedAt:       user.CreatedAt,
 		UpdatedAt:       user.UpdatedAt,
@@ -251,6 +261,7 @@ func (f *fakeQueries) GetUserByID(ctx context.Context, id pgtype.UUID) (dbgen.Ge
 		Email:           user.Email,
 		Phone:           user.Phone,
 		Roles:           user.Roles,
+		Locale:          user.Locale,
 		EmailVerifiedAt: user.EmailVerifiedAt,
 		CreatedAt:       user.CreatedAt,
 		UpdatedAt:       user.UpdatedAt,
@@ -276,6 +287,7 @@ func (f *fakeQueries) MarkUserEmailVerified(ctx context.Context, id pgtype.UUID)
 		Email:           user.Email,
 		Phone:           user.Phone,
 		Roles:           user.Roles,
+		Locale:          user.Locale,
 		EmailVerifiedAt: user.EmailVerifiedAt,
 		CreatedAt:       user.CreatedAt,
 		UpdatedAt:       user.UpdatedAt,
@@ -338,6 +350,7 @@ func (f *fakeQueries) UpdateUserPassword(ctx context.Context, arg dbgen.UpdateUs
 		Name:      user.Name,
 		Email:     user.Email,
 		Roles:     user.Roles,
+		Locale:    user.Locale,
 		CreatedAt: user.CreatedAt,
 		UpdatedAt: user.UpdatedAt,
 	}, nil

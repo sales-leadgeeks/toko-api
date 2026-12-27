@@ -43,6 +43,8 @@ export interface User {
   name: string;
   email: string;
   emailVerified: boolean;
+  /** Language of the mail to this person. */
+  locale: 'id' | 'en';
   createdAt: string;
   updatedAt?: string;
 }
@@ -51,6 +53,7 @@ export interface RegisterRequest {
   name: string;
   email: string;
   password: string;
+  locale?: 'id' | 'en';
 }
 
 export interface LoginRequest {

@@ -42,6 +42,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/invoice"
 	"github.com/noah-isme/backend-toko/internal/lock"
 	"github.com/noah-isme/backend-toko/internal/loyalty"
+	"github.com/noah-isme/backend-toko/internal/mail"
 	"github.com/noah-isme/backend-toko/internal/media"
 	"github.com/noah-isme/backend-toko/internal/newsletter"
 	"github.com/noah-isme/backend-toko/internal/notifications"
@@ -342,6 +343,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	recommendationsHandler := recommendations.NewHandler(recommendations.HandlerConfig{Service: recommendationsService})
 
 	background := &common.Background{Logger: logger}
+	requestMail := &mail.Mailer{Sender: mailer, Stores: queries, BaseURL: cfg.PublicBaseURL, Background: background.Go}
 	twoFactorKey, _ := cfg.TwoFactorKey() // ValidateAPI refuses a wrong key
 	authService, err := auth.NewService(auth.Config{
 		Queries:         queries,
@@ -353,20 +355,18 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		Audience:        cfg.JWTAudience,
 		ClockSkew:       cfg.JWTClockSkew,
 		TwoFactor:       auth.TwoFactorConfig{Enabled: cfg.StaffTwoFactorEnabled, Key: twoFactorKey, Issuer: cfg.TwoFactorIssuer},
-		Background:      background.Go,
+		Mail:            requestMail,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialise auth service: %w", err)
 	}
 	authHandler := &auth.Handler{
 		Service:               authService,
-		Mailer:                mailer,
 		MembershipPool:        pool,
 		RefreshCookieName:     cfg.RefreshCookieName,
 		RefreshCookieDomain:   cfg.RefreshCookieDomain,
 		RefreshCookieSecure:   cfg.RefreshCookieSecure,
 		RefreshCookieSameSite: cfg.RefreshCookieSameSite,
-		PublicBaseURL:         cfg.PublicBaseURL,
 	}
 	authMiddleware := auth.Middleware{Service: authService}
 

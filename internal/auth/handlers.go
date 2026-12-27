@@ -20,7 +20,6 @@ const defaultRefreshCookiePath = "/api/v1/auth"
 // Handler exposes HTTP handlers for authentication and account endpoints.
 type Handler struct {
 	Service *Service
-	Mailer  common.EmailSender
 	// MembershipPool provisions the registering user in the tenant selected by
 	// the request. It is optional for isolated auth unit tests.
 	MembershipPool *pgxpool.Pool
@@ -31,17 +30,16 @@ type Handler struct {
 	RefreshCookieSameSite http.SameSite
 	RefreshCookiePath     string
 
-	PublicBaseURL string
-
 	// LoginAttempts limits sign-in attempts per account, on top of the limit per
 	// address. It writes the answer and returns false when the limit is reached.
 	LoginAttempts func(w http.ResponseWriter, r *http.Request, email string) bool
 }
 
 type registerRequest struct {
-	Name     string `json:"name"`
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Name     string  `json:"name"`
+	Email    string  `json:"email"`
+	Password string  `json:"password"`
+	Locale   *string `json:"locale"`
 }
 
 type loginRequest struct {
@@ -73,7 +71,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request payload", nil)
 		return
 	}
-	user, err := h.Service.Register(r.Context(), req.Name, req.Email, req.Password)
+	user, err := h.Service.Register(r.Context(), req.Name, req.Email, req.Password, req.Locale)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -260,7 +258,7 @@ func (h *Handler) Forgot(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request payload", nil)
 		return
 	}
-	if err := h.Service.Forgot(r.Context(), req.Email, h.PublicBaseURL, h.Mailer); err != nil {
+	if err := h.Service.Forgot(r.Context(), req.Email); err != nil {
 		h.writeError(w, err)
 		return
 	}
@@ -280,18 +278,19 @@ func (h *Handler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	// Pointers distinguish "field omitted" from "field set to empty".
 	var req struct {
-		Name  *string `json:"name"`
-		Phone *string `json:"phone"`
+		Name   *string `json:"name"`
+		Phone  *string `json:"phone"`
+		Locale *string `json:"locale"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request payload", nil)
 		return
 	}
-	if req.Name == nil && req.Phone == nil {
+	if req.Name == nil && req.Phone == nil && req.Locale == nil {
 		common.JSONError(w, http.StatusBadRequest, "VALIDATION_ERROR", "no fields to update", nil)
 		return
 	}
-	user, err := h.Service.UpdateProfile(r.Context(), userID, req.Name, req.Phone)
+	user, err := h.Service.UpdateProfile(r.Context(), userID, req.Name, req.Phone, req.Locale)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -336,7 +335,7 @@ func (h *Handler) ResendVerification(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request payload", nil)
 		return
 	}
-	if err := h.Service.SendEmailVerification(r.Context(), req.Email, h.PublicBaseURL, h.Mailer); err != nil {
+	if err := h.Service.SendEmailVerification(r.Context(), req.Email); err != nil {
 		h.writeError(w, err)
 		return
 	}

@@ -648,7 +648,7 @@ paths:
                   data:
                     $ref: '#/components/schemas/User'
         '400':
-          description: No fields supplied, or name blank
+          description: No fields supplied, name blank, or an unknown locale (`details.field`)
           content:
             application/json:
               schema:
@@ -8170,9 +8170,14 @@ components:
       properties:
         favorited:
           type: boolean
+    Locale:
+      type: string
+      enum: [id, en]
+      default: id
+      description: Language of the mail to this person.
     User:
       type: object
-      required: [id, name, email, roles, emailVerified, createdAt, updatedAt]
+      required: [id, name, email, roles, emailVerified, locale, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -8205,6 +8210,7 @@ components:
             containing `admin` is still what grants the platform-admin routes.
         emailVerified:
           type: boolean
+        locale: { $ref: '#/components/schemas/Locale' }
         createdAt:
           type: string
           format: date-time
@@ -8223,6 +8229,7 @@ components:
         password:
           type: string
           minLength: 8
+        locale: { $ref: '#/components/schemas/Locale' }
     LoginRequest:
       type: object
       required: [email, password]
@@ -8265,6 +8272,7 @@ components:
         phone:
           type: string
           description: An empty string clears the stored number.
+        locale: { $ref: '#/components/schemas/Locale' }
     MessageResponse:
       type: object
       required: [message]

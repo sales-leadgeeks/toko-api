@@ -1,6 +1,6 @@
 # User Endpoints
 
-> **Last Updated:** 2026-08-07
+> **Last Updated:** 2026-12-27
 
 ## 5.0 Update Profile
 
@@ -15,9 +15,12 @@ leaves it unchanged; sending `"phone": ""` clears it.
 ```json
 {
   "name": "Budi Santoso",
-  "phone": "08123456789"
+  "phone": "08123456789",
+  "locale": "en"
 }
 ```
+
+`locale` is the language of the mail to this person: `id` or `en`.
 
 **Response:** `200 OK`
 ```json
@@ -28,14 +31,16 @@ leaves it unchanged; sending `"phone": ""` clears it.
     "email": "budi@example.com",
     "phone": "08123456789",
     "emailVerified": false,
+    "locale": "en",
     "createdAt": "2025-12-07T10:00:00Z",
     "updatedAt": "2025-12-08T09:00:00Z"
   }
 }
 ```
 
-**Errors:** `400 VALIDATION_ERROR` when no fields are supplied or `name` is
-blank; `401 UNAUTHORIZED` without a valid token.
+**Errors:** `400 VALIDATION_ERROR` when no fields are supplied, `name` is blank or
+`locale` is unknown (`details.field: "locale"`); `401 UNAUTHORIZED` without a valid
+token.
 
 ---
 
