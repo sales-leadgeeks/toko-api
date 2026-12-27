@@ -178,6 +178,8 @@ type Querier interface {
 	CountTenantOwners(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountTenantStaff(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountUnreadNotifications(ctx context.Context, arg CountUnreadNotificationsParams) (int64, error)
+	// Uses that count against the per-user limit: paid orders plus the unpaid ones
+	// that hold a reservation.
 	CountVoucherUsageByUser(ctx context.Context, arg CountVoucherUsageByUserParams) (int64, error)
 	CountWebhookDeliveries(ctx context.Context, arg CountWebhookDeliveriesParams) (int64, error)
 	CreateAddress(ctx context.Context, arg CreateAddressParams) (Address, error)
@@ -338,6 +340,8 @@ type Querier interface {
 	GetVoucherByTenant(ctx context.Context, arg GetVoucherByTenantParams) (GetVoucherByTenantRow, error)
 	GetVoucherUsageByOrder(ctx context.Context, arg GetVoucherUsageByOrderParams) (VoucherUsage, error)
 	GetWebhookEndpoint(ctx context.Context, id pgtype.UUID) (WebhookEndpoint, error)
+	// Records a use that has already happened (the order is paid), so it is not
+	// bounded by usage_limit: used_count always equals the uses on record.
 	IncreaseVoucherUsedCount(ctx context.Context, id pgtype.UUID) error
 	IncrementInvoiceCounter(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	IncrementVoucherUsageByCode(ctx context.Context, arg IncrementVoucherUsageByCodeParams) error
@@ -382,6 +386,8 @@ type Querier interface {
 	// Like every query here, it lists all domain_events columns in table order so
 	// sqlc maps rows onto dbgen.DomainEvent.
 	ListDomainEventsByTopic(ctx context.Context, arg ListDomainEventsByTopicParams) ([]DomainEvent, error)
+	// Orders that ended unpaid but still hold a voucher reservation.
+	ListEndedOrdersWithReservedVoucher(ctx context.Context, arg ListEndedOrdersWithReservedVoucherParams) ([]pgtype.UUID, error)
 	// Phase B candidates (no locks; each order is re-checked under its row lock).
 	// Deadline = the latest provider deadline over the order's payments, else
 	// created_at + fallback TTL. A Midtrans intent created before the release
@@ -422,6 +428,8 @@ type Querier interface {
 	// Returns ONLY actionable rows (current effective price below the price at
 	// subscribe time); see ListPendingBackInStockSubscriptions for why.
 	ListPendingPriceDropSubscriptions(ctx context.Context, arg ListPendingPriceDropSubscriptionsParams) ([]ListPendingPriceDropSubscriptionsRow, error)
+	// Category and brand of products, for vouchers limited to either.
+	ListProductScopes(ctx context.Context, arg ListProductScopesParams) ([]ListProductScopesRow, error)
 	ListProductsByTenant(ctx context.Context, arg ListProductsByTenantParams) ([]ListProductsByTenantRow, error)
 	ListProductsPublic(ctx context.Context, arg ListProductsPublicParams) ([]ListProductsPublicRow, error)
 	ListRelatedByCategory(ctx context.Context, arg ListRelatedByCategoryParams) ([]ListRelatedByCategoryRow, error)
@@ -463,6 +471,9 @@ type Querier interface {
 	LockPendingOrderForExpiry(ctx context.Context, arg LockPendingOrderForExpiryParams) (LockPendingOrderForExpiryRow, error)
 	// Transaction-scoped advisory lock serializing staff mutations per tenant.
 	LockTenantStaff(ctx context.Context, tenantID pgtype.UUID) error
+	// Locks, in ascending id, the vouchers the orders hold a reservation on. Vouchers
+	// come last in the lock order of internal/reservation.
+	LockVouchersReservedByOrders(ctx context.Context, orderIds []pgtype.UUID) ([]pgtype.UUID, error)
 	MarkAlertDeliveryDelivered(ctx context.Context, arg MarkAlertDeliveryDeliveredParams) error
 	// Schedules a retry at next_attempt_at, or gives up when give_up is true.
 	MarkAlertDeliveryFailed(ctx context.Context, arg MarkAlertDeliveryFailedParams) error
@@ -479,6 +490,8 @@ type Querier interface {
 	MarkNotificationRead(ctx context.Context, arg MarkNotificationReadParams) (pgtype.UUID, error)
 	MarkPasswordResetUsed(ctx context.Context, id pgtype.UUID) error
 	MarkUserEmailVerified(ctx context.Context, id pgtype.UUID) (MarkUserEmailVerifiedRow, error)
+	// Turns the order's reservation into a use when the order is paid.
+	MarkVoucherUsageUsed(ctx context.Context, arg MarkVoucherUsageUsedParams) (int64, error)
 	MoveToDLQ(ctx context.Context, arg MoveToDLQParams) error
 	// System-level retention job: deletes a bounded batch of delivered or
 	// abandoned rows older than the cutoff.
@@ -490,6 +503,9 @@ type Querier interface {
 	// Release quota reserved by an unpaid, expired, or cancelled order.
 	ReleaseFlashSaleReservations(ctx context.Context, orderID pgtype.UUID) error
 	ReleaseVariantStock(ctx context.Context, arg ReleaseVariantStockParams) error
+	// Gives back the voucher uses the orders reserved. Each RESERVED row is released
+	// once, however often this runs. Call LockVouchersReservedByOrders first.
+	ReleaseVoucherReservations(ctx context.Context, orderIds []pgtype.UUID) (int64, error)
 	RemoveFavorite(ctx context.Context, arg RemoveFavoriteParams) error
 	// Reserve flash-sale quota at checkout. sold_count includes active order
 	// reservations; the update predicate is the concurrency guard.

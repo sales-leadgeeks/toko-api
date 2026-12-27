@@ -121,15 +121,24 @@ Status values are returned in **lowercase** (e.g. `pending_payment`, not `PENDIN
 | 409 | `CONFLICT` | Lost a row-lock race (deadlock, lock timeout, serialization failure) with another checkout or an admin catalog write; nothing was committed, retry (`details: {retryable: true}`) |
 | 409 | `SHIPPING_COST_CHANGED` | `shippingCost` was sent and differs from the server's quote; nothing was ordered. `details: {expected, actual}`: `expected` is the value the client sent, `actual` the server rate. Re-quote and show the new price. Negative values are refused the same way. |
 | 409 | `ORDER_TOTAL_NOT_PAYABLE` | The computed total is 0 or less (for example a voucher covering everything); no order is written (`details: {total}`) |
+| 400 | `VOUCHER_INVALID` | The cart's voucher does not exist in this store (`details: {voucherCode}`) |
+| 409 | `VOUCHER_NOT_APPLICABLE` | The voucher does not apply to the lines being ordered. `details: {voucherCode, reason}` with `reason` `NOT_STARTED`, `EXPIRED`, `MIN_SPEND` (plus `minSpend`) or `NO_ELIGIBLE_ITEMS` |
+| 409 | `VOUCHER_USAGE_EXCEEDED` | The voucher's total or per-customer limit is reached. `details: {voucherCode, reason}` with `reason` `USAGE_LIMIT` or `PER_USER_LIMIT` |
 | 502 | `SHIPPING_UNAVAILABLE` | The shipping provider failed; retry (`details: {retryable: true}`) |
 | 503 | `UNAVAILABLE` | No shipping provider is configured |
 | 500 | `INTERNAL` | `shippingAddressId` does not exist or belongs to another user |
 | 500 | `INTERNAL` | Cart is empty or does not belong to the user |
 | 500 | `INTERNAL` | Tenant context missing |
 
+### Voucher
+
+The cart's voucher is evaluated inside the checkout transaction, on the exact lines being ordered and for the signed-in customer. The cart, the draft, the checkout and the admin preview share one rule (`internal/voucher`, `Evaluate`). A voucher that does not apply refuses the order; the discount is never dropped silently. The per-customer limit is `perUserLimit`: not set means `VOUCHER_PER_USER_LIMIT_DEFAULT`, `0` means unlimited.
+
+A use is recorded when the order is paid. Settlement never refuses a paid order because of a voucher limit.
+
 ### Checkout draft
 
-`POST /api/v1/checkout/draft` takes the same body and returns the totals the order would get. Shipping is quoted on the server exactly as above, but `shippingCost` is ignored (the draft never answers `SHIPPING_COST_CHANGED`), so it always returns the current rate. `data.shippingOption` is `{id, courier, service, etd, cost}`: `id` echoes the request's `shippingService`, `service` is the quoted provider service (e.g. `REG`), and `cost` is the server rate (also `data.totals.shipping`). A total of 0 or less is returned as is; `POST /checkout` then refuses it with `ORDER_TOTAL_NOT_PAYABLE`. Errors: `400 SHIPPING_SERVICE_INVALID`, `400 BAD_REQUEST` (empty address city), `502 SHIPPING_UNAVAILABLE`, `503 UNAVAILABLE`.
+`POST /api/v1/checkout/draft` takes the same body and returns the totals the order would get. Shipping is quoted on the server exactly as above, but `shippingCost` is ignored (the draft never answers `SHIPPING_COST_CHANGED`), so it always returns the current rate. `data.shippingOption` is `{id, courier, service, etd, cost}`: `id` echoes the request's `shippingService`, `service` is the quoted provider service (e.g. `REG`), and `cost` is the server rate (also `data.totals.shipping`). When the cart has a voucher, `data.voucher` is `{code, applied, discount}`, plus `error: {code, reason, minSpend?}` when it does not apply. A total of 0 or less is returned as is; `POST /checkout` then refuses it with `ORDER_TOTAL_NOT_PAYABLE`. Errors: `400 SHIPPING_SERVICE_INVALID`, `400 BAD_REQUEST` (empty address city), `502 SHIPPING_UNAVAILABLE`, `503 UNAVAILABLE`.
 
 ### Idempotency-Key
 

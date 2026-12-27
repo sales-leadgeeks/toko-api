@@ -1011,12 +1011,14 @@ type Voucher struct {
 }
 
 type VoucherUsage struct {
-	ID        pgtype.UUID        `json:"id"`
-	VoucherID pgtype.UUID        `json:"voucher_id"`
-	UserID    pgtype.UUID        `json:"user_id"`
-	OrderID   pgtype.UUID        `json:"order_id"`
-	UsedAt    pgtype.Timestamptz `json:"used_at"`
-	Amount    int64              `json:"amount"`
+	ID         pgtype.UUID        `json:"id"`
+	VoucherID  pgtype.UUID        `json:"voucher_id"`
+	UserID     pgtype.UUID        `json:"user_id"`
+	OrderID    pgtype.UUID        `json:"order_id"`
+	UsedAt     pgtype.Timestamptz `json:"used_at"`
+	Amount     int64              `json:"amount"`
+	Status     string             `json:"status"`
+	ReleasedAt pgtype.Timestamptz `json:"released_at"`
 }
 
 type WebhookDelivery struct {

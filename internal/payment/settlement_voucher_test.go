@@ -47,6 +47,14 @@ func (q *voucherStubQueries) InsertVoucherUsage(ctx context.Context, arg dbgen.I
 	return nil
 }
 
+func (q *voucherStubQueries) GetVoucherByCode(ctx context.Context, arg dbgen.GetVoucherByCodeParams) (dbgen.Voucher, error) {
+	return q.GetVoucherByCodeForUpdate(ctx, dbgen.GetVoucherByCodeForUpdateParams(arg))
+}
+
+func (q *voucherStubQueries) MarkVoucherUsageUsed(context.Context, dbgen.MarkVoucherUsageUsedParams) (int64, error) {
+	return 1, nil
+}
+
 func (q *voucherStubQueries) IncreaseVoucherUsedCount(ctx context.Context, id pgtype.UUID) error {
 	return q.increaseErr
 }

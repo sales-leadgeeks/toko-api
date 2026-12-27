@@ -25,6 +25,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/pricing"
 	"github.com/noah-isme/backend-toko/internal/shipping"
 	"github.com/noah-isme/backend-toko/internal/tenant"
+	"github.com/noah-isme/backend-toko/internal/voucher"
 )
 
 // allowedPaymentMethods mirrors the contract enum in
@@ -75,6 +76,23 @@ type DraftOutput struct {
 	PaymentMethod  string              `json:"paymentMethod,omitempty"`
 	Notes          string              `json:"notes,omitempty"`
 	Totals         DraftTotals         `json:"totals"`
+	// Voucher is present when the cart has a voucher.
+	Voucher *DraftVoucher `json:"voucher,omitempty"`
+}
+
+// DraftVoucher tells the review page whether the cart's voucher applies.
+type DraftVoucher struct {
+	Code     string             `json:"code"`
+	Applied  bool               `json:"applied"`
+	Discount int64              `json:"discount"`
+	Error    *DraftVoucherError `json:"error,omitempty"`
+}
+
+// DraftVoucherError carries the code POST /checkout would answer with.
+type DraftVoucherError struct {
+	Code     string `json:"code"`
+	Reason   string `json:"reason"`
+	MinSpend *int64 `json:"minSpend,omitempty"`
 }
 
 type DraftAddress struct {
@@ -109,9 +127,9 @@ type DraftTotals struct {
 type Service struct {
 	Q                       *dbgen.Queries
 	Pool                    *pgxpool.Pool
-	CartSvc                 *cart.Service
 	PaymentSvc              *payment.Service
 	Shipping                *shipping.Quoter // server-side shipping quotes; nil makes checkout and draft answer 503
+	Vouchers                *voucher.Service // evaluates the cart's voucher; nil refuses carts that have one
 	TaxBps                  int
 	Currency                string
 	Events                  *events.Bus
@@ -322,14 +340,11 @@ func (s *Service) createOrderTx(ctx context.Context, tID, cID, uID pgtype.UUID, 
 	for _, it := range items {
 		pricingItems = append(pricingItems, pricing.Item{Qty: int(it.Qty), UnitPrice: pricing.Money(it.UnitPrice)})
 	}
-	var discount int64
-	if cartRow.AppliedVoucherCode.Valid && cartRow.AppliedVoucherCode.String != "" && s.CartSvc != nil {
-		discount, _, err = s.CartSvc.EvaluateVoucher(ctx, cID, cartRow.AppliedVoucherCode.String)
-		if err != nil {
-			discount = 0
-		}
+	applied, err := s.evaluateVoucher(ctx, qtx, tID, uID, cartRow.AppliedVoucherCode, items, false)
+	if err != nil {
+		return zeroOrder, "", zeroSummary, voucherAppError(err)
 	}
-	summary := pricing.Compute(pricingItems, pricing.Money(discount), s.TaxBps, pricing.Money(shippingCost))
+	summary := pricing.Compute(pricingItems, pricing.Money(applied.Discount), s.TaxBps, pricing.Money(shippingCost))
 	// No payment provider accepts an intent for 0, so such an order could
 	// never be paid: refuse it before any row is written.
 	if summary.Total <= 0 {
@@ -527,16 +542,14 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 	for _, it := range items {
 		pricingItems = append(pricingItems, pricing.Item{Qty: int(it.Qty), UnitPrice: pricing.Money(it.UnitPrice)})
 	}
-	var discount int64
-	if cartRow.AppliedVoucherCode.Valid && cartRow.AppliedVoucherCode.String != "" && s.CartSvc != nil {
-		discount, _, err = s.CartSvc.EvaluateVoucher(ctx, cID, cartRow.AppliedVoucherCode.String)
-		if err != nil {
-			discount = 0
-		}
+	applied, err := s.evaluateVoucher(ctx, s.Q, tID, uID, cartRow.AppliedVoucherCode, items, false)
+	var rejection *voucher.Rejection
+	if err != nil && !errors.As(err, &rejection) {
+		return DraftOutput{}, err
 	}
 	// A total of 0 or less is still returned (Create refuses it with
 	// ORDER_TOTAL_NOT_PAYABLE), so the storefront can explain why.
-	summary := pricing.Compute(pricingItems, pricing.Money(discount), s.TaxBps, pricing.Money(rate.Price))
+	summary := pricing.Compute(pricingItems, pricing.Money(applied.Discount), s.TaxBps, pricing.Money(rate.Price))
 
 	return DraftOutput{
 		CartID: in.CartID,
@@ -566,7 +579,48 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 			Shipping: int64(summary.Shipping),
 			Total:    int64(summary.Total),
 		},
+		Voucher: draftVoucher(cartRow.AppliedVoucherCode, applied, rejection),
 	}, nil
+}
+
+// evaluateVoucher prices the cart's voucher on exactly the lines being ordered.
+// A cart without a voucher gives an empty evaluation. A voucher that does not
+// apply is a *voucher.Rejection, never a silent zero discount.
+func (s *Service) evaluateVoucher(ctx context.Context, q voucher.EvaluateQueries, tenantID, userID pgtype.UUID, code pgtype.Text, items []dbgen.ListCartItemsRow, lock bool) (voucher.Evaluation, error) {
+	if !code.Valid || strings.TrimSpace(code.String) == "" {
+		return voucher.Evaluation{}, nil
+	}
+	return s.Vouchers.EvaluateOn(ctx, q, voucher.EvaluateInput{
+		TenantID: tenantID,
+		Code:     code.String,
+		UserID:   userID,
+		Lines:    cart.VoucherLines(items),
+		Lock:     lock,
+	})
+}
+
+// voucherAppError turns a rejection into its API error and passes every other
+// error through.
+func voucherAppError(err error) error {
+	var rejection *voucher.Rejection
+	if errors.As(err, &rejection) {
+		return rejection.AppError()
+	}
+	return err
+}
+
+func draftVoucher(code pgtype.Text, applied voucher.Evaluation, rejection *voucher.Rejection) *DraftVoucher {
+	if !code.Valid || strings.TrimSpace(code.String) == "" {
+		return nil
+	}
+	if rejection == nil {
+		return &DraftVoucher{Code: applied.Voucher.Code, Applied: true, Discount: applied.Discount}
+	}
+	out := &DraftVoucher{Code: code.String, Error: &DraftVoucherError{Code: rejection.Code(), Reason: string(rejection.Reason)}}
+	if rejection.Reason == voucher.ReasonMinSpend {
+		out.Error.MinSpend = &rejection.MinSpend
+	}
+	return out
 }
 
 // quoteShipping prices in.ShippingService for the address city through the

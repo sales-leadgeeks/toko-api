@@ -15,6 +15,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/tenant"
+	"github.com/noah-isme/backend-toko/internal/voucher"
 )
 
 // ErrNotFound indicates the requested cart could not be located.
@@ -415,11 +416,11 @@ func (s *Service) ApplyVoucher(ctx context.Context, cartID string, code string) 
 		UpdatedAt:          row.UpdatedAt,
 		ExpiresAt:          row.ExpiresAt,
 	}
-	discount, voucher, err := s.evaluateVoucher(ctx, cart, code)
+	discount, applied, err := s.evaluateVoucher(ctx, cart, code)
 	if err != nil {
 		return 0, err
 	}
-	if err := s.Q.UpdateCartVoucher(ctx, dbgen.UpdateCartVoucherParams{ID: cart.ID, AppliedVoucherCode: pgtype.Text{String: voucher.Code, Valid: true}}); err != nil {
+	if err := s.Q.UpdateCartVoucher(ctx, dbgen.UpdateCartVoucherParams{ID: cart.ID, AppliedVoucherCode: pgtype.Text{String: applied.Code, Valid: true}}); err != nil {
 		return 0, err
 	}
 	expires := pgtype.Timestamptz{Time: s.now().Add(s.ttl()), Valid: true}
@@ -514,128 +515,71 @@ func (s *Service) Merge(ctx context.Context, guestCartID string, userID string) 
 	return uuidString(userCart.ID), nil
 }
 
-// itemEligible reports whether a cart line falls within a voucher's product,
-// category or brand restrictions. It takes the product id rather than a row
-// struct so it does not bind to whichever query produced the line.
-func (s *Service) itemEligible(ctx context.Context, productID pgtype.UUID, voucher dbgen.Voucher) (bool, error) {
-	if len(voucher.ProductIds) == 0 && len(voucher.CategoryIds) == 0 && len(voucher.BrandIds) == 0 {
-		return true, nil
+// voucherError maps a voucher rejection to the cart contract: always 400, with
+// the codes docs/contracts/cart.md lists. Unknown codes and codes owned by
+// another tenant are indistinguishable.
+func voucherError(rejection *voucher.Rejection) error {
+	code, message := "VOUCHER_INVALID", "voucher tidak valid"
+	switch rejection.Reason {
+	case voucher.ReasonNotFound:
+		message = "voucher tidak ditemukan"
+	case voucher.ReasonNotStarted:
+		message = "voucher belum berlaku"
+	case voucher.ReasonExpired:
+		message = "voucher sudah berakhir"
+	case voucher.ReasonUsageLimit:
+		message = "kuota voucher sudah habis"
+	case voucher.ReasonNoEligibleItems:
+		message = "voucher tidak berlaku untuk produk di keranjang"
+	case voucher.ReasonMinSpend:
+		code, message = "VOUCHER_MIN_SPEND", "belum memenuhi minimum belanja voucher"
+	case voucher.ReasonPerUserLimit:
+		code, message = "VOUCHER_ALREADY_USED", "voucher sudah pernah digunakan"
 	}
-	product, err := s.Q.GetProductForCart(ctx, dbgen.GetProductForCartParams{ID: productID, TenantID: s.resolveTenant(ctx)})
-	if err != nil {
-		return false, err
+	details := map[string]any{"reason": string(rejection.Reason)}
+	if rejection.Reason == voucher.ReasonMinSpend {
+		details["minSpend"] = rejection.MinSpend
 	}
-	if len(voucher.ProductIds) > 0 {
-		for _, el := range voucher.ProductIds {
-			if uuidEqual(el, productID) {
-				return true, nil
-			}
-		}
+	return &common.AppError{
+		Code: code, Message: message, HTTPStatus: http.StatusBadRequest,
+		Err: fmt.Errorf("%w: %w", ErrInvalidInput, rejection), Details: details,
 	}
-	if len(voucher.CategoryIds) > 0 && product.CategoryID.Valid {
-		for _, el := range voucher.CategoryIds {
-			if uuidEqual(el, product.CategoryID) {
-				return true, nil
-			}
-		}
-	}
-	if len(voucher.BrandIds) > 0 && product.BrandID.Valid {
-		for _, el := range voucher.BrandIds {
-			if uuidEqual(el, product.BrandID) {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
 }
 
-// errVoucherNotFound is returned for unknown codes and for codes owned by
-// another tenant alike, so the two cases are indistinguishable to callers.
-// It is a 400 VOUCHER_INVALID, the code the cart contract documents for an
-// unknown voucher.
-var errVoucherNotFound = common.NewAppError("VOUCHER_INVALID", "voucher tidak ditemukan", http.StatusBadRequest, nil)
-
+// evaluateVoucher prices code against the cart's current lines through
+// voucher.Evaluate, the rule the checkout applies too.
 func (s *Service) evaluateVoucher(ctx context.Context, cart dbgen.Cart, code string) (int64, dbgen.Voucher, error) {
 	if code == "" {
 		return 0, dbgen.Voucher{}, fmt.Errorf("voucher code required: %w", ErrInvalidInput)
 	}
-	items, subtotal, err := s.loadCartItems(ctx, cart.ID)
+	items, _, err := s.loadCartItems(ctx, cart.ID)
 	if err != nil {
 		return 0, dbgen.Voucher{}, err
 	}
-	// Voucher codes are unique per tenant, so the code is resolved within this
-	// tenant only: another tenant's voucher with the same code reads exactly
-	// like an unknown code and never discounts this tenant's goods.
-	voucher, err := s.Q.GetVoucherByCode(ctx, dbgen.GetVoucherByCodeParams{TenantID: s.resolveTenant(ctx), Code: code})
+	ev, err := voucher.Evaluate(ctx, s.Q, s.now(), s.VoucherPerUserLimitDefault, voucher.EvaluateInput{
+		TenantID: s.resolveTenant(ctx),
+		Code:     code,
+		UserID:   cart.UserID,
+		Lines:    VoucherLines(items),
+	})
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, dbgen.Voucher{}, errVoucherNotFound
+		var rejection *voucher.Rejection
+		if errors.As(err, &rejection) {
+			return 0, dbgen.Voucher{}, voucherError(rejection)
 		}
 		return 0, dbgen.Voucher{}, err
 	}
-	now := s.now()
-	if voucher.ValidFrom.Valid && voucher.ValidFrom.Time.After(now) {
-		return 0, dbgen.Voucher{}, fmt.Errorf("voucher not active: %w", ErrInvalidInput)
-	}
-	if voucher.ValidTo.Valid && voucher.ValidTo.Time.Before(now) {
-		return 0, dbgen.Voucher{}, fmt.Errorf("voucher expired: %w", ErrInvalidInput)
-	}
-	if voucher.UsageLimit.Valid && voucher.UsedCount >= voucher.UsageLimit.Int32 {
-		return 0, dbgen.Voucher{}, fmt.Errorf("voucher usage exceeded: %w", ErrInvalidInput)
-	}
-	limit := int32(s.VoucherPerUserLimitDefault)
-	if voucher.PerUserLimit.Valid {
-		limit = voucher.PerUserLimit.Int32
-	}
-	if limit > 0 && cart.UserID.Valid {
-		used, err := s.Q.CountVoucherUsageByUser(ctx, dbgen.CountVoucherUsageByUserParams{VoucherID: voucher.ID, UserID: cart.UserID})
-		if err != nil {
-			return 0, dbgen.Voucher{}, err
-		}
-		if int32(used) >= limit {
-			return 0, dbgen.Voucher{}, fmt.Errorf("voucher usage exceeded: %w", ErrInvalidInput)
-		}
-	}
-	if subtotal < voucher.MinSpend {
-		return 0, dbgen.Voucher{}, fmt.Errorf("minimum spend not met: %w", ErrInvalidInput)
-	}
+	return ev.Discount, ev.Voucher, nil
+}
 
-	eligible := subtotal
-	hasScope := len(voucher.ProductIds) > 0 || len(voucher.CategoryIds) > 0
-	hasBrandScope := len(voucher.BrandIds) > 0
-	if hasScope || hasBrandScope {
-		eligible = 0
-		for _, it := range items {
-			allowed, err := s.itemEligible(ctx, it.ProductID, voucher)
-			if err != nil {
-				return 0, dbgen.Voucher{}, err
-			}
-			if allowed {
-				eligible += it.Subtotal
-			}
-		}
-		if eligible == 0 {
-			return 0, dbgen.Voucher{}, fmt.Errorf("voucher not applicable: %w", ErrInvalidInput)
-		}
+// VoucherLines converts cart lines to the lines a voucher is evaluated on, with
+// the amounts pricing.Compute charges for them.
+func VoucherLines(items []dbgen.ListCartItemsRow) []voucher.Line {
+	lines := make([]voucher.Line, 0, len(items))
+	for _, it := range items {
+		lines = append(lines, voucher.Line{ProductID: it.ProductID, Subtotal: int64(it.Qty) * it.UnitPrice})
 	}
-
-	var discount int64
-	switch voucher.Kind {
-	case dbgen.DiscountKindPercent:
-		if !voucher.PercentBps.Valid || voucher.PercentBps.Int32 <= 0 {
-			return 0, dbgen.Voucher{}, fmt.Errorf("invalid percent voucher: %w", ErrInvalidInput)
-		}
-		discount = (eligible * int64(voucher.PercentBps.Int32)) / 10000
-	default:
-		discount = voucher.Value
-	}
-	if discount > eligible {
-		discount = eligible
-	}
-	if discount < 0 {
-		discount = 0
-	}
-	return discount, voucher, nil
+	return lines
 }
 
 func (s *Service) loadCartItems(ctx context.Context, cartID pgtype.UUID) ([]dbgen.ListCartItemsRow, int64, error) {

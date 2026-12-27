@@ -17,11 +17,13 @@ import (
 
 // Querier captures the database methods required by the voucher service.
 type Querier interface {
+	GetVoucherByCode(ctx context.Context, arg dbgen.GetVoucherByCodeParams) (dbgen.Voucher, error)
 	GetVoucherByCodeForUpdate(ctx context.Context, arg dbgen.GetVoucherByCodeForUpdateParams) (dbgen.Voucher, error)
 	CountVoucherUsageByUser(ctx context.Context, arg dbgen.CountVoucherUsageByUserParams) (int64, error)
 	GetVoucherUsageByOrder(ctx context.Context, arg dbgen.GetVoucherUsageByOrderParams) (dbgen.VoucherUsage, error)
 	InsertVoucherUsage(ctx context.Context, arg dbgen.InsertVoucherUsageParams) error
 	IncreaseVoucherUsedCount(ctx context.Context, id pgtype.UUID) error
+	MarkVoucherUsageUsed(ctx context.Context, arg dbgen.MarkVoucherUsageUsedParams) (int64, error)
 }
 
 // PreviewResult describes the outcome of evaluating a voucher without mutating state.
@@ -51,45 +53,36 @@ func (s *Service) Preview(ctx context.Context, tenantID pgtype.UUID, code string
 	if !tenantID.Valid {
 		return PreviewResult{}, ErrNotEligible
 	}
-	voucher, err := s.Q.GetVoucherByCodeForUpdate(ctx, dbgen.GetVoucherByCodeForUpdateParams{TenantID: tenantID, Code: trimmed})
+	voucher, err := s.Q.GetVoucherByCode(ctx, dbgen.GetVoucherByCodeParams{TenantID: tenantID, Code: trimmed})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return PreviewResult{}, ErrNotEligible
 		}
 		return PreviewResult{}, err
 	}
+	var user pgtype.UUID
+	if userID != nil && *userID != "" {
+		if user, err = parseUUID(*userID); err != nil {
+			return PreviewResult{}, fmt.Errorf("invalid user id: %w", err)
+		}
+	}
 	rule := RuleFromModel(voucher)
 	rule.MaxStack = 1
 	rule.DefaultLimit = s.DefaultPerUserLimit
-
-	limit := effectivePerUserLimit(rule)
-	if userID != nil && *userID != "" && limit > 0 {
-		userUUID, err := parseUUID(*userID)
-		if err != nil {
-			return PreviewResult{}, fmt.Errorf("invalid user id: %w", err)
-		}
-		used, err := s.Q.CountVoucherUsageByUser(ctx, dbgen.CountVoucherUsageByUserParams{VoucherID: voucher.ID, UserID: userUUID})
-		if err != nil {
-			return PreviewResult{}, err
-		}
-		rule.PerUserUsed = int32(used)
-		rule.EffectiveLimit = limit
-	} else if limit > 0 {
-		rule.EffectiveLimit = limit
-	}
-
-	if err := rule.Validate(s.now(), cartTotal); err != nil {
+	ev, err := evaluateRule(ctx, s.Q, s.now(), voucher, rule, user, cartTotal, items)
+	if err != nil {
 		return PreviewResult{}, err
 	}
-	eligible := EligibleSubtotal(items, rule)
-	if eligible <= 0 {
-		return PreviewResult{}, ErrNotEligible
+	return PreviewResult{Discount: ev.Discount, EligibleAmount: ev.Eligible, Code: voucher.Code}, nil
+}
+
+// EvaluateOn applies Evaluate with the service's clock and default per-user
+// limit on q, usually the caller's transaction.
+func (s *Service) EvaluateOn(ctx context.Context, q EvaluateQueries, in EvaluateInput) (Evaluation, error) {
+	if s == nil {
+		return Evaluation{}, errors.New("voucher service not configured")
 	}
-	discount := Compute(eligible, rule)
-	if discount <= 0 {
-		return PreviewResult{}, ErrNotEligible
-	}
-	return PreviewResult{Discount: discount, EligibleAmount: eligible, Code: voucher.Code}, nil
+	return Evaluate(ctx, q, s.now(), s.DefaultPerUserLimit, in)
 }
 
 // SettleQueries is the slice of the generated queries SettleTx needs. Callers
@@ -101,6 +94,7 @@ type SettleQueries interface {
 	GetVoucherUsageByOrder(ctx context.Context, arg dbgen.GetVoucherUsageByOrderParams) (dbgen.VoucherUsage, error)
 	InsertVoucherUsage(ctx context.Context, arg dbgen.InsertVoucherUsageParams) error
 	IncreaseVoucherUsedCount(ctx context.Context, id pgtype.UUID) error
+	MarkVoucherUsageUsed(ctx context.Context, arg dbgen.MarkVoucherUsageUsedParams) (int64, error)
 }
 
 var _ SettleQueries = (*dbgen.Queries)(nil)
@@ -115,9 +109,11 @@ func (s *Service) Settle(ctx context.Context, tenantID pgtype.UUID, code string,
 }
 
 // SettleTx records voucher usage at order payment time on q (the caller's
-// transaction), idempotently per (voucher, order). Every query error,
-// including the used_count increment's, is returned so the caller can roll
-// the whole settlement back.
+// transaction), idempotently per (voucher, order). A usage reserved at checkout
+// becomes used without being counted again; without one the use is recorded and
+// counted now. The order is already paid, so limits are never checked here.
+// Every query error, including the used_count increment's, is returned so the
+// caller can roll the whole settlement back.
 //
 // tenantID is the order's tenant and the code is resolved within it only
 // (codes are unique per tenant), so another tenant's voucher with the same code
@@ -144,9 +140,9 @@ func (s *Service) SettleTx(ctx context.Context, q SettleQueries, tenantID pgtype
 		}
 		return fmt.Errorf("lock voucher: %w", err)
 	}
-	_, err = q.GetVoucherUsageByOrder(ctx, dbgen.GetVoucherUsageByOrderParams{VoucherID: voucher.ID, OrderID: orderID})
+	usage, err := q.GetVoucherUsageByOrder(ctx, dbgen.GetVoucherUsageByOrderParams{VoucherID: voucher.ID, OrderID: orderID})
 	if err == nil {
-		return nil
+		return settleExisting(ctx, q, usage)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("read voucher usage: %w", err)
@@ -160,6 +156,31 @@ func (s *Service) SettleTx(ctx context.Context, q SettleQueries, tenantID pgtype
 	}
 	if err := q.IncreaseVoucherUsedCount(ctx, voucher.ID); err != nil {
 		return fmt.Errorf("increase voucher used count: %w", err)
+	}
+	return nil
+}
+
+// Usage states of voucher_usages.status.
+const (
+	UsageReserved = "RESERVED"
+	UsageUsed     = "USED"
+	UsageReleased = "RELEASED"
+)
+
+// settleExisting turns an existing usage row into a use. A RESERVED row is
+// already in used_count; a RELEASED one was taken out of it and is added back.
+func settleExisting(ctx context.Context, q SettleQueries, usage dbgen.VoucherUsage) error {
+	if usage.Status != UsageReserved && usage.Status != UsageReleased {
+		return nil
+	}
+	changed, err := q.MarkVoucherUsageUsed(ctx, dbgen.MarkVoucherUsageUsedParams{ID: usage.ID, FromStatus: usage.Status})
+	if err != nil {
+		return fmt.Errorf("mark voucher usage used: %w", err)
+	}
+	if changed > 0 && usage.Status == UsageReleased {
+		if err := q.IncreaseVoucherUsedCount(ctx, usage.VoucherID); err != nil {
+			return fmt.Errorf("increase voucher used count: %w", err)
+		}
 	}
 	return nil
 }
@@ -200,14 +221,14 @@ func RuleFromModel(v dbgen.Voucher) Rule {
 	return rule
 }
 
+// effectivePerUserLimit is the one per-user rule: NULL means the configured
+// default, 0 (or less) means unlimited. It returns 0 for "no limit".
 func effectivePerUserLimit(rule Rule) int32 {
-	if rule.PerUserLimit != nil && *rule.PerUserLimit > 0 {
-		return *rule.PerUserLimit
+	limit := int32(rule.DefaultLimit)
+	if rule.PerUserLimit != nil {
+		limit = *rule.PerUserLimit
 	}
-	if rule.DefaultLimit > 0 {
-		return int32(rule.DefaultLimit)
-	}
-	return 0
+	return max(limit, 0)
 }
 
 func nullableInt32(v pgtype.Int4) *int32 {

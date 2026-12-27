@@ -704,7 +704,7 @@ func TestIntegrationBulkStatusHidesProduct(t *testing.T) {
 	var addrID string
 	require.NoError(t, e.pool.QueryRow(bg, `INSERT INTO addresses(user_id,receiver_name,city) VALUES($1,'IT','Jakarta') RETURNING id::text`, e.user).Scan(&addrID))
 	ordersBefore := e.scalar(`SELECT COUNT(*) FROM orders WHERE tenant_id=$1`, e.tenA)
-	co := &checkout.Service{Q: e.q, Pool: e.pool, CartSvc: cartSvc, Shipping: shipping.NewTestQuoter()}
+	co := &checkout.Service{Q: e.q, Pool: e.pool, Shipping: shipping.NewTestQuoter()}
 	_, err = co.Create(ctx, &userID, checkout.Input{CartID: cartID, ShippingAddressID: addrID, ShippingService: "jne-reg", PaymentMethod: "bank_transfer"})
 	var appErr *common.AppError
 	require.True(t, errors.As(err, &appErr), "got %v", err)

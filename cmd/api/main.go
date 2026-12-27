@@ -545,9 +545,9 @@ func main() {
 	checkoutSvc := &checkout.Service{
 		Q:                       queries,
 		Pool:                    pool,
-		CartSvc:                 cartSvc,
 		PaymentSvc:              paymentSvc,
 		Shipping:                shippingQuoter,
+		Vouchers:                voucherSvc,
 		TaxBps:                  cfg.PricingTaxRateBPS,
 		Currency:                cfg.CurrencyCode,
 		Events:                  bus,

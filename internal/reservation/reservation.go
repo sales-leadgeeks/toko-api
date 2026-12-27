@@ -1,5 +1,5 @@
-// Package reservation releases the stock and flash-sale quota an unpaid order
-// holds.
+// Package reservation releases the stock, flash-sale quota and voucher use an
+// unpaid order holds.
 //
 // Lock order. Every transaction that touches settlement rows takes locks in
 // this order, so none of them can deadlock with another:
@@ -9,12 +9,12 @@
 //  3. inventory_reservations rows, ascending variant_id
 //  4. product_variants rows, ascending variant_id
 //  5. flash_sale_order_items, then flash_sale_items in ascending id
-//  6. vouchers
+//  6. vouchers rows, ascending id, then their voucher_usages
 //
-// Checkout follows steps 4 and 5 for the order it creates (all variants first,
-// then all flash-sale items). The orphan sweep (checkout-expiry Phase A) holds
+// Checkout follows steps 4 to 6 for the order it creates (all variants first,
+// then all flash-sale items, then the voucher). The orphan sweep (checkout-expiry Phase A) holds
 // no order lock: it only touches reservations of orders that are already
-// CANCELLED or EXPIRED and uses SKIP LOCKED, then steps 4 and 5.
+// CANCELLED or EXPIRED and uses SKIP LOCKED, then steps 4 to 6.
 package reservation
 
 import (
@@ -36,11 +36,13 @@ type Queries interface {
 	ReleaseVariantStock(ctx context.Context, arg dbgen.ReleaseVariantStockParams) error
 	LockFlashSaleItemsForOrders(ctx context.Context, orderIDs []pgtype.UUID) ([]pgtype.UUID, error)
 	ReleaseFlashSaleReservations(ctx context.Context, orderID pgtype.UUID) error
+	LockVouchersReservedByOrders(ctx context.Context, orderIDs []pgtype.UUID) ([]pgtype.UUID, error)
+	ReleaseVoucherReservations(ctx context.Context, orderIDs []pgtype.UUID) (int64, error)
 }
 
 // ReleaseOrder moves every RESERVED reservation of the order to `to`
 // (RELEASED or EXPIRED), returns the stock to its variant, and releases the
-// order's reserved flash-sale quota. The caller must already hold the order's
+// order's reserved flash-sale quota and voucher use. The caller must already hold the order's
 // row lock inside the same transaction. It returns the number of reservations
 // released.
 func ReleaseOrder(ctx context.Context, q Queries, orderID pgtype.UUID, to dbgen.InventoryReservationStatus) (int, error) {
@@ -63,10 +65,35 @@ func ReleaseOrder(ctx context.Context, q Queries, orderID pgtype.UUID, to dbgen.
 		}
 		released++
 	}
-	if err := ReleaseFlashSale(ctx, q, []pgtype.UUID{orderID}); err != nil {
+	orderIDs := []pgtype.UUID{orderID}
+	if err := ReleaseFlashSale(ctx, q, orderIDs); err != nil {
+		return released, err
+	}
+	if _, err := ReleaseVouchers(ctx, q, orderIDs); err != nil {
 		return released, err
 	}
 	return released, nil
+}
+
+// ReleaseVouchers gives back the voucher uses the orders reserved and returns
+// how many vouchers changed. Uses of paid orders are never touched. Call it
+// last: vouchers end the lock order.
+func ReleaseVouchers(ctx context.Context, q Queries, orderIDs []pgtype.UUID) (int64, error) {
+	if len(orderIDs) == 0 {
+		return 0, nil
+	}
+	locked, err := q.LockVouchersReservedByOrders(ctx, orderIDs)
+	if err != nil {
+		return 0, fmt.Errorf("lock vouchers: %w", err)
+	}
+	if len(locked) == 0 {
+		return 0, nil
+	}
+	n, err := q.ReleaseVoucherReservations(ctx, orderIDs)
+	if err != nil {
+		return 0, fmt.Errorf("release voucher reservations: %w", err)
+	}
+	return n, nil
 }
 
 // ReleaseFlashSale locks the flash-sale items the orders hold quota on (in

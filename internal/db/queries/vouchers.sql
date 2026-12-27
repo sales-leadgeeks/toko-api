@@ -7,8 +7,9 @@ WHERE tenant_id = sqlc.arg(tenant_id)
   AND code = sqlc.arg(code);
 
 -- name: IncreaseVoucherUsedCount :exec
+-- Records a use that has already happened (the order is paid), so it is not
+-- bounded by usage_limit: used_count always equals the uses on record.
 UPDATE vouchers
 SET used_count = used_count + 1,
     updated_at = now()
-WHERE id = $1
-  AND (usage_limit IS NULL OR used_count < usage_limit);
+WHERE id = $1;

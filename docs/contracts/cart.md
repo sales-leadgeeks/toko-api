@@ -161,10 +161,12 @@ Content-Type: application/json
 ```
 
 **Error Cases:**
-- `VOUCHER_INVALID`: Voucher tidak ditemukan, expired, atau sudah habis
-- `VOUCHER_MIN_SPEND`: Subtotal tidak memenuhi minimum pembelian
-- `VOUCHER_ALREADY_USED`: User sudah menggunakan voucher (jika ada limit per user)
-- Kode yang tidak dikenal atau milik tenant lain dijawab `400 VOUCHER_INVALID` (`voucher tidak ditemukan`). Voucher bersifat per tenant; kode dari tenant lain diperlakukan sama dengan kode yang tidak ada, dan checkout mengabaikannya (diskon 0).
+- `400 VOUCHER_INVALID`: voucher tidak ditemukan, belum berlaku, sudah berakhir, kuotanya habis, atau tidak berlaku untuk produk di keranjang
+- `400 VOUCHER_MIN_SPEND`: subtotal belum memenuhi minimum belanja (`details.minSpend`)
+- `400 VOUCHER_ALREADY_USED`: batas pemakaian per pelanggan sudah tercapai
+- `details.reason` menyebut aturannya: `NOT_FOUND`, `NOT_STARTED`, `EXPIRED`, `MIN_SPEND`, `NO_ELIGIBLE_ITEMS`, `USAGE_LIMIT`, `PER_USER_LIMIT`
+- Batas per pelanggan: `perUserLimit` kosong berarti default (`VOUCHER_PER_USER_LIMIT_DEFAULT`), `0` berarti tanpa batas
+- Kode yang tidak dikenal atau milik tenant lain dijawab `400 VOUCHER_INVALID` (`voucher tidak ditemukan`). Voucher bersifat per tenant; kode dari tenant lain diperlakukan sama dengan kode yang tidak ada. Checkout menerapkan aturan yang sama dan menolak pesanan bila voucher tidak berlaku (lihat [checkout.md](checkout.md)).
 
 ---
 

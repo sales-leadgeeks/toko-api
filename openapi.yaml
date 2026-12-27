@@ -1689,8 +1689,10 @@ paths:
                         format: int64
         '400':
           description: >-
-            Unknown code, or a code owned by another tenant (`VOUCHER_INVALID`), or other invalid
-            input such as an expired, exhausted, inactive or below-minimum-spend voucher (`BAD_REQUEST`)
+            `VOUCHER_INVALID`: unknown code (or a code owned by another tenant), or a voucher that is
+            not active, is used up, or matches no product in the cart. `VOUCHER_MIN_SPEND`: the
+            minimum spend is not met (`details.minSpend`). `VOUCHER_ALREADY_USED`: the per-customer
+            limit is reached. `details.reason` names the exact rule. `BAD_REQUEST`: empty code or cart.
           content:
             application/json:
               schema:
@@ -1815,6 +1817,9 @@ paths:
 
             `BAD_REQUEST`: also returned when the shipping address has an empty
             city (shipping cannot be quoted).
+
+            `VOUCHER_INVALID`: the cart's voucher does not exist in this store.
+            `details: {voucherCode}`.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -1842,6 +1847,15 @@ paths:
 
             `ORDER_TOTAL_NOT_PAYABLE`: the computed total is 0 or less. No row
             is written. `details: {total}`.
+
+            `VOUCHER_NOT_APPLICABLE`: the cart's voucher does not apply to the
+            lines being ordered. `details: {voucherCode, reason, minSpend?}`
+            with `reason` `NOT_STARTED`, `EXPIRED`, `MIN_SPEND` (which adds
+            `minSpend`) or `NO_ELIGIBLE_ITEMS`.
+
+            `VOUCHER_USAGE_EXCEEDED`: the voucher's total or per-customer limit
+            is reached. `details: {voucherCode, reason}` with `reason`
+            `USAGE_LIMIT` or `PER_USER_LIMIT`.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -1869,6 +1883,10 @@ paths:
         etd, cost}`: `id` echoes the request's `shippingService`, `service` is
         the quoted provider service (e.g. `REG`). A total of 0 or less is still
         returned (checkout refuses it with `ORDER_TOTAL_NOT_PAYABLE`).
+
+        `voucher` is present when the cart has a voucher. When the voucher does
+        not apply, `applied` is false, no discount is given and `error` holds
+        the code and reason `POST /checkout` would answer with.
       security:
         - bearerAuth: []
       requestBody:
@@ -1880,7 +1898,16 @@ paths:
       responses:
         '409':
           $ref: '#/components/responses/IdempotentReplay'
-        '201': { description: Checkout draft }
+        '201':
+          description: Checkout draft
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/CheckoutDraft'
         '400': { description: "Invalid checkout draft: missing fields, `SHIPPING_SERVICE_INVALID`, or an address with an empty city (`BAD_REQUEST`)" }
         '401': { description: Authentication required }
         '502': { description: "`SHIPPING_UNAVAILABLE`: the shipping provider failed (retryable)" }
@@ -5968,6 +5995,63 @@ components:
           type: string
           maxLength: 500
           description: Optional order notes
+    CheckoutDraft:
+      type: object
+      required: [cartId, address, shippingOption, totals]
+      properties:
+        cartId: { type: string, format: uuid }
+        address:
+          type: object
+          required: [receiverName, phone, addressLine1, city, province, postalCode, country]
+          properties:
+            receiverName: { type: string }
+            phone: { type: string }
+            addressLine1: { type: string }
+            addressLine2: { type: string }
+            city: { type: string }
+            province: { type: string }
+            postalCode: { type: string }
+            country: { type: string }
+        shippingOption:
+          type: object
+          required: [id, courier, service, cost]
+          properties:
+            id: { type: string, example: jne-reg }
+            courier: { type: string }
+            service: { type: string }
+            etd: { type: string }
+            cost: { type: integer, format: int64 }
+        paymentMethod: { type: string }
+        notes: { type: string }
+        totals:
+          type: object
+          required: [subtotal, discount, tax, shipping, total]
+          properties:
+            subtotal: { type: integer, format: int64 }
+            discount: { type: integer, format: int64 }
+            tax: { type: integer, format: int64 }
+            shipping: { type: integer, format: int64 }
+            total: { type: integer, format: int64 }
+        voucher:
+          type: object
+          description: Present when the cart has a voucher.
+          required: [code, applied, discount]
+          properties:
+            code: { type: string }
+            applied: { type: boolean }
+            discount: { type: integer, format: int64 }
+            error:
+              type: object
+              description: Present when `applied` is false.
+              required: [code, reason]
+              properties:
+                code:
+                  type: string
+                  enum: [VOUCHER_INVALID, VOUCHER_NOT_APPLICABLE, VOUCHER_USAGE_EXCEEDED]
+                reason:
+                  type: string
+                  enum: [NOT_FOUND, NOT_STARTED, EXPIRED, MIN_SPEND, NO_ELIGIBLE_ITEMS, USAGE_LIMIT, PER_USER_LIMIT]
+                minSpend: { type: integer, format: int64 }
     CheckoutResponse:
       type: object
       properties:

@@ -9,7 +9,8 @@ package jobs
 // Phase B takes the order row with SKIP LOCKED and works on one order per
 // transaction. Phase A never takes an order lock; it only touches reservations
 // of orders that are already CANCELLED or EXPIRED, with SKIP LOCKED, then
-// variants in ascending id, then flash-sale items in ascending id.
+// variants in ascending id, then flash-sale items in ascending id. Its voucher
+// pass locks vouchers only.
 
 import (
 	"bytes"
@@ -373,6 +374,9 @@ func (j *CheckoutExpiryJob) sweepOrphans(ctx context.Context, tenantID pgtype.UU
 			break
 		}
 	}
+	if err := j.sweepVouchers(ctx, tenantID, res); err != nil {
+		return err
+	}
 	anomalies, err := j.Q.CountAnomalousExpiredReservationsForTenant(ctx, tenantID)
 	if err != nil {
 		return fmt.Errorf("count anomalous reservations: %w", err)
@@ -380,6 +384,41 @@ func (j *CheckoutExpiryJob) sweepOrphans(ctx context.Context, tenantID pgtype.UU
 	if anomalies > 0 {
 		res.Add("reservations_anomalous", int(anomalies))
 		j.logger().Warn().Int64("count", anomalies).Str("tenant_id", cart.UUIDString(tenantID)).Msg("reservation_anomaly: expired reservations still RESERVED on paid or fulfilled orders")
+	}
+	return nil
+}
+
+// sweepVouchers releases voucher uses still reserved by orders that ended
+// unpaid. Every path that ends an order releases them itself; this pass repairs
+// whatever was left behind.
+func (j *CheckoutExpiryJob) sweepVouchers(ctx context.Context, tenantID pgtype.UUID, res Result) error {
+	batch := j.batchSize()
+	for i := 0; i < maxBatchesPerTenant; i++ {
+		orderIDs, err := j.Q.ListEndedOrdersWithReservedVoucher(ctx, dbgen.ListEndedOrdersWithReservedVoucherParams{TenantID: tenantID, BatchSize: int32(batch)})
+		if err != nil {
+			return fmt.Errorf("list ended orders with reserved vouchers: %w", err)
+		}
+		if len(orderIDs) == 0 {
+			return nil
+		}
+		err = txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
+			tx, err := j.Pool.BeginTx(ctx, pgx.TxOptions{})
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := reservation.ReleaseVouchers(ctx, j.Q.WithTx(tx), orderIDs); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		})
+		if err != nil {
+			return err
+		}
+		res.Add("voucher_reservations_released", len(orderIDs))
+		if len(orderIDs) < batch {
+			return nil
+		}
 	}
 	return nil
 }

@@ -29,3 +29,27 @@ to verify and how to roll back.
 - **Verify:** `journalctl -u toko-worker | grep periodic-jobs` shows
   `component started`.
 - **Roll back:** set it to `false` and restart the worker.
+
+## OP-04 Correct recorded voucher usage
+
+- **What:** bring `vouchers.used_count` in line with the recorded uses.
+- **Why:** usage limits are checked against this counter. It must equal the uses on
+  record before OP-05.
+- **How:** run the read-only report first:
+  `psql "$DATABASE_URL" -f docs/ops/reports/voucher_usage_drift.sql`. If it lists
+  vouchers, review them, then run in one transaction:
+
+  ```sql
+  BEGIN;
+  SET LOCAL lock_timeout = '5s';
+  CREATE TABLE IF NOT EXISTS voucher_used_count_backup AS
+    SELECT id, used_count, now() AS saved_at FROM vouchers;
+  UPDATE vouchers v
+  SET used_count = (SELECT count(*) FROM voucher_usages vu
+                    WHERE vu.voucher_id = v.id AND vu.status IN ('RESERVED', 'USED'));
+  COMMIT;
+  ```
+
+- **Verify:** the report lists nothing.
+- **Roll back:** `UPDATE vouchers v SET used_count = b.used_count FROM
+  voucher_used_count_backup b WHERE b.id = v.id;`
