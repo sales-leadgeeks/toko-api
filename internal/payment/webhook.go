@@ -190,7 +190,7 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			span.RecordError(err)
 			h.logger().Error().Err(err).Str("provider", providerLabel).Msg("payment callback replay store unavailable")
-			common.JSONError(w, http.StatusInternalServerError, "REPLAY_STORE_ERROR", msgWebhookUnavailable, nil)
+			common.JSONError(w, http.StatusServiceUnavailable, "REPLAY_STORE_ERROR", msgWebhookUnavailable, nil)
 			return
 		}
 		if !ok {
@@ -254,7 +254,8 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.logger().Error().Err(err).Str("order_id", result.OrderID).Str("provider", providerLabel).Msg("payment callback settlement failed")
-		common.JSONError(w, http.StatusInternalServerError, "SETTLEMENT_ERROR", msgWebhookUnavailable, nil)
+		// Midtrans repeats a 503 more often than a 500.
+		common.JSONError(w, http.StatusServiceUnavailable, "SETTLEMENT_ERROR", msgWebhookUnavailable, nil)
 		return
 	}
 	if res.refundEventOnly {

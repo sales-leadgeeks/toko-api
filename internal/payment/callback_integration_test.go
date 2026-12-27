@@ -438,12 +438,12 @@ func TestWebhookIntegration_ErrorResponsesAreFixed(t *testing.T) {
 	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 100 * time.Millisecond})
 	t.Cleanup(func() { _ = client.Close() })
 	noRedis.Replay = client
-	check("replay store down", noRedis, "stub", valid, http.StatusInternalServerError, "REPLAY_STORE_ERROR", "callback could not be processed; retry later")
+	check("replay store down", noRedis, "stub", valid, http.StatusServiceUnavailable, "REPLAY_STORE_ERROR", "callback could not be processed; retry later")
 
 	noDB := base
 	closed, err := pgxpool.New(context.Background(), e.d.URL)
 	require.NoError(t, err)
 	closed.Close()
 	noDB.Pool, noDB.Q = closed, dbgen.New(closed)
-	check("database down", noDB, "stub", valid, http.StatusInternalServerError, "SETTLEMENT_ERROR", "callback could not be processed; retry later")
+	check("database down", noDB, "stub", valid, http.StatusServiceUnavailable, "SETTLEMENT_ERROR", "callback could not be processed; retry later")
 }

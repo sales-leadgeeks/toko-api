@@ -164,7 +164,7 @@ Commands wait at most 2 s for a connection and 1 s for an answer (`dial_timeout`
 | `Idempotency-Key` on carts, cancel, returns, payment intent | Off (`toko_idempotency_fail_open_total`): a repeated request is handled again | On |
 | `Idempotency-Key` on checkout | Works: it is kept on the order | |
 | Lock on payment intents | Off (`toko_lock_fail_open_total`): two simultaneous requests may create two intents; only one can settle the order | On |
-| Payment callbacks | `500 REPLAY_STORE_ERROR`; the order stays unpaid here | The provider sends them again: [Midtrans](https://docs.midtrans.com/reference/best-practices-to-handle-notification) once after a `500`, [Xendit](https://docs.xendit.co/webhook/delivery-attempts-and-retries) up to six times. After an outage of more than two minutes, do step 3 below |
+| Payment callbacks | `503 REPLAY_STORE_ERROR`; the order stays unpaid here | The provider sends them again: [Midtrans](https://docs.midtrans.com/reference/best-practices-to-handle-notification) up to five times after a `503`, [Xendit](https://docs.xendit.co/webhook/delivery-attempts-and-retries) up to six times. After an outage of more than two minutes, do step 3 below |
 | Courier callbacks | `500`; the courier sends them again, and `shipment_tracking` polls the carrier | |
 | Emails, pushes, outbound webhooks | Not queued; the event stays in `domain_events` | The outbox relay queues it at its next sweep (15 s). It makes no attempt while Redis is away, so none is used up; events older than `OUTBOX_RELAY_MAX_AGE_SEC` (24 h) are skipped |
 | Worker queues | The worker keeps running and tries again every 0.2 to 5 s | Goes on; tasks that were under way run again after `QUEUE_VISIBILITY_TIMEOUT_SEC` |

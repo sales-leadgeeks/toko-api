@@ -78,7 +78,7 @@ Processing rules:
   flash-sale quota committed, voucher settled, `order.paid` emitted once. Voucher settlement (the
   `voucher_usages` row and the `used_count` increment) runs inside the same transaction (vouchers
   are last in the lock order), so a failed or rolled-back settlement leaves no voucher usage
-  behind; a voucher failure answers `500 SETTLEMENT_ERROR` and the provider retries.
+  behind; a voucher failure answers `503 SETTLEMENT_ERROR` and the provider retries.
 - `PAID` for an order that is no longer `PENDING_PAYMENT` (`EXPIRED`, `CANCELLED`, or a second
   payment for a `PAID` order): late-payment path (payment.md 6.5). The payment is stored as `PAID`
   because the money arrived, the order is left as it is (no stock or voucher settlement, no

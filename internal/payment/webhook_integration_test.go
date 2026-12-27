@@ -507,7 +507,7 @@ func TestWebhookIntegration_PaidSettlesVoucherOnce(t *testing.T) {
 
 // A voucher failure rolls the whole settlement back, including the usage row
 // the settler already wrote: the order stays payable and the provider retry
-// (the replay key is released on the 500) can settle it.
+// (the replay key is released on the 503) can settle it.
 func TestWebhookIntegration_VoucherFailureRollsBackSettlement(t *testing.T) {
 	e := newWebhookEnv(t)
 	e.h.Voucher = failingSettler{inner: &voucher.Service{Q: e.h.Q}}
@@ -516,7 +516,7 @@ func TestWebhookIntegration_VoucherFailureRollsBackSettlement(t *testing.T) {
 	e.router = r
 	o := e.order(dbgen.OrderStatusPENDINGPAYMENT, dbgen.PaymentStatusPENDING, dbgen.InventoryReservationStatusRESERVED)
 	state := e.withVoucher(t, o.ID)
-	require.Equal(t, http.StatusInternalServerError, e.post(t, o.ID, "PAID", 1))
+	require.Equal(t, http.StatusServiceUnavailable, e.post(t, o.ID, "PAID", 1))
 	require.Equal(t, "PENDING_PAYMENT", e.d.OrderStatus(o.ID))
 	require.Equal(t, "PENDING", e.d.PaymentStatus(o.PaymentID))
 	require.Equal(t, "RESERVED", e.d.ReservationStatus(o.ReservationIDs[0]))

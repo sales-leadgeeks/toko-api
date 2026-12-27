@@ -4357,8 +4357,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
-        '500':
-          description: Server error (the replay key is released so the provider retries)
+        '503':
+          description: '`REPLAY_STORE_ERROR` | `SETTLEMENT_ERROR`: nothing changed and the replay key is released, so the provider can send it again'
   /api/v1/notifications:
     get:
       summary: List user notifications
