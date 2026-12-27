@@ -128,11 +128,12 @@ func (q *Queries) GetTenantMembershipForUpdate(ctx context.Context, arg GetTenan
 
 const getTenantMembershipRole = `-- name: GetTenantMembershipRole :one
 
-SELECT role
-FROM tenant_memberships
-WHERE tenant_id = $1
-  AND user_id = $2
-  AND status = 'ACTIVE'
+SELECT m.role, u.tokens_valid_from
+FROM tenant_memberships m
+JOIN users u ON u.id = m.user_id
+WHERE m.tenant_id = $1
+  AND m.user_id = $2
+  AND m.status = 'ACTIVE'
 `
 
 type GetTenantMembershipRoleParams struct {
@@ -140,13 +141,18 @@ type GetTenantMembershipRoleParams struct {
 	UserID   pgtype.UUID `json:"user_id"`
 }
 
+type GetTenantMembershipRoleRow struct {
+	Role            string             `json:"role"`
+	TokensValidFrom pgtype.Timestamptz `json:"tokens_valid_from"`
+}
+
 // Staff RBAC queries. Every statement is scoped by tenant_id; this file is
 // scanned by cmd/tools/tenant_guard (admin_ prefix).
-func (q *Queries) GetTenantMembershipRole(ctx context.Context, arg GetTenantMembershipRoleParams) (string, error) {
+func (q *Queries) GetTenantMembershipRole(ctx context.Context, arg GetTenantMembershipRoleParams) (GetTenantMembershipRoleRow, error) {
 	row := q.db.QueryRow(ctx, getTenantMembershipRole, arg.TenantID, arg.UserID)
-	var role string
-	err := row.Scan(&role)
-	return role, err
+	var i GetTenantMembershipRoleRow
+	err := row.Scan(&i.Role, &i.TokensValidFrom)
+	return i, err
 }
 
 const getTenantStaffMember = `-- name: GetTenantStaffMember :one

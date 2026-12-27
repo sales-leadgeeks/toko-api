@@ -832,6 +832,7 @@ paths:
             schema:
               $ref: '#/components/schemas/AddressRequest'
       responses:
+        '409': { description: '`LIMIT_REACHED`: the account has 100 addresses' }
         '201':
           description: Created address
           content:
@@ -2407,6 +2408,7 @@ paths:
           description: '`me` asks for the cart of the signed-in customer. Without it a token alone selects no cart.'
           schema: { type: string, enum: [me] }
       responses:
+        '400': { description: '`VALIDATION_ERROR`: `anonId` has more than 128 characters (`details.field`)' }
         '200':
           description: The active cart. Without a valid token and without `anonId`, an error body with the code `NO_CONTENT` (still status 200)
           content:
@@ -2431,8 +2433,9 @@ paths:
             schema:
               type: object
               properties:
-                anonId: { type: string, description: Client-chosen guest id. The server generates one when it is absent. }
+                anonId: { type: string, maxLength: 128, description: Client-chosen guest id. The server generates one when it is absent. }
       responses:
+        '400': { description: '`VALIDATION_ERROR`: `anonId` has more than 128 characters (`details.field`)' }
         '409':
           $ref: '#/components/responses/IdempotentReplay'
         '201':
@@ -3382,7 +3385,7 @@ paths:
         '404':
           description: Order not found (or it belongs to another tenant)
         '409':
-          description: Invalid state transition (INVALID_STATE) or the order's status changed during cancellation (ORDER_STATUS_CHANGED), or packing an order that was refunded in full (ORDER_REFUNDED); cancel it instead
+          description: Invalid state transition (INVALID_STATE) or the order's status changed during cancellation (ORDER_STATUS_CHANGED), or packing an order that was refunded in full (ORDER_REFUNDED); cancel it instead. A PACKED order can be cancelled only when its payment was refunded in full or taken back by the provider
         '500':
           description: Server error
   /api/v1/admin/orders/{id}/confirm-payment:
@@ -6537,7 +6540,9 @@ paths:
   /api/v1/onboarding:
     post:
       summary: Create a new store
-      description: The caller becomes its owner. The caller must be a member of the store in the request, for example of the default one.
+      description: >-
+        The caller becomes its owner. For platform administrators, or for every member of the store in the
+        request when the server has `STORE_SIGNUP_ENABLED=true`.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -6568,7 +6573,7 @@ paths:
                       role: { type: string, enum: [OWNER] }
         '400': { description: Missing name or invalid slug }
         '401': { description: Unauthorized }
-        '403': { $ref: '#/components/responses/TenantForbidden' }
+        '403': { description: '`FORBIDDEN`: not a platform administrator (see above); `TENANT_FORBIDDEN`: not a member of the store in the request' }
         '409': { description: '`TENANT_EXISTS`: the slug is already in use; `LIMIT_REACHED`: the account owns ten stores' }
   /api/v1/orders/{orderId}/returns:
     post:
@@ -8528,7 +8533,7 @@ components:
           description: >-
             The stock the form was opened with. Equal to `stock`, the stock stays as it is; when the
             stock changed since, the answer is `409 STOCK_CHANGED`. Without it, a `stock` that could
-            be the one before some of the latest sales (12 hours) is refused with the same code.
+            be the one before orders took or gave back some pieces (12 hours) is refused with the same code.
         attributes: { type: object, additionalProperties: true }
         weightGram: { type: [integer, "null"], minimum: 1, maximum: 100000, description: null clears it; a missing key leaves it unchanged }
     AdminProductCreateRequest:
@@ -9647,9 +9652,11 @@ components:
       properties:
         name:
           type: string
+          maxLength: 200
         email:
           type: string
           format: email
+          maxLength: 254
         password:
           type: string
           minLength: 8
@@ -9699,8 +9706,10 @@ components:
       properties:
         name:
           type: string
+          maxLength: 200
         phone:
           type: string
+          maxLength: 50
           description: An empty string clears the stored number.
         locale: { $ref: '#/components/schemas/Locale' }
     MessageResponse:
@@ -10377,22 +10386,31 @@ components:
       properties:
         label:
           type: string
+          maxLength: 500
         receiverName:
           type: string
+          maxLength: 500
         phone:
           type: string
+          maxLength: 500
         country:
           type: string
+          maxLength: 500
         province:
           type: string
+          maxLength: 500
         city:
           type: string
+          maxLength: 500
         postalCode:
           type: string
+          maxLength: 500
         addressLine1:
           type: string
+          maxLength: 500
         addressLine2:
           type: string
+          maxLength: 500
         isDefault:
           type: boolean
     AddressPatchRequest:
@@ -10403,30 +10421,39 @@ components:
       properties:
         label:
           type: [string, 'null']
+          maxLength: 500
           description: Empty string or null clears it.
         receiverName:
           type: string
+          maxLength: 500
           description: Must not be empty when present.
         phone:
           type: string
+          maxLength: 500
           description: Must not be empty when present.
         country:
           type: [string, 'null']
+          maxLength: 500
           description: Empty string or null clears it.
         province:
           type: [string, 'null']
+          maxLength: 500
           description: Empty string or null clears it.
         city:
           type: string
+          maxLength: 500
           description: Must not be empty when present.
         postalCode:
           type: string
+          maxLength: 500
           description: Must not be empty when present.
         addressLine1:
           type: string
+          maxLength: 500
           description: Must not be empty when present.
         addressLine2:
           type: [string, 'null']
+          maxLength: 500
           description: Empty string or null clears it.
         isDefault:
           type: boolean

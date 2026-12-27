@@ -491,6 +491,10 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 		return placed{}, errAlreadyOrdered{order: existing}
 	}
 	if s.MaxUnpaidOrders > 0 {
+		// One at a time: checkouts of other carts of the customer count each other.
+		if err := qtx.LockCustomerCheckout(ctx, dbgen.LockCustomerCheckoutParams{UserID: uID, TenantID: tID}); err != nil {
+			return placed{}, fmt.Errorf("lock the customer: %w", err)
+		}
 		unpaid, err := qtx.CountUnpaidOrders(ctx, dbgen.CountUnpaidOrdersParams{UserID: uID, TenantID: tID})
 		if err != nil {
 			return placed{}, fmt.Errorf("count unpaid orders: %w", err)
@@ -498,7 +502,7 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 		if unpaid >= int64(s.MaxUnpaidOrders) {
 			return placed{}, &common.AppError{
 				HTTPStatus: http.StatusConflict, Code: "TOO_MANY_UNPAID_ORDERS",
-				Message: fmt.Sprintf("Anda memiliki %d pesanan yang belum dibayar. Bayar atau batalkan salah satunya terlebih dahulu.", unpaid),
+				Message: fmt.Sprintf("Anda memiliki %d pesanan yang belum lunas. Bayar atau batalkan salah satunya, atau tunggu sampai bukti transfer Anda diperiksa.", unpaid),
 				Details: map[string]any{"unpaid": unpaid},
 			}
 		}

@@ -31,7 +31,9 @@ func (q *Queries) CountOrdersForUser(ctx context.Context, arg CountOrdersForUser
 }
 
 const countUnpaidOrders = `-- name: CountUnpaidOrders :one
-SELECT count(*) FROM orders WHERE tenant_id = $1 AND user_id = $2 AND status = 'PENDING_PAYMENT'
+SELECT count(*) FROM orders
+WHERE tenant_id = $1 AND user_id = $2 AND status = 'PENDING_PAYMENT'
+  AND created_at > now() - interval '3 days'
 `
 
 type CountUnpaidOrdersParams struct {
@@ -39,6 +41,8 @@ type CountUnpaidOrdersParams struct {
 	UserID   pgtype.UUID `json:"user_id"`
 }
 
+// Those that can hold stock. None does for longer than three days (with a transfer proof),
+// and older ones wait for the worker only.
 func (q *Queries) CountUnpaidOrders(ctx context.Context, arg CountUnpaidOrdersParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countUnpaidOrders, arg.TenantID, arg.UserID)
 	var count int64
@@ -436,6 +440,20 @@ func (q *Queries) ListOrdersForUser(ctx context.Context, arg ListOrdersForUserPa
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockCustomerCheckout = `-- name: LockCustomerCheckout :exec
+SELECT pg_advisory_xact_lock(hashtextextended('checkout:' || $1::uuid::text || ':' || $2::uuid::text, 0))
+`
+
+type LockCustomerCheckoutParams struct {
+	TenantID pgtype.UUID `json:"tenant_id"`
+	UserID   pgtype.UUID `json:"user_id"`
+}
+
+func (q *Queries) LockCustomerCheckout(ctx context.Context, arg LockCustomerCheckoutParams) error {
+	_, err := q.db.Exec(ctx, lockCustomerCheckout, arg.TenantID, arg.UserID)
+	return err
 }
 
 const nextOrderNumber = `-- name: NextOrderNumber :one

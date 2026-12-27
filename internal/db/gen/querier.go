@@ -181,6 +181,8 @@ type Querier interface {
 	AdminReportSalesByCategory(ctx context.Context, arg AdminReportSalesByCategoryParams) ([]AdminReportSalesByCategoryRow, error)
 	AdminReportSalesByProduct(ctx context.Context, arg AdminReportSalesByProductParams) ([]AdminReportSalesByProductRow, error)
 	AdminReportSalesByProductCount(ctx context.Context, arg AdminReportSalesByProductCountParams) (int64, error)
+	// The opposite: orders that ended in the last 12 hours gave exactly qty pieces back.
+	AdminReturnedSince(ctx context.Context, arg AdminReturnedSinceParams) (bool, error)
 	AdminSetProductStockFlag(ctx context.Context, arg AdminSetProductStockFlagParams) error
 	AdminSetVariantPrice(ctx context.Context, arg AdminSetVariantPriceParams) (AdminSetVariantPriceRow, error)
 	AdminSetVariantStock(ctx context.Context, arg AdminSetVariantStockParams) (AdminSetVariantStockRow, error)
@@ -250,6 +252,8 @@ type Querier interface {
 	CountSupportTickets(ctx context.Context, arg CountSupportTicketsParams) (int64, error)
 	CountTenantOwners(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountTenantStaff(ctx context.Context, tenantID pgtype.UUID) (int64, error)
+	// Those that can hold stock. None does for longer than three days (with a transfer proof),
+	// and older ones wait for the worker only.
 	CountUnpaidOrders(ctx context.Context, arg CountUnpaidOrdersParams) (int64, error)
 	CountUnreadNotifications(ctx context.Context, arg CountUnreadNotificationsParams) (int64, error)
 	// Uses that count against the per-user limit: paid orders plus the unpaid ones
@@ -496,7 +500,7 @@ type Querier interface {
 	GetTenantMembershipForUpdate(ctx context.Context, arg GetTenantMembershipForUpdateParams) (TenantMembership, error)
 	// Staff RBAC queries. Every statement is scoped by tenant_id; this file is
 	// scanned by cmd/tools/tenant_guard (admin_ prefix).
-	GetTenantMembershipRole(ctx context.Context, arg GetTenantMembershipRoleParams) (string, error)
+	GetTenantMembershipRole(ctx context.Context, arg GetTenantMembershipRoleParams) (GetTenantMembershipRoleRow, error)
 	GetTenantSetting(ctx context.Context, arg GetTenantSettingParams) ([]byte, error)
 	GetTenantStaffMember(ctx context.Context, arg GetTenantStaffMemberParams) (GetTenantStaffMemberRow, error)
 	GetTenantTimezone(ctx context.Context, id pgtype.UUID) (string, error)
@@ -518,6 +522,8 @@ type Querier interface {
 	GetVoucherByTenant(ctx context.Context, arg GetVoucherByTenantParams) (GetVoucherByTenantRow, error)
 	GetVoucherUsageByOrder(ctx context.Context, arg GetVoucherUsageByOrderParams) (VoucherUsage, error)
 	GetWebhookEndpoint(ctx context.Context, id pgtype.UUID) (WebhookEndpoint, error)
+	// The provider took a payment of the order back after it was captured.
+	HasReversedPayment(ctx context.Context, orderID pgtype.UUID) (bool, error)
 	HasReviewed(ctx context.Context, arg HasReviewedParams) (bool, error)
 	// Whether the account is signed in from this address.
 	HasSessionFrom(ctx context.Context, arg HasSessionFromParams) (bool, error)
@@ -727,6 +733,7 @@ type Querier interface {
 	// Freezes the lines while checkout prices and orders them. A quantity change that
 	// arrives meanwhile waits and then finds the line gone.
 	LockCartItems(ctx context.Context, cartID pgtype.UUID) ([]pgtype.UUID, error)
+	LockCustomerCheckout(ctx context.Context, arg LockCustomerCheckoutParams) error
 	// Waits for the exposures that are being recorded (RecordExposure).
 	LockExperiment(ctx context.Context, arg LockExperimentParams) (Experiment, error)
 	// Checkout locks the flash-sale items it is about to reserve, in ascending id,
@@ -877,8 +884,9 @@ type Querier interface {
 	// addresses take the same work.
 	RequestNewsletterConfirmation(ctx context.Context, arg RequestNewsletterConfirmationParams) (RequestNewsletterConfirmationRow, error)
 	// For somebody who becomes staff: anybody can have registered their address and still
-	// know the password. No password matches the new value; a mailed link sets one.
-	RequireNewPassword(ctx context.Context, id pgtype.UUID) error
+	// know the password. No password matches the new value; a mailed link sets one. Once is
+	// enough: nobody can sign in with a password from before.
+	RequireNewPassword(ctx context.Context, arg RequireNewPasswordParams) (int64, error)
 	// Reserve flash-sale quota at checkout. sold_count includes active order
 	// reservations; the update predicate is the concurrency guard.
 	ReserveFlashSaleItem(ctx context.Context, arg ReserveFlashSaleItemParams) (FlashSaleOrderItem, error)
@@ -890,8 +898,8 @@ type Querier interface {
 	// row lock and has checked the limits; IncreaseVoucherUsedCount counts the use.
 	ReserveVoucherUsage(ctx context.Context, arg ReserveVoucherUsageParams) error
 	ResetDeliveryForReplay(ctx context.Context, id pgtype.UUID) (WebhookDelivery, error)
-	// Uses a reset token up, sets the password, and ends every session, push subscription
-	// and other reset of the user. Only the first of several requests with one token gets a row.
+	// Uses a reset token up, sets the password, and ends every session, access token, push
+	// subscription and other reset of the user. Only the first of several requests with one token gets a row.
 	ResetPassword(ctx context.Context, arg ResetPasswordParams) (ResetPasswordRow, error)
 	ResetTwoFactorFailures(ctx context.Context, userID pgtype.UUID) error
 	// Exchanges a refresh token for the next one. It is one statement, so of two

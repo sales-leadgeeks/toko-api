@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -39,6 +41,12 @@ type Address struct {
 	CreatedAt    time.Time `json:"createdAt"`
 	UpdatedAt    time.Time `json:"updatedAt"`
 }
+
+// An account can have this many addresses, each text with this many characters.
+const (
+	maxAddresses   = 100
+	maxAddressText = 500
+)
 
 // AddressInput captures payload for creating or updating an address.
 type AddressInput struct {
@@ -148,6 +156,14 @@ func (s *Service) Create(ctx context.Context, userID string, input AddressInput)
 	if strings.TrimSpace(input.Phone) == "" {
 		return Address{}, common.NewAppError("VALIDATION_ERROR", "phone is required", httpStatusBadRequest, nil)
 	}
+	for field, text := range map[string]string{
+		"label": input.Label, "receiverName": input.ReceiverName, "phone": input.Phone, "country": input.Country, "province": input.Province,
+		"city": input.City, "postalCode": input.PostalCode, "addressLine1": input.AddressLine1, "addressLine2": input.AddressLine2,
+	} {
+		if err := common.CheckLength(field, text, maxAddressText); err != nil {
+			return Address{}, err
+		}
+	}
 
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -158,6 +174,13 @@ func (s *Service) Create(ctx context.Context, userID string, input AddressInput)
 	}()
 
 	qtx := s.queries.WithTx(tx)
+	stored, err := qtx.CountAddressesByUser(ctx, uid)
+	if err != nil {
+		return Address{}, fmt.Errorf("count addresses: %w", err)
+	}
+	if stored >= maxAddresses {
+		return Address{}, common.NewAppError("LIMIT_REACHED", "an account can have at most 100 addresses", http.StatusConflict, nil)
+	}
 	if input.IsDefault {
 		if err := qtx.UnsetDefaultAddresses(ctx, db.UnsetDefaultAddressesParams{UserID: uid}); err != nil {
 			return Address{}, err
@@ -278,6 +301,9 @@ func applyPatch(existing db.Address, patch AddressPatch) (db.UpdateAddressParams
 	for _, f := range fields {
 		if !f.in.Set {
 			continue
+		}
+		if err := common.CheckLength(f.name, f.in.Value, maxAddressText); err != nil {
+			return db.UpdateAddressParams{}, err
 		}
 		text := toText(f.in.Value) // zero value for null, NULL for empty
 		if f.required && (f.in.Null || !text.Valid) {

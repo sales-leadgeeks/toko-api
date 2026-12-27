@@ -25,11 +25,11 @@ checkout of the repository: `scp -r docs/ops/reports scripts/ops <user>@<host>:/
 | 1. Before the release | [OP-30](#op-30-use-accounts-of-your-own) Accounts of your own; do this first | yes |
 | | [OP-16](#op-16-back-up-the-database-every-night) Back up the database; at least one backup | yes |
 | | [OP-15](#op-15-prepare-the-host-for-the-release-check) Prepare the host for the release check | yes |
+| | [OP-02](#op-02-keep-periodic-jobs-switched-on) Periodic jobs on | yes |
 | | [OP-03](#op-03-set-the-xendit-callback-token-before-the-release) Xendit callback token | only with Xendit |
 | | [OP-12](#op-12-check-webhook-endpoints-on-private-addresses) Webhooks to private addresses | only with such endpoints |
 | 2. The release | [OP-01](#op-01-release-the-delivery-branch) Release the delivery branch | yes |
-| 3. The same day | [OP-02](#op-02-keep-periodic-jobs-switched-on) Periodic jobs on | yes |
-| | [OP-20](#op-20-keep-queued-work-in-redis) Keep queued work in Redis | yes |
+| 3. The same day | [OP-20](#op-20-keep-queued-work-in-redis) Keep queued work in Redis | yes |
 | | [OP-10](#op-10-name-the-proxies-in-front-of-the-api) Name the proxies | only with a proxy on another machine |
 | | [OP-11](#op-11-protect-the-metrics-endpoint) Protect the metrics | unless the proxy blocks `/metrics` |
 | 4. The same week | [OP-18](#op-18-collect-the-metrics-and-load-the-alerts) Metrics and alerts | yes |
@@ -96,7 +96,7 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 
 - **What:** set `WORKER_JOBS_ENABLED=true` for `toko-worker`. The default is `false`.
 - **Why:** the periodic jobs end unpaid orders. Without them the stock of unpaid orders stays reserved,
-  and most features below do nothing.
+  orders are not ended, and most features below do nothing.
 - **How:** `grep WORKER_JOBS_ENABLED /opt/toko-api/.env` shows whether it is set already. If the jobs
   were off for a long time, first see how many old orders will expire:
   "Switch on again after a long pause" in the [runbook](ops/RUNBOOK.md#periodic-jobs-worker). Then set
@@ -545,6 +545,8 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 - **What:** staff accounts with addresses of your own, and none of the sample data.
 - **Why:** migration 000026 creates accounts for development, two of them with the role `admin`. They are for
   development only: with `APP_ENV=production` or `staging` the new release does not let them sign in.
+  `grep APP_ENV /opt/toko-api/.env` must show `production`; without it the server runs with the settings
+  for development.
 - **How:** before the release:
   1. Register in the shop with your own address, and confirm it.
   2. On the host ([DATABASE_URL](ops/RUNBOOK.md#the-host)):

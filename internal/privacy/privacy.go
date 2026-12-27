@@ -153,7 +153,9 @@ func (s *Service) Delete(ctx context.Context, user pgtype.UUID) error {
 		return err
 	}
 	// Sent directly: an event would keep the address of a deleted account.
-	s.Mail.Send(ctx, account.Email, account.Locale, mail.AccountDeleted, mail.Data{Name: account.Name, At: time.Now()})
+	if account.EmailVerifiedAt.Valid { // another person may own an address that was never confirmed
+		s.Mail.Send(ctx, account.Email, account.Locale, mail.AccountDeleted, mail.Data{Name: account.Name, At: time.Now()})
+	}
 	return nil
 }
 

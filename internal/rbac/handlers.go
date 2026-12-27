@@ -32,7 +32,7 @@ type StaffStore interface {
 	GetTenantMemberByEmail(ctx context.Context, arg dbgen.GetTenantMemberByEmailParams) (dbgen.GetTenantMemberByEmailRow, error)
 	GetTenantMembershipForUpdate(ctx context.Context, arg dbgen.GetTenantMembershipForUpdateParams) (dbgen.TenantMembership, error)
 	CountTenantOwners(ctx context.Context, tenantID pgtype.UUID) (int64, error)
-	RequireNewPassword(ctx context.Context, id pgtype.UUID) error
+	RequireNewPassword(ctx context.Context, arg dbgen.RequireNewPasswordParams) (int64, error)
 	UpdateTenantMembershipRole(ctx context.Context, arg dbgen.UpdateTenantMembershipRoleParams) (dbgen.TenantMembership, error)
 	ActivateTenantMembershipRole(ctx context.Context, arg dbgen.ActivateTenantMembershipRoleParams) (dbgen.TenantMembership, error)
 	LockTenantStaff(ctx context.Context, tenantID pgtype.UUID) error
@@ -204,6 +204,7 @@ func (h *StaffHandler) Assign(w http.ResponseWriter, r *http.Request) {
 	audit.Annotate(ctx, "newRole", string(newRole))
 
 	var member StaffMember
+	var invited bool // has to choose a password
 	err := h.inTx(ctx, func(q StaffStore) error {
 		actorRole, err := lockAndLoadActor(ctx, q, scope)
 		if err != nil {
@@ -244,9 +245,11 @@ func (h *StaffHandler) Assign(w http.ResponseWriter, r *http.Request) {
 			return fmt.Errorf("grant role: %w", err)
 		}
 		if h.Invite != nil {
-			if err := q.RequireNewPassword(ctx, userID); err != nil {
+			ended, err := q.RequireNewPassword(ctx, dbgen.RequireNewPasswordParams{ID: userID, Now: pgtype.Timestamptz{Time: time.Now(), Valid: true}})
+			if err != nil {
 				return fmt.Errorf("end the old password: %w", err)
 			}
+			invited = ended > 0
 		}
 		member, err = loadMember(ctx, q, scope.tenantID, userID)
 		return err
@@ -255,7 +258,7 @@ func (h *StaffHandler) Assign(w http.ResponseWriter, r *http.Request) {
 		writeStaffError(w, r, err)
 		return
 	}
-	if h.Invite != nil {
+	if invited {
 		if err := h.Invite(ctx, member.Email); err != nil {
 			zerolog.Ctx(ctx).Error().Err(err).Msg("mail the new staff member") // "forgot password" does the same
 		}

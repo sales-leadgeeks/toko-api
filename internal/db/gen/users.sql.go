@@ -106,7 +106,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (GetUserByEm
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, name, email, phone, roles, email_verified_at, locale, created_at, updated_at
+SELECT id, name, email, phone, roles, email_verified_at, locale, created_at, updated_at, tokens_valid_from
 FROM users
 WHERE id = $1
 LIMIT 1
@@ -122,6 +122,7 @@ type GetUserByIDRow struct {
 	Locale          string             `json:"locale"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	TokensValidFrom pgtype.Timestamptz `json:"tokens_valid_from"`
 }
 
 func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (GetUserByIDRow, error) {
@@ -137,24 +138,42 @@ func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (GetUserByIDR
 		&i.Locale,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TokensValidFrom,
 	)
 	return i, err
 }
 
-const requireNewPassword = `-- name: RequireNewPassword :exec
+const requireNewPassword = `-- name: RequireNewPassword :execrows
 WITH ended AS (
-  DELETE FROM sessions s WHERE s.user_id = $1
+  UPDATE users u SET password_hash = '!', updated_at = now(), tokens_valid_from = date_trunc('second', $1::timestamptz)
+  WHERE u.id = $2 AND u.tokens_valid_from IS NULL AND NOT 'admin' = ANY(u.roles)
+  RETURNING u.id
+), signed_out AS (
+  DELETE FROM sessions s USING ended WHERE s.user_id = ended.id
 ), pushes AS (
-  DELETE FROM push_subscriptions p WHERE p.user_id = $1
+  DELETE FROM push_subscriptions p USING ended WHERE p.user_id = ended.id
+), codes AS (
+  DELETE FROM user_recovery_codes c USING ended WHERE c.user_id = ended.id
+), factors AS (
+  DELETE FROM user_two_factor f USING ended WHERE f.user_id = ended.id
 )
-UPDATE users u SET password_hash = '!', updated_at = now() WHERE u.id = $1
+SELECT id FROM ended
 `
 
+type RequireNewPasswordParams struct {
+	Now pgtype.Timestamptz `json:"now"`
+	ID  pgtype.UUID        `json:"id"`
+}
+
 // For somebody who becomes staff: anybody can have registered their address and still
-// know the password. No password matches the new value; a mailed link sets one.
-func (q *Queries) RequireNewPassword(ctx context.Context, id pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, requireNewPassword, id)
-	return err
+// know the password. No password matches the new value; a mailed link sets one. Once is
+// enough: nobody can sign in with a password from before.
+func (q *Queries) RequireNewPassword(ctx context.Context, arg RequireNewPasswordParams) (int64, error) {
+	result, err := q.db.Exec(ctx, requireNewPassword, arg.Now, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const resetPassword = `-- name: ResetPassword :one
@@ -174,6 +193,7 @@ WITH claimed AS (
 )
 UPDATE users u
 SET password_hash = $1, updated_at = now(),
+    tokens_valid_from = date_trunc('second', $2::timestamptz), -- tokens carry whole seconds
     email_verified_at = COALESCE(u.email_verified_at, now()) -- the token came to the address
 FROM claimed
 WHERE u.id = claimed.reset_user
@@ -193,8 +213,8 @@ type ResetPasswordRow struct {
 	Locale string `json:"locale"`
 }
 
-// Uses a reset token up, sets the password, and ends every session, push subscription
-// and other reset of the user. Only the first of several requests with one token gets a row.
+// Uses a reset token up, sets the password, and ends every session, access token, push
+// subscription and other reset of the user. Only the first of several requests with one token gets a row.
 func (q *Queries) ResetPassword(ctx context.Context, arg ResetPasswordParams) (ResetPasswordRow, error) {
 	row := q.db.QueryRow(ctx, resetPassword,
 		arg.PasswordHash,

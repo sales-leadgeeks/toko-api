@@ -398,12 +398,21 @@ func TestTwoFactorIntegration(t *testing.T) {
 		require.Equal(t, 1, f.count(`SELECT count(*) FROM sessions WHERE user_id = $1`, f.user))
 	})
 
+	t.Run("a new password ends a sign-in that was begun with the old one", func(t *testing.T) {
+		f := newAuthFixture(t)
+		secret, _ := f.enableTwoFactor()
+		challenge := f.challenge()
+		f.now = f.now.Add(time.Second)
+		f.db.Exec(`UPDATE users SET tokens_valid_from = $2 WHERE email = $1`, f.email, f.now)
+		requireCode(t, verify(f, challenge, f.code(secret)), "TWO_FACTOR_CHALLENGE_EXPIRED")
+		require.NoError(t, verify(f, f.challenge(), f.code(secret)))
+	})
 	t.Run("the two kinds of token do not replace each other", func(t *testing.T) {
 		f := newAuthFixture(t)
 		access := f.login().AccessToken
 		secret, _ := f.enableTwoFactor()
 		challenge := f.challenge()
-		_, err := f.svc.ParseAccessToken(challenge)
+		_, _, err := f.svc.ParseAccessToken(challenge)
 		requireCode(t, err, "UNAUTHORIZED")
 		requireCode(t, verify(f, access, f.code(secret)), "TWO_FACTOR_CHALLENGE_EXPIRED")
 		f.now = f.now.Add(twoFactorChallengeTTL + time.Second)

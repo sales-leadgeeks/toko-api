@@ -1191,6 +1191,7 @@ type User struct {
 	Phone           pgtype.Text        `json:"phone"`
 	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
 	Locale          string             `json:"locale"`
+	TokensValidFrom pgtype.Timestamptz `json:"tokens_valid_from"`
 }
 
 type UserPrivacyPreference struct {

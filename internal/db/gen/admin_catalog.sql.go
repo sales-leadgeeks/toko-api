@@ -1142,6 +1142,32 @@ func (q *Queries) AdminReplaceProductImages(ctx context.Context, arg AdminReplac
 	return err
 }
 
+const adminReturnedSince = `-- name: AdminReturnedSince :one
+SELECT EXISTS (
+  SELECT 1 FROM (
+    SELECT sum(r.qty) OVER (ORDER BY r.updated_at DESC, r.id DESC) AS returned
+    FROM inventory_reservations r
+    WHERE r.tenant_id = $1 AND r.variant_id = $2
+      AND r.status IN ('RELEASED', 'EXPIRED') AND r.updated_at > now() - interval '12 hours'
+  ) newest
+  WHERE newest.returned = $3::bigint
+)::boolean AS returned
+`
+
+type AdminReturnedSinceParams struct {
+	TenantID  pgtype.UUID `json:"tenant_id"`
+	VariantID pgtype.UUID `json:"variant_id"`
+	Qty       int64       `json:"qty"`
+}
+
+// The opposite: orders that ended in the last 12 hours gave exactly qty pieces back.
+func (q *Queries) AdminReturnedSince(ctx context.Context, arg AdminReturnedSinceParams) (bool, error) {
+	row := q.db.QueryRow(ctx, adminReturnedSince, arg.TenantID, arg.VariantID, arg.Qty)
+	var returned bool
+	err := row.Scan(&returned)
+	return returned, err
+}
+
 const adminSetProductStockFlag = `-- name: AdminSetProductStockFlag :exec
 UPDATE products
 SET in_stock   = $1,

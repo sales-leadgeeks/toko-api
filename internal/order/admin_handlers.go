@@ -30,6 +30,7 @@ type AdminOrderStore interface {
 	AdminGetOrderStatus(ctx context.Context, arg dbgen.AdminGetOrderStatusParams) (dbgen.OrderStatus, error)
 	AdminUpdateOrderStatusIfAllowed(ctx context.Context, arg dbgen.AdminUpdateOrderStatusIfAllowedParams) (pgtype.UUID, error)
 	IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (bool, error)
+	HasReversedPayment(ctx context.Context, orderID pgtype.UUID) (bool, error)
 }
 
 // AdminHandler provides administrative order management endpoints.
@@ -110,11 +111,10 @@ func (h *AdminHandler) changeStatus(ctx context.Context, tenantID, orderID pgtyp
 		}
 	}
 	if target == dbgen.OrderStatusCANCELLED && current == dbgen.OrderStatusPACKED {
-		// A packed order is cancelled only when there is nothing left to send it for.
-		if refunded, err := h.Q.IsOrderRefunded(ctx, orderID); err != nil {
-			return fmt.Errorf("look for a refund: %w", err)
-		} else if !refunded {
-			return common.NewAppError("INVALID_STATE", "a packed order can be cancelled only after it was refunded in full", http.StatusConflict, nil)
+		if gone, err := moneyIsGone(ctx, h.Q, orderID); err != nil {
+			return err
+		} else if !gone {
+			return common.NewAppError("INVALID_STATE", "a packed order can be cancelled only after its payment was refunded in full or taken back", http.StatusConflict, nil)
 		}
 	}
 	if h.Shipments != nil {
@@ -131,21 +131,46 @@ func (h *AdminHandler) changeStatus(ctx context.Context, tenantID, orderID pgtyp
 		if current == dbgen.OrderStatusPAID || current == dbgen.OrderStatusPACKED {
 			cancel = h.cancelPaid
 		}
-		switch err := cancel(ctx, tenantID, orderID); {
-		case errors.Is(err, errOrderStatusChanged):
-			return common.NewAppError("ORDER_STATUS_CHANGED", "order status changed concurrently; reload and retry", http.StatusConflict, err)
-		case errors.Is(err, errOrderNotFound):
-			return common.ErrNotFound("order not found")
-		case err != nil:
-			return fmt.Errorf("cancel order: %w", err)
-		}
-	} else if _, err := h.Q.AdminUpdateOrderStatusIfAllowed(ctx, dbgen.AdminUpdateOrderStatusIfAllowedParams{ID: orderID, TenantID: tenantID, Status: target}); err != nil {
+		return cancelError(cancel(ctx, tenantID, orderID))
+	}
+	if _, err := h.Q.AdminUpdateOrderStatusIfAllowed(ctx, dbgen.AdminUpdateOrderStatusIfAllowedParams{ID: orderID, TenantID: tenantID, Status: target}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return common.NewAppError("INVALID_STATE", "state transition not allowed", http.StatusConflict, err)
 		}
 		return fmt.Errorf("update order status: %w", err)
 	}
 	return nil
+}
+
+func cancelError(err error) error {
+	switch {
+	case errors.Is(err, errOrderStatusChanged):
+		return common.NewAppError("ORDER_STATUS_CHANGED", "order status changed concurrently; reload and retry", http.StatusConflict, err)
+	case errors.Is(err, errOrderNotFound):
+		return common.ErrNotFound("order not found")
+	case err != nil:
+		return fmt.Errorf("cancel order: %w", err)
+	}
+	return nil
+}
+
+// moneyIsGone reports that there is nothing left to send a packed order for.
+func moneyIsGone(ctx context.Context, q interface {
+	IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (bool, error)
+	HasReversedPayment(ctx context.Context, orderID pgtype.UUID) (bool, error)
+}, orderID pgtype.UUID) (bool, error) {
+	refunded, err := q.IsOrderRefunded(ctx, orderID)
+	if err != nil {
+		return false, fmt.Errorf("look for a refund: %w", err)
+	}
+	if refunded {
+		return true, nil
+	}
+	reversed, err := q.HasReversedPayment(ctx, orderID)
+	if err != nil {
+		return false, fmt.Errorf("look for a reversed payment: %w", err)
+	}
+	return reversed, nil
 }
 
 // cancelPending cancels a PENDING_PAYMENT order of tenantID and releases what
@@ -200,7 +225,7 @@ func (h *AdminHandler) cancelPending(ctx context.Context, tenantID, orderID pgty
 	return nil
 }
 
-// cancelPaid cancels a PAID order, or a PACKED one that was refunded, of tenantID and returns its stock and
+// cancelPaid cancels a PAID order, or a PACKED one whose money is gone, of tenantID and returns its stock and
 // flash-sale quota, with the same lock order and errors as cancelPending. It
 // never calls the payment provider: a captured payment keeps its status, which
 // puts it in the refund-needed list (GET /admin/payments/refund-needed) until
@@ -236,6 +261,13 @@ func (h *AdminHandler) cancelPaid(ctx context.Context, tenantID, orderID pgtype.
 		for _, p := range payments {
 			if p.Status == dbgen.PaymentStatusPAID || p.Status == dbgen.PaymentStatusPARTIALLYREFUNDED {
 				captured = append(captured, p)
+			}
+		}
+		if ord.Status == dbgen.OrderStatusPACKED { // it may have been packed only now
+			if gone, err := moneyIsGone(ctx, qtx, orderID); err != nil {
+				return err
+			} else if !gone {
+				return errOrderStatusChanged
 			}
 		}
 		if err := expirePendingPayments(ctx, qtx, orderID, "admin"); err != nil {

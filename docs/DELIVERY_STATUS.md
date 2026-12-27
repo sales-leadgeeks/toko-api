@@ -207,5 +207,10 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   three days.
 - 2026-12-27: Whoever becomes staff chooses a new password by mail. An address can have been
   registered by somebody else. Without a mail server nothing changes.
+- 2026-12-27: Only platform administrators open stores (`STORE_SIGNUP_ENABLED=false`). The storefront
+  does not offer it, and an owner can start work that all stores feel. Large catalog changes also wait
+  for each other, so that they never take more than two database connections.
+- 2026-12-27: Points taken for a refund that failed later are not given back by themselves. It needs a
+  gateway that gives an accepted refund up and a return that is then closed without one.
 - 2026-12-27: When one variant price in a product form was changed, the server takes all of them
   as meant. Only a form in which none was changed lets the variants follow the product.

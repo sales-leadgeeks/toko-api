@@ -121,8 +121,16 @@ type variantPayload struct {
 	WeightGram weightField `json:"weightGram"`
 }
 
-// validateVariants refuses prices and stocks below zero.
+// maxProductParts is the most variants, images or specs of one product.
+const maxProductParts = 500
+
+// validateVariants refuses prices and stocks below zero, and endless lists.
 func (p productPayload) validateVariants() error {
+	for field, count := range map[string]int{"variants": len(p.Variants), "images": len(p.Images), "specs": len(p.Specs)} {
+		if count > maxProductParts {
+			return common.ErrValidation(field, fmt.Sprintf("a product can have at most %d %s", maxProductParts, field))
+		}
+	}
 	for i, v := range p.Variants {
 		if v.Price != nil && *v.Price < 0 {
 			return common.ErrValidation(fmt.Sprintf("variants.%d.price", i), "price must be zero or greater")
@@ -956,15 +964,19 @@ func stockToSet(ctx context.Context, q dbgen.Querier, tenantID, productID, varia
 		return want, errStockChanged(variantID, stock)
 	}
 	// The product form sends every variant with the stock it was opened with. When that
-	// is what orders have taken since, it can be old or meant: staff have to say.
-	if *sent.Stock > stock {
-		sold, err := q.AdminSoldSince(ctx, dbgen.AdminSoldSinceParams{TenantID: tenantID, VariantID: variantID, Qty: int64(*sent.Stock) - int64(stock)})
-		if err != nil {
-			return want, err
-		}
-		if sold {
-			return want, errStockChanged(variantID, stock)
-		}
+	// is what orders have taken or given back since, it can be old or meant: staff have to
+	// say.
+	var old bool
+	if more := int64(*sent.Stock) - int64(stock); more > 0 {
+		old, err = q.AdminSoldSince(ctx, dbgen.AdminSoldSinceParams{TenantID: tenantID, VariantID: variantID, Qty: more})
+	} else {
+		old, err = q.AdminReturnedSince(ctx, dbgen.AdminReturnedSinceParams{TenantID: tenantID, VariantID: variantID, Qty: -more})
+	}
+	if err != nil {
+		return want, err
+	}
+	if old {
+		return want, errStockChanged(variantID, stock)
 	}
 	return want, nil
 }
@@ -984,6 +996,11 @@ func (h *CatalogHandler) inTx(ctx context.Context, f func(dbgen.Querier) error) 
 	if h.Pool == nil {
 		return f(h.Q)
 	}
+	done, err := catalogTurn(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	return txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
 		tx, err := h.Pool.Begin(ctx)
 		if err != nil {

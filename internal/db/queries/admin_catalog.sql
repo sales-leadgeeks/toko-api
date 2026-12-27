@@ -373,6 +373,18 @@ SELECT EXISTS (
   WHERE newest.sold = sqlc.arg(qty)::bigint
 )::boolean AS sold;
 
+-- name: AdminReturnedSince :one
+-- The opposite: orders that ended in the last 12 hours gave exactly qty pieces back.
+SELECT EXISTS (
+  SELECT 1 FROM (
+    SELECT sum(r.qty) OVER (ORDER BY r.updated_at DESC, r.id DESC) AS returned
+    FROM inventory_reservations r
+    WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.variant_id = sqlc.arg(variant_id)
+      AND r.status IN ('RELEASED', 'EXPIRED') AND r.updated_at > now() - interval '12 hours'
+  ) newest
+  WHERE newest.returned = sqlc.arg(qty)::bigint
+)::boolean AS returned;
+
 -- name: AdminUpdateProductVariant :one
 UPDATE product_variants
 SET sku        = COALESCE(sqlc.narg(sku), sku),

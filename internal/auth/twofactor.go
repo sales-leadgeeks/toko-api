@@ -277,6 +277,9 @@ func (s *Service) VerifyTwoFactor(ctx context.Context, challenge, code, userAgen
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("load user: %w", err)
 	}
+	if token.IssuedAt().Before(user.TokensValidFrom.Time) {
+		return LoginResult{}, expired // the password it came from is no longer valid
+	}
 	return s.startSession(ctx, id, convertUserFromGet(user), userAgent, ip)
 }
 

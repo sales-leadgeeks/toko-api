@@ -181,6 +181,7 @@ func newContract(t *testing.T, overrides ...string) *contract {
 		"TWO_FACTOR_ENCRYPTION_KEY":     base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("k"), 32)),
 		"RATE_LIMIT_PUSH_TEST_MAX":      "100000",
 		"RATE_LIMIT_SHIPPING_QUOTE_MAX": "100000",
+		"STORE_SIGNUP_ENABLED":          "true",
 		"CHECKOUT_MAX_UNPAID_ORDERS":    "0",
 		"SHIPPING_PROVIDER":             "rajaongkir-mock",
 		"SHIPPING_WEBHOOK_SECRET":       "contract",

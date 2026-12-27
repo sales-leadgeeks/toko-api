@@ -86,6 +86,7 @@ func (h *AdminHandler) changeBulk(ctx context.Context, tenantID, id pgtype.UUID,
 		if status != dbgen.OrderStatusPENDINGPAYMENT {
 			return common.NewAppError("INVALID_STATE", "only unpaid orders can be cancelled together", http.StatusConflict, nil)
 		}
+		return cancelError(h.cancelPending(ctx, tenantID, id)) // refuses one that is paid by now
 	}
 	return h.changeStatus(ctx, tenantID, id, target)
 }

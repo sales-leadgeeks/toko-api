@@ -386,6 +386,8 @@ is recorded at once; the worker job `refunds` asks the provider every hour (`JOB
   the notification `refund.failed`, the log has `refund.failed`, and the alert `PaymentRefundNeeded` fires with the reason `refund_failed`.
 - Repeat the refund on the return, or pay the customer by hand and send `{"method": "manual"}`. The customer was told that the
   money is on its way, so write to them.
+- With the loyalty program on, the points that were taken for the refund stay taken. They fit again when the refund is
+  repeated; when the return is closed without one, tell the customer.
 - `refund follow-up: the gateway did not tell` for days: look the refund up in the provider's dashboard.
 
 ## Payments under review or taken back
@@ -394,7 +396,7 @@ is recorded at once; the worker job `refunds` asks the provider every hour (`JOB
   notification settles or ends the order.
 - **Taken back:** the log line `payment.reversed` means that a captured payment was cancelled or charged back at the provider.
   Nothing changes by itself; staff get the notification `payment.reversed`. Do not ship the order before it is clear. If the
-  money is gone, cancel the order with `PATCH /api/v1/admin/orders/{id}/status`. That puts the payment on the list of refunds;
+  money is gone, cancel the order, also a packed one, with `PATCH /api/v1/admin/orders/{id}/status`. That puts the payment on the list of refunds;
   close it there with `POST /api/v1/admin/payments/{id}/mark-refunded` and **do not** pay the customer: the provider did.
 
 ## Payment amount mismatch

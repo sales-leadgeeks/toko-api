@@ -72,11 +72,11 @@ func (m Middleware) authenticateRequest(r *http.Request) (context.Context, error
 	if token == "" {
 		return r.Context(), errNoToken
 	}
-	userID, err := m.Service.ParseAccessToken(token)
+	userID, issued, err := m.Service.ParseAccessToken(token)
 	if err != nil {
 		return r.Context(), err
 	}
-	return common.WithUserID(r.Context(), userID), nil
+	return common.WithTokenTime(common.WithUserID(r.Context(), userID), issued), nil
 }
 
 func (m Middleware) extractToken(r *http.Request) string {

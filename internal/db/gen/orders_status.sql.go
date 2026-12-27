@@ -22,6 +22,23 @@ func (q *Queries) GetOrderStatus(ctx context.Context, id pgtype.UUID) (OrderStat
 	return status, err
 }
 
+const hasReversedPayment = `-- name: HasReversedPayment :one
+SELECT EXISTS (
+  SELECT 1 FROM payments p
+  JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'
+  JOIN payment_events back ON back.payment_id = p.id AND back.status = 'FAILED' AND back.created_at > paid.created_at
+  WHERE p.order_id = $1 AND p.status = 'PAID'
+)::boolean AS reversed
+`
+
+// The provider took a payment of the order back after it was captured.
+func (q *Queries) HasReversedPayment(ctx context.Context, orderID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasReversedPayment, orderID)
+	var reversed bool
+	err := row.Scan(&reversed)
+	return reversed, err
+}
+
 const isOrderRefunded = `-- name: IsOrderRefunded :one
 SELECT (EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status = 'REFUNDED')
     AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')

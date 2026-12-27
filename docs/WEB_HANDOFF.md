@@ -719,7 +719,7 @@ The same form sends every variant with the stock and price it was opened with. S
 stock then stays when nobody changed it, and `409 STOCK_CHANGED` (`details: {"variantId",
 "stock"}`) says that it changed while staff wanted to change it too: show the new number and ask
 again. Without `stockBaseline` the server cannot tell an old number from a new one: a stock that
-could be the one before some of today's orders is refused with the same error, and its message
+could be the one before orders took or gave back pieces is refused with the same error, and its message
 tells staff what to enter. When the price of the product changes, the variants that cost the same
 follow; leave `price` out of the variants staff did not edit.
 
@@ -1345,7 +1345,7 @@ A provider can give up a refund days after it accepted it. The return is then `A
 An order that was refunded in full before it was packed cannot be packed any more: `409
 ORDER_REFUNDED` from `PATCH /admin/orders/{id}/status` and `POST /admin/orders/{id}/shipment`.
 Offer to cancel it, which returns its stock. A `PACKED` order can be cancelled too once it was
-refunded in full.
+refunded in full or the provider took its payment back.
 
 Two more notifications for staff with `refunds:write`: `payment.proof_uploaded` (`data:
 {"orderId", "orderNumber"}`), the first transfer proof of an order, and `payment.reversed`
@@ -1371,7 +1371,10 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
 - Registration now sends the mail that confirms the address; `/verify-email` stays as it is.
 - `POST /auth/2fa/setup` answers `409 EMAIL_NOT_VERIFIED` until the address is confirmed.
 - A password has 8 to 200 characters, the subject of a support ticket at most 200 and a message
-  at most 10000. `POST /onboarding` takes a name of at most 100 characters, and answers `409
+  at most 10000. A name of an account has at most 200, a phone number 50 and each text of an address
+  500, and an account at most 100 addresses (`409 LIMIT_REACHED`).
+- `POST /onboarding` is for platform administrators (`403 FORBIDDEN`), unless the server has
+  `STORE_SIGNUP_ENABLED=true`. It takes a name of at most 100 characters and answers `409
   LIMIT_REACHED` for an account that owns ten stores.
 - `POST /carts/{id}/quote/shipping`, `POST /checkout/draft` and `POST /checkout` together answer
   `429` after 30 requests of one customer in a minute, and an upload
@@ -1384,10 +1387,12 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
 - Links to reset a password or to confirm an address work once. A new password ends the other
   reset links.
 - `POST /checkout` answers `409 TOO_MANY_UNPAID_ORDERS` (`details: {"unpaid": 5}`) for a customer
-  with five unpaid orders. **UI:** show the message with a link to the orders.
+  with five unpaid orders of the last three days. **UI:** show the message with a link to the orders.
 - `POST /auth/register` answers `400 VALIDATION_ERROR` for something that is not an address.
-- Somebody who is made staff is signed out everywhere and gets a mail with a link to
-  `/reset-password`; the old password no longer works. **UI:** say so after `POST /admin/staff`.
+- Somebody who is made staff for the first time is signed out everywhere and gets a mail with a link
+  to `/reset-password`; the old password no longer works. Whoever chose a password through such a
+  link before keeps it. **UI:** say so after `POST /admin/staff`.
+- Access tokens from before a password reset are refused (`401`), like expired ones.
 - `POST /admin/staff` answers `409 EMAIL_NOT_VERIFIED` for a user who has not confirmed the
   mail address. **UI:** ask them to confirm it first.
 - `PATCH /push/preferences` changes only the values that are sent.

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5"
@@ -100,13 +102,56 @@ func isLockConflict(err error) bool {
 	return false
 }
 
+// catalogWrites leaves the other database connections to the shop while large changes of
+// the catalog run.
+var catalogWrites = make(chan struct{}, 2)
+
+// catalogWait is how long a change waits for its turn.
+const catalogWait = 15 * time.Second
+
+// catalogTurn waits for one of the places. The caller gives it back with done.
+func catalogTurn(ctx context.Context) (done func(), err error) {
+	timer := time.NewTimer(catalogWait)
+	defer timer.Stop()
+	select {
+	case catalogWrites <- struct{}{}:
+		return sync.OnceFunc(func() { <-catalogWrites }), nil
+	case <-timer.C:
+		return nil, common.NewAppError("UNAVAILABLE", "other changes of products are still running, please try again", http.StatusServiceUnavailable, nil)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// catalogTx gives its turn back when it ends.
+type catalogTx struct {
+	pgx.Tx
+	done func()
+}
+
+func (t catalogTx) Commit(ctx context.Context) error {
+	defer t.done()
+	return t.Tx.Commit(ctx)
+}
+
+func (t catalogTx) Rollback(ctx context.Context) error {
+	defer t.done()
+	return t.Tx.Rollback(ctx)
+}
+
 // beginCatalogTx starts a transaction with a bounded lock wait so a bulk or
 // import request never stalls checkout for longer than 5 seconds.
 func beginCatalogTx(ctx context.Context, pool TxBeginner) (pgx.Tx, error) {
-	tx, err := pool.Begin(ctx)
+	done, err := catalogTurn(ctx)
 	if err != nil {
 		return nil, err
 	}
+	started, err := pool.Begin(ctx)
+	if err != nil {
+		done()
+		return nil, err
+	}
+	tx := catalogTx{Tx: started, done: done}
 	if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '5s'"); err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, err

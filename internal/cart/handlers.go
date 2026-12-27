@@ -43,6 +43,10 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	if anonID == "" {
 		anonID = uuid.NewString()
 	}
+	if err := common.CheckAnonID(anonID); err != nil {
+		common.WriteError(w, r, err, "create cart")
+		return
+	}
 	cart, err := h.Svc.EnsureCart(r.Context(), nil, &anonID)
 	if err != nil {
 		common.WriteError(w, r, err, "create cart")
@@ -173,6 +177,10 @@ func (h *Handler) GetActive(w http.ResponseWriter, r *http.Request) {
 	switch owner := r.URL.Query().Get("owner"); owner {
 	case "":
 		if id := strings.TrimSpace(r.URL.Query().Get("anonId")); id != "" {
+			if err := common.CheckAnonID(id); err != nil {
+				common.WriteError(w, r, err, "load active cart")
+				return
+			}
 			anonID = &id
 		}
 	case "me":

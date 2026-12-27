@@ -184,6 +184,8 @@ func TestSampleAccountsAreForDevelopment(t *testing.T) {
 		c := newContract(t, "APP_ENV="+env)
 		c.exec(`UPDATE users SET password_hash = $2 WHERE id = $1`, c.owner.id, sample)
 		c.call(request{op: "POST /api/v1/auth/login", want: want, body: obj{"email": c.owner.email, "password": "password123"}})
+		c.call(request{op: "POST /api/v1/auth/password/forgot", want: 204, body: obj{"email": c.owner.email}})
+		require.Equal(t, env == "development", c.db.Int(`SELECT count(*) FROM password_resets WHERE user_id = $1`, c.owner.id) == 1, env)
 		accounts, err := auth.EndSampleSessions(context.Background(), c.db.Pool)
 		require.NoError(t, err)
 		require.Positive(t, accounts)
@@ -204,9 +206,45 @@ func TestNewStaffChooseANewPassword(t *testing.T) {
 	c.call(assign)
 	c.call(request{op: "POST /api/v1/auth/login", want: 401, body: obj{"email": a.email, "password": a.password}})
 	require.Zero(t, c.db.Int(`SELECT count(*) FROM sessions WHERE user_id = $1`, a.id))
+	// The token from before must not get the new rights. Tokens carry whole seconds.
+	c.exec(`UPDATE users SET tokens_valid_from = tokens_valid_from + interval '1 second' WHERE id = $1`, a.id)
+	c.call(request{op: "GET /api/v1/admin/customers/export", as: a, want: 401})
+	c.call(request{op: "GET /api/v1/auth/me", as: a, want: 401})
+	time.Sleep(time.Second)
 	a2 := account{email: a.email, password: "Chosen-by-ani-1"}
 	c.call(request{op: "POST /api/v1/auth/password/reset", want: 204, body: obj{"token": c.mailedToken(a, "/reset-password"), "newPassword": a2.password}})
-	c.call(request{op: "GET /api/v1/admin/orders", as: c.signIn(a2), want: 200})
+	a2 = c.signIn(a2)
+	a2.id = a.id
+	c.call(request{op: "GET /api/v1/admin/orders", as: a2, want: 200})
+
+	// Only once: staff of a store cannot sign somebody out again and again.
+	c.call(request{op: "DELETE /api/v1/admin/staff/{userId}", path: []string{a.id}, as: c.owner, want: 204})
+	c.call(assign)
+	c.call(request{op: "GET /api/v1/admin/orders", as: a2, want: 200})
+	c.signIn(a2)
+	require.Empty(t, c.mail.take(a.email, "/reset-password"))
+}
+
+// Every customer could open one otherwise, and use the server as its owner.
+func TestStoresAreOpenedByPlatformAdministrators(t *testing.T) {
+	c := newContract(t, "STORE_SIGNUP_ENABLED=false")
+	open := request{op: "POST /api/v1/onboarding", as: c.customer, want: 403, body: obj{"name": "Mine", "slug": "mine-" + c.run}}
+	c.call(open)
+	open.as, open.want = c.platform, 201
+	c.call(open)
+}
+
+func TestOneAccountCannotFillTheDatabase(t *testing.T) {
+	c := newContract(t)
+	long := addressBody()
+	long["addressLine2"] = strings.Repeat("x", 501)
+	c.call(request{op: "POST /api/v1/users/me/addresses", as: c.customer, want: 400, body: long})
+	c.call(request{op: "PATCH /api/v1/users/me", as: c.customer, want: 400, body: obj{"name": strings.Repeat("x", 201)}})
+	c.call(request{op: "PATCH /api/v1/users/me", as: c.customer, want: 400, body: obj{"phone": strings.Repeat("1", 51)}})
+	c.call(request{op: "POST /api/v1/carts", want: 400, body: obj{"anonId": strings.Repeat("x", 129)}})
+	c.exec(`INSERT INTO addresses(user_id, label) SELECT $1, 'x' FROM generate_series(1, 99)`, c.customer.id)
+	c.call(request{op: "POST /api/v1/users/me/addresses", as: c.customer, want: 201, body: addressBody()})
+	require.Equal(t, "LIMIT_REACHED", c.call(request{op: "POST /api/v1/users/me/addresses", as: c.customer, want: 409, body: addressBody()}).str("error.code"))
 }
 
 func TestRegistrationMailCannotFloodAnAddress(t *testing.T) {

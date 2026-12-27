@@ -17,6 +17,15 @@ WHERE id = sqlc.arg(id)
       )
 RETURNING id;
 
+-- name: HasReversedPayment :one
+-- The provider took a payment of the order back after it was captured.
+SELECT EXISTS (
+  SELECT 1 FROM payments p
+  JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'
+  JOIN payment_events back ON back.payment_id = p.id AND back.status = 'FAILED' AND back.created_at > paid.created_at
+  WHERE p.order_id = $1 AND p.status = 'PAID'
+)::boolean AS reversed;
+
 -- name: IsOrderRefunded :one
 -- Everything the customer paid for the goods was returned. A second payment for the same
 -- order is returned apart from that.

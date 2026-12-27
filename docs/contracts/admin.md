@@ -513,7 +513,7 @@ whose `paymentStatus` is `PAID` received a late payment and needs a manual refun
 
 **Response:** `204 No Content`
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `MISSING_TENANT`, `NOT_FOUND` (unknown order or another tenant's order), `INVALID_STATE` (transition not allowed), `ORDER_STATUS_CHANGED` (409, the order's status changed during cancellation; reload and retry), `ORDER_REFUNDED` (409, an order that was refunded in full cannot be packed or shipped; cancel it, which works for `PACKED` too then), `INTERNAL`.
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `MISSING_TENANT`, `NOT_FOUND` (unknown order or another tenant's order), `INVALID_STATE` (transition not allowed), `ORDER_STATUS_CHANGED` (409, the order's status changed during cancellation; reload and retry), `ORDER_REFUNDED` (409, an order that was refunded in full cannot be packed or shipped; cancel it. `PACKED` can become `CANCELLED` only then, or when the provider took the payment back), `INTERNAL`.
 
 ---
 
@@ -1568,11 +1568,12 @@ FEATURE_DISABLED` while `LOYALTY_PROGRAM_ENABLED` is off and for stores that
 - `images` and `specs` replace the whole list. `variants` does not: an entry with an `id` changes that variant, one without
   adds a new variant, and the variants that are not listed stay. No endpoint deletes a single variant.
 - A new variant without a `price` costs what the product does. The cart charges the price of the variant: when `price` of the
-  product changes, the variants that cost the same as the product before get the new price too. A variant with a price of
-  its own keeps it.
+  product changes, the variants that cost the same as the product before get the new price too, and an only variant always
+  does. Another variant with a price of its own keeps it. A price that is sent with the stored value counts as left out, unless
+  the price of another variant in the request differs from the stored one: then all sent prices are taken as they are.
 - Send `stockBaseline` with the `stock` of a variant: the stock the form was opened with. When both are equal the stock
   stays; when the stock changed since, the answer is `409 STOCK_CHANGED` (`details: {variantId, stock}`) and
-  nothing is saved. Without it, a `stock` that could be the one before some of the sales of the last 12 hours is refused with the
+  nothing is saved. Without it, a `stock` that could be the one before orders took or gave back pieces in the last 12 hours is refused with the
   same code, because the form may only have repeated it. The message says what to do and can be shown.
 - `PATCH .../stock` with `{"stock"}` sets the stock of the first variant, and creates it when the product has none.
   `{"inStock"}` sets the flag of the product. For one certain variant use `PATCH /admin/inventory/{variantId}`.

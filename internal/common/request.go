@@ -3,8 +3,10 @@ package common
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -34,18 +36,29 @@ func UserUUID(r *http.Request) (pgtype.UUID, bool) {
 // maxAnonIDLen is the longest anonId a guest may send.
 const maxAnonIDLen = 128
 
+// CheckLength refuses a text of more than most characters.
+func CheckLength(field, text string, most int) error {
+	if utf8.RuneCountInString(text) > most {
+		return ErrValidation(field, fmt.Sprintf("%s must have at most %d characters", field, most))
+	}
+	return nil
+}
+
 // GuestID checks the anonId in a request. It is "" when the request has a token: a
 // customer is known by the account, and an expired token does not say who asks.
 func GuestID(r *http.Request, anonID string) (string, error) {
 	anonID = strings.TrimSpace(anonID)
-	if len(anonID) > maxAnonIDLen {
-		return "", ErrValidation("anonId", "anonId must have at most 128 characters")
+	if err := CheckAnonID(anonID); err != nil {
+		return "", err
 	}
 	if r.Header.Get("Authorization") != "" {
 		return "", nil
 	}
 	return anonID, nil
 }
+
+// CheckAnonID refuses an anonId that is too long.
+func CheckAnonID(anonID string) error { return CheckLength("anonId", anonID, maxAnonIDLen) }
 
 // ErrBadRequest is a 400 BAD_REQUEST. message is written for the client.
 func ErrBadRequest(message string) *AppError {

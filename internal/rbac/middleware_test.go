@@ -25,9 +25,9 @@ type fakeRoleStore struct {
 	got  dbgen.GetTenantMembershipRoleParams
 }
 
-func (f *fakeRoleStore) GetTenantMembershipRole(_ context.Context, arg dbgen.GetTenantMembershipRoleParams) (string, error) {
+func (f *fakeRoleStore) GetTenantMembershipRole(_ context.Context, arg dbgen.GetTenantMembershipRoleParams) (dbgen.GetTenantMembershipRoleRow, error) {
 	f.got = arg
-	return f.role, f.err
+	return dbgen.GetTenantMembershipRoleRow{Role: f.role}, f.err
 }
 
 type fakeUserStore struct {

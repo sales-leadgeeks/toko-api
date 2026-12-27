@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/noah-isme/backend-toko/internal/common"
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/jobs"
 	"github.com/noah-isme/backend-toko/internal/payment"
@@ -116,6 +118,14 @@ func TestSavingAProductKeepsSales(t *testing.T) {
 	require.Equal(t, 50, c.stock(item.variant), "meant like this")
 	save(204, 45, nil)
 	require.Equal(t, 45, c.stock(item.variant))
+
+	// The form is open while an order holds two pieces, which come back.
+	c.order(item, c.address())
+	c.exec(`UPDATE payments SET expires_at = now() - interval '1 hour' WHERE status = 'PENDING' AND tenant_id = $1`, c.tenant)
+	c.expireOrders()
+	require.Contains(t, save(409, 43, nil).str("error.message"), "enter 45")
+	save(204, 43, 45)
+	require.Equal(t, 43, c.stock(item.variant))
 }
 
 func TestRefundedOrderIsNotPacked(t *testing.T) {
@@ -140,7 +150,17 @@ func TestRefundedOrderIsNotPacked(t *testing.T) {
 	kept := c.order(item, c.address())
 	c.pay(kept)
 	c.call(request{op: "PATCH /api/v1/admin/orders/{id}/status", path: []string{kept}, as: c.owner, want: 204, body: obj{"status": "PACKED"}})
-	c.call(request{op: "PATCH /api/v1/admin/orders/{id}/status", path: []string{kept}, as: c.owner, want: 409, body: obj{"status": "CANCELLED"}})
+	cancel := request{op: "PATCH /api/v1/admin/orders/{id}/status", path: []string{kept}, as: c.owner, want: 409, body: obj{"status": "CANCELLED"}}
+	c.call(cancel)
+	shipment := c.db.Str(`INSERT INTO shipments(tenant_id, order_id, status, courier) VALUES ($1, $2, 'PENDING', 'jne') RETURNING id::text`, c.tenant, kept)
+
+	// The provider takes the money back: nothing is left to send it for.
+	c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(kept, "chargeback")})
+	cancel.want = 204
+	c.call(cancel)
+	require.Equal(t, 50, c.stock(item.variant))
+	c.call(request{op: "POST /api/v1/webhooks/shipping/{courier}", path: []string{"jne"}, header: map[string]string{"X-Webhook-Secret": "contract"}, want: 204, body: obj{"orderId": kept, "externalStatus": "in_transit"}})
+	require.Zero(t, c.db.Int(`SELECT count(*) FROM domain_events WHERE aggregate_id = $1`, shipment), "no mail about a parcel nobody is to get")
 }
 
 func TestUnpaidOrdersHoldLittleStock(t *testing.T) {
@@ -150,6 +170,9 @@ func TestUnpaidOrdersHoldLittleStock(t *testing.T) {
 	cart := c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": c.cart(item)}}).str("data.cartId")
 	again := request{op: "POST /api/v1/checkout", as: c.customer, want: 409, body: obj{"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}}
 	require.Equal(t, "TOO_MANY_UNPAID_ORDERS", c.call(again).str("error.code"))
+	c.exec(`UPDATE orders SET created_at = created_at - interval '4 days' WHERE user_id = $1`, c.customer.id)
+	require.Zero(t, c.unpaid(), "old ones wait for the worker only")
+	c.exec(`UPDATE orders SET created_at = created_at + interval '4 days' WHERE user_id = $1`, c.customer.id)
 	c.pay(second)
 	again.want = 201
 	c.call(again)
@@ -165,6 +188,28 @@ func TestUnpaidOrdersHoldLittleStock(t *testing.T) {
 
 	bulk := c.call(request{op: "POST /api/v1/admin/orders/bulk/status", as: c.owner, want: 200, body: obj{"orderIds": list{first, second}, "status": "CANCELLED"}})
 	require.Equal(t, first+" "+second+" INVALID_STATE", bulk.str("data.updated.0")+" "+bulk.str("data.failed.0.orderId")+" "+bulk.str("data.failed.0.code"))
+}
+
+func (c *contract) unpaid() int64 {
+	user, _ := common.ParseUUID(c.customer.id)
+	tenant, _ := common.ParseUUID(c.tenant)
+	n, err := c.db.Q.CountUnpaidOrders(context.Background(), dbgen.CountUnpaidOrdersParams{TenantID: tenant, UserID: user})
+	require.NoError(c.t, err)
+	return n
+}
+
+func TestCheckoutsAtTheSameTimeCountEachOther(t *testing.T) {
+	c := newContract(t, "CHECKOUT_MAX_UNPAID_ORDERS=2", "DB_MAX_OPEN_CONNS=10")
+	item, address := c.seedCatalog("pc"), c.address()
+	var sent sync.WaitGroup
+	for range 8 {
+		body := fmt.Sprintf(`{"cartId":%q,"shippingAddressId":%q,"shippingService":"jne-REG","paymentMethod":"bank_transfer"}`, c.cart(item), address)
+		sent.Go(func() {
+			c.from("198.51.100.9", http.MethodPost, "/api/v1/checkout", body, "Authorization", "Bearer "+c.customer.token, "X-Tenant-ID", c.tenant)
+		})
+	}
+	sent.Wait()
+	require.EqualValues(t, 2, c.unpaid())
 }
 
 func TestTransferKeepsThePaymentMethodOfTheOrder(t *testing.T) {

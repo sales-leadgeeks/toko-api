@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/rs/zerolog"
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
@@ -298,6 +299,12 @@ func (s *Service) record(ctx context.Context, q queryProvider, store events.Inse
 	order, err := q.GetOrderByID(ctx, orderID)
 	if err != nil {
 		return dbgen.DomainEvent{}, fmt.Errorf("load order: %w", err)
+	}
+	if order.Status == dbgen.OrderStatusCANCELLED {
+		// The scan is kept, but nobody writes to the customer about a parcel of an order
+		// that was cancelled.
+		zerolog.Ctx(ctx).Warn().Str("order_id", uuidString(orderID)).Str("status", string(status)).Msg("shipping: the parcel of a cancelled order moves; stop it or take it back")
+		return dbgen.DomainEvent{}, nil
 	}
 	if err := events.AddCustomer(ctx, q, data, order.UserID); err != nil {
 		return dbgen.DomainEvent{}, err

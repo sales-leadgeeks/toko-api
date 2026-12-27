@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/noah-isme/backend-toko/internal/common"
+	"github.com/noah-isme/backend-toko/internal/ratelimit"
 )
 
 const (
@@ -91,7 +92,7 @@ func (h *Handler) record(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		user, signedIn := common.UserUUID(r)
-		visitor := common.ClientIP(r)
+		visitor := ratelimit.AddressKey(common.ClientIP(r))
 		if common.TokenRejected(r.Context()) {
 			visitor = "" // a customer whose consent is not known
 		}

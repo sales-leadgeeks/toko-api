@@ -17,14 +17,14 @@ WHERE email = $1
 LIMIT 1;
 
 -- name: GetUserByID :one
-SELECT id, name, email, phone, roles, email_verified_at, locale, created_at, updated_at
+SELECT id, name, email, phone, roles, email_verified_at, locale, created_at, updated_at, tokens_valid_from
 FROM users
 WHERE id = $1
 LIMIT 1;
 
 -- name: ResetPassword :one
--- Uses a reset token up, sets the password, and ends every session, push subscription
--- and other reset of the user. Only the first of several requests with one token gets a row.
+-- Uses a reset token up, sets the password, and ends every session, access token, push
+-- subscription and other reset of the user. Only the first of several requests with one token gets a row.
 WITH claimed AS (
   UPDATE password_resets r
   SET used_at = sqlc.arg(now)
@@ -41,20 +41,30 @@ WITH claimed AS (
 )
 UPDATE users u
 SET password_hash = sqlc.arg(password_hash), updated_at = now(),
+    tokens_valid_from = date_trunc('second', sqlc.arg(now)::timestamptz), -- tokens carry whole seconds
     email_verified_at = COALESCE(u.email_verified_at, now()) -- the token came to the address
 FROM claimed
 WHERE u.id = claimed.reset_user
 RETURNING u.name, u.email, u.locale;
 
--- name: RequireNewPassword :exec
+-- name: RequireNewPassword :execrows
 -- For somebody who becomes staff: anybody can have registered their address and still
--- know the password. No password matches the new value; a mailed link sets one.
+-- know the password. No password matches the new value; a mailed link sets one. Once is
+-- enough: nobody can sign in with a password from before.
 WITH ended AS (
-  DELETE FROM sessions s WHERE s.user_id = sqlc.arg(id)
+  UPDATE users u SET password_hash = '!', updated_at = now(), tokens_valid_from = date_trunc('second', sqlc.arg(now)::timestamptz)
+  WHERE u.id = sqlc.arg(id) AND u.tokens_valid_from IS NULL AND NOT 'admin' = ANY(u.roles)
+  RETURNING u.id
+), signed_out AS (
+  DELETE FROM sessions s USING ended WHERE s.user_id = ended.id
 ), pushes AS (
-  DELETE FROM push_subscriptions p WHERE p.user_id = sqlc.arg(id)
+  DELETE FROM push_subscriptions p USING ended WHERE p.user_id = ended.id
+), codes AS (
+  DELETE FROM user_recovery_codes c USING ended WHERE c.user_id = ended.id
+), factors AS (
+  DELETE FROM user_two_factor f USING ended WHERE f.user_id = ended.id
 )
-UPDATE users u SET password_hash = '!', updated_at = now() WHERE u.id = sqlc.arg(id);
+SELECT id FROM ended;
 
 -- name: UpdateUserProfile :one
 UPDATE users

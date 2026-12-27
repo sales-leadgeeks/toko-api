@@ -339,7 +339,7 @@ Authorization: Bearer <token>
 
 **Response:** `204 No Content`. Revokes every refresh session of the caller and
 clears the refresh cookie. Access tokens already issued stay valid until they
-expire. **Errors:** `401 UNAUTHORIZED`, `403 TENANT_FORBIDDEN`.
+expire; only a password reset, and becoming staff for the first time, end those too. **Errors:** `401 UNAUTHORIZED`, `403 TENANT_FORBIDDEN`.
 
 Push subscriptions of the account are deleted too: after the next sign-in send `POST /push/subscription` again when the
 browser still has a subscription. A password reset does the same.

@@ -208,11 +208,24 @@ func (s *Service) WithNow(now func() time.Time) {
 	}
 }
 
+// The longest values of an account.
+const (
+	maxName  = 200
+	maxPhone = 50
+	maxEmail = 254
+)
+
 // Register creates a customer of a store. locale is the language of the user's mail;
 // nil means the default.
 func (s *Service) Register(ctx context.Context, tenantID pgtype.UUID, name, email, password string, locale *string) (User, error) {
 	if strings.TrimSpace(name) == "" {
 		return User{}, common.NewAppError("VALIDATION_ERROR", "name is required", httpStatusBadRequest, nil)
+	}
+	if err := common.CheckLength("name", name, maxName); err != nil {
+		return User{}, err
+	}
+	if len(email) > maxEmail {
+		return User{}, common.NewAppError("VALIDATION_ERROR", "email is not valid", httpStatusBadRequest, nil)
 	}
 	normalizedEmail := strings.TrimSpace(strings.ToLower(email))
 	if normalizedEmail == "" {
@@ -391,9 +404,15 @@ func (s *Service) UpdateProfile(ctx context.Context, userID string, name, phone,
 		if trimmed == "" {
 			return User{}, common.NewAppError("VALIDATION_ERROR", "name cannot be empty", httpStatusBadRequest, nil)
 		}
+		if err := common.CheckLength("name", trimmed, maxName); err != nil {
+			return User{}, err
+		}
 		params.Name = pgtype.Text{String: trimmed, Valid: true}
 	}
 	if phone != nil {
+		if err := common.CheckLength("phone", *phone, maxPhone); err != nil {
+			return User{}, err
+		}
 		// An empty string is a deliberate "clear my phone number".
 		params.Phone = pgtype.Text{String: strings.TrimSpace(*phone), Valid: true}
 	}
@@ -490,6 +509,10 @@ func (s *Service) mailReset(ctx context.Context, email, template string) error {
 		return fmt.Errorf("load user: %w", err)
 	}
 
+	if s.refuseSample && user.PasswordHash == sampleHash {
+		return nil // nobody of the shop reads the mail of these addresses
+	}
+
 	token, err := generateToken(32)
 	if err != nil {
 		return fmt.Errorf("generate reset token: %w", err)
@@ -545,26 +568,26 @@ func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 }
 
 // ParseAccessToken validates an access token and returns the subject (user ID).
-func (s *Service) ParseAccessToken(token string) (string, error) {
+func (s *Service) ParseAccessToken(token string) (userID string, issued time.Time, err error) {
 	trimmed := strings.TrimSpace(token)
 	if trimmed == "" {
-		return "", common.NewAppError("UNAUTHORIZED", "missing token", httpStatusUnauthorized, nil)
+		return "", time.Time{}, common.NewAppError("UNAUTHORIZED", "missing token", httpStatusUnauthorized, nil)
 	}
 	algorithm, err := extractTokenAlgorithm(trimmed)
 	if err != nil {
-		return "", common.NewAppError("UNAUTHORIZED", "invalid token", httpStatusUnauthorized, err)
+		return "", time.Time{}, common.NewAppError("UNAUTHORIZED", "invalid token", httpStatusUnauthorized, err)
 	}
 	if s.validator.Algorithm != "" && algorithm != s.validator.Algorithm {
-		return "", common.NewAppError("UNAUTHORIZED", "invalid token", httpStatusUnauthorized, fmt.Errorf("unexpected token algorithm %s", algorithm))
+		return "", time.Time{}, common.NewAppError("UNAUTHORIZED", "invalid token", httpStatusUnauthorized, fmt.Errorf("unexpected token algorithm %s", algorithm))
 	}
 	parsed, err := jwt.ParseString(trimmed, jwt.WithKey(algorithm, s.secret))
 	if err != nil {
-		return "", common.NewAppError("UNAUTHORIZED", "invalid token", httpStatusUnauthorized, err)
+		return "", time.Time{}, common.NewAppError("UNAUTHORIZED", "invalid token", httpStatusUnauthorized, err)
 	}
 	if err := s.validator.Validate(parsed, algorithm, s.now()); err != nil {
-		return "", common.NewAppError("UNAUTHORIZED", "invalid token", httpStatusUnauthorized, err)
+		return "", time.Time{}, common.NewAppError("UNAUTHORIZED", "invalid token", httpStatusUnauthorized, err)
 	}
-	return parsed.Subject(), nil
+	return parsed.Subject(), parsed.IssuedAt(), nil
 }
 
 func extractTokenAlgorithm(token string) (jwa.SignatureAlgorithm, error) {

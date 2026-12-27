@@ -20,7 +20,7 @@ func NotRefunded(ctx context.Context, q interface {
 		return fmt.Errorf("look for a refund: %w", err)
 	}
 	if refunded {
-		return common.NewAppError("ORDER_REFUNDED", "this order was refunded in full; cancel it to return its stock", http.StatusConflict, nil)
+		return common.NewAppError("ORDER_REFUNDED", "this order was refunded in full; cancel it to return its stock. A second payment for it is in the list of refunds", http.StatusConflict, nil)
 	}
 	return nil
 }

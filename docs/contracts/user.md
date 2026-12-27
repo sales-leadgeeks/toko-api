@@ -133,7 +133,8 @@ Authorization: Bearer <token>
 
 `receiverName`, `phone` and `addressLine1` are required (`400 VALIDATION_ERROR`). Send a `city` too: the
 address can be saved without one, but [checkout](checkout.md) needs it to price the shipping. Texts are
-trimmed; their format is not checked. `isDefault: true` clears the flag on the other addresses.
+trimmed; their format is not checked, and each has at most 500
+characters. An account can have 100 addresses (`409 LIMIT_REACHED`). `isDefault: true` clears the flag on the other addresses.
 
 ---
 

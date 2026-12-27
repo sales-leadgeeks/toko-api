@@ -115,7 +115,11 @@ func (w *wiring) accountRoutes(v chi.Router, h *handlers) {
 		})
 	})
 	member.Get("/tenant", h.Platform.Tenant)
-	member.Post("/onboarding", h.Platform.CreateTenant)
+	stores := member
+	if !w.Config.StoreSignup {
+		stores = member.With(rbac.RequirePlatformAdmin(w.queries))
+	}
+	stores.Post("/onboarding", h.Platform.CreateTenant)
 
 	member.Route("/favorites", func(f chi.Router) {
 		f.Get("/", h.Favorites.List)

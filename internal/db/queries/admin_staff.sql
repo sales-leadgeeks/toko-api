@@ -2,11 +2,12 @@
 -- scanned by cmd/tools/tenant_guard (admin_ prefix).
 
 -- name: GetTenantMembershipRole :one
-SELECT role
-FROM tenant_memberships
-WHERE tenant_id = sqlc.arg(tenant_id)
-  AND user_id = sqlc.arg(user_id)
-  AND status = 'ACTIVE';
+SELECT m.role, u.tokens_valid_from
+FROM tenant_memberships m
+JOIN users u ON u.id = m.user_id
+WHERE m.tenant_id = sqlc.arg(tenant_id)
+  AND m.user_id = sqlc.arg(user_id)
+  AND m.status = 'ACTIVE';
 
 -- name: GetTenantMembershipForUpdate :one
 SELECT tenant_id, user_id, role, status, created_at, updated_at

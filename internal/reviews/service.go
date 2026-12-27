@@ -54,18 +54,26 @@ func reviewFrom(row dbgen.ListProductReviewsRow) Review {
 	}
 }
 
+func errExists() error {
+	return common.NewAppError("REVIEW_EXISTS", "you have already reviewed this product", http.StatusConflict, nil)
+}
+
+// CanReview is asked before photos are read. The constraint decides when two reviews are
+// sent at once.
+func (s *Service) CanReview(ctx context.Context, in Scope, userID pgtype.UUID) error {
+	found, err := s.Q.HasReviewed(ctx, dbgen.HasReviewedParams{ProductID: in.ProductID, UserID: userID, TenantID: in.TenantID})
+	if err != nil {
+		return fmt.Errorf("look for a review: %w", err)
+	}
+	if found {
+		return errExists()
+	}
+	return nil
+}
+
 // Create stores the customer's one review of the product. files are photos as
 // they were uploaded.
 func (s *Service) Create(ctx context.Context, in Scope, userID pgtype.UUID, rating int32, comment string, files [][]byte) (Review, error) {
-	exists := common.NewAppError("REVIEW_EXISTS", "you have already reviewed this product", http.StatusConflict, nil)
-	if len(files) > 0 {
-		// Before the work on the photos. The constraint decides when two are sent at once.
-		if found, err := s.Q.HasReviewed(ctx, dbgen.HasReviewedParams{ProductID: in.ProductID, UserID: userID, TenantID: in.TenantID}); err != nil {
-			return Review{}, fmt.Errorf("look for a review: %w", err)
-		} else if found {
-			return Review{}, exists
-		}
-	}
 	photos, urls := make([]media.Stored, 0, len(files)), make([]string, 0, len(files))
 	for _, file := range files {
 		photo, err := s.Media.Upload(ctx, "reviews", file)
@@ -96,7 +104,7 @@ func (s *Service) Create(ctx context.Context, in Scope, userID pgtype.UUID, rati
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		return Review{}, exists
+		return Review{}, errExists()
 	}
 	if err != nil {
 		return Review{}, fmt.Errorf("create review: %w", err)

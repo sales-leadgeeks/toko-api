@@ -121,6 +121,8 @@ type Config struct {
 	// CheckoutRequireIdempotencyKey refuses POST /checkout without an
 	// Idempotency-Key header.
 	CheckoutRequireIdempotencyKey bool
+	// StoreSignup lets every customer open a store. Otherwise platform administrators do.
+	StoreSignup bool
 	// CheckoutMaxUnpaidOrders limits the orders of one customer that hold stock; 0 is no limit.
 	CheckoutMaxUnpaidOrders   int
 	AnalyticsCacheTTL         time.Duration
@@ -329,6 +331,7 @@ func Load() (*Config, error) {
 
 		VoucherReserveAtCheckout:      parseBool(k.String("VOUCHER_RESERVE_AT_CHECKOUT")),
 		CheckoutRequireIdempotencyKey: parseBool(k.String("CHECKOUT_REQUIRE_IDEMPOTENCY_KEY")),
+		StoreSignup:                   parseBool(k.String("STORE_SIGNUP_ENABLED")),
 		CheckoutMaxUnpaidOrders:       parsePositiveIntAllowZero(k.String("CHECKOUT_MAX_UNPAID_ORDERS"), 5),
 		AnalyticsCacheTTL:             time.Duration(analyticsTTL) * time.Second,
 		AnalyticsDefaultRange:         parsePositiveIntAllowZero(k.String("ANALYTICS_DEFAULT_RANGE_DAYS"), 30),

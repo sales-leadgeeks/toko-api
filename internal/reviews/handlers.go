@@ -74,8 +74,11 @@ func (h *Handler) Stats(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	user, scope, err := h.userScope(r)
 	var req createRequest
+	if err == nil && isForm(r) {
+		err = h.Svc.CanReview(r.Context(), scope, user)
+	}
 	if err == nil {
-		err = req.read(r)
+		err = req.read(r, h.Svc.Media)
 	}
 	req.Comment = strings.TrimSpace(req.Comment)
 	switch {
@@ -173,8 +176,14 @@ func BodyLimit() security.BodyLimitOverride {
 	return security.BodyLimitOverride{Method: http.MethodPost, Path: "/api/v1/products/{id}/reviews", Max: maxPhotos*media.MaxFileBytes + 1<<20}
 }
 
-func (c *createRequest) read(r *http.Request) error {
-	if kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); kind != "multipart/form-data" {
+func isForm(r *http.Request) bool {
+	kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return kind == "multipart/form-data"
+}
+
+// read reads the photos only when files can store them.
+func (c *createRequest) read(r *http.Request, files *media.Service) error {
+	if !isForm(r) {
 		return common.DecodeJSON(r, c)
 	}
 	tooLarge := common.NewAppError("PAYLOAD_TOO_LARGE", "a photo must be at most 5 MB", http.StatusRequestEntityTooLarge, nil)
@@ -183,6 +192,10 @@ func (c *createRequest) read(r *http.Request) error {
 		var part *multipart.Part
 		if part, err = parts.NextPart(); err != nil {
 			break
+		}
+		if part.FormName() == "photos" && files == nil {
+			_, err := files.Upload(r.Context(), "", nil) // the error for switched-off uploads
+			return err
 		}
 		var content []byte
 		if content, err = io.ReadAll(io.LimitReader(part, media.MaxFileBytes+1)); err != nil {
