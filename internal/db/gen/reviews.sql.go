@@ -11,30 +11,10 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const checkUserReview = `-- name: CheckUserReview :one
-SELECT id 
-FROM reviews 
-WHERE user_id = $1 AND product_id = $2 AND tenant_id = $3
-LIMIT 1
-`
-
-type CheckUserReviewParams struct {
-	UserID    pgtype.UUID `json:"user_id"`
-	ProductID pgtype.UUID `json:"product_id"`
-	TenantID  pgtype.UUID `json:"tenant_id"`
-}
-
-func (q *Queries) CheckUserReview(ctx context.Context, arg CheckUserReviewParams) (pgtype.UUID, error) {
-	row := q.db.QueryRow(ctx, checkUserReview, arg.UserID, arg.ProductID, arg.TenantID)
-	var id pgtype.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const createReview = `-- name: CreateReview :one
 INSERT INTO reviews (product_id, user_id, rating, comment, tenant_id)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, product_id, user_id, rating, comment, created_at, updated_at, tenant_id
+RETURNING id, product_id, user_id, rating, comment, created_at, updated_at, tenant_id, helpful_count
 `
 
 type CreateReviewParams struct {
@@ -63,73 +43,28 @@ func (q *Queries) CreateReview(ctx context.Context, arg CreateReviewParams) (Rev
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.TenantID,
+		&i.HelpfulCount,
 	)
 	return i, err
 }
 
-const deleteReview = `-- name: DeleteReview :exec
+const deleteReviewByUser = `-- name: DeleteReviewByUser :execrows
 DELETE FROM reviews
-WHERE id = $1 AND user_id = $2 AND tenant_id = $3
+WHERE product_id = $1 AND user_id = $2 AND tenant_id = $3
 `
 
-type DeleteReviewParams struct {
-	ID       pgtype.UUID `json:"id"`
-	UserID   pgtype.UUID `json:"user_id"`
-	TenantID pgtype.UUID `json:"tenant_id"`
-}
-
-func (q *Queries) DeleteReview(ctx context.Context, arg DeleteReviewParams) error {
-	_, err := q.db.Exec(ctx, deleteReview, arg.ID, arg.UserID, arg.TenantID)
-	return err
-}
-
-const getProductReviews = `-- name: GetProductReviews :many
-SELECT id, product_id, user_id, rating, comment, created_at, updated_at, tenant_id
-FROM reviews
-WHERE product_id = $1 AND tenant_id = $2
-ORDER BY created_at DESC
-LIMIT $3 OFFSET $4
-`
-
-type GetProductReviewsParams struct {
+type DeleteReviewByUserParams struct {
 	ProductID pgtype.UUID `json:"product_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 	TenantID  pgtype.UUID `json:"tenant_id"`
-	Limit     int32       `json:"limit"`
-	Offset    int32       `json:"offset"`
 }
 
-func (q *Queries) GetProductReviews(ctx context.Context, arg GetProductReviewsParams) ([]Review, error) {
-	rows, err := q.db.Query(ctx, getProductReviews,
-		arg.ProductID,
-		arg.TenantID,
-		arg.Limit,
-		arg.Offset,
-	)
+func (q *Queries) DeleteReviewByUser(ctx context.Context, arg DeleteReviewByUserParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteReviewByUser, arg.ProductID, arg.UserID, arg.TenantID)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	var items []Review
-	for rows.Next() {
-		var i Review
-		if err := rows.Scan(
-			&i.ID,
-			&i.ProductID,
-			&i.UserID,
-			&i.Rating,
-			&i.Comment,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.TenantID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return result.RowsAffected(), nil
 }
 
 const getReviewStats = `-- name: GetReviewStats :one
@@ -173,4 +108,144 @@ func (q *Queries) GetReviewStats(ctx context.Context, arg GetReviewStatsParams) 
 		&i.Count1Star,
 	)
 	return i, err
+}
+
+const listProductReviews = `-- name: ListProductReviews :many
+SELECT r.id, r.product_id, r.user_id, r.rating, r.comment, r.created_at, r.updated_at, r.tenant_id, r.helpful_count,
+       EXISTS (
+         SELECT 1 FROM review_votes v
+         WHERE v.review_id = r.id AND v.user_id = $1::uuid
+       ) AS voted
+FROM reviews r
+WHERE r.product_id = $2
+  AND r.tenant_id = $3
+ORDER BY CASE WHEN $4::text = 'rating' THEN r.rating END DESC,
+         CASE WHEN $4::text = 'helpful' THEN r.helpful_count END DESC,
+         r.created_at DESC, r.id
+LIMIT $6 OFFSET $5
+`
+
+type ListProductReviewsParams struct {
+	ViewerID    pgtype.UUID `json:"viewer_id"`
+	ProductID   pgtype.UUID `json:"product_id"`
+	TenantID    pgtype.UUID `json:"tenant_id"`
+	Sort        string      `json:"sort"`
+	OffsetValue int32       `json:"offset_value"`
+	LimitValue  int32       `json:"limit_value"`
+}
+
+type ListProductReviewsRow struct {
+	ID           pgtype.UUID        `json:"id"`
+	ProductID    pgtype.UUID        `json:"product_id"`
+	UserID       pgtype.UUID        `json:"user_id"`
+	Rating       int32              `json:"rating"`
+	Comment      pgtype.Text        `json:"comment"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	TenantID     pgtype.UUID        `json:"tenant_id"`
+	HelpfulCount int32              `json:"helpful_count"`
+	Voted        bool               `json:"voted"`
+}
+
+func (q *Queries) ListProductReviews(ctx context.Context, arg ListProductReviewsParams) ([]ListProductReviewsRow, error) {
+	rows, err := q.db.Query(ctx, listProductReviews,
+		arg.ViewerID,
+		arg.ProductID,
+		arg.TenantID,
+		arg.Sort,
+		arg.OffsetValue,
+		arg.LimitValue,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProductReviewsRow
+	for rows.Next() {
+		var i ListProductReviewsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProductID,
+			&i.UserID,
+			&i.Rating,
+			&i.Comment,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TenantID,
+			&i.HelpfulCount,
+			&i.Voted,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockReview = `-- name: LockReview :one
+SELECT user_id
+FROM reviews
+WHERE id = $1
+  AND tenant_id = $2
+FOR UPDATE
+`
+
+type LockReviewParams struct {
+	ID       pgtype.UUID `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) LockReview(ctx context.Context, arg LockReviewParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, lockReview, arg.ID, arg.TenantID)
+	var user_id pgtype.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
+}
+
+const recountReviewVotes = `-- name: RecountReviewVotes :one
+UPDATE reviews r
+SET helpful_count = (SELECT count(*) FROM review_votes v WHERE v.review_id = r.id)
+WHERE r.id = $1
+RETURNING r.helpful_count
+`
+
+func (q *Queries) RecountReviewVotes(ctx context.Context, id pgtype.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, recountReviewVotes, id)
+	var helpful_count int32
+	err := row.Scan(&helpful_count)
+	return helpful_count, err
+}
+
+const unvoteReview = `-- name: UnvoteReview :exec
+DELETE FROM review_votes
+WHERE review_id = $1 AND user_id = $2
+`
+
+type UnvoteReviewParams struct {
+	ReviewID pgtype.UUID `json:"review_id"`
+	UserID   pgtype.UUID `json:"user_id"`
+}
+
+func (q *Queries) UnvoteReview(ctx context.Context, arg UnvoteReviewParams) error {
+	_, err := q.db.Exec(ctx, unvoteReview, arg.ReviewID, arg.UserID)
+	return err
+}
+
+const voteReview = `-- name: VoteReview :exec
+INSERT INTO review_votes (review_id, user_id)
+VALUES ($1, $2)
+ON CONFLICT (review_id, user_id) DO NOTHING
+`
+
+type VoteReviewParams struct {
+	ReviewID pgtype.UUID `json:"review_id"`
+	UserID   pgtype.UUID `json:"user_id"`
+}
+
+func (q *Queries) VoteReview(ctx context.Context, arg VoteReviewParams) error {
+	_, err := q.db.Exec(ctx, voteReview, arg.ReviewID, arg.UserID)
+	return err
 }

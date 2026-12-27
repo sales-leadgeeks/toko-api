@@ -843,14 +843,21 @@ type Return struct {
 }
 
 type Review struct {
-	ID        pgtype.UUID        `json:"id"`
-	ProductID pgtype.UUID        `json:"product_id"`
+	ID           pgtype.UUID        `json:"id"`
+	ProductID    pgtype.UUID        `json:"product_id"`
+	UserID       pgtype.UUID        `json:"user_id"`
+	Rating       int32              `json:"rating"`
+	Comment      pgtype.Text        `json:"comment"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	TenantID     pgtype.UUID        `json:"tenant_id"`
+	HelpfulCount int32              `json:"helpful_count"`
+}
+
+type ReviewVote struct {
+	ReviewID  pgtype.UUID        `json:"review_id"`
 	UserID    pgtype.UUID        `json:"user_id"`
-	Rating    int32              `json:"rating"`
-	Comment   pgtype.Text        `json:"comment"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	TenantID  pgtype.UUID        `json:"tenant_id"`
 }
 
 type Session struct {

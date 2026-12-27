@@ -795,15 +795,24 @@ paths:
             type: integer
             default: 10
           description: Page size
+        - name: sort
+          in: query
+          schema: { type: string, enum: [recent, rating, helpful], default: recent }
+          description: Newest first, highest rating first, or most helpful first
       responses:
         '200':
-          description: Array of reviews
+          description: Array of reviews. With a valid token, `my_vote` holds the caller's vote.
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/Review'
+        '404':
+          description: '`NOT_FOUND`: no published product with this id or slug'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
     post:
       summary: Create a product review
       security:
@@ -830,9 +839,22 @@ paths:
               schema:
                 $ref: '#/components/schemas/Review'
         '400':
-          description: Invalid request
+          description: '`INVALID_BODY` or `VALIDATION_ERROR` (`details.field`)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Unauthorized
+        '404':
+          description: '`NOT_FOUND`: no published product with this id or slug'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '409':
+          description: '`REVIEW_EXISTS`: the customer has already reviewed this product'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '500':
           description: Server error
     delete:
@@ -858,6 +880,51 @@ paths:
           description: Review not found
         '500':
           description: Server error
+  /api/v1/reviews/{id}/vote:
+    post:
+      summary: Vote a review helpful
+      description: One vote per customer and review. Repeating a vote changes nothing.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dir]
+              properties:
+                dir: { type: string, enum: [up, clear] }
+      responses:
+        '200':
+          description: The new count and the caller's vote
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HelpfulVote' }
+        '400':
+          description: '`INVALID_BODY` or `VALIDATION_ERROR`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401':
+          description: Unauthorized
+        '403':
+          description: '`OWN_REVIEW`: customers cannot vote on their own review'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '404':
+          description: '`NOT_FOUND`: no such review in this store'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/products/{id}/reviews/stats:
     get:
       summary: Get product review stats
@@ -883,141 +950,142 @@ paths:
   /api/v1/products/{id}/questions:
     get:
       summary: List product questions
+      description: Public. With a valid token, `my_vote` holds the caller's vote.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-          description: Product ID
-        - name: page
+        - { name: id, in: path, required: true, schema: { type: string }, description: Product id or slug }
+        - { name: page, in: query, schema: { type: integer, default: 1 } }
+        - { name: limit, in: query, schema: { type: integer, default: 10, maximum: 50 } }
+        - name: sort
           in: query
-          schema:
-            type: integer
-            default: 1
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 10
+          schema: { type: string, enum: [recent, popular, unanswered], default: recent }
+          description: Newest first, most helpful first, or unanswered questions first
       responses:
         '200':
-          description: Array of questions
+          description: One page of questions
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/QuestionListResponse'
+              schema: { $ref: '#/components/schemas/QuestionListResponse' }
+        '404':
+          description: '`NOT_FOUND`: no published product with this id or slug'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
     post:
       summary: Ask a product question
       security:
         - bearerAuth: []
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
+        - { name: id, in: path, required: true, schema: { type: string }, description: Product id or slug }
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required:
-                - question
+              required: [question]
               properties:
-                question:
-                  type: string
-                  minLength: 10
-                  maxLength: 500
+                question: { type: string, minLength: 10, maxLength: 500 }
       responses:
         '201':
           description: Created question
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/ProductQuestion'
+              schema: { $ref: '#/components/schemas/ProductQuestion' }
         '400':
-          description: Invalid request
+          description: '`INVALID_BODY` or `VALIDATION_ERROR` (`details.field`)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Unauthorized
+        '404':
+          description: '`NOT_FOUND`: no published product with this id or slug'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/products/{id}/questions/{questionId}/answer:
     post:
-      summary: Answer a product question (admin)
+      summary: Answer a product question (staff)
+      description: Needs `support:write` or `catalog:write` in the store.
       security:
         - bearerAuth: []
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: questionId
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
+        - { name: id, in: path, required: true, schema: { type: string }, description: Product id or slug }
+        - { name: questionId, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required:
-                - answer
+              required: [answer]
               properties:
-                answer:
-                  type: string
-                  minLength: 10
-                  maxLength: 1000
+                answer: { type: string, minLength: 10, maxLength: 1000 }
       responses:
         '200':
           description: Updated question
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/ProductQuestion'
+              schema: { $ref: '#/components/schemas/ProductQuestion' }
+        '400':
+          description: '`INVALID_BODY` or `VALIDATION_ERROR` (`details.field`)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Unauthorized
+        '403':
+          description: '`FORBIDDEN`: the caller has neither permission'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '404':
-          description: Question not found
+          description: '`NOT_FOUND`: no such question for this product in this store'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/products/{id}/questions/{questionId}/vote:
     post:
-      summary: Vote on a product question
+      summary: Vote a product question helpful
+      description: One vote per customer and question. Repeating a vote changes nothing.
       security:
         - bearerAuth: []
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: questionId
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
+        - { name: id, in: path, required: true, schema: { type: string }, description: Product id or slug }
+        - { name: questionId, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required:
-                - direction
+              description: The older name `dir` is accepted for `direction`.
+              required: [direction]
               properties:
-                direction:
-                  type: string
-                  enum: [up, clear]
+                direction: { type: string, enum: [up, clear] }
       responses:
         '200':
-          description: Vote recorded
+          description: The new count and the caller's vote
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HelpfulVote' }
+        '400':
+          description: '`INVALID_BODY` or `VALIDATION_ERROR`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '401':
           description: Unauthorized
+        '404':
+          description: '`NOT_FOUND`: no such question for this product in this store'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/loyalty/profile:
     get:
       summary: Get loyalty profile
@@ -6263,42 +6331,26 @@ components:
         gross:
           type: integer
           description: Sum of order_items.subtotal (gross item value, IDR) in revenue-rule orders
+    HelpfulVote:
+      type: object
+      required: [helpfulCount, myVote]
+      properties:
+        helpfulCount: { type: integer }
+        myVote: { type: [string, 'null'], enum: [up, null] }
     Review:
       type: object
-      required:
-        - id
-        - product_id
-        - user_id
-        - rating
-        - createdAt
-        - updatedAt
-        - tenant_id
+      required: [id, product_id, user_id, tenant_id, rating, comment, helpful_count, my_vote, created_at, updated_at]
       properties:
-        id:
-          type: string
-          format: uuid
-        product_id:
-          type: string
-          format: uuid
-        user_id:
-          type: string
-          format: uuid
-        rating:
-          type: integer
-          minimum: 1
-          maximum: 5
-        comment:
-          type: string
-          nullable: true
-        createdAt:
-          type: string
-          format: date-time
-        updatedAt:
-          type: string
-          format: date-time
-        tenant_id:
-          type: string
-          format: uuid
+        id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        rating: { type: integer, minimum: 1, maximum: 5 }
+        comment: { type: string, description: Empty when the customer wrote none }
+        helpful_count: { type: integer }
+        my_vote: { type: [string, 'null'], enum: [up, null], description: The caller's vote; null for guests }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     ReviewStats:
       type: object
       required:
@@ -6338,66 +6390,36 @@ components:
           type: string
     ProductQuestion:
       type: object
-      required:
-        - id
-        - product_id
-        - user_id
-        - question
-        - status
-        - helpful_count
-        - created_at
+      required: [id, product_id, user_id, tenant_id, question, answer, answered_by, answered_at, status, helpful_count, my_vote, created_at, updated_at]
       properties:
-        id:
-          type: string
-          format: uuid
-        product_id:
-          type: string
-          format: uuid
-        user_id:
-          type: string
-          format: uuid
-        question:
-          type: string
-        answer:
-          type: string
-          nullable: true
-        answered_by:
-          type: string
-          format: uuid
-          nullable: true
-        answered_at:
-          type: string
-          format: date-time
-          nullable: true
-        status:
-          type: string
-          enum: [pending, answered, rejected]
-        helpful_count:
-          type: integer
-        created_at:
-          type: string
-          format: date-time
+        id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        question: { type: string }
+        answer: { type: [string, 'null'] }
+        answered_by: { type: [string, 'null'], format: uuid }
+        answered_at: { type: [string, 'null'], format: date-time }
+        status: { type: string, enum: [pending, answered] }
+        helpful_count: { type: integer }
+        my_vote: { type: [string, 'null'], enum: [up, null], description: The caller's vote; null for guests }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     QuestionListResponse:
       type: object
-      required:
-        - data
-        - meta
+      required: [data, meta]
       properties:
         data:
           type: array
-          items:
-            $ref: '#/components/schemas/ProductQuestion'
+          items: { $ref: '#/components/schemas/ProductQuestion' }
         meta:
           type: object
+          required: [page, limit, total, total_pages]
           properties:
-            page:
-              type: integer
-            limit:
-              type: integer
-            total:
-              type: integer
-            total_pages:
-              type: integer
+            page: { type: integer }
+            limit: { type: integer }
+            total: { type: integer }
+            total_pages: { type: integer }
     LoyaltyProfile:
       type: object
       required:

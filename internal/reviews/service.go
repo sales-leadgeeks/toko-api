@@ -1,61 +1,136 @@
+// Package reviews implements product reviews, their statistics and helpful votes.
 package reviews
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/noah-isme/backend-toko/internal/common"
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 )
 
 type Service struct {
-	Q *dbgen.Queries
+	Q    *dbgen.Queries
+	Pool *pgxpool.Pool
 }
 
-func (s *Service) Create(ctx context.Context, userID, productID, tenantID pgtype.UUID, rating int32, comment string) (dbgen.Review, error) {
-	return s.Q.CreateReview(ctx, dbgen.CreateReviewParams{
-		ProductID: productID,
-		UserID:    userID,
-		Rating:    rating,
-		Comment:   pgtype.Text{String: comment, Valid: comment != ""},
-		TenantID:  tenantID,
-	})
+// Scope addresses one product of one store.
+type Scope struct {
+	TenantID  pgtype.UUID
+	ProductID pgtype.UUID
 }
 
-func (s *Service) List(ctx context.Context, productID, tenantID pgtype.UUID, page, limit int32) ([]dbgen.Review, error) {
-	if page < 1 {
-		page = 1
+// Review is the API shape of a review (snake_case, see docs/contracts/reviews.md).
+// A review without text has an empty comment.
+type Review struct {
+	ID           pgtype.UUID        `json:"id"`
+	ProductID    pgtype.UUID        `json:"product_id"`
+	UserID       pgtype.UUID        `json:"user_id"`
+	TenantID     pgtype.UUID        `json:"tenant_id"`
+	Rating       int32              `json:"rating"`
+	Comment      string             `json:"comment"`
+	HelpfulCount int32              `json:"helpful_count"`
+	MyVote       *string            `json:"my_vote"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
+func reviewFrom(row dbgen.ListProductReviewsRow) Review {
+	return Review{
+		ID: row.ID, ProductID: row.ProductID, UserID: row.UserID, TenantID: row.TenantID, Rating: row.Rating,
+		Comment: row.Comment.String, HelpfulCount: row.HelpfulCount, MyVote: common.VoteValue(row.Voted),
+		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
-	if limit < 1 {
-		limit = 10
+}
+
+// Create stores the customer's one review of the product.
+func (s *Service) Create(ctx context.Context, in Scope, userID pgtype.UUID, rating int32, comment string) (Review, error) {
+	row, err := s.Q.CreateReview(ctx, dbgen.CreateReviewParams{
+		ProductID: in.ProductID, UserID: userID, Rating: rating, TenantID: in.TenantID,
+		Comment: pgtype.Text{String: comment, Valid: comment != ""},
+	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return Review{}, common.NewAppError("REVIEW_EXISTS", "you have already reviewed this product", http.StatusConflict, nil)
 	}
-	offset := (page - 1) * limit
-	return s.Q.GetProductReviews(ctx, dbgen.GetProductReviewsParams{
-		ProductID: productID,
-		TenantID:  tenantID,
-		Limit:     limit,
-		Offset:    offset,
-	})
+	if err != nil {
+		return Review{}, fmt.Errorf("create review: %w", err)
+	}
+	return reviewFrom(dbgen.ListProductReviewsRow{
+		ID: row.ID, ProductID: row.ProductID, UserID: row.UserID, TenantID: row.TenantID, Rating: row.Rating,
+		Comment: row.Comment, HelpfulCount: row.HelpfulCount, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+	}), nil
 }
 
-func (s *Service) Stats(ctx context.Context, productID, tenantID pgtype.UUID) (dbgen.GetReviewStatsRow, error) {
-	return s.Q.GetReviewStats(ctx, dbgen.GetReviewStatsParams{
-		ProductID: productID,
-		TenantID:  tenantID,
+// List returns one page. viewerID fills in MyVote and may be invalid for guests.
+func (s *Service) List(ctx context.Context, in Scope, viewerID pgtype.UUID, sort string, page, limit int) ([]Review, error) {
+	rows, err := s.Q.ListProductReviews(ctx, dbgen.ListProductReviewsParams{
+		ViewerID: viewerID, ProductID: in.ProductID, TenantID: in.TenantID, Sort: sort,
+		LimitValue: int32(limit), OffsetValue: int32((page - 1) * limit),
 	})
+	if err != nil {
+		return nil, fmt.Errorf("list reviews: %w", err)
+	}
+	out := make([]Review, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, reviewFrom(row))
+	}
+	return out, nil
 }
 
-func (s *Service) Delete(ctx context.Context, reviewID, userID, tenantID pgtype.UUID) error {
-	return s.Q.DeleteReview(ctx, dbgen.DeleteReviewParams{
-		ID:       reviewID,
-		UserID:   userID,
-		TenantID: tenantID,
-	})
+func (s *Service) Stats(ctx context.Context, in Scope) (dbgen.GetReviewStatsRow, error) {
+	return s.Q.GetReviewStats(ctx, dbgen.GetReviewStatsParams{ProductID: in.ProductID, TenantID: in.TenantID})
 }
 
-func (s *Service) CheckUserReview(ctx context.Context, userID, productID, tenantID pgtype.UUID) (pgtype.UUID, error) {
-	return s.Q.CheckUserReview(ctx, dbgen.CheckUserReviewParams{
-		UserID:    userID,
-		ProductID: productID,
-		TenantID:  tenantID,
+// Delete removes the customer's own review of the product.
+func (s *Service) Delete(ctx context.Context, in Scope, userID pgtype.UUID) error {
+	n, err := s.Q.DeleteReviewByUser(ctx, dbgen.DeleteReviewByUserParams{ProductID: in.ProductID, UserID: userID, TenantID: in.TenantID})
+	if err != nil {
+		return fmt.Errorf("delete review: %w", err)
+	}
+	if n == 0 {
+		return common.ErrNotFound("review not found")
+	}
+	return nil
+}
+
+// Vote sets (up) or clears the user's vote on another customer's review and
+// returns the new count. The review row is locked so that votes at the same
+// moment are all counted.
+func (s *Service) Vote(ctx context.Context, tenantID, reviewID, userID pgtype.UUID, up bool) (int32, error) {
+	var count int32
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := s.Q.WithTx(tx)
+		author, err := q.LockReview(ctx, dbgen.LockReviewParams{ID: reviewID, TenantID: tenantID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return common.ErrNotFound("review not found")
+		}
+		if err != nil {
+			return err
+		}
+		if author == userID {
+			return common.NewAppError("OWN_REVIEW", "you cannot vote on your own review", http.StatusForbidden, nil)
+		}
+		if up {
+			err = q.VoteReview(ctx, dbgen.VoteReviewParams{ReviewID: reviewID, UserID: userID})
+		} else {
+			err = q.UnvoteReview(ctx, dbgen.UnvoteReviewParams{ReviewID: reviewID, UserID: userID})
+		}
+		if err != nil {
+			return err
+		}
+		count, err = q.RecountReviewVotes(ctx, reviewID)
+		return err
 	})
+	if err != nil {
+		return 0, fmt.Errorf("vote on review: %w", err)
+	}
+	return count, nil
 }

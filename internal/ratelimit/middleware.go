@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/noah-isme/backend-toko/internal/common"
 )
 
 // Config describes how to derive a rate limit key and thresholds.
@@ -52,7 +54,7 @@ func (h Handler) Middleware(next http.Handler) http.Handler {
 				retryAfter = 0
 			}
 			headers.Set("Retry-After", strconv.Itoa(retryAfter))
-			http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+			common.JSONError(w, http.StatusTooManyRequests, "RATE_LIMIT_EXCEEDED", "too many requests, please try again later", map[string]any{"retryAfter": retryAfter})
 			return
 		}
 

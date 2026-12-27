@@ -2,7 +2,7 @@
 
 > **Last Updated:** 2026-08-07
 
-All Q&A routes are scoped to a product. The `{id}` path parameter is the product UUID.
+All Q&A routes are scoped to a product. The `{id}` path parameter is the product UUID or slug. A question is only reachable through its own product and store; anything else is `404 NOT_FOUND`.
 
 ## 1. List Product Questions
 
@@ -15,8 +15,10 @@ Public endpoint. Returns questions for the product ordered by newest first.
 **Query parameters:**
 
 - `page` — page number (default: 1)
-- `limit` — page size (default: 10)
-- `sort` — sort order: `recent` (default), `popular`, `unanswered`
+- `limit` — page size (default: 10, maximum: 50)
+- `sort` — `recent` (default, newest first), `popular` (most helpful first), `unanswered` (unanswered first)
+
+With a valid token, `my_vote` is `"up"` or `null` for the caller. Guests always get `null`.
 
 **Response:** `200 OK`
 
@@ -33,7 +35,10 @@ Public endpoint. Returns questions for the product ordered by newest first.
       "answered_at": "2025-12-08T10:00:00Z",
       "status": "answered",
       "helpful_count": 12,
-      "created_at": "2025-12-07T10:00:00Z"
+      "my_vote": null,
+      "tenant_id": "tenant-uuid",
+      "created_at": "2025-12-07T10:00:00Z",
+      "updated_at": "2025-12-08T10:00:00Z"
     }
   ],
   "meta": {
@@ -45,7 +50,7 @@ Public endpoint. Returns questions for the product ordered by newest first.
 }
 ```
 
-**Status values:** `pending` | `answered` | `rejected`
+**Status values:** `pending` | `answered`
 
 ---
 
@@ -82,7 +87,10 @@ Requires authentication.
   "answered_at": null,
   "status": "pending",
   "helpful_count": 0,
-  "created_at": "2025-12-08T10:00:00Z"
+  "my_vote": null,
+  "tenant_id": "tenant-uuid",
+  "created_at": "2025-12-08T10:00:00Z",
+  "updated_at": "2025-12-08T10:00:00Z"
 }
 ```
 
@@ -96,7 +104,7 @@ Content-Type: application/json
 Authorization: Bearer <token>
 ```
 
-Requires authentication and admin role.
+Requires a staff role with `support:write` or `catalog:write` in the store; others get `403 FORBIDDEN`.
 
 **Request:**
 
@@ -132,14 +140,16 @@ Requires authentication. Marks the question as helpful (upvote) or clears the vo
 }
 ```
 
-- `direction` — `"up"` to upvote, `"clear"` to remove vote
+- `direction` — `"up"` to upvote, `"clear"` to remove the vote. The older name `dir` is also accepted.
+
+One vote per customer and question; repeating a vote changes nothing. Limited to 30 votes per minute and customer (`RATE_LIMIT_VOTE_MAX`).
 
 **Response:** `200 OK`
 
 ```json
 {
-  "helpful_count": 13,
-  "my_vote": "up"
+  "helpfulCount": 13,
+  "myVote": "up"
 }
 ```
 
@@ -151,5 +161,7 @@ Requires authentication. Marks the question as helpful (upvote) or clears the vo
 | ------------------- | ----------- | -------------------------------- |
 | `UNAUTHORIZED`      | 401         | Token tidak valid atau expired   |
 | `NOT_FOUND`         | 404         | Product atau question tidak ada  |
-| `BAD_REQUEST`       | 400         | Pertanyaan/jawaban tidak valid   |
-| `VALIDATION_ERROR`  | 422         | Validasi input gagal             |
+| `FORBIDDEN`         | 403         | Bukan staf dengan izin menjawab  |
+| `INVALID_BODY`      | 400         | JSON tidak valid                 |
+| `VALIDATION_ERROR`  | 400         | Validasi input gagal (`details.field`) |
+| `RATE_LIMIT_EXCEEDED` | 429       | Terlalu banyak vote              |

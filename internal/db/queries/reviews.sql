@@ -1,14 +1,21 @@
 -- name: CreateReview :one
 INSERT INTO reviews (product_id, user_id, rating, comment, tenant_id)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, product_id, user_id, rating, comment, created_at, updated_at, tenant_id;
+RETURNING *;
 
--- name: GetProductReviews :many
-SELECT id, product_id, user_id, rating, comment, created_at, updated_at, tenant_id
-FROM reviews
-WHERE product_id = $1 AND tenant_id = $2
-ORDER BY created_at DESC
-LIMIT $3 OFFSET $4;
+-- name: ListProductReviews :many
+SELECT r.*,
+       EXISTS (
+         SELECT 1 FROM review_votes v
+         WHERE v.review_id = r.id AND v.user_id = sqlc.narg(viewer_id)::uuid
+       ) AS voted
+FROM reviews r
+WHERE r.product_id = sqlc.arg(product_id)
+  AND r.tenant_id = sqlc.arg(tenant_id)
+ORDER BY CASE WHEN sqlc.arg(sort)::text = 'rating' THEN r.rating END DESC,
+         CASE WHEN sqlc.arg(sort)::text = 'helpful' THEN r.helpful_count END DESC,
+         r.created_at DESC, r.id
+LIMIT sqlc.arg(limit_value) OFFSET sqlc.arg(offset_value);
 
 -- name: GetReviewStats :one
 SELECT 
@@ -22,12 +29,28 @@ SELECT
 FROM reviews
 WHERE product_id = $1 AND tenant_id = $2;
 
--- name: DeleteReview :exec
+-- name: DeleteReviewByUser :execrows
 DELETE FROM reviews
-WHERE id = $1 AND user_id = $2 AND tenant_id = $3;
+WHERE product_id = sqlc.arg(product_id) AND user_id = sqlc.arg(user_id) AND tenant_id = sqlc.arg(tenant_id);
 
--- name: CheckUserReview :one
-SELECT id 
-FROM reviews 
-WHERE user_id = $1 AND product_id = $2 AND tenant_id = $3
-LIMIT 1;
+-- name: LockReview :one
+SELECT user_id
+FROM reviews
+WHERE id = sqlc.arg(id)
+  AND tenant_id = sqlc.arg(tenant_id)
+FOR UPDATE;
+
+-- name: VoteReview :exec
+INSERT INTO review_votes (review_id, user_id)
+VALUES ($1, $2)
+ON CONFLICT (review_id, user_id) DO NOTHING;
+
+-- name: UnvoteReview :exec
+DELETE FROM review_votes
+WHERE review_id = $1 AND user_id = $2;
+
+-- name: RecountReviewVotes :one
+UPDATE reviews r
+SET helpful_count = (SELECT count(*) FROM review_votes v WHERE v.review_id = r.id)
+WHERE r.id = $1
+RETURNING r.helpful_count;

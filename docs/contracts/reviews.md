@@ -2,7 +2,7 @@
 
 > **Last Updated:** 2026-08-07
 
-All review routes are scoped to a product. The `{id}` path parameter is the product UUID.
+All review routes are scoped to a product. The `{id}` path parameter is the product UUID or slug. An unknown or unpublished product is `404 NOT_FOUND`.
 
 ## 7.1 List Product Reviews
 
@@ -15,7 +15,8 @@ Public endpoint. Returns reviews for the product ordered by newest first.
 **Query parameters:**
 
 - `page` — page number (default: 1)
-- `limit` — page size (default: 10)
+- `limit` — page size (default: 10, maximum: 100)
+- `sort` — `recent` (default, newest first), `rating` (highest first), `helpful` (most helpful first)
 
 **Response:** `200 OK`
 
@@ -27,6 +28,8 @@ Public endpoint. Returns reviews for the product ordered by newest first.
     "user_id": "user-uuid",
     "rating": 5,
     "comment": "Great product!",
+    "helpful_count": 3,
+    "my_vote": null,
     "created_at": "2025-12-07T10:00:00Z",
     "updated_at": "2025-12-07T10:00:00Z",
     "tenant_id": "tenant-uuid"
@@ -84,7 +87,9 @@ Requires authentication. Creates a review for the specified product on behalf of
 ```
 
 - `rating` — integer, required, 1–5
-- `comment` — string, optional
+- `comment` — string, optional, at most 2000 characters. A review without text has an empty `comment`.
+
+Each customer can review a product once; a second review is `409 REVIEW_EXISTS`. Invalid input is `400 VALIDATION_ERROR`.
 
 **Response:** `201 Created`
 
@@ -95,6 +100,8 @@ Requires authentication. Creates a review for the specified product on behalf of
   "user_id": "user-uuid",
   "rating": 5,
   "comment": "Great product!",
+  "helpful_count": 0,
+  "my_vote": null,
   "created_at": "2025-12-07T10:00:00Z",
   "updated_at": "2025-12-07T10:00:00Z",
   "tenant_id": "tenant-uuid"
@@ -113,3 +120,23 @@ Authorization: Bearer <token>
 ```
 
 Requires authentication. The endpoint deletes the authenticated user's review for the product and returns `204 No Content`.
+
+---
+
+## 7.5 Vote a Review Helpful
+
+```http
+POST /api/v1/reviews/{reviewId}/vote
+Content-Type: application/json
+Authorization: Bearer <token>
+```
+
+**Request:** `{"dir": "up"}` or `{"dir": "clear"}`
+
+**Response:** `200 OK`
+
+```json
+{ "helpfulCount": 12, "myVote": "up" }
+```
+
+One vote per customer and review; repeating a vote changes nothing, and after `clear` `myVote` is `null`. Errors: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED`, `403 OWN_REVIEW` (a customer's own review), `404 NOT_FOUND` (no such review in this store), `429 RATE_LIMIT_EXCEEDED` (30 votes per minute and customer, `RATE_LIMIT_VOTE_MAX`).

@@ -582,10 +582,10 @@ func main() {
 	adminReports := &admin.ReportsHandler{Q: queries}
 	staffHandler := &rbac.StaffHandler{Pool: pool, Q: queries}
 
-	reviewsSvc := &reviews.Service{Q: queries}
+	reviewsSvc := &reviews.Service{Q: queries, Pool: pool}
 	reviewsHandler := &reviews.Handler{Svc: reviewsSvc}
 
-	qaSvc := &qa.Service{Q: queries}
+	qaSvc := &qa.Service{Q: queries, Pool: pool}
 	qaHandler := &qa.Handler{Svc: qaSvc}
 
 	loyaltySvc := &loyalty.Service{Q: queries}
@@ -723,6 +723,19 @@ func main() {
 		},
 		OnError: rateLimitErr,
 	}.Middleware
+	// Helpful votes on reviews and questions.
+	voteLimiter := ratelimit.Handler{
+		Limiter: limiter,
+		Config: ratelimit.Config{
+			Key: func(r *http.Request) string {
+				userID, _ := common.UserID(r.Context())
+				return "vote:user:" + userID
+			},
+			Window: time.Duration(envInt("RATE_LIMIT_VOTE_WINDOW_SEC", 60)) * time.Second,
+			Max:    envInt("RATE_LIMIT_VOTE_MAX", 30),
+		},
+		OnError: rateLimitErr,
+	}.Middleware
 	loginLimiter := ratelimit.Handler{
 		Limiter: limiter,
 		Config: ratelimit.Config{
@@ -831,16 +844,18 @@ func main() {
 		v.Get("/products/{id}/also-viewed", recommendationsHandler.CustomersAlsoViewed)
 
 		// Reviews
-		v.Get("/products/{id}/reviews", reviewsHandler.List)
+		v.With(authMiddleware.Authenticate).Get("/products/{id}/reviews", reviewsHandler.List)
 		v.Get("/products/{id}/reviews/stats", reviewsHandler.Stats)
 		v.With(authMiddleware.RequireAuth, tenantMembership).Post("/products/{id}/reviews", reviewsHandler.Create)
-		v.With(authMiddleware.RequireAuth, tenantMembership).Delete("/products/{id}/reviews", reviewsHandler.Delete) // Optional
+		v.With(authMiddleware.RequireAuth, tenantMembership).Delete("/products/{id}/reviews", reviewsHandler.Delete)
+		v.With(authMiddleware.RequireAuth, tenantMembership, voteLimiter).Post("/reviews/{id}/vote", reviewsHandler.Vote)
 
 		// Product Q&A
-		v.Get("/products/{id}/questions", qaHandler.List)
+		v.With(authMiddleware.Authenticate).Get("/products/{id}/questions", qaHandler.List)
 		v.With(authMiddleware.RequireAuth, tenantMembership).Post("/products/{id}/questions", qaHandler.Create)
-		v.With(authMiddleware.RequireAuth, tenantMembership).Post("/products/{id}/questions/{questionId}/answer", qaHandler.Answer)
-		v.With(authMiddleware.RequireAuth, tenantMembership).Post("/products/{id}/questions/{questionId}/vote", qaHandler.Vote)
+		v.With(authMiddleware.RequireAuth, tenantMembership).Post("/products/{id}/questions/{questionId}/answer",
+			rbac.RequireAny(qaHandler.Answer, rbac.PermSupportWrite, rbac.PermCatalogWrite))
+		v.With(authMiddleware.RequireAuth, tenantMembership, voteLimiter).Post("/products/{id}/questions/{questionId}/vote", qaHandler.Vote)
 
 		// Loyalty
 		v.Route("/loyalty", func(l chi.Router) {

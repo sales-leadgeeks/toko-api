@@ -147,10 +147,8 @@ type Querier interface {
 	AdminUpdateProductVariant(ctx context.Context, arg AdminUpdateProductVariantParams) (ProductVariant, error)
 	AdminVoucherExistsForTenant(ctx context.Context, arg AdminVoucherExistsForTenantParams) (bool, error)
 	AdminVoucherStats(ctx context.Context, tenantID pgtype.UUID) (AdminVoucherStatsRow, error)
-	AnswerQuestion(ctx context.Context, arg AnswerQuestionParams) (ProductQuestion, error)
+	AnswerQuestion(ctx context.Context, arg AnswerQuestionParams) (AnswerQuestionRow, error)
 	CheckFavorite(ctx context.Context, arg CheckFavoriteParams) (int32, error)
-	CheckQuestionVote(ctx context.Context, arg CheckQuestionVoteParams) (pgtype.UUID, error)
-	CheckUserReview(ctx context.Context, arg CheckUserReviewParams) (pgtype.UUID, error)
 	// After checkout: the voucher now belongs to the order.
 	ClearCartVoucher(ctx context.Context, id pgtype.UUID) error
 	CommitFlashSaleReservations(ctx context.Context, orderID pgtype.UUID) error
@@ -164,6 +162,7 @@ type Querier interface {
 	CountNotifications(ctx context.Context, arg CountNotificationsParams) (int64, error)
 	CountOrderItems(ctx context.Context, orderID pgtype.UUID) (int64, error)
 	CountOrdersForUser(ctx context.Context, userID pgtype.UUID) (int64, error)
+	CountProductQuestions(ctx context.Context, arg CountProductQuestionsParams) (int64, error)
 	// Search predicate shared by every public list/facet query below:
 	//   match_mode 'fts'   -> websearch_to_tsquery('simple', q) against the stored
 	//                         products.search_vector_simple column (title weight A, description B),
@@ -199,6 +198,8 @@ type Querier interface {
 	CreatePasswordReset(ctx context.Context, arg CreatePasswordResetParams) (PasswordReset, error)
 	CreatePayment(ctx context.Context, arg CreatePaymentParams) (Payment, error)
 	CreatePushSubscription(ctx context.Context, arg CreatePushSubscriptionParams) (PushSubscription, error)
+	// Every statement is scoped to the tenant and the product. Votes belong to a
+	// question, so they are only changed after LockQuestion found it.
 	CreateQuestion(ctx context.Context, arg CreateQuestionParams) (ProductQuestion, error)
 	CreateReview(ctx context.Context, arg CreateReviewParams) (Review, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
@@ -224,7 +225,7 @@ type Querier interface {
 	DeletePasswordReset(ctx context.Context, id pgtype.UUID) error
 	DeletePasswordResetsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeletePushSubscription(ctx context.Context, arg DeletePushSubscriptionParams) error
-	DeleteReview(ctx context.Context, arg DeleteReviewParams) error
+	DeleteReviewByUser(ctx context.Context, arg DeleteReviewByUserParams) (int64, error)
 	DeleteSessionByToken(ctx context.Context, refreshToken string) error
 	DeleteSessionsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeleteStaleProductSalesForTenant(ctx context.Context, tenantID pgtype.UUID) (int64, error)
@@ -302,14 +303,12 @@ type Querier interface {
 	GetProductBySlug(ctx context.Context, arg GetProductBySlugParams) (GetProductBySlugRow, error)
 	GetProductDetailByTenant(ctx context.Context, arg GetProductDetailByTenantParams) (GetProductDetailByTenantRow, error)
 	GetProductForCart(ctx context.Context, arg GetProductForCartParams) (GetProductForCartRow, error)
-	GetProductQuestions(ctx context.Context, arg GetProductQuestionsParams) ([]ProductQuestion, error)
-	GetProductReviews(ctx context.Context, arg GetProductReviewsParams) ([]Review, error)
 	GetProductSalesUnits(ctx context.Context, arg GetProductSalesUnitsParams) (int64, error)
+	// A published product of the store by id or slug.
+	GetPublishedProductID(ctx context.Context, arg GetPublishedProductIDParams) (pgtype.UUID, error)
 	GetPushPreferences(ctx context.Context, userID pgtype.UUID) (PushPreference, error)
 	GetPushSubscription(ctx context.Context, arg GetPushSubscriptionParams) (PushSubscription, error)
 	GetPushSubscriptionsByUser(ctx context.Context, userID pgtype.UUID) ([]PushSubscription, error)
-	GetQuestion(ctx context.Context, id pgtype.UUID) (ProductQuestion, error)
-	GetQuestionVoteCount(ctx context.Context, id pgtype.UUID) (int32, error)
 	GetReviewStats(ctx context.Context, arg GetReviewStatsParams) (GetReviewStatsRow, error)
 	// Revenue rule (docs/contracts/analytics.md "Revenue rule"), shared by every
 	// analytics/admin revenue query:
@@ -436,6 +435,8 @@ type Querier interface {
 	// Returns ONLY actionable rows (current effective price below the price at
 	// subscribe time); see ListPendingBackInStockSubscriptions for why.
 	ListPendingPriceDropSubscriptions(ctx context.Context, arg ListPendingPriceDropSubscriptionsParams) ([]ListPendingPriceDropSubscriptionsRow, error)
+	ListProductQuestions(ctx context.Context, arg ListProductQuestionsParams) ([]ListProductQuestionsRow, error)
+	ListProductReviews(ctx context.Context, arg ListProductReviewsParams) ([]ListProductReviewsRow, error)
 	// Category and brand of products, for vouchers limited to either.
 	ListProductScopes(ctx context.Context, arg ListProductScopesParams) ([]ListProductScopesRow, error)
 	ListProductsByTenant(ctx context.Context, arg ListProductsByTenantParams) ([]ListProductsByTenantRow, error)
@@ -480,6 +481,8 @@ type Querier interface {
 	// uses the same rule as ListExpiredUnpaidOrderCandidates (NULL without
 	// payments).
 	LockPendingOrderForExpiry(ctx context.Context, arg LockPendingOrderForExpiryParams) (LockPendingOrderForExpiryRow, error)
+	LockQuestion(ctx context.Context, arg LockQuestionParams) (pgtype.UUID, error)
+	LockReview(ctx context.Context, arg LockReviewParams) (pgtype.UUID, error)
 	// Transaction-scoped advisory lock serializing staff mutations per tenant.
 	LockTenantStaff(ctx context.Context, tenantID pgtype.UUID) error
 	// Locks, in ascending id, the vouchers the orders hold a reservation on. Vouchers
@@ -514,6 +517,8 @@ type Querier interface {
 	// batch of events processed before the cutoff.
 	PruneProcessedAlertEvents(ctx context.Context, arg PruneProcessedAlertEventsParams) (int64, error)
 	RecordDomainEventDispatchFailure(ctx context.Context, arg RecordDomainEventDispatchFailureParams) error
+	RecountQuestionVotes(ctx context.Context, id pgtype.UUID) (int32, error)
+	RecountReviewVotes(ctx context.Context, id pgtype.UUID) (int32, error)
 	// Spends the points and writes the ledger row in one statement, so both happen or
 	// neither does. No row means the balance is below the cost.
 	RedeemLoyaltyPoints(ctx context.Context, arg RedeemLoyaltyPointsParams) (RedeemLoyaltyPointsRow, error)
@@ -563,6 +568,7 @@ type Querier interface {
 	UnsetDefaultAddresses(ctx context.Context, arg UnsetDefaultAddressesParams) error
 	UnsubscribeNewsletter(ctx context.Context, arg UnsubscribeNewsletterParams) error
 	UnvoteQuestion(ctx context.Context, arg UnvoteQuestionParams) error
+	UnvoteReview(ctx context.Context, arg UnvoteReviewParams) error
 	UpdateAddress(ctx context.Context, arg UpdateAddressParams) (Address, error)
 	UpdateCartItemQty(ctx context.Context, arg UpdateCartItemQtyParams) (CartItem, error)
 	UpdateCartVoucher(ctx context.Context, arg UpdateCartVoucherParams) error
@@ -572,7 +578,6 @@ type Querier interface {
 	// PostgreSQL infers it as text from the IN lists and rejects the SET.
 	UpdateOrderStatusIfAllowed(ctx context.Context, arg UpdateOrderStatusIfAllowedParams) (pgtype.UUID, error)
 	UpdatePaymentStatus(ctx context.Context, arg UpdatePaymentStatusParams) error
-	UpdateQuestionVoteCount(ctx context.Context, questionID pgtype.UUID) (int32, error)
 	UpdateShipmentStatus(ctx context.Context, arg UpdateShipmentStatusParams) (pgtype.UUID, error)
 	UpdateShipmentTrackingPoll(ctx context.Context, arg UpdateShipmentTrackingPollParams) error
 	UpdateTenantMembershipRole(ctx context.Context, arg UpdateTenantMembershipRoleParams) (TenantMembership, error)
@@ -595,6 +600,7 @@ type Querier interface {
 	UseEmailVerification(ctx context.Context, token string) error
 	UsePasswordReset(ctx context.Context, token string) error
 	VoteQuestion(ctx context.Context, arg VoteQuestionParams) error
+	VoteReview(ctx context.Context, arg VoteReviewParams) error
 }
 
 var _ Querier = (*Queries)(nil)

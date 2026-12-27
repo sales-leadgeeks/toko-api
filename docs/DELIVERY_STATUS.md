@@ -38,8 +38,8 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | M6 | Admin money paths | todo | |
 | M7 | Loyalty per tenant: ADR and impact report | blocked-operator | ADR-012, `docs/ops/reports/loyalty_per_tenant_impact.sql`; OP-08 |
 | M8 | Shipping weight, idempotency key scope | done | migration 000077; `internal/checkout/weight_test.go`, `TestParcelWeight`, `TestIdemKeyScope` |
-| C1 | Product Q&A contract | todo | |
-| C2 | Review helpful vote | todo | |
+| C1 | Product Q&A contract | done | `internal/qa/qa_test.go` |
+| C2 | Review helpful vote | done | migration 000078; `internal/reviews/reviews_test.go` |
 | C3 | Search: saved, suggestions, trending | todo | |
 | C4 | Storefront schemas compared with real responses | todo | |
 | S1 | Authorization and tenancy tests on every route | todo | |

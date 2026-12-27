@@ -802,32 +802,12 @@ func (f *fakeQueries) CheckFavorite(ctx context.Context, arg dbgen.CheckFavorite
 	return 0, errNotImplemented
 }
 
-func (f *fakeQueries) CheckUserReview(ctx context.Context, arg dbgen.CheckUserReviewParams) (pgtype.UUID, error) {
-	return pgtype.UUID{}, errNotImplemented
-}
-
-func (f *fakeQueries) CreateReview(ctx context.Context, arg dbgen.CreateReviewParams) (dbgen.Review, error) {
-	return dbgen.Review{}, errNotImplemented
-}
-
-func (f *fakeQueries) DeleteReview(ctx context.Context, arg dbgen.DeleteReviewParams) error {
-	return errNotImplemented
-}
-
 func (f *fakeQueries) GetOrderByTenant(ctx context.Context, arg dbgen.GetOrderByTenantParams) (dbgen.GetOrderByTenantRow, error) {
 	return dbgen.GetOrderByTenantRow{}, errNotImplemented
 }
 
 func (f *fakeQueries) GetProductDetailByTenant(ctx context.Context, arg dbgen.GetProductDetailByTenantParams) (dbgen.GetProductDetailByTenantRow, error) {
 	return dbgen.GetProductDetailByTenantRow{}, errNotImplemented
-}
-
-func (f *fakeQueries) GetProductReviews(ctx context.Context, arg dbgen.GetProductReviewsParams) ([]dbgen.Review, error) {
-	return nil, errNotImplemented
-}
-
-func (f *fakeQueries) GetReviewStats(ctx context.Context, arg dbgen.GetReviewStatsParams) (dbgen.GetReviewStatsRow, error) {
-	return dbgen.GetReviewStatsRow{}, errNotImplemented
 }
 
 func (f *fakeQueries) GetVoucherByTenant(ctx context.Context, arg dbgen.GetVoucherByTenantParams) (dbgen.GetVoucherByTenantRow, error) {

@@ -271,3 +271,11 @@ JOIN products p ON p.id = v.product_id
 WHERE v.id = sqlc.arg(id)
   AND p.tenant_id = sqlc.arg(tenant_id)
 LIMIT 1;
+
+-- name: GetPublishedProductID :one
+-- A published product of the store by id or slug.
+SELECT id
+FROM products
+WHERE tenant_id = sqlc.arg(tenant_id)
+  AND status = 'published'
+  AND (id = sqlc.narg(id)::uuid OR (sqlc.narg(id)::uuid IS NULL AND slug = sqlc.arg(slug)::text));

@@ -230,7 +230,7 @@ Their stock stays reserved until the window closes (at most 24 h after the deplo
 - `toko_checkout_replayed_total` counts repeated attempts. A sudden rise means that clients time out before checkout answers: check checkout latency and the payment provider.
 - Order numbers come from `order_number_counters`, one row per UTC day. Numbers may have gaps.
 
-## Migrations 000071-000077 (voucher usage status, checkout attempts, loyalty redemption, weight)
+## Migrations 000071-000078 (voucher usage status, checkout attempts, loyalty redemption, weight, review votes)
 
 All of them only add to the schema and are compatible with the previous binaries.
 
@@ -240,6 +240,7 @@ All of them only add to the schema and are compatible with the previous binaries
 | 000073 | two nullable columns on `orders`, new table `order_number_counters` | ACCESS EXCLUSIVE on `orders`, milliseconds |
 | 000075 | `NOT VALID` check on `loyalty_profiles.points` (validate with OP-07), two nullable columns on `loyalty_transactions` | ACCESS EXCLUSIVE on both, milliseconds |
 | 000077 | nullable `weight_gram` with a `NOT VALID` check on `products` and `product_variants` | ACCESS EXCLUSIVE on both, milliseconds |
+| 000078 | `reviews.helpful_count` with a constant default, new table `review_votes` | ACCESS EXCLUSIVE on `reviews`, milliseconds |
 | 000072, 000074, 000076 | partial indexes on `voucher_usages`, `orders` and `loyalty_transactions` | built `CONCURRENTLY`; writes continue |
 
 `lock_timeout` is 5 seconds. On a timeout nothing changes and the version is dirty: run `migrate force <previous version>`, then deploy again. An interrupted index build leaves an INVALID index: the comment in the file has the exact commands.

@@ -446,6 +446,28 @@ func (q *Queries) GetProductForCart(ctx context.Context, arg GetProductForCartPa
 	return i, err
 }
 
+const getPublishedProductID = `-- name: GetPublishedProductID :one
+SELECT id
+FROM products
+WHERE tenant_id = $1
+  AND status = 'published'
+  AND (id = $2::uuid OR ($2::uuid IS NULL AND slug = $3::text))
+`
+
+type GetPublishedProductIDParams struct {
+	TenantID pgtype.UUID `json:"tenant_id"`
+	ID       pgtype.UUID `json:"id"`
+	Slug     string      `json:"slug"`
+}
+
+// A published product of the store by id or slug.
+func (q *Queries) GetPublishedProductID(ctx context.Context, arg GetPublishedProductIDParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getPublishedProductID, arg.TenantID, arg.ID, arg.Slug)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getVariantForCart = `-- name: GetVariantForCart :one
 SELECT v.id,
        v.product_id,

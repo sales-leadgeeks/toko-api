@@ -285,7 +285,7 @@ total weight on the review page.
 
 ### WEB-10 Product Q&A
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** see each row
 - **Flag:** none
 
@@ -338,7 +338,7 @@ question does not exist in this store or the question belongs to another product
 
 ### WEB-11 Helpful votes on reviews
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoint:** `POST /reviews/{id}/vote`
 - **Role:** signed in
 - **Flag:** none
@@ -357,6 +357,9 @@ review, `404 NOT_FOUND`, `429 RATE_LIMIT_EXCEEDED`.
 (integer) and `my_vote` (`"up"` or `null`, filled in with a valid token). The
 endpoint also honours `sort`: `recent` (default), `rating` (highest first) or
 `helpful`.
+
+`POST /products/{id}/reviews` answers `409 REVIEW_EXISTS` for a second review of the
+same product. `comment` is always text, empty when the customer wrote none.
 
 **UI:** pass `requiresAuth: true` in `voteHelpful`, send the token when listing
 reviews for a signed-in shopper, map the two new fields, and ask guests to sign
