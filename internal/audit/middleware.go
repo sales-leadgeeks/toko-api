@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -26,6 +27,9 @@ type HTTPConfig struct {
 	MetadataFunc    func(*http.Request, int) map[string]any
 	ActorFunc       func(*http.Request) Actor
 }
+
+// recordTimeout bounds the write of one entry.
+const recordTimeout = 5 * time.Second
 
 // Middleware returns a chi-compatible middleware that records audit entries.
 func (r HTTPRecorder) Middleware(cfg HTTPConfig) func(http.Handler) http.Handler {
@@ -66,7 +70,10 @@ func (r HTTPRecorder) Middleware(cfg HTTPConfig) func(http.Handler) http.Handler
 				}
 			}
 
-			if err := r.Service.Record(req.Context(), actor, cfg.Action, cfg.ResourceType, resourceID, req, recorder.Status(), metadata); err != nil && r.OnError != nil {
+			// The entry does not depend on the client waiting for its answer.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), recordTimeout)
+			defer cancel()
+			if err := r.Service.Record(ctx, actor, cfg.Action, cfg.ResourceType, resourceID, req, recorder.Status(), metadata); err != nil && r.OnError != nil {
 				r.OnError(err)
 			}
 		})
