@@ -99,6 +99,8 @@ Request body (optional, `Content-Type: application/json`):
   progress are already deducted from it.
 - `reason` (string, optional, at most 500 characters): defaults to `customer return`. Sent to the
   gateway (Midtrans `reason`, Xendit `metadata.note`).
+- `method` (string, optional): `gateway` (default) or `manual`, which records a refund that staff already paid by hand
+  and sends nothing to a gateway.
 - No body (or `{}`) refunds everything that is left.
 
 One refund per return. An order can have several returns over time (one open at a time), so it
@@ -141,7 +143,7 @@ Errors (`{"error": {"code", "message", "details"}}`):
 | 409 | `PAYMENT_NOT_REFUNDABLE` | no `PAID`/`PARTIALLY_REFUNDED` payment for the order |
 | 409 | `REFUND_EXCEEDS_REFUNDABLE` | `amount` is more than what is left, or nothing is left. Details `{requested, refundable, refunded, reserved}` (see below) |
 | 409 | `REFUND_IN_PROGRESS` | another request for this return is calling the gateway (retry in about 60 s); or the previous attempt has an unknown outcome and the body `amount` differs from it (details `{refundId, pendingAmount}`: retry with that amount or without a body); or message "refund state requires reconciliation by an operator" (details `{refundId}`): the refunds row cannot be resolved by the API (payment provider changed since the unknown-outcome attempt, or no payment for an accepted refund); retrying does not help, an operator must reconcile it with the gateway |
-| 409 | `REFUND_UNSUPPORTED` | the payment provider has no refund support |
+| 409 | `REFUND_UNSUPPORTED` | the payment provider has no refund support, or the money came by bank transfer. Pay the customer back by hand and send `method: "manual"` |
 | 409 | `IDEMPOTENT_REPLAY` | the first request with this `Idempotency-Key` is still running or succeeded |
 | 502 | `REFUND_FAILED` | gateway rejected or did not answer; `message` says which, with the gateway's error code (e.g. `INSUFFICIENT_BALANCE`). The gateway's own text is in the server log and in `refunds.failure_reason`. Details `{refundId, retryable}` (see below) |
 | 500 | `REFUND_RECORD_FAILED` | gateway accepted but local records were not finalised. Details `{refundId, providerRef}`. Retry the same request to complete it |

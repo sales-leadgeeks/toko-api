@@ -20,12 +20,15 @@ WHERE day = sqlc.arg(day)
 RETURNING last_value;
 
 -- name: StartOrderNumbers :one
--- Creates the day's counter after the highest number already used that day. When
--- another checkout created it first, it takes the next number instead.
+-- Creates the day's counter after the highest number already used that day, at 10000 at
+-- the earliest. When another checkout created it first, it takes the next number
+-- instead. The releases before this counter number an order by counting the day's
+-- orders; beginning above what they can reach lets them go on after a rollback, although
+-- a refused checkout leaves a gap here.
 INSERT INTO order_number_counters AS c (day, last_value)
 VALUES (
   sqlc.arg(day),
-  (SELECT COALESCE(MAX(substring(o.order_number FROM '^ORD-[0-9]{8}-([0-9]{1,15})$')::bigint), 0) + 1
+  (SELECT GREATEST(9999, COALESCE(MAX(substring(o.order_number FROM '^ORD-[0-9]{8}-([0-9]{1,15})$')::bigint), 0)) + 1
    FROM orders o
    WHERE o.created_at >= sqlc.arg(start_at) AND o.created_at < sqlc.arg(end_at))
 )

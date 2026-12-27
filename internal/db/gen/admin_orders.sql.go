@@ -150,18 +150,19 @@ func (q *Queries) AdminCountVouchers(ctx context.Context, arg AdminCountVouchers
 }
 
 const adminDeleteVoucher = `-- name: AdminDeleteVoucher :execrows
-DELETE FROM vouchers
-WHERE code = $1
-  AND tenant_id = $2
+DELETE FROM vouchers v
+WHERE v.tenant_id = $1
+  AND v.code = COALESCE((SELECT e.code FROM vouchers e WHERE e.code = $2 AND e.tenant_id = $1), upper($2))
 `
 
 type AdminDeleteVoucherParams struct {
-	Code     string      `json:"code"`
 	TenantID pgtype.UUID `json:"tenant_id"`
+	Code     string      `json:"code"`
 }
 
+// The code as given, or else in capitals, which is how codes are stored today.
 func (q *Queries) AdminDeleteVoucher(ctx context.Context, arg AdminDeleteVoucherParams) (int64, error) {
-	result, err := q.db.Exec(ctx, adminDeleteVoucher, arg.Code, arg.TenantID)
+	result, err := q.db.Exec(ctx, adminDeleteVoucher, arg.TenantID, arg.Code)
 	if err != nil {
 		return 0, err
 	}

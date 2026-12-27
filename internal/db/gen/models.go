@@ -873,6 +873,14 @@ type ProductQuestion struct {
 	TenantID     pgtype.UUID        `json:"tenant_id"`
 }
 
+type ProductRating struct {
+	ProductID pgtype.UUID   `json:"product_id"`
+	TenantID  pgtype.UUID   `json:"tenant_id"`
+	Reviews   int32         `json:"reviews"`
+	Stars     int64         `json:"stars"`
+	Average   pgtype.Float8 `json:"average"`
+}
+
 type ProductSale struct {
 	ProductID pgtype.UUID        `json:"product_id"`
 	TenantID  pgtype.UUID        `json:"tenant_id"`

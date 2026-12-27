@@ -55,7 +55,18 @@ func TestHousekeepingIntegration(t *testing.T) {
 	require.Equal(t, 1, count("email_verifications", "user_id"))
 	require.Equal(t, 3, count("audit_logs", "actor_user_id"), "kept unless a period is set")
 
-	_, err = (&HousekeepingJob{Q: d.Q, AuditRetention: 365 * 24 * time.Hour}).Run(ctx)
+	kind := "housekeeping-" + fx.RandSuffix()
+	for _, days := range []int{10, 100} {
+		_, err = d.Pool.Exec(ctx, `INSERT INTO queue_dlq(kind, idem_key, payload, attempts, created_at) VALUES ($1, 'k', '{}', 1, now() - make_interval(days => $2))`, kind, days)
+		require.NoError(t, err)
+		_, err = d.Pool.Exec(ctx, `INSERT INTO carts(tenant_id, anon_id, user_id, expires_at) VALUES ($1, $2, NULL, now() - make_interval(days => $3)), ($1, NULL, $4, now() - make_interval(days => $3))`,
+			store, kind, days, user)
+		require.NoError(t, err)
+	}
+	_, err = (&HousekeepingJob{Q: d.Q, AuditRetention: 365 * 24 * time.Hour, FailedTaskRetention: 90 * 24 * time.Hour}).Run(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 2, count("audit_logs", "actor_user_id"))
+	require.Equal(t, 1, d.Int(`SELECT count(*) FROM queue_dlq WHERE kind = $1`, kind))
+	require.Equal(t, "1 2", d.Str(`SELECT count(*) FILTER (WHERE user_id IS NULL) || ' ' || count(user_id) FROM carts WHERE tenant_id = $1`, store), "carts of customers stay")
+	_, _ = d.Pool.Exec(ctx, `DELETE FROM queue_dlq WHERE kind = $1`, kind)
 }

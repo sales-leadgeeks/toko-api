@@ -28,7 +28,7 @@ WHERE p.tenant_id = $1
   AND ($7::bigint IS NULL OR p.price <= $7)
   AND ($8::boolean IS NULL OR p.in_stock = $8)
   AND ($9::float8 IS NULL
-       OR (SELECT AVG(rated.rating) FROM reviews rated WHERE rated.product_id = p.id AND rated.tenant_id = p.tenant_id) >= $9)
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = $1 AND pr.average >= $9))
   AND (NOT $10::boolean
        OR p.compare_at > p.price
        OR EXISTS (
@@ -98,7 +98,7 @@ WHERE p.tenant_id = $1
   AND ($6::bigint IS NULL OR p.price <= $6)
   AND ($7::boolean IS NULL OR p.in_stock = $7)
   AND ($8::float8 IS NULL
-       OR (SELECT AVG(rated.rating) FROM reviews rated WHERE rated.product_id = p.id AND rated.tenant_id = p.tenant_id) >= $8)
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = $1 AND pr.average >= $8))
   AND (NOT $9::boolean
        OR p.compare_at > p.price
        OR EXISTS (
@@ -181,7 +181,7 @@ WHERE p.tenant_id = $1
   AND ($6::bigint IS NULL OR p.price <= $6)
   AND ($7::boolean IS NULL OR p.in_stock = $7)
   AND ($8::float8 IS NULL
-       OR (SELECT AVG(rated.rating) FROM reviews rated WHERE rated.product_id = p.id AND rated.tenant_id = p.tenant_id) >= $8)
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = $1 AND pr.average >= $8))
   AND (NOT $9::boolean
        OR p.compare_at > p.price
        OR EXISTS (
@@ -264,7 +264,7 @@ WHERE p.tenant_id = $1
   AND ($6::bigint IS NULL OR p.price >= $6)
   AND ($7::bigint IS NULL OR p.price <= $7)
   AND ($8::float8 IS NULL
-       OR (SELECT AVG(rated.rating) FROM reviews rated WHERE rated.product_id = p.id AND rated.tenant_id = p.tenant_id) >= $8)
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = $1 AND pr.average >= $8))
   AND (NOT $9::boolean
        OR p.compare_at > p.price
        OR EXISTS (
@@ -337,7 +337,7 @@ WHERE p.tenant_id = $2
   AND (COALESCE(cardinality($6::text[]), 0) = 0 OR b.slug = ANY($6::text[]))
   AND ($7::boolean IS NULL OR p.in_stock = $7)
   AND ($8::float8 IS NULL
-       OR (SELECT AVG(rated.rating) FROM reviews rated WHERE rated.product_id = p.id AND rated.tenant_id = p.tenant_id) >= $8)
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = $2 AND pr.average >= $8))
   AND (NOT $9::boolean
        OR p.compare_at > p.price
        OR EXISTS (
@@ -633,17 +633,13 @@ SELECT p.id,
        c.name AS category_name,
        b.id   AS brand_id,
        b.name AS brand_name,
-       COALESCE(rv.avg_rating, 0)::float8 AS rating,
-       COALESCE(rv.review_count, 0)::int AS review_count,
+       COALESCE(rv.average, 0)::float8 AS rating,
+       COALESCE(rv.reviews, 0)::int AS review_count,
        COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
 FROM products p
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
-LEFT JOIN LATERAL (
-    SELECT AVG(r.rating)::float8 AS avg_rating, COUNT(*)::int AS review_count
-    FROM reviews r
-    WHERE r.product_id = p.id AND r.tenant_id = p.tenant_id
-) rv ON true
+LEFT JOIN product_ratings rv ON rv.product_id = p.id
 LEFT JOIN product_sales ps ON ps.product_id = p.id AND ps.tenant_id = p.tenant_id
 WHERE p.tenant_id = $1
   AND ($2::text IS NULL
@@ -656,7 +652,7 @@ WHERE p.tenant_id = $1
   AND ($7::bigint IS NULL OR p.price <= $7)
   AND ($8::boolean IS NULL OR p.in_stock = $8)
   AND ($9::float8 IS NULL
-       OR (SELECT AVG(rated.rating) FROM reviews rated WHERE rated.product_id = p.id AND rated.tenant_id = p.tenant_id) >= $9)
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = $1 AND pr.average >= $9))
   AND (NOT $10::boolean
        OR p.compare_at > p.price
        OR EXISTS (
@@ -669,8 +665,8 @@ ORDER BY CASE WHEN $11::text = 'price:asc' THEN p.price END ASC,
          CASE WHEN $11::text = 'title:asc' THEN p.title END ASC,
          CASE WHEN $11::text = 'title:desc' THEN p.title END DESC,
          CASE WHEN $11::text = 'popularity:desc' THEN COALESCE(ps.units_sold, 0) END DESC,
-         CASE WHEN $11::text = 'rating:desc' THEN COALESCE(rv.avg_rating, 0) END DESC,
-         CASE WHEN $11::text = 'rating:desc' THEN COALESCE(rv.review_count, 0) END DESC,
+         CASE WHEN $11::text = 'rating:desc' THEN COALESCE(rv.average, 0) END DESC,
+         CASE WHEN $11::text = 'rating:desc' THEN COALESCE(rv.reviews, 0) END DESC,
          CASE
            WHEN $2::text IS NULL THEN NULL
            WHEN $3::text = 'fuzzy' THEN word_similarity($2::text, p.title)::float8
@@ -776,8 +772,12 @@ SELECT p.id,
        p.in_stock,
        p.thumbnail,
        p.badges,
-       p.created_at
+       p.created_at,
+       COALESCE(pr.average, 0)::float8 AS rating,
+       COALESCE(pr.reviews, 0)::int AS review_count,
+       COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
 FROM products p
+LEFT JOIN product_ratings pr ON pr.product_id = p.id
 WHERE p.category_id = $1
   AND p.slug <> $2
   AND p.tenant_id = $3
@@ -793,15 +793,18 @@ type ListRelatedByCategoryParams struct {
 }
 
 type ListRelatedByCategoryRow struct {
-	ID        pgtype.UUID        `json:"id"`
-	Title     string             `json:"title"`
-	Slug      string             `json:"slug"`
-	Price     int64              `json:"price"`
-	CompareAt pgtype.Int8        `json:"compare_at"`
-	InStock   bool               `json:"in_stock"`
-	Thumbnail pgtype.Text        `json:"thumbnail"`
-	Badges    []string           `json:"badges"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID          pgtype.UUID        `json:"id"`
+	Title       string             `json:"title"`
+	Slug        string             `json:"slug"`
+	Price       int64              `json:"price"`
+	CompareAt   pgtype.Int8        `json:"compare_at"`
+	InStock     bool               `json:"in_stock"`
+	Thumbnail   pgtype.Text        `json:"thumbnail"`
+	Badges      []string           `json:"badges"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	Rating      float64            `json:"rating"`
+	ReviewCount int32              `json:"review_count"`
+	TotalStock  int32              `json:"total_stock"`
 }
 
 func (q *Queries) ListRelatedByCategory(ctx context.Context, arg ListRelatedByCategoryParams) ([]ListRelatedByCategoryRow, error) {
@@ -823,6 +826,9 @@ func (q *Queries) ListRelatedByCategory(ctx context.Context, arg ListRelatedByCa
 			&i.Thumbnail,
 			&i.Badges,
 			&i.CreatedAt,
+			&i.Rating,
+			&i.ReviewCount,
+			&i.TotalStock,
 		); err != nil {
 			return nil, err
 		}

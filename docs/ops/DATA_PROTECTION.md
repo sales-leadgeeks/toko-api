@@ -31,6 +31,8 @@ It is not legal advice: have a lawyer confirm the periods and texts below.
 | Reminders and alert mail: kind and time | `marketing_messages` | the weekly limit of messages | the account is deleted; after a year |
 | Newsletter: address, language, times of confirmation and unsubscribe | `newsletter_subscribers` | marketing; the times are evidence of consent | the account is deleted; an address nobody confirmed: a week after its link expired |
 | Sessions, sign-in tokens | `sessions`, `session_used_tokens`, `password_resets`, `email_verifications` | security | expiry (sessions), 90 days (used tokens, as a hash) or a week after expiry |
+| Carts of guests | `carts`, `cart_items` | the shopping cart | 90 days after they expired |
+| Tasks that failed for good: can hold a mail address | `queue_dlq` | repeating them | `QUEUE_DLQ_RETENTION_DAYS` (90 days) |
 | Two-factor secrets | `user_two_factor`, `user_recovery_codes` | security | switched off or the account is deleted; encrypted or hashed |
 | Audit log: user, address, browser, action | `audit_logs` | security | `AUDIT_LOG_RETENTION_DAYS`; not removed with the account |
 | Events of orders, parcels, returns and alerts | `domain_events` | mail and webhooks | not deleted; the mail address is removed with the account |

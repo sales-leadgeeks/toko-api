@@ -97,13 +97,25 @@ func (s *Service) GetPreferences(ctx context.Context, userID pgtype.UUID) (dbgen
 	return s.Q.GetPushPreferences(ctx, userID)
 }
 
-func (s *Service) UpsertPreferences(ctx context.Context, userID pgtype.UUID, enabled, orderUpdates, promoUpdates, stockUpdates bool) (dbgen.PushPreference, error) {
+// Preferences is a change of what a user wants to hear about. Nil leaves a choice.
+type Preferences struct {
+	Enabled, OrderUpdates, PromoUpdates, StockUpdates *bool
+}
+
+// UpdatePreferences stores a change and returns all choices.
+func (s *Service) UpdatePreferences(ctx context.Context, userID pgtype.UUID, change Preferences) (dbgen.PushPreference, error) {
+	choice := func(b *bool) pgtype.Bool {
+		if b == nil {
+			return pgtype.Bool{}
+		}
+		return pgtype.Bool{Bool: *b, Valid: true}
+	}
 	return s.Q.UpsertPushPreferences(ctx, dbgen.UpsertPushPreferencesParams{
 		UserID:       userID,
-		Enabled:      enabled,
-		OrderUpdates: orderUpdates,
-		PromoUpdates: promoUpdates,
-		StockUpdates: stockUpdates,
+		Enabled:      choice(change.Enabled),
+		OrderUpdates: choice(change.OrderUpdates),
+		PromoUpdates: choice(change.PromoUpdates),
+		StockUpdates: choice(change.StockUpdates),
 	})
 }
 

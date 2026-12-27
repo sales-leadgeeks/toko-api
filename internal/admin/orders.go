@@ -374,7 +374,7 @@ func (h *OrdersHandler) DeleteVoucher(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "admin queries not configured", nil)
 		return
 	}
-	code := strings.ToUpper(strings.TrimSpace(chi.URLParam(r, "code")))
+	code := strings.TrimSpace(chi.URLParam(r, "code"))
 	if code == "" {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "voucher code is required", nil)
 		return

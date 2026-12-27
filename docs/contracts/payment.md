@@ -90,9 +90,9 @@ Authorization: Bearer <token>
 - `PENDING`: no successful payment yet
 - `PAID`: payment settled and the order is `paid` (or later in fulfilment)
 - `REFUND_PENDING`: the payment is paid, but the order is expired or cancelled (a late payment, or a paid order that staff cancelled). The money was received and must be refunded manually; see `payment.late` in [webhooks](webhooks.md). Admins list these payments with `GET /api/v1/admin/payments/refund-needed` ([admin 6.35](admin.md)); after the refund is made at the provider, `POST /api/v1/admin/payments/{id}/mark-refunded` ([admin 6.36](admin.md)) records it and the consolidated status becomes `REFUNDED`
-- `FAILED`: the payment failed, or the order was cancelled before it had a payment. An order that the customer cancelled
-  while a payment was open can stay `PENDING` here, so look at the status of the order too
-- `EXPIRED`: payment intent expired, or the order expired (order status `EXPIRED`)
+- `FAILED`: the payment failed, or the order was cancelled before it had a payment
+- `EXPIRED`: the payment link expired or was closed because the order was cancelled, or the order expired (order status
+  `EXPIRED`)
 - `PARTIALLY_REFUNDED`: part of the paid amount was refunded
 - `REFUNDED`: the whole paid amount was refunded
 
@@ -122,6 +122,7 @@ to `PAID` or re-settles the order.
   - `409 PROOF_LIMIT_REACHED` when the order already has 10 proofs.
   - `409 INVALID_STATE` when the order is not `pending_payment`.
   - Only staff can read the proofs, with `GET /api/v1/admin/orders/{id}/payment-proofs` ([admin.md](admin.md)).
+- With a proof the order also stays when the provider reports that its payment expired or failed.
 - An uploaded proof keeps the order from expiring for `JOB_CHECKOUT_PROOF_HOLD_HOURS` (default
   72 h) counted from the **first** proof; another upload does not extend it. An admin confirms the
   transfer with `POST /api/v1/admin/orders/{id}/confirm-payment` (see admin.md), which settles the
@@ -155,7 +156,7 @@ period has passed:
   customer email or in-app notification; it is delivered to the tenant's outbound webhooks.
 - A provider `expire` callback for a pending order has the same effect (order `EXPIRED`, not
   `CANCELLED`); a provider `deny`/`failure`/`cancel` callback yields `CANCELLED`. Both end the order
-  only when they concern its latest payment and no other payment is pending or paid (see
+  only when they concern its latest payment, no other payment is pending or paid, and there is no transfer proof (see
   [webhooks](webhooks.md)).
 - `EXPIRED` is final: neither the customer nor staff can change it. A new intent is `409 RESERVATION_EXPIRED`, a
   proof upload `409 INVALID_STATE`.

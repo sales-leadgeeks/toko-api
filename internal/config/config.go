@@ -71,7 +71,6 @@ type Config struct {
 	LoyaltyStores             []uuid.UUID
 	MarketingMaxPerWeek       int // MARKETING_MAX_PER_WEEK, see MarketingPerWeek
 	MidtransServerKey         string
-	MidtransClientKey         string
 	MidtransBaseURL           string
 	XenditSecretKey           string
 	XenditCallbackToken       string
@@ -89,7 +88,6 @@ type Config struct {
 	ShippingOriginCode        string
 	ShippingTrackReplayTTL    time.Duration
 	ShippingProvider          string
-	ShippingCallbackBaseURL   string
 	ShippingWebhookSecret     string        // X-Webhook-Secret for courier webhooks; unset = accepted only in development
 	ShippingDefaultWeightGram int           // SHIPPING_DEFAULT_WEIGHT_GRAM, default 1000
 	ShippingCouriers          []string      // SHIPPING_COURIERS, default "jne"
@@ -114,9 +112,7 @@ type Config struct {
 	CartTTL                   time.Duration
 	PricingTaxRateBPS         int
 	CurrencyCode              string
-	CurrencyMinorUnit         int
 	IdempotencyTTL            time.Duration
-	VoucherMaxStack           int
 	VoucherDefaultPriority    int
 	VoucherPerUserLimit       int
 	// VoucherReserveAtCheckout counts a voucher use when the order is created
@@ -147,7 +143,6 @@ type Config struct {
 	// addresses (WEBHOOK_ALLOW_PRIVATE_TARGETS); on in development only.
 	WebhookAllowPrivateTargets bool
 	WebhookReplayTTL           time.Duration
-	EventWorkerConcurrency     int
 	CircuitPaymentMinReq       int
 	CircuitPaymentFailureRate  float64
 	CircuitPaymentOpenFor      time.Duration
@@ -165,21 +160,20 @@ type Config struct {
 	QueueMaxAttempts           int
 	QueueBackoffBase           time.Duration
 	QueueBackoffJitter         float64
-	QueueDLQRetentionDays      int
-	QueueConcurrencyWebhook    int
-	QueueConcurrencyEmail      int
-	QueueConcurrencyAnalytics  int
-	LockTTL                    time.Duration
-	LockRetryBackoff           time.Duration
-	WorkerShutdownGrace        time.Duration
-	WorkerHeartbeatInterval    time.Duration
-	WorkerJobSoftDeadline      time.Duration
-	WorkerMetricsAddr          string        // WORKER_METRICS_ADDR, default 127.0.0.1:8081; "off" disables the listener
-	APIMaxShutdownGrace        time.Duration // API_MAX_SHUTDOWN_GRACE_SEC, default 30: longer than one payment provider call (15 s)
-	APIShutdownDrain           time.Duration // API_SHUTDOWN_DRAIN_SEC, default 5 (0 in development)
-	EnableAPIEmbeddedWorkers   bool
-	AdminDLQPageSize           int
-	ProductSalesRefresh        time.Duration // worker recompute interval for product_sales (popularity sort); 0 disables
+	// QueueDLQRetention keeps failed tasks this long; zero keeps them.
+	QueueDLQRetention       time.Duration
+	QueueConcurrencyWebhook int
+	QueueConcurrencyEmail   int
+	LockTTL                 time.Duration
+	LockRetryBackoff        time.Duration
+	WorkerShutdownGrace     time.Duration
+	WorkerHeartbeatInterval time.Duration
+	WorkerJobSoftDeadline   time.Duration
+	WorkerMetricsAddr       string        // WORKER_METRICS_ADDR, default 127.0.0.1:8081; "off" disables the listener
+	APIMaxShutdownGrace     time.Duration // API_MAX_SHUTDOWN_GRACE_SEC, default 30: longer than one payment provider call (15 s)
+	APIShutdownDrain        time.Duration // API_SHUTDOWN_DRAIN_SEC, default 5 (0 in development)
+	AdminDLQPageSize        int
+	ProductSalesRefresh     time.Duration // worker recompute interval for product_sales (popularity sort); 0 disables
 
 	// JobsConfig holds the worker's periodic job settings (internal/jobs).
 	JobsConfig
@@ -274,6 +268,7 @@ func Load() (*Config, error) {
 		TwoFactorIssuer:          strings.TrimSpace(valueOrDefault(k.String("TWO_FACTOR_ISSUER"), "Toko")),
 		MarketingMaxPerWeek:      max(parsePositiveInt(k.String("MARKETING_MAX_PER_WEEK"), 3), 1),
 		Features: features.Set{
+			MediaUploads:      parseBool(k.String("MEDIA_STORAGE_ENABLED")),
 			OrderEvents:       parseBool(k.String("ORDER_EVENTS_ENABLED")),
 			SupportChat:       parseBool(k.String("SUPPORT_CHAT_ENABLED")),
 			RecommendationsV2: parseBool(k.String("RECOMMENDATIONS_V2_ENABLED")),
@@ -288,7 +283,6 @@ func Load() (*Config, error) {
 			NewsletterDoubleOptIn: parseBool(k.String("NEWSLETTER_DOUBLE_OPT_IN")),
 		},
 		MidtransServerKey:        k.String("MIDTRANS_SERVER_KEY"),
-		MidtransClientKey:        k.String("MIDTRANS_CLIENT_KEY"),
 		MidtransBaseURL:          strings.TrimSpace(k.String("MIDTRANS_BASE_URL")),
 		XenditSecretKey:          k.String("XENDIT_SECRET_KEY"),
 		XenditCallbackToken:      k.String("XENDIT_CALLBACK_TOKEN"),
@@ -306,7 +300,6 @@ func Load() (*Config, error) {
 		ShippingOriginCode:       valueOrDefault(k.String("SHIPPING_ORIGIN_CODE"), ""),
 		ShippingTrackReplayTTL:   time.Duration(parsePositiveInt(k.String("SHIPPING_TRACK_REPLAY_TTL_SEC"), 600)) * time.Second,
 		ShippingProvider:         strings.ToLower(valueOrDefault(k.String("SHIPPING_PROVIDER"), "rajaongkir")),
-		ShippingCallbackBaseURL:  strings.TrimSpace(k.String("SHIPPING_CALLBACK_BASE_URL")),
 		ShippingWebhookSecret:    strings.TrimSpace(k.String("SHIPPING_WEBHOOK_SECRET")),
 		NotifyOnShipped:          parseBoolWithDefault(k.String("NOTIFY_ON_SHIPPED"), true),
 		NotifyOnOutForDelivery:   parseBoolWithDefault(k.String("NOTIFY_ON_OUT_FOR_DELIVERY"), true),
@@ -328,9 +321,7 @@ func Load() (*Config, error) {
 		CartTTL:                  time.Duration(parsePositiveInt(k.String("CART_TTL_HOURS"), 168)) * time.Hour,
 		PricingTaxRateBPS:        parsePositiveInt(k.String("PRICING_TAX_RATE_BPS"), 1100),
 		CurrencyCode:             valueOrDefault(k.String("CURRENCY_CODE"), "IDR"),
-		CurrencyMinorUnit:        parsePositiveIntAllowZero(k.String("CURRENCY_MINOR_UNIT"), 0),
 		IdempotencyTTL:           time.Duration(parsePositiveInt(k.String("IDEMPOTENCY_TTL_SEC"), 600)) * time.Second,
-		VoucherMaxStack:          parsePositiveIntAllowZero(k.String("VOUCHER_MAX_STACK"), 1),
 		VoucherDefaultPriority:   parsePositiveIntAllowZero(k.String("VOUCHER_DEFAULT_PRIORITY"), 100),
 		VoucherPerUserLimit:      parsePositiveIntAllowZero(k.String("VOUCHER_PER_USER_LIMIT_DEFAULT"), 1),
 
@@ -358,7 +349,6 @@ func Load() (*Config, error) {
 		WebhookAllowInsecureTLS:    parseBool(k.String("WEBHOOK_ALLOW_INSECURE_TLS")),
 		WebhookAllowPrivateTargets: parseBoolWithDefault(k.String("WEBHOOK_ALLOW_PRIVATE_TARGETS"), strings.EqualFold(strings.TrimSpace(valueOrDefault(k.String("APP_ENV"), "development")), "development")),
 		WebhookReplayTTL:           time.Duration(parsePositiveIntAllowZero(k.String("WEBHOOK_REPLAY_TTL_SEC"), 600)) * time.Second,
-		EventWorkerConcurrency:     parsePositiveIntAllowZero(k.String("EVENT_WORKER_CONCURRENCY"), 1),
 		CircuitPaymentMinReq:       parsePositiveIntAllowZero(k.String("CB_PAYMENT_MIN_REQUESTS"), 20),
 		CircuitPaymentFailureRate:  parseFloatAllowZero(k.String("CB_PAYMENT_FAILURE_RATE_THRESHOLD"), 0.5),
 		CircuitPaymentOpenFor:      time.Duration(parsePositiveIntAllowZero(k.String("CB_PAYMENT_OPEN_SEC"), 30)) * time.Second,
@@ -376,10 +366,9 @@ func Load() (*Config, error) {
 		QueueMaxAttempts:           parsePositiveIntAllowZero(k.String("QUEUE_MAX_ATTEMPTS"), 8),
 		QueueBackoffBase:           time.Duration(queueBackoffBaseMs) * time.Millisecond,
 		QueueBackoffJitter:         queueJitter,
-		QueueDLQRetentionDays:      parsePositiveIntAllowZero(k.String("QUEUE_DLQ_RETENTION_DAYS"), 7),
+		QueueDLQRetention:          time.Duration(parsePositiveIntAllowZero(k.String("QUEUE_DLQ_RETENTION_DAYS"), 90)) * 24 * time.Hour,
 		QueueConcurrencyWebhook:    parsePositiveIntAllowZero(k.String("QUEUE_CONCURRENCY_WEBHOOK"), 16),
 		QueueConcurrencyEmail:      parsePositiveIntAllowZero(k.String("QUEUE_CONCURRENCY_EMAIL"), 8),
-		QueueConcurrencyAnalytics:  parsePositiveIntAllowZero(k.String("QUEUE_CONCURRENCY_ANALYTICS"), 4),
 		LockTTL:                    time.Duration(parsePositiveIntAllowZero(k.String("LOCK_TTL_SEC"), 45)) * time.Second,
 		LockRetryBackoff:           time.Duration(parsePositiveIntAllowZero(k.String("LOCK_RETRY_MS"), 80)) * time.Millisecond,
 		WorkerShutdownGrace:        time.Duration(parsePositiveIntAllowZero(k.String("WORKER_SHUTDOWN_GRACE_SEC"), 25)) * time.Second,
@@ -387,7 +376,6 @@ func Load() (*Config, error) {
 		WorkerJobSoftDeadline:      time.Duration(parsePositiveIntAllowZero(k.String("WORKER_JOB_SOFT_DEADLINE_SEC"), 20)) * time.Second,
 		WorkerMetricsAddr:          strings.TrimSpace(valueOrDefault(k.String("WORKER_METRICS_ADDR"), "127.0.0.1:8081")),
 		APIMaxShutdownGrace:        time.Duration(parsePositiveIntAllowZero(k.String("API_MAX_SHUTDOWN_GRACE_SEC"), 30)) * time.Second,
-		EnableAPIEmbeddedWorkers:   parseBoolWithDefault(k.String("ENABLE_API_EMBEDDED_WORKERS"), false),
 		AdminDLQPageSize:           parsePositiveIntAllowZero(k.String("ADMIN_DLQ_PAGE_SIZE"), 50),
 		ProductSalesRefresh:        time.Duration(parsePositiveIntAllowZero(k.String("PRODUCT_SALES_REFRESH_SEC"), 300)) * time.Second,
 
@@ -439,9 +427,6 @@ func Load() (*Config, error) {
 	if cfg.LockTTL <= 0 {
 		cfg.LockTTL = 45 * time.Second
 	}
-	if cfg.VoucherMaxStack < 1 {
-		cfg.VoucherMaxStack = 1
-	}
 	if cfg.VoucherDefaultPriority <= 0 {
 		cfg.VoucherDefaultPriority = 100
 	}
@@ -457,9 +442,6 @@ func Load() (*Config, error) {
 	}
 	if cfg.WebhookBackoffBaseSec <= 0 {
 		cfg.WebhookBackoffBaseSec = 5
-	}
-	if cfg.EventWorkerConcurrency <= 0 {
-		cfg.EventWorkerConcurrency = 1
 	}
 	if cfg.CircuitWebhookMinReq <= 0 {
 		cfg.CircuitWebhookMinReq = 5
@@ -494,9 +476,6 @@ func Load() (*Config, error) {
 	if cfg.QueueConcurrencyEmail <= 0 {
 		cfg.QueueConcurrencyEmail = 1
 	}
-	if cfg.QueueConcurrencyAnalytics <= 0 {
-		cfg.QueueConcurrencyAnalytics = 1
-	}
 	if cfg.QueueMaxAttempts <= 0 {
 		cfg.QueueMaxAttempts = 8
 	}
@@ -505,9 +484,6 @@ func Load() (*Config, error) {
 	}
 	if cfg.QueueBackoffJitter <= 0 {
 		cfg.QueueBackoffJitter = cfg.RetryJitterPercent
-	}
-	if cfg.QueueDLQRetentionDays <= 0 {
-		cfg.QueueDLQRetentionDays = 7
 	}
 	if cfg.WorkerHeartbeatInterval <= 0 {
 		cfg.WorkerHeartbeatInterval = 5 * time.Second
@@ -553,9 +529,6 @@ func Load() (*Config, error) {
 	}
 	if cfg.PaymentCallbackBaseURL != "" {
 		cfg.PaymentCallbackBaseURL = strings.TrimRight(cfg.PaymentCallbackBaseURL, "/")
-	}
-	if cfg.ShippingCallbackBaseURL != "" {
-		cfg.ShippingCallbackBaseURL = strings.TrimRight(cfg.ShippingCallbackBaseURL, "/")
 	}
 	if cfg.MidtransBaseURL == "" {
 		if cfg.PaymentSandbox {

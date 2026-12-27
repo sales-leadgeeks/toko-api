@@ -27,6 +27,7 @@ import (
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/payment"
+	"github.com/noah-isme/backend-toko/internal/rbac"
 	"github.com/noah-isme/backend-toko/internal/storefront"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 )
@@ -116,8 +117,14 @@ func (h *Handler) CreateTenant(w http.ResponseWriter, r *http.Request) {
 	common.JSON(w, 201, map[string]any{"data": map[string]any{"id": cart.UUIDString(tenantID), "slug": input.Slug, "name": input.Name, "role": "OWNER"}})
 }
 
+// reservedSlugs are subdomains of the platform itself. The slug of a store is its
+// subdomain.
+var reservedSlugs = map[string]bool{
+	"admin": true, "api": true, "app": true, "assets": true, "cdn": true, "mail": true, "media": true, "smtp": true, "static": true, "www": true,
+}
+
 func validTenantSlug(value string) bool {
-	if len(value) < 2 || len(value) > 63 {
+	if len(value) < 2 || len(value) > 63 || reservedSlugs[value] {
 		return false
 	}
 	for i, char := range []byte(value) {
@@ -371,8 +378,10 @@ func (h *Handler) Tenant(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "load tenant")
 		return
 	}
-	var metadata any
-	_ = json.Unmarshal(settings, &metadata)
+	metadata := any(map[string]any{})
+	if role, _ := rbac.RoleFromContext(r.Context()); role.IsStaff() { // notes about the store
+		_ = json.Unmarshal(settings, &metadata)
+	}
 	common.JSON(w, 200, map[string]any{"data": map[string]any{"id": cart.UUIDString(id), "slug": slug, "name": name, "status": status, "metadata": metadata}})
 }
 func (h *Handler) SettingsGet(w http.ResponseWriter, r *http.Request) {

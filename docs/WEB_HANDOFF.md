@@ -21,7 +21,7 @@ release, so its state stays `planned`.
 ## Conventions
 
 - Base path: `/api/v1`. Every request carries `X-Tenant-ID` as today.
-- JSON is camelCase, except addresses, Q&A rows, review rows and loyalty, which
+- JSON is camelCase, except favorites, Q&A rows, review rows and loyalty, which
   are snake_case.
 - Money is an integer number of rupiah.
 - Percentages are basis points: `1000` is 10%.
@@ -79,6 +79,8 @@ release, so its state stays `planned`.
 | [WEB-45](#web-45-loyalty-program-and-referrals) | Loyalty program and referrals | planned | 5 |
 | [WEB-46](#web-46-bundles-and-quantity-pricing) | Bundles and quantity pricing | planned | 5 |
 | [WEB-47](#web-47-storefront-configuration-and-branding) | Storefront configuration and branding | planned | 5 |
+| [WEB-48](#web-48-money-that-staff-record-by-hand) | Money that staff record by hand (admin) | planned | 6 |
+| [WEB-49](#web-49-account-limits-and-stores-by-subdomain) | Account limits and stores by subdomain | planned | 6 |
 
 ---
 
@@ -133,7 +135,8 @@ the shopper places the order:
 ```
 
 When it applies: `{"code": "HEMAT10", "applied": true, "discount": 15000}`. The
-key is absent when the cart has no voucher.
+key is absent when the cart has no voucher. `voucher.discount` is that of the voucher alone;
+`totals.discount` also has the bundles (WEB-46).
 
 `POST /carts/{id}/apply-voucher` keeps status `400` and answers `VOUCHER_INVALID`,
 `VOUCHER_MIN_SPEND` or `VOUCHER_ALREADY_USED`, with the same `details.reason`.
@@ -459,7 +462,7 @@ trending and recent stay empty until the client sends it.
 - **Flag:** none
 
 These endpoints now answer in the shape `toko/src` already parses. No client change
-is needed; the list is here so that the mocks can follow.
+is needed, except for `GET /carts`; the list is here so that the mocks can follow.
 
 - `POST /auth/refresh`: `{"data": {"accessToken": "..."}}`. The older top-level
   `accessToken` stays for now and will be removed later.
@@ -469,12 +472,18 @@ is needed; the list is here so that the mocks can follow.
 - `GET /orders/{orderId}/shipment`: the `Shipment` type with `tracking`.
   `estimatedDelivery` is a timestamp and is left out when unknown.
 - `GET /favorites`: `[]` when empty; `image_url` is `""` without a picture.
-- `GET /carts` and `GET /recommendations/personalized` recognise the signed-in
-  shopper.
+- `GET /recommendations/personalized` recognises the signed-in shopper.
+- `GET /carts?owner=me` with the token answers the cart of the signed-in shopper.
+  Without `owner=me` it answers for `anonId` only, as today, also with a token. **UI:**
+  use `owner=me` after sign-in to find the cart on another device. When the browser
+  still has a guest cart with items, call `POST /carts/merge` first, or its items stay
+  behind.
 - `429` answers have the usual error body with `RATE_LIMIT_EXCEEDED` and
   `details.retryAfter` in seconds.
 
-After the release, run `pnpm api:sync` and `pnpm api:generate`.
+After the release, run `pnpm api:sync` and `pnpm api:generate`. Two generated types
+change, so `conformance.ts` needs an update: `CartItem` has the required
+`baseUnitPrice`, and the refund status of an admin order has more values (WEB-35).
 
 ---
 
@@ -592,7 +601,7 @@ shopper:
 
 | Status | Code | When |
 |---|---|---|
-| 401 | `UNAUTHORIZED` | items or quotes of a shopper's cart without a valid token: refresh and repeat |
+| 401 | `UNAUTHORIZED` | items or quotes of a shopper's cart with a token that is no longer valid: refresh and repeat |
 | 404 | `NOT_FOUND` | the cart belongs to somebody else: forget the stored cart id |
 | 404 | `NOT_FOUND` | unknown product or variant (was `400`) |
 
@@ -600,7 +609,10 @@ shopper:
 stock is missing, and `500` for a failure of the server (was `400`). `POST /favorites`
 answers `404` for a product that is not in the store.
 
-**UI:** send the token with `GET /carts/{id}`, `apply-voucher` and `DELETE voucher` as
+A request without a token is served as today.
+
+**UI:** when the refresh after a `401` fails, the session is over: forget the stored cart
+id and create a guest cart. Send the token with `GET /carts/{id}`, `apply-voucher` and `DELETE voucher` as
 well when the shopper is signed in (`requiresAuth: true`).
 
 ### WEB-26 Current prices in the cart
@@ -615,13 +627,18 @@ the draft give every line its current price. A flash-sale line keeps the sale pr
 while the sale runs and has enough left; afterwards it becomes an ordinary line.
 
 - The cart gains `priceChanges`: `[{"itemId", "productId", "variantId", "title", "from",
-  "to"}]`, the lines that changed since the cart was last read. It is empty otherwise.
+  "to"}]`, the lines that changed since the cart was last read. It is empty otherwise. The
+  draft has it too. A change is listed once, by whichever of the two is read first.
 - `POST /checkout` answers `409 PRICE_CHANGED` when a price rose after the shopper last
   saw the cart or the draft. Nothing is ordered. `details.items` has the shape of
-  `priceChanges`. The cart has the new prices, so sending the request again orders at
-  these prices. A lower price is charged without asking.
+  `priceChanges`. The same request is refused again until the cart or the draft was read.
+  A lower price is charged without asking.
+- `POST /checkout` takes an optional `expectedTotal`, the total on the review page. When
+  the order would cost more, for example because a voucher was changed, it answers the same
+  error with an empty `details.items` and the new total in `details.total`.
 
-**UI:** show `priceChanges` as a notice in the cart. On `PRICE_CHANGED`, load the draft
+**UI:** show `priceChanges` as a notice in the cart. Send `totals.total` of the draft as
+`expectedTotal`. On `PRICE_CHANGED`, load the draft
 again, show the old and new prices, and let the shopper confirm.
 
 ### WEB-21 Error messages
@@ -680,7 +697,12 @@ JPEG, PNG, WebP or GIF (first frame), at most 5 MB and 6000 pixels per side, at 
 Errors: `400 VALIDATION_ERROR`, `409 LIMIT_REACHED`, `413 PAYLOAD_TOO_LARGE`,
 `415 UNSUPPORTED_MEDIA_TYPE`, `503 STORAGE_UNAVAILABLE`.
 
-**UI:** add an upload area with drag to reorder and an alt text field. Prefer
+`PATCH /admin/products/{id}` with `images` replaces the list, and `thumbnail` the picture in
+lists. Leave both out of the product form once pictures are uploaded here, or saving the form
+removes uploads.
+
+**UI:** show the upload only while `features.mediaUploads` (WEB-47) is `true`; otherwise it
+answers `503`. Add an upload area with drag to reorder and an alt text field. Prefer
 `imageDetails` for `srcset` and `alt`, and fall back to `images`. Allow the CDN
 host in `next.config.mjs`.
 
@@ -699,7 +721,7 @@ Errors: `400 VALIDATION_ERROR` (`details.field`), `413 PAYLOAD_TOO_LARGE`, `415
 UNSUPPORTED_MEDIA_TYPE`, `503 STORAGE_UNAVAILABLE` (photos cannot be stored; the same
 review without photos is accepted).
 
-**UI:** on `STORAGE_UNAVAILABLE`, keep the text and offer to send the review without
+**UI:** offer photos only while `features.mediaUploads` (WEB-47) is `true`. On `STORAGE_UNAVAILABLE`, keep the text and offer to send the review without
 photos. Allow the CDN host in `next.config.mjs`.
 
 ### WEB-31 Search facets and corrections
@@ -731,7 +753,8 @@ brands, price buckets and stock. New:
 - **Flag:** none (off per store by default)
 
 Settings key: `PATCH /admin/settings` with
-`{"inventory": {"lowStockThreshold": 5, "lowStockAlerts": true}}`.
+`{"inventory": {"lowStockThreshold": 5, "lowStockAlerts": true}}`. `inventory` is replaced
+as a whole: always send both.
 
 When a variant falls to its threshold or below, staff get one notification of
 type `inventory.low_stock` with `data: {"productId", "variantId", "sku", "stock",
@@ -1082,7 +1105,7 @@ the API checks the preference of a customer itself. Ignore failed exposures.
 
 The preferences gain `cartReminders` (boolean, default `false`). Reminders are sent
 only when it is on, for carts left with items for some hours, with a limit per
-customer and week. `PUT` leaves `cartReminders` unchanged when it is missing.
+customer and week. `PUT` needs all the older preferences, and leaves `cartReminders` unchanged when it is missing.
 
 A reminder follows four hours after the last change of the cart, once until the cart
 changes again. It is an in-app notification, a push message (preference
@@ -1176,7 +1199,8 @@ New notification types: `loyalty_points_earned` (`data: {"orderId", "points"}`) 
 `loyalty_referral_reward` (`data: {"points"}`).
 
 **UI:** replace `TIER_BENEFITS` thresholds and `REWARD_CATALOG` costs with this
-data, and send the reward's `id` as `reward_id`. Keep `ref` from the URL until
+data, and send the reward's `id` as `reward_id`. The history then shows the reward's name.
+Redeeming takes the points and records it; staff hand out the reward (`GET /loyalty/history`). Keep `ref` from the URL until
 registration. Add a "Share" card on the loyalty page that names the conditions, and a
 settings page for staff.
 Show the earning rules only while `enabled` is `true`: the feature switch is per
@@ -1250,7 +1274,7 @@ prices returned by the cart and the draft.
       "orderEvents": false, "supportChat": false, "recommendationsV2": false,
       "experiments": false, "cartReminders": false, "loyaltyProgram": false,
       "referrals": false, "bundles": false, "quantityPricing": false,
-      "newsletterDoubleOptIn": false, "staffTwoFactor": false
+      "newsletterDoubleOptIn": false, "staffTwoFactor": false, "mediaUploads": false
     }
   }
 }
@@ -1266,3 +1290,46 @@ Unknown features must be read as `false`.
 
 **UI:** load it in the root layout on the server, use the values with today's
 constants as the fallback, and use `features` to show or hide Wave 5 features.
+
+### WEB-48 Money that staff record by hand
+
+- **State:** planned. **Built**, waits for its release.
+- **Endpoints:** `POST /admin/orders/{id}/confirm-payment`, `POST
+  /admin/returns/{returnId}/refund`, `GET /admin/reports/conversion`
+- **Role:** `refunds:write` for the first two, `analytics:read` for the report
+- **Flag:** none
+
+Both requests take an optional `method`. Today's requests keep working without it.
+
+| Request | `method` | Meaning |
+|---|---|---|
+| `confirm-payment` | `transfer` (default) | the money arrived on the bank account; the open payment link is closed |
+| | `gateway` | the payment provider has the money but its callback is missing |
+| `refund` | `gateway` (default) | through the payment provider. `409 REFUND_UNSUPPORTED` when it cannot, for example for a bank transfer |
+| | `manual` | staff already paid the customer back; nothing is sent to a provider |
+
+The conversion report has `expiredOrders`: orders that were never paid in time. They
+used to be missing; `cancelledOrders` are the cancelled ones only.
+
+**UI:** ask staff in both dialogs how the money came or went, with the default selected.
+After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund that the shop sends no money.
+
+### WEB-49 Account limits and stores by subdomain
+
+- **State:** planned. **Built**, waits for its release.
+- **Role:** as today
+- **Flag:** none
+
+- `POST /auth/register`, `/auth/password/forgot` and `/auth/email/resend` can answer
+  `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. At most five mails an hour go to one address.
+- Links to reset a password or to confirm an address work once. A new password ends the other
+  reset links.
+- `POST /admin/staff` answers `409 EMAIL_NOT_VERIFIED` for a user who has not confirmed the
+  mail address. **UI:** ask them to confirm it first.
+- `PATCH /push/preferences` changes only the values that are sent.
+- `GET /orders/{orderId}`: `shipping.service` and `shipping.shippedAt` are filled.
+  `voucher.discount` is that of the voucher alone.
+- Related products have `stock`, `rating` and `reviewCount`.
+- A browser can read `X-RateLimit-Limit`, `-Remaining` and `-Reset`.
+- Without `X-Tenant-ID`, the subdomain of the API host selects the store by its slug. The
+  header still wins. No change is needed.

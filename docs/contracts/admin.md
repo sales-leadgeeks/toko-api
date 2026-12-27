@@ -540,9 +540,10 @@ Authorization: Bearer <admin_token>
 
 Marks a `PENDING_PAYMENT` order as paid after an admin has verified a manual bank transfer
 (usually from the customer's uploaded payment proof). It settles the order exactly like a provider
-`PAID` callback, under the order row lock: the latest payment becomes `PAID` (a `manual` payment is
-created when the order has none; when one of the order's payments is already `PAID`, that one is used
-and no second capture is recorded) with a `payment_events` row
+`PAID` callback, under the order row lock: a payment of the provider `manual` is recorded as `PAID` and
+the open payment links of the order are closed. With `"method": "gateway"` the provider's own payment
+becomes `PAID` instead, for money the provider has although its callback is missing. When one of the
+order's payments is already `PAID`, that one is used and no second capture is recorded. There is a `payment_events` row
 `{source: "admin", reason: "manual_confirmation", actorId, note}`, the order moves
 `PENDING_PAYMENT` → `PAID` through the status guard, reservations and flash-sale quota are
 committed, the voucher is settled and `order.paid` is emitted (customer email, in-app
@@ -557,6 +558,8 @@ audit-logged like other admin routes. Only orders of the caller's tenant can be 
 ```
 
 - `note`: optional, at most 500 characters, stored on the payment event.
+- `method`: optional, `transfer` (default) or `gateway`. It decides how a refund goes: money that came by transfer is
+  returned by hand and recorded with `method: "manual"`, the rest goes through the provider.
 
 **Response:** `200 OK`
 
@@ -573,7 +576,7 @@ audit-logged like other admin routes. Only orders of the caller's tenant can be 
 
 **Errors:**
 
-- `400 BAD_REQUEST`: invalid order id or malformed JSON; `400 VALIDATION_ERROR`: note too long;
+- `400 BAD_REQUEST`: invalid order id or malformed JSON; `400 VALIDATION_ERROR`: note too long or an unknown `method`;
   `400 TENANT_REQUIRED`: no tenant resolved.
 - `404 NOT_FOUND`: order does not exist or belongs to another tenant.
 - `409 INVALID_STATE`: the order is not `PENDING_PAYMENT` (e.g. already `PAID`, `CANCELLED` or

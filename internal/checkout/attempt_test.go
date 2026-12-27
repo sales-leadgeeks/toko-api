@@ -233,17 +233,28 @@ func TestCheckoutRetriesATakenOrderNumber(t *testing.T) {
 
 func TestOrderNumbersStartAfterTheDaysHighest(t *testing.T) {
 	e := newCheckoutEnv(t)
-	day := time.Date(2001, 2, 3, 0, 0, 0, 0, time.UTC) // a day no other test uses
-	clean := func() { e.exec(t, `DELETE FROM order_number_counters WHERE day = $1`, day) }
-	clean()
-	t.Cleanup(clean)
-	for _, n := range []string{"ORD-20010203-007", "ORD-20010203-1012", "IT-imported"} {
-		e.exec(t, `INSERT INTO orders(status, pricing_subtotal, pricing_total, tenant_id, order_number, created_at) VALUES ('PAID', 1, 1, $1, $2, $3)`, e.tenant, n, day.Add(time.Hour))
-	}
-	for _, want := range []string{"ORD-20010203-1013", "ORD-20010203-1014"} {
-		got, err := nextOrderNumber(e.ctx, e.d.Q, day.Add(5*time.Hour))
-		if err != nil || got != want {
-			t.Fatalf("got %q, %v; want %q", got, err, want)
+	// Days no other test uses.
+	for day, tc := range map[time.Time]struct{ used, want []string }{
+		time.Date(2001, 2, 3, 0, 0, 0, 0, time.UTC): {
+			[]string{"ORD-20010203-007", "ORD-20010203-10012", "IT-imported"}, []string{"ORD-20010203-10013", "ORD-20010203-10014"},
+		},
+		// Above what a release that counts the orders of the day gives out: after a
+		// rollback it goes on with 003, whatever gaps are above.
+		time.Date(2001, 2, 4, 0, 0, 0, 0, time.UTC): {
+			[]string{"ORD-20010204-001", "ORD-20010204-002"}, []string{"ORD-20010204-10000", "ORD-20010204-10001"},
+		},
+	} {
+		clean := func() { e.exec(t, `DELETE FROM order_number_counters WHERE day = $1`, day) }
+		clean()
+		t.Cleanup(clean)
+		for _, n := range tc.used {
+			e.exec(t, `INSERT INTO orders(status, pricing_subtotal, pricing_total, tenant_id, order_number, created_at) VALUES ('PAID', 1, 1, $1, $2, $3)`, e.tenant, n, day.Add(time.Hour))
+		}
+		for _, want := range tc.want {
+			got, err := nextOrderNumber(e.ctx, e.d.Q, day.Add(5*time.Hour))
+			if err != nil || got != want {
+				t.Fatalf("got %q, %v; want %q", got, err, want)
+			}
 		}
 	}
 }

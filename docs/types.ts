@@ -133,6 +133,7 @@ export interface StorefrontConfig {
     bundles: boolean;
     quantityPricing: boolean;
     newsletterDoubleOptIn: boolean;
+    mediaUploads: boolean;
     staffTwoFactor: boolean;
   };
 }

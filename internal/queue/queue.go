@@ -91,11 +91,6 @@ func (e Enqueuer) Enqueue(ctx context.Context, t Task) error {
 	} else if err := e.R.ZAdd(ctx, queueKey, redis.Z{Score: score, Member: raw}).Err(); err != nil {
 		return err
 	}
-	if QueueDepth != nil {
-		if depth, err := e.R.ZCard(ctx, queueKey).Result(); err == nil {
-			QueueDepth.WithLabelValues(kind).Set(float64(depth))
-		}
-	}
 	return nil
 }
 

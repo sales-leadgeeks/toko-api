@@ -35,7 +35,8 @@ COPY --from=builder /out/api /app/api
 COPY --from=builder /out/worker /app/worker
 COPY --from=builder /out/migrate /app/migrate
 
-USER toko
+# By number, so that Kubernetes can tell it is not root.
+USER 10001
 
 EXPOSE 8080
 

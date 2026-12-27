@@ -31,6 +31,10 @@ import (
 	"github.com/noah-isme/backend-toko/internal/queue"
 )
 
+// messageRetryBase is the first wait after a mail or push could not be sent. It doubles
+// each time, so the default of 8 attempts bridges an outage of half an hour.
+const messageRetryBase = 15 * time.Second
+
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
@@ -83,7 +87,7 @@ func main() {
 	}
 
 	dlqStore := queue.NewStore(pool)
-	newQueueWorker := func(kind string, concurrency int, doneMarkerTTL time.Duration, handle func(context.Context, []byte) error) queue.Worker {
+	newQueueWorker := func(kind string, concurrency int, retryBase, doneMarkerTTL time.Duration, handle func(context.Context, []byte) error) queue.Worker {
 		return queue.Worker{
 			DoneMarkerTTL:     doneMarkerTTL,
 			R:                 redisClient,
@@ -91,7 +95,7 @@ func main() {
 			Kind:              kind,
 			Concurrency:       concurrency,
 			VisibilityTimeout: cfg.QueueVisibilityTimeout,
-			RetryBase:         cfg.QueueBackoffBase,
+			RetryBase:         retryBase,
 			RetryJitter:       cfg.QueueBackoffJitter,
 			Store:             dlqStore,
 			HeartbeatInterval: cfg.WorkerHeartbeatInterval,
@@ -126,9 +130,9 @@ func main() {
 		// Webhook deliveries are idempotent via webhook_deliveries status, so
 		// their dedup key is dropped on ack. Email and push are not: keep the
 		// marker for the relay window so a re-dispatch cannot send twice.
-		"webhook-delivery": newQueueWorker(notify.WebhookDeliveryTask(), cfg.QueueConcurrencyWebhook, 0, deliveryWorker.Handle).Run,
-		"email-delivery":   newQueueWorker(notify.EmailDeliveryTask(), cfg.QueueConcurrencyEmail, cfg.OutboxRelayMaxAge, emailWorker.Handle).Run,
-		"push-delivery":    newQueueWorker(push.PushDeliveryTask(), cfg.QueueConcurrencyPush, cfg.OutboxRelayMaxAge, pushWorker.Handle).Run,
+		"webhook-delivery": newQueueWorker(notify.WebhookDeliveryTask(), cfg.QueueConcurrencyWebhook, cfg.QueueBackoffBase, 0, deliveryWorker.Handle).Run,
+		"email-delivery":   newQueueWorker(notify.EmailDeliveryTask(), cfg.QueueConcurrencyEmail, messageRetryBase, cfg.OutboxRelayMaxAge, emailWorker.Handle).Run,
+		"push-delivery":    newQueueWorker(push.PushDeliveryTask(), cfg.QueueConcurrencyPush, messageRetryBase, cfg.OutboxRelayMaxAge, pushWorker.Handle).Run,
 		"outbox-relay":     relay.Run,
 	}
 

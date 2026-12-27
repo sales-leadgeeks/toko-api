@@ -39,13 +39,15 @@ func NewDelivery(cfg *config.Config, queries *dbgen.Queries, redisClient *redis.
 		Store: d.NotifyStore,
 		HTTP: &resilience.HTTPClient{
 			Client:      notify.HttpClient(cfg.WebhookRequestTimeout, cfg.WebhookAllowInsecureTLS, cfg.WebhookAllowPrivateTargets),
-			Breaker:     resilience.NewBreaker(cfg.CircuitWebhookMinReq, cfg.CircuitWebhookFailureRate, cfg.CircuitWebhookOpenFor),
 			BaseBackoff: cfg.RetryBase,
 			MaxAttempts: cfg.RetryMaxAttempts,
 			Jitter:      cfg.RetryJitterPercent,
 			Timeout:     cfg.OutboundTimeout,
 			Target:      "webhook-delivery",
 			Logger:      &logger,
+		},
+		NewBreaker: func() *resilience.Breaker {
+			return resilience.NewBreaker(cfg.CircuitWebhookMinReq, cfg.CircuitWebhookFailureRate, cfg.CircuitWebhookOpenFor)
 		},
 		Queue:              d.Tasks,
 		BackoffBaseSec:     cfg.WebhookBackoffBaseSec,

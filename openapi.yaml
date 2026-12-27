@@ -125,6 +125,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`: too many new accounts from this address'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/auth/login:
     post:
       summary: Exchange credentials for an access token
@@ -576,6 +581,11 @@ paths:
       responses:
         '204':
           description: Accepted
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`: too many requests from this address or for this mail address'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/auth/password/reset:
     post:
       summary: Reset a password using an emailed token
@@ -646,6 +656,11 @@ paths:
                 properties:
                   data:
                     $ref: '#/components/schemas/MessageResponse'
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`: too many requests from this address or for this mail address'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/users/me:
     patch:
       summary: Update the current user's profile
@@ -2163,8 +2178,7 @@ paths:
     patch:
       summary: Update push notification preferences
       description: >-
-        Send all four values: a value that is left out is stored as `true` and does not keep the
-        earlier choice.
+        A value that is left out keeps the earlier choice, which is `true` until the user saves one.
       security:
         - bearerAuth: []
       requestBody:
@@ -2365,7 +2379,7 @@ paths:
     get:
       summary: Get the active cart
       description: >-
-        The active cart of the signed-in customer, or of `anonId` for a guest; created when there is
+        The active cart of `anonId`, or with `owner=me` and a token the one of the signed-in customer; created when there is
         none. It has only the id; read the lines and totals with `GET /api/v1/carts/{id}`. The call
         extends the life of the cart, but does not count as a change for cart reminders.
       parameters:
@@ -2373,6 +2387,10 @@ paths:
           name: anonId
           schema:
             type: string
+        - in: query
+          name: owner
+          description: '`me` asks for the cart of the signed-in customer. Without it a token alone selects no cart.'
+          schema: { type: string, enum: [me] }
       responses:
         '200':
           description: The active cart. Without a valid token and without `anonId`, an error body with the code `NO_CONTENT` (still status 200)
@@ -2884,11 +2902,13 @@ paths:
             ordered. `details: {productId, slug}`.
 
             `PRICE_CHANGED`: a price is higher than the cart showed, for example
-            because a flash sale ended. Nothing is ordered. The cart has the new
-            prices; show them and send the request again. `details: {items, retryable:
-            true}`, `items` as in `priceChanges` of the cart. When a bundle saves less than
-            shown, `details.bundles` has `[{bundleId, name, from, to}]`, its discount before
-            and now. A lower price is charged without asking.
+            because a flash sale ended. Nothing is ordered. Read the cart or the draft
+            again and show the new prices; until then the request is refused again. `details:
+            {items, retryable: true}`, `items` as in `priceChanges` of the cart. When a bundle
+            saves less than shown, `details.bundles` has `[{bundleId, name, from, to}]`, its
+            discount before and now. When the request has `expectedTotal` and the order would
+            cost more, `details` is `{items: [], total, retryable: true}`. A lower price is
+            charged without asking.
 
             `CONFLICT`: the cart kept changing during the checkout, or the
             checkout lost a row-lock race (deadlock, lock
@@ -4832,7 +4852,7 @@ paths:
         '404':
           description: Shipment not found
         '409':
-          description: '`REPLAY`: the same body was recorded a moment ago; `INVALID_STATE`: the shipment cannot take this status now'
+          description: '`REPLAY`: the same body and query were recorded a moment ago; `INVALID_STATE`: the shipment cannot take this status now'
         '500':
           description: Server error
   /api/v1/payments/{orderId}/status:
@@ -6429,7 +6449,7 @@ paths:
       security: [{ bearerAuth: [] }]
       responses:
         '200':
-          description: Tenant metadata
+          description: The store; `metadata` only for its staff
           content:
             application/json:
               schema:
@@ -7052,7 +7072,7 @@ paths:
             row is in a state the API cannot resolve on its own (e.g. the payment provider changed
             since the unknown-outcome attempt, or no payment exists for an accepted refund): retrying
             does not help, an operator must reconcile it with the gateway);
-            `REFUND_UNSUPPORTED` (the payment provider has no refund support);
+            `REFUND_UNSUPPORTED` (the payment provider has no refund support, or the money came by bank transfer: pay it back by hand and send `method: manual`);
             `IDEMPOTENT_REPLAY` (the first request with this `Idempotency-Key` is still running or succeeded).
           content:
             application/json:
@@ -7596,7 +7616,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '409':
-          description: The user is already staff; use PATCH (`STAFF_EXISTS`)
+          description: 'The user is already staff, use PATCH (`STAFF_EXISTS`), or has not confirmed the mail address yet (`EMAIL_NOT_VERIFIED`)'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -7740,8 +7760,8 @@ components:
           schema: { $ref: '#/components/schemas/ApiError' }
     CartOwnerRequired:
       description: >-
-        `UNAUTHORIZED`: the cart belongs to a customer, and the request has no
-        valid token. Sign in (or refresh the token) and send it again.
+        `UNAUTHORIZED`: the cart belongs to a customer, and the token of the request
+        is no longer valid. Refresh the token and send it again.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ApiError' }
@@ -8125,7 +8145,7 @@ components:
         features:
           type: object
           description: Optional features. Read a missing one as false.
-          required: [orderEvents, supportChat, recommendationsV2, experiments, cartReminders, loyaltyProgram, referrals, bundles, quantityPricing, newsletterDoubleOptIn, staffTwoFactor]
+          required: [orderEvents, supportChat, recommendationsV2, experiments, cartReminders, loyaltyProgram, referrals, bundles, quantityPricing, newsletterDoubleOptIn, staffTwoFactor, mediaUploads]
           properties:
             orderEvents: { type: boolean }
             supportChat: { type: boolean }
@@ -8137,6 +8157,7 @@ components:
             bundles: { type: boolean }
             quantityPricing: { type: boolean }
             newsletterDoubleOptIn: { type: boolean }
+            mediaUploads: { type: boolean, description: Staff and customers can upload pictures }
             staffTwoFactor: { type: boolean }
     PublicFlashSale:
       type: object
@@ -8175,6 +8196,13 @@ components:
             Amount to refund in IDR (same unit as order totals). Defaults to the remaining
             refundable amount; must be `<= refundableAmount`. When retrying an attempt whose
             outcome is unknown, it must equal the pending amount (or be omitted).
+        method:
+          type: string
+          enum: [gateway, manual]
+          default: gateway
+          description: >
+            `manual` records a refund that staff already paid by hand; nothing is sent to a provider.
+            A payment that was confirmed as a bank transfer can only be refunded this way.
         reason:
           type: string
           maxLength: 500
@@ -8719,13 +8747,14 @@ components:
       allOf:
         - $ref: '#/components/schemas/AdminReportRange'
         - type: object
-          required: [cartsCreated, checkoutsStarted, paidOrders, pendingOrders, cancelledOrders, refundedOrders, paidRevenue, refundedAmount, checkoutRate, paymentRate, conversionRate]
+          required: [cartsCreated, checkoutsStarted, paidOrders, pendingOrders, cancelledOrders, expiredOrders, refundedOrders, paidRevenue, refundedAmount, checkoutRate, paymentRate, conversionRate]
           properties:
             cartsCreated: { type: integer, description: Carts (incl. anonymous) created in range }
             checkoutsStarted: { type: integer, description: Orders created in range (one per checkout) }
             paidOrders: { type: integer, description: Orders matching the revenue rule (includes partially refunded) }
             pendingOrders: { type: integer, description: PENDING_PAYMENT }
             cancelledOrders: { type: integer, description: CANCELLED }
+            expiredOrders: { type: integer, description: Never paid in time }
             refundedOrders: { type: integer, description: Revenue-status orders fully refunded (PENDING+SUCCEEDED refunds >= total) }
             paidRevenue: { type: integer, description: Net revenue (IDR) of paidOrders }
             refundedAmount: { type: integer, description: PENDING+SUCCEEDED refunds recorded against orders created in range }
@@ -8804,10 +8833,18 @@ components:
           type: string
           maxLength: 500
           description: Optional order notes
+        expectedTotal:
+          type: integer
+          format: int64
+          description: The total the shopper saw. An order that would cost more is refused with `PRICE_CHANGED`.
     CheckoutDraft:
       type: object
-      required: [cartId, address, shippingOption, totals, bundles]
+      required: [cartId, address, shippingOption, totals, bundles, priceChanges]
       properties:
+        priceChanges:
+          type: array
+          description: Prices that changed since the shopper last saw them, as in the cart. They are listed once.
+          items: { $ref: '#/components/schemas/CartPriceChange' }
         bundles:
           type: array
           description: Bundles whose price the order gets; what they save is part of `totals.discount`
@@ -10056,6 +10093,7 @@ components:
       type: object
       required: [id, productId, title, slug, qty, unitPrice, baseUnitPrice, subtotal]
       properties:
+        campaignId: { type: [string, 'null'], format: uuid, description: The flash sale the price comes from }
         baseUnitPrice: { type: integer, format: int64, description: The price of one piece without a flash sale or a quantity price }
         id:
           type: string
@@ -10684,14 +10722,14 @@ components:
           type: string
         service:
           type: string
-          description: Always empty here
+          description: The courier's service the customer chose, such as `REG`; empty on old orders
         trackingNumber:
           type: [string, 'null']
           description: Left out when unknown
         shippedAt:
           type: [string, 'null']
           format: date-time
-          description: Time of the latest tracking event; null before the first one
+          description: Time of the first tracking event after the pickup; null before it
     OrderShipment:
       type: object
       description: Shipment of an order as shown to the customer.
@@ -10919,6 +10957,14 @@ components:
           type: string
           maxLength: 500
           description: Optional verification note stored on the payment event
+        method:
+          type: string
+          enum: [transfer, gateway]
+          default: transfer
+          description: >-
+            `transfer` records money that arrived on the bank account, as a payment of its own.
+            `gateway` records that the payment provider has the money, on the provider's payment,
+            so that a refund goes through the provider.
     AdminConfirmPaymentResponse:
       type: object
       required: [orderId, orderStatus, paymentId, paymentStatus]

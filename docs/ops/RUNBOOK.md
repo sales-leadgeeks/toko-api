@@ -134,7 +134,7 @@ Commands wait at most 2 s for a connection and 1 s for an answer (`dial_timeout`
 What to do:
 1. `redis-cli -u "$REDIS_URL" ping`, `systemctl status redis`, memory (`OOM command not allowed` means `maxmemory` is reached).
 2. Restart Redis. The API and the worker reconnect by themselves.
-3. After more than two minutes, compare the provider's dashboard with orders in `PENDING_PAYMENT`. For a payment that is settled there, send its notification again from the dashboard, or confirm it with `POST /api/v1/admin/orders/{id}/confirm-payment`. Do it before `JOB_CHECKOUT_EXPIRY_GRACE_SEC` (10 minutes after the payment deadline) ends, or set `WORKER_JOBS_ENABLED=false` meanwhile: a payment that arrives for an expired order has to be refunded.
+3. After more than two minutes, compare the provider's dashboard with orders in `PENDING_PAYMENT`. For a payment that is settled there, send its notification again from the dashboard, or confirm it with `POST /api/v1/admin/orders/{id}/confirm-payment` and `{"method": "gateway"}`. Do it before `JOB_CHECKOUT_EXPIRY_GRACE_SEC` (10 minutes after the payment deadline) ends, or set `WORKER_JOBS_ENABLED=false` meanwhile: a payment that arrives for an expired order has to be refunded.
 4. If Redis came back empty, see [DISASTER_RECOVERY.md](DISASTER_RECOVERY.md#redis).
 
 ## Payment provider outage
@@ -232,6 +232,9 @@ sudo systemctl restart toko-api toko-worker
 curl -fsS -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$(sed -n 's/^PORT=//p' .env | tail -1 | grep . || echo 8080)/health/ready"
 ```
 Then revert the commit on `main`, or the next push releases it again.
+
+After a rollback to the release that ended with migration 000070, links in password reset and confirmation mails of the newer release stop
+working: customers ask for a new mail. Order numbers go on in the older, lower range of the day.
 
 **Settings** (GitHub environment `production`): `DEPLOY_HEALTH_PORT` when the API's port is not `PORT` of `/opt/toko-api/.env` (default 8080); `DEPLOY_KNOWN_HOSTS` with the host's public keys (`ssh-keyscan -p <port> <host>`, compared with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host). The deploy user needs `sudo systemctl restart` and `is-active` for both services, and `curl` or `wget` on the host.
 
@@ -364,14 +367,14 @@ Refund and record it as for a [late payment](#late-payments).
 Alert `PaymentAmountMismatch` (`toko_payment_amount_mismatch_total{provider}`): a `PAID` callback with a valid signature was refused with `400 AMOUNT_MISMATCH`, because its amount is missing or is not the amount the payment was created with. Nothing was changed: the order is still unpaid here and expires as usual. The counter increases on every delivery, and providers retry a refused callback, so one payment can count several times.
 - Find it: warn log `payment.amount_mismatch: PAID callback refused` with `order_id`, `payment_id`, `tenant_id`, `provider`, `expected_amount` and `callback_amount` (`0` = missing or not whole rupiah).
 - Look the transaction up in the provider dashboard and compare the amount received with `expected_amount`.
-  - The full amount was received: settle the order with `POST /api/v1/admin/orders/{id}/confirm-payment` (`note`: the provider's transaction id) while it is `PENDING_PAYMENT`. If it has already expired, refund the customer in the dashboard.
+  - The full amount was received: settle the order with `POST /api/v1/admin/orders/{id}/confirm-payment` (`{"method": "gateway", "note": "<the provider's transaction id>"}`) while it is `PENDING_PAYMENT`. If it has already expired, refund the customer in the dashboard.
   - A different amount was received: refund it in the dashboard and ask the customer to pay again.
   - No money was received: do not confirm the order. Check who sent the callback (request logs of `POST /api/v1/webhooks/payment/{provider}`) and rotate the provider's callback token or server key.
 - Many orders at once: the provider changed its callback format, or the account adds fees to the amount. Check the provider's changelog and account settings.
 
 ## Manual bank transfer orders
 Customers paying by manual transfer upload a proof (`POST /api/v1/payments/{orderId}/proof`). An order with a proof is not expired for `JOB_CHECKOUT_PROOF_HOLD_HOURS` (default 72 h) counted from the **first** proof; re-uploading does not extend the hold. Stock stays reserved meanwhile.
-- Confirm a verified transfer with `POST /api/v1/admin/orders/{id}/confirm-payment` (optional `{"note": "..."}`). It settles the order like a provider `PAID` callback (order `PAID`, stock and flash-sale quota committed, voucher settled, `order.paid` email/notification) and is audit-logged. It answers `409 INVALID_STATE` when the latest payment was refunded or a payment of the order was partially refunded. `PATCH .../status` cannot set `PAID`.
+- Confirm a verified transfer with `POST /api/v1/admin/orders/{id}/confirm-payment` (optional `{"note": "..."}`). The money is recorded as a payment of its own next to the provider's, whose open payment link is closed. Use `"method": "gateway"` only for money that the provider has: a refund then goes through the provider. For the refund of a transfer, first transfer the money back, then record it with `POST /api/v1/admin/returns/{returnId}/refund` and `{"method": "manual"}`. It settles the order like a provider `PAID` callback (order `PAID`, stock and flash-sale quota committed, voucher settled, `order.paid` email/notification) and is audit-logged. It answers `409 INVALID_STATE` when the latest payment was refunded or a payment of the order was partially refunded. `PATCH .../status` cannot set `PAID`.
 - Reject a bogus proof by cancelling: `PATCH /api/v1/admin/orders/{id}/status` with `{"status":"CANCELLED"}`. Its stock and flash-sale quota are released in the same transaction.
 - If nobody confirms within the hold, the order expires with the normal `payment.expired` / `order.canceled` notifications (never silently, however old the order is). Because the customer very likely sent money, the job also logs the warning `payment.proof_unreviewed: order expired with an unconfirmed transfer proof; review the transfer and refund if received` (with `order_id`, `tenant_id`, `proof_count`, `first_proof_at`), counts `orders_expired_proof_unreviewed`, and emits the ops-only domain event `payment.proof_unreviewed` (no customer email or in-app notification). Check the bank statement for each one; refund received transfers by hand and contact the customer:
   ```sql

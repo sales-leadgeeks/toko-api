@@ -45,7 +45,7 @@ func (c *contract) accounts() {
 
 	// Guessing one account's password stops, wherever the attempts come from.
 	guess := obj{"email": "Nobody-" + c.run + "@example.test", "password": "wrong"}
-	for i := 0; i < 20; i++ {
+	for range 50 {
 		c.call(request{op: "POST /api/v1/auth/login", want: 401, body: guess})
 	}
 	guess["email"] = "nobody-" + c.run + "@example.test "

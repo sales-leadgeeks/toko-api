@@ -40,6 +40,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, limit := common.ParsePagination(r, 20)
+	limit = min(limit, 100)
 	addresses, total, err := h.Service.List(r.Context(), userID, page, limit)
 	if err != nil {
 		common.WriteError(w, r, err, "list addresses")

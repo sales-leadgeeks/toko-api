@@ -111,7 +111,7 @@ func New(d Deps) (*Runner, error) {
 			{Job: &RecommendationPairsJob{
 				Pairs: &recommendations.Pairs{Pool: d.Pool, Q: d.Queries}, Enabled: cfg.Features.RecommendationsV2,
 			}, Interval: cfg.JobRecommendationsInterval},
-			{Job: &HousekeepingJob{Q: d.Queries, AuditRetention: cfg.AuditLogRetention, Media: media.New(cfg, d.Pool, d.Queries)}, Interval: cfg.JobHousekeepingInterval},
+			{Job: &HousekeepingJob{Q: d.Queries, AuditRetention: cfg.AuditLogRetention, FailedTaskRetention: cfg.QueueDLQRetention, Media: media.New(cfg, d.Pool, d.Queries)}, Interval: cfg.JobHousekeepingInterval},
 		},
 	}, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -16,7 +17,7 @@ import (
 func (h *Handler) GetProgram(w http.ResponseWriter, r *http.Request) {
 	view, err := h.publicProgram(r)
 	if err == nil && w.Header().Get("Cache-Control") == "" { // no-store for a signed-in caller
-		w.Header().Set("Cache-Control", "public, max-age=60")
+		common.CachePublic(w, time.Minute)
 	}
 	w.Header().Add("Vary", "X-Tenant-ID")
 	respond(w, r, view, err, "read loyalty program")

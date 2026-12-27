@@ -193,19 +193,22 @@ The lists of support tickets and the staff lists of customers and inventory answ
 | One IP address | 240 in 60 s | `RATE_LIMIT_IP` |
 | One signed-in user, or one address of guests | 120 in 60 s | `RATE_LIMIT_USER` |
 | Login, password reset, email resend and two-factor together, per address | 10 in 300 s | `RATE_LIMIT_LOGIN` |
-| Login, per account | 20 in 900 s | `RATE_LIMIT_LOGIN_ACCOUNT` |
+| Wrong passwords, per account | 50 in 900 s | `RATE_LIMIT_LOGIN_ACCOUNT` |
+| New accounts, per address | 60 in 300 s | `RATE_LIMIT_REGISTER` |
+| Password reset and email resend, per email address | 5 in 3600 s | `RATE_LIMIT_ACCOUNT_MAIL` |
 | Newsletter, per address | 30 in 300 s | `RATE_LIMIT_NEWSLETTER` |
 | Newsletter subscription, per email address | 5 in 3600 s | `RATE_LIMIT_NEWSLETTER_ADDRESS` |
 | Test push, per user | 5 in 60 s | `RATE_LIMIT_PUSH_TEST` |
 | Helpful votes, per user | 30 in 60 s | `RATE_LIMIT_VOTE` |
 | Product views, per user or address | 60 in 60 s | `RATE_LIMIT_PRODUCT_VIEW` |
 | Experiment exposures, per user or address | 60 in 60 s | `RATE_LIMIT_EXPOSURE` |
+| Callbacks of payment providers and couriers, per address | 3000 in 60 s | `RATE_LIMIT_CALLBACK` |
 
-These are the defaults. `<setting>_MAX` and `<setting>_WINDOW_SEC` change them. Every request counts
+These are the defaults. `<setting>_MAX` and `<setting>_WINDOW_SEC` change them. Every request except the callbacks counts
 towards the first three. Admin endpoints have no limit of their own. Without Redis nothing is limited.
 
 The headers `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (Unix seconds) describe the
-last limit that was checked. A browser on another origin can read only `Retry-After`.
+last limit that was checked. A browser on another origin can read them and `Retry-After`.
 
 `429 Too Many Requests` has the header `Retry-After` in seconds and:
 

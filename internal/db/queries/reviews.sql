@@ -60,8 +60,7 @@ RETURNING r.helpful_count;
 SELECT r.id, r.rating, r.comment, r.helpful_count, r.created_at,
        p.id AS product_id, p.title AS product_title, p.slug AS product_slug,
        u.id AS user_id, u.name AS user_name,
-       (SELECT COALESCE(array_agg(f.url ORDER BY f.position), '{}')::text[] FROM review_photos f WHERE f.review_id = r.id) AS photos,
-       count(*) OVER () AS total
+       (SELECT COALESCE(array_agg(f.url ORDER BY f.position), '{}')::text[] FROM review_photos f WHERE f.review_id = r.id) AS photos
 FROM reviews r
 JOIN products p ON p.id = r.product_id
 JOIN users u ON u.id = r.user_id
@@ -71,6 +70,13 @@ WHERE r.tenant_id = sqlc.arg(tenant_id)
   AND (NOT sqlc.arg(with_photos)::boolean OR EXISTS (SELECT 1 FROM review_photos f WHERE f.review_id = r.id))
 ORDER BY r.created_at DESC, r.id
 LIMIT sqlc.arg(limit_value) OFFSET sqlc.arg(offset_value);
+
+-- name: AdminCountReviews :one
+SELECT count(*) FROM reviews r
+WHERE r.tenant_id = sqlc.arg(tenant_id)
+  AND (sqlc.narg(product_id)::uuid IS NULL OR r.product_id = sqlc.narg(product_id))
+  AND (sqlc.narg(rating)::int IS NULL OR r.rating = sqlc.narg(rating))
+  AND (NOT sqlc.arg(with_photos)::boolean OR EXISTS (SELECT 1 FROM review_photos f WHERE f.review_id = r.id));
 
 -- name: AdminDeleteReview :one
 DELETE FROM reviews WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id)

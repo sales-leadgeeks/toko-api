@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,8 +38,11 @@ import (
 
 // Dispatcher coordinates webhook scheduling and delivery.
 type Dispatcher struct {
-	Store              Store
-	HTTP               *resilience.HTTPClient
+	Store Store
+	HTTP  *resilience.HTTPClient
+	// NewBreaker makes the breaker of an endpoint. Nil uses the one of HTTP for all.
+	NewBreaker         func() *resilience.Breaker
+	breakers           sync.Map // endpoint id to *resilience.Breaker
 	Queue              queue.Enqueuer
 	BackoffBaseSec     int
 	DefaultMaxAttempts int
@@ -298,7 +302,7 @@ func (d *Dispatcher) failDelivery(ctx context.Context, del dbgen.WebhookDelivery
 }
 
 func (d *Dispatcher) deliver(ctx context.Context, ep dbgen.WebhookEndpoint, ev dbgen.DomainEvent, del dbgen.WebhookDelivery) (status int, respBody string, err error) {
-	httpClient := d.httpClient()
+	httpClient := d.clientFor(ep.ID)
 	ctx, span := otel.Tracer("notify.Dispatcher").Start(ctx, "Dispatcher.deliver")
 	defer span.End()
 	span.SetAttributes(
@@ -390,6 +394,20 @@ func storableText(b []byte) string {
 
 // maxStoredResponse bounds what is kept of a receiver's answer.
 const maxStoredResponse = 16 << 10
+
+// clientFor is the HTTP client with a breaker of the endpoint's own, so that one
+// receiver that is down does not stop the deliveries to the others.
+func (d *Dispatcher) clientFor(endpoint pgtype.UUID) resilience.HTTPClient {
+	client := *d.httpClient()
+	if d.NewBreaker != nil {
+		breaker, ok := d.breakers.Load(endpoint)
+		if !ok {
+			breaker, _ = d.breakers.LoadOrStore(endpoint, d.NewBreaker())
+		}
+		client.Breaker = breaker.(*resilience.Breaker)
+	}
+	return client
+}
 
 func (d *Dispatcher) httpClient() *resilience.HTTPClient {
 	if d.HTTP != nil {

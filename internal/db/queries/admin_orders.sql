@@ -188,9 +188,10 @@ FROM vouchers
 WHERE tenant_id = sqlc.arg(tenant_id);
 
 -- name: AdminDeleteVoucher :execrows
-DELETE FROM vouchers
-WHERE code = sqlc.arg(code)
-  AND tenant_id = sqlc.arg(tenant_id);
+-- The code as given, or else in capitals, which is how codes are stored today.
+DELETE FROM vouchers v
+WHERE v.tenant_id = sqlc.arg(tenant_id)
+  AND v.code = COALESCE((SELECT e.code FROM vouchers e WHERE e.code = sqlc.arg(code) AND e.tenant_id = sqlc.arg(tenant_id)), upper(sqlc.arg(code)));
 
 -- Refund-needed payments: captured payments (PAID, or PARTIALLY_REFUNDED with
 -- the rest still to return) whose money the shop must give back by hand,

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -138,7 +139,7 @@ func (h *Handler) Config(w http.ResponseWriter, r *http.Request) {
 		name = *own
 	}
 	if w.Header().Get("Cache-Control") == "" { // no-store for a signed-in caller
-		w.Header().Set("Cache-Control", "public, max-age=60")
+		common.CachePublic(w, time.Minute)
 	}
 	w.Header().Add("Vary", "X-Tenant-ID")
 	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{

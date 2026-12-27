@@ -61,8 +61,9 @@ LIMIT sqlc.arg(limit_value);
 -- name: ListRecommendedProducts :many
 -- What the answers show of these products, in the given order.
 SELECT p.id, p.title, p.slug, p.price, p.in_stock, p.thumbnail,
-       COALESCE((SELECT avg(r.rating) FROM reviews r WHERE r.product_id = p.id AND r.tenant_id = p.tenant_id), 0)::float8 AS rating
+       COALESCE(pr.average, 0)::float8 AS rating
 FROM products p
+LEFT JOIN product_ratings pr ON pr.product_id = p.id
 WHERE p.tenant_id = sqlc.arg(tenant_id)
   AND p.id = ANY(sqlc.arg(ids)::uuid[])
   AND p.status = 'published'

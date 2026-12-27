@@ -20,10 +20,10 @@ func ParsePagination(r *http.Request, defaultPerPage int) (page, perPage int) {
 	page = 1
 	perPage = defaultPerPage
 	if p, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && p > 0 {
-		page = p
+		page = min(p, maxPageNumber)
 	}
 	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 {
-		perPage = l
+		perPage = min(l, maxPageSize)
 	}
 	return
 }
@@ -35,8 +35,11 @@ type Page struct {
 	Number, Limit int
 }
 
-// maxPageNumber keeps the offset inside an int4.
-const maxPageNumber = 1_000_000
+// Together they keep the offset inside an int4. Most lists allow fewer per page.
+const (
+	maxPageNumber = 1_000_000
+	maxPageSize   = 1000
+)
 
 // OptionalPage reads page and limit (default 50, at most 200).
 func OptionalPage(r *http.Request) Page {

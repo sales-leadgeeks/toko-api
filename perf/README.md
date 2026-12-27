@@ -9,7 +9,6 @@ against a store that is used for anything else, or with keys of a real provider.
 | `k6/read_heavy.js` | product list and one product; also the check `perf-smoke` of pull requests | `go run ./cmd/tools/seeder`, or `TEST_SLUG` |
 | `k6/store_mix.js` | visitors, customers and staff on all important routes; the target counts for each route | `seed_large.sql`; `CUSTOMER_TOKEN`, `STAFF_TOKEN` |
 | `k6/mixed_checkout.js` | shoppers with an account each buy the same few products | `seed_large.sql` or the seeder |
-| `k6/webhook_burst.js` | courier callbacks in a burst. The order id in the script does not exist, so every request gets `400`: put the id of an order into it first | |
 
 ## Run
 

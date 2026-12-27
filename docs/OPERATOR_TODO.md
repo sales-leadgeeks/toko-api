@@ -62,7 +62,8 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 - **Before:** OP-16 (at least one backup), OP-15, OP-03 and OP-12. On the host,
   `cd /opt/toko-api && ./bin/migrate version` prints `current schema: version 70`. With a lower number
   read [Migrations 000040-000070](ops/RUNBOOK.md#migrations-000040-000070-older-databases) first; the
-  release applies 000071 to 000099.
+  release applies 000071 to 000102. Do not release during the nightly backup: `pg_dump` holds locks
+  that make a migration give up after 5 seconds.
 - **How:** open a pull request from the branch of the fork, wait for CI, and merge it at a quiet time.
 - **Verify:** the run "Deploy Production" is green and its log ends with `Released`.
   `curl -fsS https://<api-host>/health/ready` answers `{"db":"ok","redis":"ok"}`. Place an order.
@@ -71,7 +72,7 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 - **Roll back:** the deploy puts the previous release back by itself when the new one does not start.
   Later: `git revert -m 1 <merge-commit>` and push, or by hand as in
   [Release and rollback](ops/RUNBOOK.md#release-and-rollback). The new migrations only add to the
-  schema, so they stay.
+  schema, so they stay. Mails with a reset or confirmation link sent by the new release no longer work then.
 
 ## OP-02 Keep periodic jobs switched on
 

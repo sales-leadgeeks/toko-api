@@ -195,10 +195,13 @@ func (w *wiring) buyingRoutes(v chi.Router, h *handlers) {
 	member.Get("/payments/{orderId}/status", h.PaymentIntents.Status)
 	member.Get("/payments/{orderId}/instructions", h.PaymentIntents.Instructions)
 	member.Post("/payments/{orderId}/proof", h.Proofs.Upload)
+}
 
-	// Their secret or signature is checked by the handlers.
-	v.Post("/webhooks/shipping/{courier}", h.ShippingWebhook.Handle)
-	v.Post("/webhooks/payment/{provider}", h.Payments.Handle)
+// callbackRoutes are called by payment providers and couriers. The handlers check their
+// secret or signature.
+func (w *wiring) callbackRoutes(r chi.Router, h *handlers) {
+	r.Post("/api/v1/webhooks/shipping/{courier}", h.ShippingWebhook.Handle)
+	r.Post("/api/v1/webhooks/payment/{provider}", h.Payments.Handle)
 }
 
 func (w *wiring) adminDeps(h *handlers) adminDeps {

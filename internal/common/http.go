@@ -1,9 +1,11 @@
 package common
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // ClientIP returns the network peer address for the request.
@@ -20,4 +22,11 @@ func ClientIP(r *http.Request) string {
 		return host
 	}
 	return strings.TrimSpace(r.RemoteAddr)
+}
+
+// CachePublic lets browsers and proxies keep an answer that is the same for everybody.
+// It takes back the cookies set before: a proxy would hand them to other people.
+func CachePublic(w http.ResponseWriter, maxAge time.Duration) {
+	w.Header().Del("Set-Cookie")
+	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", int(maxAge.Seconds())))
 }

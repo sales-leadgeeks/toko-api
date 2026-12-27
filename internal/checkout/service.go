@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -213,6 +214,10 @@ func (s *Service) Create(ctx context.Context, userID *string, in Input) (Output,
 		return Output{}, common.ErrBadRequest(fmt.Sprintf("unsupported paymentMethod: %q", in.PaymentMethod))
 	}
 
+	if err := checkNotes(in.Notes); err != nil {
+		return Output{}, err
+	}
+
 	tenantID, ok := tenant.FromContext(ctx)
 	if !ok || tenantID == "" {
 		return Output{}, common.ErrMissingTenant()
@@ -320,6 +325,9 @@ func usableCart(userID pgtype.UUID, load func() (dbgen.Cart, error)) (dbgen.Cart
 	if err != nil {
 		return dbgen.Cart{}, fmt.Errorf("load cart: %w", err)
 	}
+	if row.ExpiresAt.Valid && !row.ExpiresAt.Time.After(time.Now()) {
+		return dbgen.Cart{}, common.ErrBadRequest("cart not found") // nor does GET /carts/{id} show it
+	}
 	return row, nil
 }
 
@@ -369,6 +377,13 @@ func errTotalRose(total int64) error {
 type shippingQuote struct {
 	shipping.Rate
 	weightGram int
+}
+
+func checkNotes(notes *string) error {
+	if notes != nil && utf8.RuneCountInString(*notes) > 500 {
+		return common.ErrValidation("notes", "notes must be at most 500 characters")
+	}
+	return nil
 }
 
 // placed is a new order with its stored order.created event.
@@ -743,6 +758,9 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 		if _, ok := allowedPaymentMethods[in.PaymentMethod]; !ok {
 			return DraftOutput{}, common.ErrBadRequest(fmt.Sprintf("unsupported paymentMethod: %q", in.PaymentMethod))
 		}
+	}
+	if err := checkNotes(in.Notes); err != nil {
+		return DraftOutput{}, err
 	}
 	tenantID, ok := tenant.FromContext(ctx)
 	if !ok || tenantID == "" {

@@ -20,17 +20,21 @@ const (
 	// is longer than any session lives without being refreshed.
 	usedTokenRetention = 90 * 24 * time.Hour
 	auditBatchSize     = 5000
+	// guestCartRetention is how long a guest's cart stays after it expired.
+	guestCartRetention = 90 * 24 * time.Hour
 )
 
 // HousekeepingJob deletes data whose purpose has ended: expired sessions,
 // password reset and verification tokens and unconfirmed newsletter addresses a
 // week after they expired, product views, the record of marketing messages after a
-// year, and audit logs past their retention. docs/ops/DATA_PROTECTION.md lists the
+// year, carts of guests, failed tasks and audit logs past their retention. docs/ops/DATA_PROTECTION.md lists the
 // periods.
 type HousekeepingJob struct {
 	Q *dbgen.Queries
 	// AuditRetention keeps audit logs this long; zero keeps them.
 	AuditRetention time.Duration
+	// FailedTaskRetention keeps failed queue tasks this long; zero keeps them.
+	FailedTaskRetention time.Duration
 	// Media, when set, loses the files of deleted images.
 	Media *media.Service
 }
@@ -87,6 +91,18 @@ func (j *HousekeepingJob) Run(ctx context.Context) (Result, error) {
 			break
 		}
 	}
+	if j.FailedTaskRetention > 0 {
+		deleted, err := j.Q.DeleteOldFailedTasks(ctx, at(now.Add(-j.FailedTaskRetention)))
+		if err != nil {
+			return res, fmt.Errorf("housekeeping: failed tasks: %w", err)
+		}
+		res.Add("failed_tasks_deleted", int(deleted))
+	}
+	deleted, err = j.Q.DeleteOldGuestCarts(ctx, at(now.Add(-guestCartRetention)))
+	if err != nil {
+		return res, fmt.Errorf("housekeeping: guest carts: %w", err)
+	}
+	res.Add("guest_carts_deleted", int(deleted))
 	if j.Media != nil {
 		deleted, err := j.Media.DeleteLeftovers(ctx)
 		res.Add("media_files_deleted", deleted)

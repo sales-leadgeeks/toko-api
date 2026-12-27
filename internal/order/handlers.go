@@ -199,8 +199,8 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		s := map[string]any{
 			"courier":   textOrEmpty(ship.Courier),
-			"service":   "",
-			"shippedAt": ship.LastEventAt,
+			"service":   shippingService(ord.ShippingOption),
+			"shippedAt": ship.ShippedAt,
 		}
 		if ship.TrackingNumber.Valid {
 			s["trackingNumber"] = ship.TrackingNumber.String
@@ -210,9 +210,15 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 
 	voucherObj := (*map[string]any)(nil)
 	if ord.AppliedVoucherCode.Valid && ord.AppliedVoucherCode.String != "" {
+		// The order's discount is that of its bundles and its voucher.
+		bundles, err := h.Q.SumOrderBundleDiscount(r.Context(), ord.ID)
+		if err != nil {
+			common.WriteError(w, r, err, "load bundles")
+			return
+		}
 		voucherObj = &map[string]any{
 			"code":     ord.AppliedVoucherCode.String,
-			"discount": ord.PricingDiscount,
+			"discount": max(ord.PricingDiscount-bundles, 0),
 		}
 	}
 
@@ -363,6 +369,15 @@ func recordCanceled(ctx context.Context, bus *events.Bus, q *dbgen.Queries, ord 
 		return dbgen.DomainEvent{}, err
 	}
 	return bus.Record(ctx, q, ord.TenantID, events.TopicOrderCanceled, ord.ID, payload)
+}
+
+// shippingService is the service of the courier the customer chose, such as "REG".
+func shippingService(option []byte) string {
+	var chosen struct {
+		Service string `json:"service"`
+	}
+	_ = json.Unmarshal(option, &chosen) // absent on old orders
+	return chosen.Service
 }
 
 func buildStatusHistory(ord dbgen.Order, currentStatus string) []map[string]any {

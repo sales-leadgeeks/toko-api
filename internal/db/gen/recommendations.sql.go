@@ -27,13 +27,14 @@ SELECT
     c.name AS category_name,
     b.id AS brand_id,
     b.name AS brand_name,
-    COALESCE((SELECT AVG(rating) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::float8 AS rating,
-    COALESCE((SELECT COUNT(*) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::int AS review_count,
+    COALESCE(pr.average, 0)::float8 AS rating,
+    COALESCE(pr.reviews, 0)::int AS review_count,
     COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
 FROM user_product_views upv
 JOIN products p ON p.id = upv.product_id AND p.tenant_id = upv.tenant_id
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
+LEFT JOIN product_ratings pr ON pr.product_id = p.id
 WHERE upv.tenant_id = $1
   AND upv.user_id IN (
       SELECT DISTINCT uv2.user_id
@@ -43,7 +44,7 @@ WHERE upv.tenant_id = $1
   AND upv.product_id != $2
   AND p.in_stock = true
   AND p.status = 'published'
-GROUP BY upv.product_id, p.id, p.title, p.slug, p.price, p.compare_at, p.in_stock, p.thumbnail, p.badges, p.created_at, c.id, c.name, b.id, b.name
+GROUP BY upv.product_id, p.id, p.title, p.slug, p.price, p.compare_at, p.in_stock, p.thumbnail, p.badges, p.created_at, c.id, c.name, b.id, b.name, pr.average, pr.reviews
 ORDER BY COUNT(DISTINCT upv.user_id) DESC, rating DESC
 LIMIT $3
 `
@@ -130,8 +131,8 @@ SELECT
     c.name AS category_name,
     b.id AS brand_id,
     b.name AS brand_name,
-    COALESCE((SELECT AVG(rating) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::float8 AS rating,
-    COALESCE((SELECT COUNT(*) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::int AS review_count,
+    COALESCE(pr.average, 0)::float8 AS rating,
+    COALESCE(pr.reviews, 0)::int AS review_count,
     COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
 FROM order_product_pairs opp
 JOIN products p ON (
@@ -140,6 +141,7 @@ JOIN products p ON (
 ) AND p.tenant_id = opp.tenant_id
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
+LEFT JOIN product_ratings pr ON pr.product_id = p.id
 WHERE opp.tenant_id = $1
   AND (opp.product_id_a = $2 OR opp.product_id_b = $2)
   AND p.in_stock = true
@@ -241,102 +243,49 @@ user_brands AS (
 viewed_products AS (
     SELECT upv3.product_id FROM user_product_views upv3 WHERE upv3.tenant_id = $1 AND upv3.user_id = $2
 ),
-category_recs AS (
-    SELECT p.id,
-           p.title,
-           p.slug,
-           p.price,
-           p.compare_at,
-           p.in_stock,
-           p.thumbnail,
-           p.badges,
-           p.created_at,
-           c.id AS category_id,
-           c.name AS category_name,
-           b.id AS brand_id,
-           b.name AS brand_name,
-           COALESCE((SELECT AVG(rating) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::float8 AS rating,
-           COALESCE((SELECT COUNT(*) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::int AS review_count,
-           COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock,
-           2.0 AS score
+category_picks AS (
+    SELECT p.id, 2.0 AS score
     FROM products p
-    LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
-    LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
-    WHERE p.tenant_id = $1
-      AND p.in_stock = true
-      AND p.status = 'published'
+    LEFT JOIN product_ratings pr ON pr.product_id = p.id
+    WHERE p.tenant_id = $1 AND p.in_stock = true AND p.status = 'published'
       AND p.id NOT IN (SELECT product_id FROM viewed_products)
       AND p.category_id IN (SELECT category_id FROM user_categories)
-    ORDER BY rating DESC, p.created_at DESC
+    ORDER BY COALESCE(pr.average, 0) DESC, p.created_at DESC
     LIMIT $3
 ),
-brand_recs AS (
-    SELECT p.id,
-           p.title,
-           p.slug,
-           p.price,
-           p.compare_at,
-           p.in_stock,
-           p.thumbnail,
-           p.badges,
-           p.created_at,
-           c.id AS category_id,
-           c.name AS category_name,
-           b.id AS brand_id,
-           b.name AS brand_name,
-           COALESCE((SELECT AVG(rating) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::float8 AS rating,
-           COALESCE((SELECT COUNT(*) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::int AS review_count,
-           COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock,
-           1.5 AS score
+brand_picks AS (
+    SELECT p.id, 1.5 AS score
     FROM products p
-    LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
-    LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
-    WHERE p.tenant_id = $1
-      AND p.in_stock = true
-      AND p.status = 'published'
+    LEFT JOIN product_ratings pr ON pr.product_id = p.id
+    WHERE p.tenant_id = $1 AND p.in_stock = true AND p.status = 'published'
       AND p.id NOT IN (SELECT product_id FROM viewed_products)
       AND p.brand_id IN (SELECT brand_id FROM user_brands)
-      AND p.id NOT IN (SELECT id FROM category_recs)
-    ORDER BY rating DESC, p.created_at DESC
+      AND p.id NOT IN (SELECT id FROM category_picks)
+    ORDER BY COALESCE(pr.average, 0) DESC, p.created_at DESC
     LIMIT $3
 ),
-trending_recs AS (
-    SELECT p.id,
-           p.title,
-           p.slug,
-           p.price,
-           p.compare_at,
-           p.in_stock,
-           p.thumbnail,
-           p.badges,
-           p.created_at,
-           c.id AS category_id,
-           c.name AS category_name,
-           b.id AS brand_id,
-           b.name AS brand_name,
-           COALESCE((SELECT AVG(rating) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::float8 AS rating,
-           COALESCE((SELECT COUNT(*) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::int AS review_count,
-           COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock,
-           1.0 AS score
+trending_picks AS (
+    SELECT p.id, 1.0 AS score
     FROM products p
-    LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
-    LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
-    WHERE p.tenant_id = $1
-      AND p.in_stock = true
-      AND p.status = 'published'
+    LEFT JOIN product_ratings pr ON pr.product_id = p.id
+    WHERE p.tenant_id = $1 AND p.in_stock = true AND p.status = 'published'
       AND p.id NOT IN (SELECT product_id FROM viewed_products)
-      AND p.id NOT IN (SELECT id FROM category_recs UNION ALL SELECT id FROM brand_recs)
-    ORDER BY rating DESC, p.created_at DESC
+      AND p.id NOT IN (SELECT id FROM category_picks UNION ALL SELECT id FROM brand_picks)
+    ORDER BY COALESCE(pr.average, 0) DESC, p.created_at DESC
     LIMIT $3
 )
-SELECT id, title, slug, price, compare_at, in_stock, thumbnail, badges, created_at, category_id, category_name, brand_id, brand_name, rating, review_count, total_stock, score FROM (
-    SELECT id, title, slug, price, compare_at, in_stock, thumbnail, badges, created_at, category_id, category_name, brand_id, brand_name, rating, review_count, total_stock, score FROM category_recs
-    UNION ALL
-    SELECT id, title, slug, price, compare_at, in_stock, thumbnail, badges, created_at, category_id, category_name, brand_id, brand_name, rating, review_count, total_stock, score FROM brand_recs
-    UNION ALL
-    SELECT id, title, slug, price, compare_at, in_stock, thumbnail, badges, created_at, category_id, category_name, brand_id, brand_name, rating, review_count, total_stock, score FROM trending_recs
-) combined
-ORDER BY score DESC, rating DESC, created_at DESC
+SELECT p.id, p.title, p.slug, p.price, p.compare_at, p.in_stock, p.thumbnail, p.badges, p.created_at,
+       c.id AS category_id, c.name AS category_name, b.id AS brand_id, b.name AS brand_name,
+       COALESCE(pr.average, 0)::float8 AS rating,
+       COALESCE(pr.reviews, 0)::int AS review_count,
+       COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock,
+       picked.score
+FROM (SELECT id, score FROM category_picks UNION ALL SELECT id, score FROM brand_picks UNION ALL SELECT id, score FROM trending_picks) picked
+JOIN products p ON p.id = picked.id
+LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
+LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
+LEFT JOIN product_ratings pr ON pr.product_id = p.id
+ORDER BY picked.score DESC, rating DESC, p.created_at DESC
 LIMIT $3
 `
 
@@ -366,6 +315,7 @@ type GetPersonalizedRecommendationsRow struct {
 	Score        float64            `json:"score"`
 }
 
+// The products are picked first; what is shown of them is read for the picked ones only.
 func (q *Queries) GetPersonalizedRecommendations(ctx context.Context, arg GetPersonalizedRecommendationsParams) ([]GetPersonalizedRecommendationsRow, error) {
 	rows, err := q.db.Query(ctx, getPersonalizedRecommendations, arg.TenantID, arg.UserID, arg.Limit)
 	if err != nil {
@@ -405,15 +355,10 @@ func (q *Queries) GetPersonalizedRecommendations(ctx context.Context, arg GetPer
 }
 
 const getTrendingProducts = `-- name: GetTrendingProducts :many
-WITH rated AS (
-  SELECT r.product_id, AVG(r.rating) AS rating, COUNT(*) AS reviews
-  FROM reviews r
-  WHERE r.tenant_id = $1
-  GROUP BY r.product_id
-), best AS (
-  SELECT p.id, COALESCE(rated.rating, 0)::float8 AS rating, COALESCE(rated.reviews, 0)::int AS review_count
+WITH best AS (
+  SELECT p.id, COALESCE(pr.average, 0)::float8 AS rating, COALESCE(pr.reviews, 0)::int AS review_count
   FROM products p
-  LEFT JOIN rated ON rated.product_id = p.id
+  LEFT JOIN product_ratings pr ON pr.product_id = p.id
   WHERE p.tenant_id = $1 AND p.in_stock = true AND p.status = 'published'
   ORDER BY rating DESC, p.created_at DESC
   LIMIT $2
@@ -453,8 +398,6 @@ type GetTrendingProductsRow struct {
 	TotalStock   int32              `json:"total_stock"`
 }
 
-// Ratings are added up once for the store. Asking per product read them for every
-// product of the store to sort it.
 func (q *Queries) GetTrendingProducts(ctx context.Context, arg GetTrendingProductsParams) ([]GetTrendingProductsRow, error) {
 	rows, err := q.db.Query(ctx, getTrendingProducts, arg.TenantID, arg.LimitValue)
 	if err != nil {

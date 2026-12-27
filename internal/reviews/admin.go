@@ -61,14 +61,20 @@ func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var rows []dbgen.AdminListReviewsRow
+	var total int64
 	if err == nil {
 		rows, err = h.Svc.Q.AdminListReviews(r.Context(), params)
+	}
+	if err == nil {
+		total, err = h.Svc.Q.AdminCountReviews(r.Context(), dbgen.AdminCountReviewsParams{
+			TenantID: tenantID, ProductID: params.ProductID, Rating: params.Rating, WithPhotos: params.WithPhotos,
+		})
 	}
 	if err != nil {
 		common.WriteError(w, r, err, "list reviews")
 		return
 	}
-	reviews, total := make([]AdminReview, 0, len(rows)), int64(0)
+	reviews := make([]AdminReview, 0, len(rows))
 	for _, row := range rows {
 		review := AdminReview{
 			ID: row.ID.String(), Rating: row.Rating, Comment: row.Comment.String, Photos: row.Photos,
@@ -76,7 +82,7 @@ func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) {
 		}
 		review.Product.ID, review.Product.Title, review.Product.Slug = row.ProductID.String(), row.ProductTitle, row.ProductSlug
 		review.Customer.ID, review.Customer.Name = row.UserID.String(), row.UserName
-		reviews, total = append(reviews, review), row.Total
+		reviews = append(reviews, review)
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": reviews, "pagination": common.Pagination{Page: page, PerPage: limit, TotalItems: int(total)}})
 }

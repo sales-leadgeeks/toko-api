@@ -63,6 +63,7 @@ type Querier interface {
 	// The money of an order that is not paid, and second payments of a paid order. Two
 	// small sets with an index each, instead of a look at every payment.
 	AdminCountRefundNeededPayments(ctx context.Context, tenantID pgtype.UUID) (int64, error)
+	AdminCountReviews(ctx context.Context, arg AdminCountReviewsParams) (int64, error)
 	AdminCountVouchers(ctx context.Context, arg AdminCountVouchersParams) (int64, error)
 	AdminCreateBrand(ctx context.Context, arg AdminCreateBrandParams) (AdminCreateBrandRow, error)
 	AdminCreateBundle(ctx context.Context, arg AdminCreateBundleParams) (pgtype.UUID, error)
@@ -75,6 +76,7 @@ type Querier interface {
 	AdminDeleteProduct(ctx context.Context, arg AdminDeleteProductParams) (int64, error)
 	AdminDeleteProductSpecs(ctx context.Context, arg AdminDeleteProductSpecsParams) error
 	AdminDeleteReview(ctx context.Context, arg AdminDeleteReviewParams) (pgtype.UUID, error)
+	// The code as given, or else in capitals, which is how codes are stored today.
 	AdminDeleteVoucher(ctx context.Context, arg AdminDeleteVoucherParams) (int64, error)
 	// Keyset page (created_at DESC, id DESC) over the same filters as AdminListOrders.
 	AdminExportOrderRows(ctx context.Context, arg AdminExportOrderRowsParams) ([]AdminExportOrderRowsRow, error)
@@ -300,6 +302,9 @@ type Querier interface {
 	DeleteOldAuditLogs(ctx context.Context, arg DeleteOldAuditLogsParams) (int64, error)
 	DeleteOldCustomerViews(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	DeleteOldExposures(ctx context.Context, before pgtype.Timestamptz) (int64, error)
+	DeleteOldFailedTasks(ctx context.Context, before pgtype.Timestamptz) (int64, error)
+	// Carts nobody signed in for and nobody can open any more, a batch per run.
+	DeleteOldGuestCarts(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	DeleteOldGuestViews(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	DeleteOrderedCartItems(ctx context.Context, arg DeleteOrderedCartItemsParams) error
 	DeletePriceTiers(ctx context.Context, arg DeletePriceTiersParams) error
@@ -359,6 +364,9 @@ type Querier interface {
 	ForgetUserInEvents(ctx context.Context, userID pgtype.UUID) error
 	ForgetUserInOrders(ctx context.Context, userID pgtype.UUID) error
 	ForgetUserInPaymentProofs(ctx context.Context, userID pgtype.UUID) error
+	// What providers sent about the person who paid. The rest of their answers stays as
+	// evidence of the payment.
+	ForgetUserInPayments(ctx context.Context, userID pgtype.UUID) error
 	ForgetUserInReturns(ctx context.Context, userID pgtype.UUID) error
 	ForgetUserInVoucherUsages(ctx context.Context, userID pgtype.UUID) error
 	GetActiveCartByAnon(ctx context.Context, arg GetActiveCartByAnonParams) (Cart, error)
@@ -434,6 +442,7 @@ type Querier interface {
 	// first and is seen here, or waits until the invoice row is committed.
 	GetOrderStatusForInvoice(ctx context.Context, arg GetOrderStatusForInvoiceParams) (OrderStatus, error)
 	GetPaymentProof(ctx context.Context, arg GetPaymentProofParams) (GetPaymentProofRow, error)
+	// The products are picked first; what is shown of them is read for the picked ones only.
 	GetPersonalizedRecommendations(ctx context.Context, arg GetPersonalizedRecommendationsParams) ([]GetPersonalizedRecommendationsRow, error)
 	// Data of one account. An account can shop in several stores, so these queries
 	// are scoped by the user and not by a tenant.
@@ -457,6 +466,7 @@ type Querier interface {
 	//   DELIVERED) AND it is not fully refunded (no refund, or refunded < total);
 	//   order-level revenue = pricing_total - refunded (net).
 	GetSalesDailyRange(ctx context.Context, arg GetSalesDailyRangeParams) ([]GetSalesDailyRangeRow, error)
+	// shipped_at is when the parcel left; empty until then.
 	GetShipmentByOrder(ctx context.Context, orderID pgtype.UUID) (GetShipmentByOrderRow, error)
 	GetShipmentForMail(ctx context.Context, arg GetShipmentForMailParams) (GetShipmentForMailRow, error)
 	// What a mail shows. The queries about an order name the store of the event.
@@ -477,8 +487,6 @@ type Querier interface {
 	// Item-level: gross order_items.subtotal of revenue orders (partially refunded
 	// orders keep their full item value; fully refunded orders are excluded).
 	GetTopProducts(ctx context.Context, arg GetTopProductsParams) ([]GetTopProductsRow, error)
-	// Ratings are added up once for the store. Asking per product read them for every
-	// product of the store to sort it.
 	GetTrendingProducts(ctx context.Context, arg GetTrendingProductsParams) ([]GetTrendingProductsRow, error)
 	GetTwoFactor(ctx context.Context, userID pgtype.UUID) (UserTwoFactor, error)
 	GetUsedSessionToken(ctx context.Context, arg GetUsedSessionTokenParams) (GetUsedSessionTokenRow, error)
@@ -878,8 +886,11 @@ type Querier interface {
 	SetSavedSearchAlert(ctx context.Context, arg SetSavedSearchAlertParams) (SavedSearch, error)
 	SetSupportTicketStatus(ctx context.Context, arg SetSupportTicketStatusParams) (int64, error)
 	SettleReferral(ctx context.Context, arg SettleReferralParams) error
-	// Creates the day's counter after the highest number already used that day. When
-	// another checkout created it first, it takes the next number instead.
+	// Creates the day's counter after the highest number already used that day, at 10000 at
+	// the earliest. When another checkout created it first, it takes the next number
+	// instead. The releases before this counter number an order by counting the day's
+	// orders; beginning above what they can reach lets them go on after a rollback, although
+	// a refused checkout leaves a gap here.
 	StartOrderNumbers(ctx context.Context, arg StartOrderNumbersParams) (int64, error)
 	// Starts, or starts over, a setup. No row means two-factor is already on.
 	StartTwoFactorSetup(ctx context.Context, arg StartTwoFactorSetupParams) (pgtype.UUID, error)
@@ -944,6 +955,7 @@ type Querier interface {
 	// statement's snapshot makes the FK check fail with 23503; RefreshTenant then skips the
 	// tenant until the next run.
 	UpsertProductSalesForTenant(ctx context.Context, tenantID pgtype.UUID) (int64, error)
+	// Changes what is given. Everything is on for a user without preferences.
 	UpsertPushPreferences(ctx context.Context, arg UpsertPushPreferencesParams) (PushPreference, error)
 	UseRecoveryCode(ctx context.Context, arg UseRecoveryCodeParams) (int64, error)
 	// Uses a verification token up and marks the address as the user's.

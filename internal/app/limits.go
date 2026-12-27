@@ -21,6 +21,7 @@ type middleware = func(http.Handler) http.Handler
 type limits struct {
 	global, ip, user middleware // every request passes these three
 
+	callback    middleware // of payment providers and couriers, per address
 	login       middleware
 	register    middleware
 	newsletter  middleware
@@ -67,6 +68,7 @@ func newLimits(client *redis.Client, caller auth.Middleware, logger zerolog.Logg
 			return "anon:" + address(r)
 		}).Middleware,
 
+		callback:   limit("RATE_LIMIT_CALLBACK", 3000, 60, func(r *http.Request) string { return "callback:" + address(r) }).Middleware,
 		login:      limit("RATE_LIMIT_LOGIN", 10, 300, func(r *http.Request) string { return "login:" + address(r) }).Middleware,
 		register:   limit("RATE_LIMIT_REGISTER", 60, 300, func(r *http.Request) string { return "register:" + address(r) }).Middleware,
 		newsletter: limit("RATE_LIMIT_NEWSLETTER", 30, 300, func(r *http.Request) string { return "newsletter:" + address(r) }).Middleware,

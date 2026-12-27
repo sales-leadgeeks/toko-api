@@ -43,6 +43,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, perPage := common.ParsePagination(r, 20)
+	perPage = min(perPage, 100)
 	items, total, err := h.Svc.List(ctx, userID, tenantID, int32(page), int32(perPage))
 	if err != nil {
 		common.WriteCodedError(w, r, err, "LIST_FAILED", "list notifications")

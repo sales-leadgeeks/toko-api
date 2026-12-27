@@ -183,6 +183,7 @@ func conversionPDF(c conversionReportDTO) pdfReport {
 		{"Pesanan dibayar", csvInt(c.PaidOrders)},
 		{"Pesanan menunggu pembayaran", csvInt(c.PendingOrders)},
 		{"Pesanan dibatalkan", csvInt(c.CancelledOrders)},
+		{"Pesanan kedaluwarsa", csvInt(c.ExpiredOrders)},
 		{"Pesanan dikembalikan dananya", csvInt(c.RefundedOrders)},
 		{"Pendapatan", rupiah(c.PaidRevenue)},
 		{"Dana dikembalikan", rupiah(c.RefundedAmount)},

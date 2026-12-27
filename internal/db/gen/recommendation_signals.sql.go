@@ -277,8 +277,9 @@ func (q *Queries) ListProductsViewedWith(ctx context.Context, arg ListProductsVi
 
 const listRecommendedProducts = `-- name: ListRecommendedProducts :many
 SELECT p.id, p.title, p.slug, p.price, p.in_stock, p.thumbnail,
-       COALESCE((SELECT avg(r.rating) FROM reviews r WHERE r.product_id = p.id AND r.tenant_id = p.tenant_id), 0)::float8 AS rating
+       COALESCE(pr.average, 0)::float8 AS rating
 FROM products p
+LEFT JOIN product_ratings pr ON pr.product_id = p.id
 WHERE p.tenant_id = $1
   AND p.id = ANY($2::uuid[])
   AND p.status = 'published'

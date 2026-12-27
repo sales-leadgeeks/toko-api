@@ -120,9 +120,10 @@ func (s *Service) Delete(ctx context.Context, user pgtype.UUID) error {
 				Details: map[string]any{"orders": blockers.Orders, "returns": blockers.Returns},
 			}
 		}
-		// In this order: the events are found through the orders of the user.
+		// In this order: events and payments are found through the orders of the user.
 		for _, step := range []func() error{
 			func() error { return q.ForgetUserInEvents(ctx, user) },
+			func() error { return q.ForgetUserInPayments(ctx, user) },
 			func() error { return q.ForgetUserInOrders(ctx, user) },
 			func() error { return q.ForgetUserInReturns(ctx, user) },
 			func() error { return q.ForgetUserInPaymentProofs(ctx, user) },

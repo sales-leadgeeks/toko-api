@@ -95,7 +95,7 @@ Authorization: Bearer <token>
     },
     "shipping": {
       "courier": "JNE",
-      "service": "",
+      "service": "REG",
       "trackingNumber": "JP1234567890",
       "shippedAt": "2025-12-07T14:00:00Z"
     },
@@ -124,9 +124,9 @@ Authorization: Bearer <token>
 
 - `statusHistory` has the first status and the current one, with the time of the last change. The steps
   between them are not listed.
-- `voucher` is left out without a voucher. Its `discount` is the whole discount of the order, with that of its bundles.
-- `shipping` is left out until the order has a shipment. Its `service` is always empty and its `shippedAt` is the time of the
-  latest tracking event; `GET /orders/{orderId}/shipment` (4.5) has the details.
+- `voucher` is left out without a voucher. Its `discount` is that of the voucher alone; `pricing.discount` also has the bundles.
+- `shipping` is left out until the order has a shipment. Its `service` is the one the customer chose (empty on old
+  orders) and its `shippedAt` the time of the first tracking event after the pickup, `null` before it; `GET /orders/{orderId}/shipment` (4.5) has the details.
 - `payment` is that of the captured payment, else of the latest one. `paymentUrl` and `expiryAt` are left out when unknown.
 - When the payment, the shipment or another part cannot be loaded, the answer is a `500`, never an order with a part missing.
 

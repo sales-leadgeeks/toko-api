@@ -21,6 +21,7 @@ type Set struct {
 	QuantityPricing       bool `json:"quantityPricing"`       // QUANTITY_PRICING_ENABLED
 	NewsletterDoubleOptIn bool `json:"newsletterDoubleOptIn"` // NEWSLETTER_DOUBLE_OPT_IN
 	StaffTwoFactor        bool `json:"staffTwoFactor"`        // STAFF_2FA_ENABLED
+	MediaUploads          bool `json:"mediaUploads"`          // MEDIA_STORAGE_ENABLED
 }
 
 // Require answers 404 FEATURE_DISABLED for the routes behind it while on is false.

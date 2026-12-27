@@ -77,6 +77,18 @@ UPDATE returns SET user_id = NULL, notes = NULL, updated_at = now() WHERE user_i
 -- name: ForgetUserInPaymentProofs :exec
 UPDATE payment_proofs SET user_id = NULL WHERE user_id = $1;
 
+-- name: ForgetUserInPayments :exec
+-- What providers sent about the person who paid. The rest of their answers stays as
+-- evidence of the payment.
+WITH mine AS (
+  SELECT p.id FROM payments p JOIN orders o ON o.id = p.order_id WHERE o.user_id = $1
+), events AS (
+  UPDATE payment_events e SET payload = e.payload - ARRAY['customer', 'customer_details', 'customer_email', 'payer_email', 'email']
+  FROM mine WHERE e.payment_id = mine.id AND jsonb_typeof(e.payload) = 'object'
+)
+UPDATE payments p SET provider_payload = p.provider_payload - ARRAY['customer', 'customer_details', 'customer_email', 'payer_email', 'email']
+FROM mine WHERE p.id = mine.id AND jsonb_typeof(p.provider_payload) = 'object';
+
 -- name: ForgetUserInVoucherUsages :exec
 UPDATE voucher_usages SET user_id = NULL WHERE user_id = $1;
 
@@ -108,3 +120,6 @@ DELETE FROM users WHERE id = $1;
 -- name: DeleteOldAuditLogs :execrows
 DELETE FROM audit_logs
 WHERE id IN (SELECT old.id FROM audit_logs old WHERE old.created_at < sqlc.arg(before) ORDER BY old.created_at LIMIT sqlc.arg(batch));
+
+-- name: DeleteOldFailedTasks :execrows
+DELETE FROM queue_dlq WHERE created_at < sqlc.arg(before);

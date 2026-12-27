@@ -140,7 +140,7 @@ func (s *Service) Redeem(ctx context.Context, userID pgtype.UUID, rewardRef, key
 	row, err := s.Q.RedeemLoyaltyPoints(ctx, dbgen.RedeemLoyaltyPointsParams{
 		UserID:                 userID,
 		Cost:                   reward.PointsCost,
-		Description:            "Redeemed reward: " + rewardRef,
+		Description:            "Redeemed reward: " + reward.Name,
 		IdempotencyKey:         pgtype.Text{String: key, Valid: key != ""},
 		IdempotencyFingerprint: pgtype.Text{String: fingerprint, Valid: key != ""},
 	})

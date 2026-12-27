@@ -73,3 +73,11 @@ UPDATE carts
 SET applied_voucher_code = NULL,
     updated_at = now()
 WHERE id = $1;
+
+-- name: DeleteOldGuestCarts :execrows
+-- Carts nobody signed in for and nobody can open any more, a batch per run.
+DELETE FROM carts WHERE id IN (
+  SELECT c.id FROM carts c
+  WHERE c.user_id IS NULL AND c.expires_at < sqlc.arg(before)
+  ORDER BY c.expires_at LIMIT 5000
+);

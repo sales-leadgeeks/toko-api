@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 
 	"github.com/go-chi/chi/v5"
@@ -133,7 +135,12 @@ func newWiring(ctx context.Context, d Deps) (*wiring, error) {
 	if base, err := url.Parse(cfg.PublicBaseURL); err == nil && base.Hostname() != "" {
 		baseDomain = base.Hostname()
 	}
-	w.tenant = tenant.NewResolver("X-Tenant-ID", baseDomain, id.String()).Middleware
+	stores := tenant.NewResolver("X-Tenant-ID", baseDomain, id.String())
+	stores.Lookup = storeBySlug(d.Pool)
+	stores.Failed = func(w http.ResponseWriter, r *http.Request, err error) {
+		common.WriteError(w, r, err, "find the store")
+	}
+	w.tenant = stores.Middleware
 	return w, nil
 }
 
@@ -155,4 +162,18 @@ func defaultTenant(ctx context.Context, pool *pgxpool.Pool) (id pgtype.UUID, err
 		return id, fmt.Errorf("look up default tenant (slug='default'): %w", err)
 	}
 	return id, nil
+}
+
+func storeBySlug(pool *pgxpool.Pool) tenant.Lookup {
+	return func(ctx context.Context, slug string) (string, error) {
+		var id string
+		err := pool.QueryRow(ctx, `SELECT id::text FROM tenants WHERE slug = $1`, slug).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("look up store by slug: %w", err)
+		}
+		return id, nil
+	}
 }

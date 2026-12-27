@@ -68,6 +68,18 @@ func (q *Queries) DeleteOldAuditLogs(ctx context.Context, arg DeleteOldAuditLogs
 	return result.RowsAffected(), nil
 }
 
+const deleteOldFailedTasks = `-- name: DeleteOldFailedTasks :execrows
+DELETE FROM queue_dlq WHERE created_at < $1
+`
+
+func (q *Queries) DeleteOldFailedTasks(ctx context.Context, before pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldFailedTasks, before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteUser = `-- name: DeleteUser :exec
 DELETE FROM users WHERE id = $1
 `
@@ -162,6 +174,24 @@ UPDATE payment_proofs SET user_id = NULL WHERE user_id = $1
 
 func (q *Queries) ForgetUserInPaymentProofs(ctx context.Context, userID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, forgetUserInPaymentProofs, userID)
+	return err
+}
+
+const forgetUserInPayments = `-- name: ForgetUserInPayments :exec
+WITH mine AS (
+  SELECT p.id FROM payments p JOIN orders o ON o.id = p.order_id WHERE o.user_id = $1
+), events AS (
+  UPDATE payment_events e SET payload = e.payload - ARRAY['customer', 'customer_details', 'customer_email', 'payer_email', 'email']
+  FROM mine WHERE e.payment_id = mine.id AND jsonb_typeof(e.payload) = 'object'
+)
+UPDATE payments p SET provider_payload = p.provider_payload - ARRAY['customer', 'customer_details', 'customer_email', 'payer_email', 'email']
+FROM mine WHERE p.id = mine.id AND jsonb_typeof(p.provider_payload) = 'object'
+`
+
+// What providers sent about the person who paid. The rest of their answers stays as
+// evidence of the payment.
+func (q *Queries) ForgetUserInPayments(ctx context.Context, userID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, forgetUserInPayments, userID)
 	return err
 }
 

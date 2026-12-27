@@ -8,9 +8,12 @@ WHERE o.id = sqlc.arg(order_id)
 RETURNING id, order_id, status, courier, tracking_number, history, last_status, last_event_at;
 
 -- name: GetShipmentByOrder :one
-SELECT id, order_id, status, courier, tracking_number, history, last_status, last_event_at
-FROM shipments
-WHERE order_id = $1
+-- shipped_at is when the parcel left; empty until then.
+SELECT s.id, s.order_id, s.status, s.courier, s.tracking_number, s.history, s.last_status, s.last_event_at,
+       (SELECT min(e.occurred_at) FROM shipment_events e
+        WHERE e.shipment_id = s.id AND e.status NOT IN ('PENDING', 'PICKED'))::timestamptz AS shipped_at
+FROM shipments s
+WHERE s.order_id = $1
 LIMIT 1;
 
 -- name: UpdateShipmentStatus :one

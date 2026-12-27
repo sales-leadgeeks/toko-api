@@ -226,9 +226,9 @@ A body that is not valid JSON counts as empty.
 - `out_for_delivery`, `out-for-delivery` → `OUT_FOR_DELIVERY`
 - `delivered` → `DELIVERED`
 
-Any other status is `400 BAD_REQUEST`. A new shipment is pending. The next status must be
-`SHIPPED`, then `OUT_FOR_DELIVERY` or `DELIVERED`, then `DELIVERED`; the same status can come again. Everything else is
-`409 INVALID_STATE`, also `PICKED`, which no shipment accepts.
+Any other status is `400 BAD_REQUEST`. A shipment only moves forward, in the order of this list, and may leave out
+steps; the same status can come again. A step back is `409 INVALID_STATE`. `shipment.*` events, mails and
+notifications come only when the status changed.
 
 **Response:** `204 No Content`
 
@@ -239,11 +239,8 @@ The tracking event, the shipment and the status of the order change together, or
 | 400 | `BAD_REQUEST` | No or an invalid `orderId`, or no known status |
 | 401 | `UNAUTHORIZED` | Missing or wrong `X-Webhook-Secret` |
 | 404 | `NOT_FOUND` | The order has no shipment |
-| 409 | `REPLAY` | The same body arrived from this courier less than 10 minutes ago (`SHIPPING_TRACK_REPLAY_TTL_SEC`) and was recorded |
+| 409 | `REPLAY` | The same body and query arrived from this courier less than 10 minutes ago (`SHIPPING_TRACK_REPLAY_TTL_SEC`) and was recorded |
 | 409 | `INVALID_STATE` | The shipment cannot take this status now (see above) |
-
-The replay check looks at the body only. A courier that sends query parameters and an empty body gets `409 REPLAY` for
-every callback in the 10 minutes after a recorded one, so send JSON.
 
 ---
 

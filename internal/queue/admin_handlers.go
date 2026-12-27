@@ -212,9 +212,6 @@ func (h *AdminHandler) Stats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	h.updateDepthMetric(ctx, storeKind)
-	h.updateDLQMetric(ctx, storeKind)
-
 	visibility := h.VisibilityTimeout
 	if visibility <= 0 {
 		visibility = 60 * time.Second
@@ -235,16 +232,11 @@ func (h *AdminHandler) requeueEntry(ctx context.Context, entry DLQEntry) error {
 	if err != nil {
 		return err
 	}
-	attempt := msg.Attempt
-	if attempt > 0 {
-		attempt--
-	}
 	task := Task{
 		Kind:           msg.Kind,
 		Payload:        msg.Payload,
 		IdempotencyKey: msg.Key,
-		MaxAttempts:    msg.MaxAttempts,
-		Attempt:        attempt,
+		MaxAttempts:    msg.MaxAttempts, // all of them again
 	}
 	if err := h.Queue.Enqueue(ctx, task); err != nil {
 		return err
@@ -252,32 +244,7 @@ func (h *AdminHandler) requeueEntry(ctx context.Context, entry DLQEntry) error {
 	if err := h.Store.DeleteQueueDlq(ctx, entry.ID); err != nil {
 		return err
 	}
-	h.updateDLQMetric(ctx, msg.Kind)
-	h.updateDepthMetric(ctx, msg.Kind)
 	return nil
-}
-
-func (h *AdminHandler) updateDLQMetric(ctx context.Context, kind string) {
-	if QueueDLQSize == nil || h.Store == nil {
-		return
-	}
-	count, err := h.Store.CountQueueDlq(ctx, queueLabel(kind))
-	if err != nil {
-		return
-	}
-	QueueDLQSize.WithLabelValues(queueLabel(kind)).Set(float64(count))
-}
-
-func (h *AdminHandler) updateDepthMetric(ctx context.Context, kind string) {
-	if QueueDepth == nil || h.Queue.R == nil {
-		return
-	}
-	queueKey := h.Queue.queueKey(kind)
-	depth, err := h.Queue.R.ZCard(ctx, queueKey).Result()
-	if err != nil {
-		return
-	}
-	QueueDepth.WithLabelValues(queueLabel(kind)).Set(float64(depth))
 }
 
 func (h *AdminHandler) pageSize() int {

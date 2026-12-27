@@ -184,7 +184,9 @@ func (c *contract) engagement() {
 	c.call(request{op: "GET /api/v1/push/vapid-key", as: c.customer, want: 200})
 	c.call(request{op: "GET /api/v1/push/preferences", as: c.customer, want: 200})
 	c.call(request{op: "PATCH /api/v1/push/preferences", as: c.customer, want: 200, body: obj{"enabled": true, "types": obj{"promo_updates": false}}})
-	c.call(request{op: "GET /api/v1/push/preferences", as: c.customer, want: 200})
+	c.call(request{op: "PATCH /api/v1/push/preferences", as: c.customer, want: 200, body: obj{"types": obj{"stock_updates": false}}})
+	choices := c.call(request{op: "GET /api/v1/push/preferences", as: c.customer, want: 200})
+	require.Equal(c.t, []any{true, false, false}, []any{choices.at("types.order_update"), choices.at("types.promo_updates"), choices.at("types.stock_updates")}, "what was not named stays")
 	c.call(request{op: "POST /api/v1/push/send-test", as: c.customer, want: 404})
 	c.call(request{op: "POST /api/v1/push/subscription", as: c.customer, want: 200, body: obj{
 		"endpoint": "https://fcm.googleapis.com/fcm/send/" + c.run,
@@ -314,6 +316,7 @@ func (c *contract) shopping() {
 
 	// Cart.
 	c.call(request{op: "GET /api/v1/carts", want: 200})
+	c.call(request{op: "GET /api/v1/carts", query: "owner=me", as: c.customer, want: 200})
 	c.call(request{op: "GET /api/v1/carts", query: "anonId=active-" + c.run, want: 200})
 	cart := c.cart(item)
 	c.call(request{op: "GET /api/v1/carts/{id}", path: []string{unknownID}, want: 404})

@@ -183,7 +183,7 @@ func (h *ReportsHandler) writeProductCSV(w http.ResponseWriter, r *http.Request,
 	out.close()
 }
 
-var conversionCSVHeader = []string{"from", "to", "timezone", "carts_created", "checkouts_started", "paid_orders", "pending_orders", "cancelled_orders", "refunded_orders", "paid_revenue", "refunded_amount", "checkout_rate", "payment_rate", "conversion_rate"}
+var conversionCSVHeader = []string{"from", "to", "timezone", "carts_created", "checkouts_started", "paid_orders", "pending_orders", "cancelled_orders", "refunded_orders", "paid_revenue", "refunded_amount", "checkout_rate", "payment_rate", "conversion_rate", "expired_orders"}
 
 func writeConversionCSV(ctx context.Context, w http.ResponseWriter, s reportScope, c conversionReportDTO) {
 	out := startCSV(ctx, w, reportFilename("conversion", s, "csv"), conversionCSVHeader)
@@ -191,7 +191,7 @@ func writeConversionCSV(ctx context.Context, w http.ResponseWriter, s reportScop
 		c.From, c.To, c.Timezone,
 		csvInt(c.CartsCreated), csvInt(c.CheckoutsStarted), csvInt(c.PaidOrders), csvInt(c.PendingOrders),
 		csvInt(c.CancelledOrders), csvInt(c.RefundedOrders), csvInt(c.PaidRevenue), csvInt(c.RefundedAmount),
-		csvFloat(c.CheckoutRate), csvFloat(c.PaymentRate), csvFloat(c.ConversionRate),
+		csvFloat(c.CheckoutRate), csvFloat(c.PaymentRate), csvFloat(c.ConversionRate), csvInt(c.ExpiredOrders),
 	}); err != nil {
 		out.abort("conversion", err)
 		return

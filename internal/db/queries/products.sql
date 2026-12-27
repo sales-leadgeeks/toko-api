@@ -27,7 +27,7 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
   AND (sqlc.narg(max_price)::bigint IS NULL OR p.price <= sqlc.arg(max_price))
   AND (sqlc.narg(in_stock)::boolean IS NULL OR p.in_stock = sqlc.arg(in_stock))
   AND (sqlc.narg(min_rating)::float8 IS NULL
-       OR (SELECT AVG(rated.rating) FROM reviews rated WHERE rated.product_id = p.id AND rated.tenant_id = p.tenant_id) >= sqlc.arg(min_rating))
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = sqlc.arg(tenant_id) AND pr.average >= sqlc.arg(min_rating)))
   AND (NOT sqlc.arg(on_sale)::boolean
        OR p.compare_at > p.price
        OR EXISTS (
@@ -50,17 +50,13 @@ SELECT p.id,
        c.name AS category_name,
        b.id   AS brand_id,
        b.name AS brand_name,
-       COALESCE(rv.avg_rating, 0)::float8 AS rating,
-       COALESCE(rv.review_count, 0)::int AS review_count,
+       COALESCE(rv.average, 0)::float8 AS rating,
+       COALESCE(rv.reviews, 0)::int AS review_count,
        COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
 FROM products p
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
-LEFT JOIN LATERAL (
-    SELECT AVG(r.rating)::float8 AS avg_rating, COUNT(*)::int AS review_count
-    FROM reviews r
-    WHERE r.product_id = p.id AND r.tenant_id = p.tenant_id
-) rv ON true
+LEFT JOIN product_ratings rv ON rv.product_id = p.id
 LEFT JOIN product_sales ps ON ps.product_id = p.id AND ps.tenant_id = p.tenant_id
 WHERE p.tenant_id = sqlc.arg(tenant_id)
   AND (sqlc.narg(q)::text IS NULL
@@ -73,7 +69,7 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
   AND (sqlc.narg(max_price)::bigint IS NULL OR p.price <= sqlc.arg(max_price))
   AND (sqlc.narg(in_stock)::boolean IS NULL OR p.in_stock = sqlc.arg(in_stock))
   AND (sqlc.narg(min_rating)::float8 IS NULL
-       OR (SELECT AVG(rated.rating) FROM reviews rated WHERE rated.product_id = p.id AND rated.tenant_id = p.tenant_id) >= sqlc.arg(min_rating))
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = sqlc.arg(tenant_id) AND pr.average >= sqlc.arg(min_rating)))
   AND (NOT sqlc.arg(on_sale)::boolean
        OR p.compare_at > p.price
        OR EXISTS (
@@ -86,8 +82,8 @@ ORDER BY CASE WHEN sqlc.arg(sort)::text = 'price:asc' THEN p.price END ASC,
          CASE WHEN sqlc.arg(sort)::text = 'title:asc' THEN p.title END ASC,
          CASE WHEN sqlc.arg(sort)::text = 'title:desc' THEN p.title END DESC,
          CASE WHEN sqlc.arg(sort)::text = 'popularity:desc' THEN COALESCE(ps.units_sold, 0) END DESC,
-         CASE WHEN sqlc.arg(sort)::text = 'rating:desc' THEN COALESCE(rv.avg_rating, 0) END DESC,
-         CASE WHEN sqlc.arg(sort)::text = 'rating:desc' THEN COALESCE(rv.review_count, 0) END DESC,
+         CASE WHEN sqlc.arg(sort)::text = 'rating:desc' THEN COALESCE(rv.average, 0) END DESC,
+         CASE WHEN sqlc.arg(sort)::text = 'rating:desc' THEN COALESCE(rv.reviews, 0) END DESC,
          CASE
            WHEN sqlc.narg(q)::text IS NULL THEN NULL
            WHEN sqlc.arg(match_mode)::text = 'fuzzy' THEN word_similarity(sqlc.arg(q)::text, p.title)::float8
@@ -114,7 +110,7 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
   AND (sqlc.narg(max_price)::bigint IS NULL OR p.price <= sqlc.arg(max_price))
   AND (sqlc.narg(in_stock)::boolean IS NULL OR p.in_stock = sqlc.arg(in_stock))
   AND (sqlc.narg(min_rating)::float8 IS NULL
-       OR (SELECT AVG(rated.rating) FROM reviews rated WHERE rated.product_id = p.id AND rated.tenant_id = p.tenant_id) >= sqlc.arg(min_rating))
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = sqlc.arg(tenant_id) AND pr.average >= sqlc.arg(min_rating)))
   AND (NOT sqlc.arg(on_sale)::boolean
        OR p.compare_at > p.price
        OR EXISTS (
@@ -141,7 +137,7 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
   AND (sqlc.narg(max_price)::bigint IS NULL OR p.price <= sqlc.arg(max_price))
   AND (sqlc.narg(in_stock)::boolean IS NULL OR p.in_stock = sqlc.arg(in_stock))
   AND (sqlc.narg(min_rating)::float8 IS NULL
-       OR (SELECT AVG(rated.rating) FROM reviews rated WHERE rated.product_id = p.id AND rated.tenant_id = p.tenant_id) >= sqlc.arg(min_rating))
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = sqlc.arg(tenant_id) AND pr.average >= sqlc.arg(min_rating)))
   AND (NOT sqlc.arg(on_sale)::boolean
        OR p.compare_at > p.price
        OR EXISTS (
@@ -169,7 +165,7 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
   AND (COALESCE(cardinality(sqlc.arg(brand_slugs)::text[]), 0) = 0 OR b.slug = ANY(sqlc.arg(brand_slugs)::text[]))
   AND (sqlc.narg(in_stock)::boolean IS NULL OR p.in_stock = sqlc.arg(in_stock))
   AND (sqlc.narg(min_rating)::float8 IS NULL
-       OR (SELECT AVG(rated.rating) FROM reviews rated WHERE rated.product_id = p.id AND rated.tenant_id = p.tenant_id) >= sqlc.arg(min_rating))
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = sqlc.arg(tenant_id) AND pr.average >= sqlc.arg(min_rating)))
   AND (NOT sqlc.arg(on_sale)::boolean
        OR p.compare_at > p.price
        OR EXISTS (
@@ -195,7 +191,7 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
   AND (sqlc.narg(min_price)::bigint IS NULL OR p.price >= sqlc.arg(min_price))
   AND (sqlc.narg(max_price)::bigint IS NULL OR p.price <= sqlc.arg(max_price))
   AND (sqlc.narg(min_rating)::float8 IS NULL
-       OR (SELECT AVG(rated.rating) FROM reviews rated WHERE rated.product_id = p.id AND rated.tenant_id = p.tenant_id) >= sqlc.arg(min_rating))
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = sqlc.arg(tenant_id) AND pr.average >= sqlc.arg(min_rating)))
   AND (NOT sqlc.arg(on_sale)::boolean
        OR p.compare_at > p.price
        OR EXISTS (
@@ -291,8 +287,12 @@ SELECT p.id,
        p.in_stock,
        p.thumbnail,
        p.badges,
-       p.created_at
+       p.created_at,
+       COALESCE(pr.average, 0)::float8 AS rating,
+       COALESCE(pr.reviews, 0)::int AS review_count,
+       COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
 FROM products p
+LEFT JOIN product_ratings pr ON pr.product_id = p.id
 WHERE p.category_id = $1
   AND p.slug <> $2
   AND p.tenant_id = sqlc.arg(tenant_id)

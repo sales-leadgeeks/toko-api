@@ -208,25 +208,9 @@ func (h *Handler) UpdatePreferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	enabled := true
-	orderUpdates := true
-	promoUpdates := true
-	stockUpdates := true
-
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	if req.Types.OrderUpdate != nil {
-		orderUpdates = *req.Types.OrderUpdate
-	}
-	if req.Types.PromoUpdates != nil {
-		promoUpdates = *req.Types.PromoUpdates
-	}
-	if req.Types.StockUpdates != nil {
-		stockUpdates = *req.Types.StockUpdates
-	}
-
-	prefs, err := h.Svc.UpsertPreferences(ctx, userID, enabled, orderUpdates, promoUpdates, stockUpdates)
+	prefs, err := h.Svc.UpdatePreferences(ctx, userID, Preferences{
+		Enabled: req.Enabled, OrderUpdates: req.Types.OrderUpdate, PromoUpdates: req.Types.PromoUpdates, StockUpdates: req.Types.StockUpdates,
+	})
 	if err != nil {
 		common.WriteCodedError(w, r, err, "UPDATE_FAILED", "update preferences")
 		return

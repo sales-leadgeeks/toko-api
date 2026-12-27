@@ -5,21 +5,45 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 )
 
 type contextKey string
 
 const tenantContextKey contextKey = "tenant.id"
 
-// Resolver resolves tenant identifiers from HTTP requests using either headers or subdomains.
+// Lookup finds the id of the store with a slug, or "" when there is none.
+type Lookup func(ctx context.Context, slug string) (id string, err error)
+
+// Resolver finds the store of a request: the id in the header, the store whose slug is
+// the subdomain, or the default store.
 type Resolver struct {
 	HeaderName    string
 	RootDomain    string
 	DefaultTenant string
+	// Lookup is asked for a subdomain. Without it, or when the subdomain is no store
+	// (api.example.com), the default store answers.
+	Lookup Lookup
+	// Failed answers a request whose lookup failed.
+	Failed func(w http.ResponseWriter, r *http.Request, err error)
+
+	mu    sync.Mutex
+	known map[string]found
 }
 
-// NewResolver returns a resolver configured with the provided header name, root domain, and default tenant slug.
-// If headerName is empty, "X-Tenant-ID" is used.
+type found struct {
+	id    string
+	until time.Time
+}
+
+const (
+	lookupTTL = time.Minute
+	maxKnown  = 1000 // a client can invent subdomains
+)
+
+// NewResolver returns a resolver for the header (X-Tenant-ID when empty), the domain
+// the stores are below, and the id of the default store.
 func NewResolver(headerName, rootDomain, defaultTenant string) *Resolver {
 	if headerName == "" {
 		headerName = "X-Tenant-ID"
@@ -37,33 +61,51 @@ func (r *Resolver) Middleware(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		tenantID := r.Resolve(req)
-		if tenantID == "" {
-			tenantID = r.DefaultTenant
+		id, err := r.Resolve(req)
+		if err != nil {
+			r.Failed(w, req, err)
+			return
 		}
-		if tenantID != "" {
-			ctx := WithTenant(req.Context(), tenantID)
-			req = req.WithContext(ctx)
+		if id != "" {
+			req = req.WithContext(WithTenant(req.Context(), id))
 		}
 		next.ServeHTTP(w, req)
 	})
 }
 
-// Resolve attempts to find the tenant identifier from the configured header or the request subdomain.
-func (r *Resolver) Resolve(req *http.Request) string {
-	if r == nil || req == nil {
-		return ""
+// Resolve returns the id of the request's store.
+func (r *Resolver) Resolve(req *http.Request) (string, error) {
+	if id := strings.TrimSpace(req.Header.Get(r.HeaderName)); id != "" {
+		return id, nil
 	}
-	if tenantID := strings.TrimSpace(req.Header.Get(r.HeaderName)); tenantID != "" {
-		return tenantID
+	if slug := r.subdomainFromHost(hostWithoutPort(req.Host)); slug != "" && r.Lookup != nil {
+		id, err := r.bySlug(req.Context(), slug)
+		if err != nil || id != "" {
+			return id, err
+		}
 	}
+	return r.DefaultTenant, nil
+}
 
-	host := hostWithoutPort(req.Host)
-	if host == "" {
-		return ""
+func (r *Resolver) bySlug(ctx context.Context, slug string) (string, error) {
+	now := time.Now()
+	r.mu.Lock()
+	hit, ok := r.known[slug]
+	r.mu.Unlock()
+	if ok && now.Before(hit.until) {
+		return hit.id, nil
 	}
-	subdomain := r.subdomainFromHost(host)
-	return strings.TrimSpace(subdomain)
+	id, err := r.Lookup(ctx, slug)
+	if err != nil {
+		return "", err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.known == nil || len(r.known) >= maxKnown {
+		r.known = map[string]found{}
+	}
+	r.known[slug] = found{id: id, until: now.Add(lookupTTL)}
+	return id, nil
 }
 
 func (r *Resolver) subdomainFromHost(host string) string {

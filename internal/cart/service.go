@@ -610,6 +610,20 @@ func (s *Service) evaluateVoucher(ctx context.Context, cart dbgen.Cart, code str
 	return s.voucherOn(ctx, cart, priced, code)
 }
 
+// voucherDiscount is what the voucher in the cart saves. One that stopped applying saves
+// nothing here; the checkout draft tells the shopper why.
+func (s *Service) voucherDiscount(ctx context.Context, cart dbgen.Cart, priced Priced) (int64, error) {
+	if cart.AppliedVoucherCode.String == "" || len(priced.Items) == 0 {
+		return 0, nil
+	}
+	applied, err := s.voucherOn(ctx, cart, priced, cart.AppliedVoucherCode.String)
+	var rejected *common.AppError
+	if err != nil && !errors.As(err, &rejected) {
+		return 0, err
+	}
+	return applied.Discount, nil
+}
+
 func (s *Service) voucherOn(ctx context.Context, cart dbgen.Cart, priced Priced, code string) (AppliedVoucher, error) {
 	ev, err := voucher.Evaluate(ctx, s.Q, s.now(), s.VoucherPerUserLimitDefault, voucher.EvaluateInput{
 		TenantID: s.resolveTenant(ctx),

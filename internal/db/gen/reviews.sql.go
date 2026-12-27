@@ -11,6 +11,33 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const adminCountReviews = `-- name: AdminCountReviews :one
+SELECT count(*) FROM reviews r
+WHERE r.tenant_id = $1
+  AND ($2::uuid IS NULL OR r.product_id = $2)
+  AND ($3::int IS NULL OR r.rating = $3)
+  AND (NOT $4::boolean OR EXISTS (SELECT 1 FROM review_photos f WHERE f.review_id = r.id))
+`
+
+type AdminCountReviewsParams struct {
+	TenantID   pgtype.UUID `json:"tenant_id"`
+	ProductID  pgtype.UUID `json:"product_id"`
+	Rating     pgtype.Int4 `json:"rating"`
+	WithPhotos bool        `json:"with_photos"`
+}
+
+func (q *Queries) AdminCountReviews(ctx context.Context, arg AdminCountReviewsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminCountReviews,
+		arg.TenantID,
+		arg.ProductID,
+		arg.Rating,
+		arg.WithPhotos,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const adminDeleteReview = `-- name: AdminDeleteReview :one
 DELETE FROM reviews WHERE id = $1 AND tenant_id = $2
 RETURNING product_id
@@ -32,8 +59,7 @@ const adminListReviews = `-- name: AdminListReviews :many
 SELECT r.id, r.rating, r.comment, r.helpful_count, r.created_at,
        p.id AS product_id, p.title AS product_title, p.slug AS product_slug,
        u.id AS user_id, u.name AS user_name,
-       (SELECT COALESCE(array_agg(f.url ORDER BY f.position), '{}')::text[] FROM review_photos f WHERE f.review_id = r.id) AS photos,
-       count(*) OVER () AS total
+       (SELECT COALESCE(array_agg(f.url ORDER BY f.position), '{}')::text[] FROM review_photos f WHERE f.review_id = r.id) AS photos
 FROM reviews r
 JOIN products p ON p.id = r.product_id
 JOIN users u ON u.id = r.user_id
@@ -66,7 +92,6 @@ type AdminListReviewsRow struct {
 	UserID       pgtype.UUID        `json:"user_id"`
 	UserName     string             `json:"user_name"`
 	Photos       []string           `json:"photos"`
-	Total        int64              `json:"total"`
 }
 
 func (q *Queries) AdminListReviews(ctx context.Context, arg AdminListReviewsParams) ([]AdminListReviewsRow, error) {
@@ -97,7 +122,6 @@ func (q *Queries) AdminListReviews(ctx context.Context, arg AdminListReviewsPara
 			&i.UserID,
 			&i.UserName,
 			&i.Photos,
-			&i.Total,
 		); err != nil {
 			return nil, err
 		}

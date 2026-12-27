@@ -151,24 +151,26 @@ func (q *Queries) TrimPushSubscriptions(ctx context.Context, arg TrimPushSubscri
 
 const upsertPushPreferences = `-- name: UpsertPushPreferences :one
 INSERT INTO push_preferences (user_id, enabled, order_updates, promo_updates, stock_updates)
-VALUES ($1, $2, $3, $4, $5)
+VALUES ($1, COALESCE($2::boolean, true), COALESCE($3::boolean, true),
+        COALESCE($4::boolean, true), COALESCE($5::boolean, true))
 ON CONFLICT (user_id) DO UPDATE SET
-    enabled = EXCLUDED.enabled,
-    order_updates = EXCLUDED.order_updates,
-    promo_updates = EXCLUDED.promo_updates,
-    stock_updates = EXCLUDED.stock_updates,
+    enabled = COALESCE($2::boolean, push_preferences.enabled),
+    order_updates = COALESCE($3::boolean, push_preferences.order_updates),
+    promo_updates = COALESCE($4::boolean, push_preferences.promo_updates),
+    stock_updates = COALESCE($5::boolean, push_preferences.stock_updates),
     updated_at = NOW()
 RETURNING user_id, enabled, order_updates, promo_updates, stock_updates, updated_at
 `
 
 type UpsertPushPreferencesParams struct {
 	UserID       pgtype.UUID `json:"user_id"`
-	Enabled      bool        `json:"enabled"`
-	OrderUpdates bool        `json:"order_updates"`
-	PromoUpdates bool        `json:"promo_updates"`
-	StockUpdates bool        `json:"stock_updates"`
+	Enabled      pgtype.Bool `json:"enabled"`
+	OrderUpdates pgtype.Bool `json:"order_updates"`
+	PromoUpdates pgtype.Bool `json:"promo_updates"`
+	StockUpdates pgtype.Bool `json:"stock_updates"`
 }
 
+// Changes what is given. Everything is on for a user without preferences.
 func (q *Queries) UpsertPushPreferences(ctx context.Context, arg UpsertPushPreferencesParams) (PushPreference, error) {
 	row := q.db.QueryRow(ctx, upsertPushPreferences,
 		arg.UserID,

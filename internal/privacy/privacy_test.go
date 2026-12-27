@@ -235,7 +235,16 @@ func TestDelete(t *testing.T) {
 	}
 	e.Cleanup(func() { e.exec(`DELETE FROM domain_events WHERE tenant_id = $1 AND topic = 'test'`, e.tenant) })
 
+	for _, sql := range []string{
+		`UPDATE payments SET provider_payload = '{"payer_email":"budi@example.test","transaction_id":"t-1"}' WHERE order_id = $1`,
+		`INSERT INTO payment_events(payment_id, status, payload) SELECT id, 'PAID', '{"customer_details":{"email":"budi@example.test"},"transaction_id":"t-1"}' FROM payments WHERE order_id = $1`,
+	} {
+		e.exec(sql, order.ID)
+	}
+
 	require.Equal(t, http.StatusNoContent, e.do(user, http.MethodDelete, "/me", "").Status)
+	require.Equal(t, `{"transaction_id": "t-1"}`, e.d.Str(`SELECT provider_payload::text FROM payments WHERE order_id = $1`, order.ID))
+	require.Zero(t, e.d.Int(`SELECT count(*) FROM payment_events e JOIN payments p ON p.id = e.payment_id WHERE p.order_id = $1 AND e.payload::text LIKE '%budi@%'`, order.ID))
 	require.Equal(t, 1, e.d.Int(`SELECT count(*) FROM domain_events WHERE tenant_id = $1 AND topic = 'test' AND payload ? 'email'`, e.tenant))
 	require.Len(t, e.mail.Outbox, 1)
 	require.Equal(t, email, e.mail.Outbox[0].To)

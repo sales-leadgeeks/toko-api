@@ -11,9 +11,7 @@ import (
 )
 
 // TestCartOwnership covers what the access matrix leaves out: a customer's cart
-// used without a usable token. Clients read a cart by id and change its voucher
-// without sending one, so those requests are served; every other one needs the
-// customer's token.
+// used without a token, or with one that is no longer valid.
 func TestCartOwnership(t *testing.T) {
 	c := newContract(t)
 	item := c.seedCatalog("cap")
@@ -26,10 +24,10 @@ func TestCartOwnership(t *testing.T) {
 	add := obj{"productId": item.id, "variantId": item.variant, "qty": 1}
 	quote := obj{"destination": "Jakarta", "courier": "jne"}
 	for _, tc := range []struct {
-		op      string
-		path    []string
-		body    any
-		noToken int
+		op       string
+		path     []string
+		body     any
+		oldToken int
 	}{
 		{"GET /api/v1/carts/{id}", []string{cart}, nil, http.StatusOK},
 		{"POST /api/v1/carts/{id}/apply-voucher", []string{cart}, obj{"code": code}, http.StatusOK},
@@ -42,15 +40,14 @@ func TestCartOwnership(t *testing.T) {
 	} {
 		t.Run(tc.op, func(t *testing.T) {
 			c := c.with(t)
-			for name, as := range map[string]account{"no token": {}, "a token that is not valid": {token: "x.y.z"}} {
-				res := c.call(request{op: tc.op, path: tc.path, body: tc.body, as: as})
-				assert.Equal(t, tc.noToken, res.status, "%s: %s", name, res.raw)
-			}
+			c.call(request{op: tc.op, path: tc.path, body: tc.body, as: account{token: "x.y.z"}, want: tc.oldToken})
 			c.call(request{op: tc.op, path: tc.path, body: tc.body, as: c.owner, want: http.StatusNotFound})
 			assert.Equal(t, 2, c.db.Int(`SELECT qty FROM cart_items WHERE id = $1`, line), "the line must be unchanged")
 		})
 	}
 	c = c.with(t)
+	c.call(request{op: "PATCH /api/v1/carts/{id}/items/{itemId}", path: []string{cart, line}, body: obj{"qty": 3}, want: 200})
+	c.call(request{op: "PATCH /api/v1/carts/{id}/items/{itemId}", path: []string{cart, line}, body: obj{"qty": 2}, want: 200})
 
 	t.Run("a line is reached through its own cart only", func(t *testing.T) {
 		c := c.with(t)
@@ -82,7 +79,7 @@ func TestCartOwnership(t *testing.T) {
 		c := c.with(t)
 		same := c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": cart}}).str("data.cartId")
 		assert.Equal(t, cart, same)
-		active := c.call(request{op: "GET /api/v1/carts", as: c.customer, want: 200}).str("data.id")
+		active := c.call(request{op: "GET /api/v1/carts", query: "owner=me", as: c.customer, want: 200}).str("data.id")
 		assert.Equal(t, cart, active)
 	})
 

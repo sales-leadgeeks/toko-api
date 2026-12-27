@@ -84,7 +84,7 @@ func AllowCORS(originsCSV string) func(http.Handler) http.Handler {
 					w.Header().Add("Vary", "Origin")
 					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-CSRF-Token, X-Request-ID, Idempotency-Key, X-Idempotency-Key, X-Tenant-ID, Last-Event-ID")
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-					w.Header().Set("Access-Control-Expose-Headers", "Link, X-Request-Id, X-Total-Count, Retry-After, Content-Disposition, Idempotent-Replayed")
+					w.Header().Set("Access-Control-Expose-Headers", "Link, X-Request-Id, X-Total-Count, Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Content-Disposition, Idempotent-Replayed")
 					w.Header().Set("Access-Control-Max-Age", "600")
 				}
 			}

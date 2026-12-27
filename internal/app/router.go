@@ -31,6 +31,12 @@ func (w *wiring) router(h *handlers) (chi.Router, error) {
 	w.edge(r, bodyLimits)
 	w.operatorRoutes(r)
 
+	// Outside the limits for shoppers: a burst of callbacks must not be refused, nor
+	// callbacks because of a burst of visitors.
+	r.Group(func(c chi.Router) {
+		c.Use(w.limits.callback, w.tenant)
+		w.callbackRoutes(c, h)
+	})
 	r.Route("/api/v1", func(v chi.Router) {
 		// The global limit comes last: what one address may not send does not use it up.
 		v.Use(w.limits.ip, w.limits.user, w.limits.global, w.tenant)

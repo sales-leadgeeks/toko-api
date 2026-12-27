@@ -130,20 +130,14 @@ func (h *Handler) view(ctx context.Context, svc *Service, cart dbgen.Cart) (map[
 			"qty":           it.Qty,
 			"unitPrice":     it.UnitPrice,
 			"baseUnitPrice": it.BaseUnitPrice,
+			"campaignId":    nullableUUID(it.CampaignID),
 			"subtotal":      it.Subtotal,
 			"imageUrl":      nullableText(it.ImageUrl),
 		})
 	}
-	var discount int64
-	if cart.AppliedVoucherCode.Valid && cart.AppliedVoucherCode.String != "" && len(priced.Items) > 0 {
-		// A voucher that stopped applying gives no discount here; the checkout
-		// draft tells the shopper why.
-		applied, err := svc.voucherOn(ctx, cart, priced, cart.AppliedVoucherCode.String)
-		var rejected *common.AppError
-		if err != nil && !errors.As(err, &rejected) {
-			return nil, err
-		}
-		discount = applied.Discount
+	discount, err := svc.voucherDiscount(ctx, cart, priced)
+	if err != nil {
+		return nil, err
 	}
 	summary := priced.Summary(discount, h.TaxBps, 0)
 	return map[string]any{
@@ -434,7 +428,12 @@ func (h *Handler) QuoteTax(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "load cart items")
 		return
 	}
-	summary := priced.Summary(0, h.TaxBps, 0)
+	discount, err := h.Svc.voucherDiscount(r.Context(), cart, priced)
+	if err != nil {
+		common.WriteError(w, r, err, "evaluate voucher")
+		return
+	}
+	summary := priced.Summary(discount, h.TaxBps, 0)
 	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{"tax": summary.Tax}})
 }
 

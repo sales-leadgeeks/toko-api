@@ -37,7 +37,6 @@ jobs:
       REDIS_URL: redis://localhost:6379/0
       JWT_SECRET: smoke-secret
       MIDTRANS_SERVER_KEY: stub
-      MIDTRANS_CLIENT_KEY: stub
       XENDIT_SECRET_KEY: stub
       PAYMENT_PROVIDER: midtrans
       PAYMENT_CALLBACK_BASE_URL: http://localhost:8080

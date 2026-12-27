@@ -348,6 +348,7 @@ type conversionReportDTO struct {
 	PaidOrders       int64   `json:"paidOrders"`
 	PendingOrders    int64   `json:"pendingOrders"`
 	CancelledOrders  int64   `json:"cancelledOrders"`
+	ExpiredOrders    int64   `json:"expiredOrders"`
 	RefundedOrders   int64   `json:"refundedOrders"`
 	PaidRevenue      int64   `json:"paidRevenue"`
 	RefundedAmount   int64   `json:"refundedAmount"`
@@ -366,6 +367,7 @@ func buildConversionReport(s reportScope, row dbgen.AdminReportConversionRow) co
 		PaidOrders:       row.PaidOrders,
 		PendingOrders:    row.PendingOrders,
 		CancelledOrders:  row.CancelledOrders,
+		ExpiredOrders:    row.ExpiredOrders,
 		RefundedOrders:   row.RefundedOrders,
 		PaidRevenue:      row.PaidRevenue,
 		RefundedAmount:   row.RefundedAmount,

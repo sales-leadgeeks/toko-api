@@ -55,9 +55,11 @@ func (q *Queries) CreateShipment(ctx context.Context, arg CreateShipmentParams) 
 }
 
 const getShipmentByOrder = `-- name: GetShipmentByOrder :one
-SELECT id, order_id, status, courier, tracking_number, history, last_status, last_event_at
-FROM shipments
-WHERE order_id = $1
+SELECT s.id, s.order_id, s.status, s.courier, s.tracking_number, s.history, s.last_status, s.last_event_at,
+       (SELECT min(e.occurred_at) FROM shipment_events e
+        WHERE e.shipment_id = s.id AND e.status NOT IN ('PENDING', 'PICKED'))::timestamptz AS shipped_at
+FROM shipments s
+WHERE s.order_id = $1
 LIMIT 1
 `
 
@@ -70,8 +72,10 @@ type GetShipmentByOrderRow struct {
 	History        []byte             `json:"history"`
 	LastStatus     NullShipmentStatus `json:"last_status"`
 	LastEventAt    pgtype.Timestamptz `json:"last_event_at"`
+	ShippedAt      pgtype.Timestamptz `json:"shipped_at"`
 }
 
+// shipped_at is when the parcel left; empty until then.
 func (q *Queries) GetShipmentByOrder(ctx context.Context, orderID pgtype.UUID) (GetShipmentByOrderRow, error) {
 	row := q.db.QueryRow(ctx, getShipmentByOrder, orderID)
 	var i GetShipmentByOrderRow
@@ -84,6 +88,7 @@ func (q *Queries) GetShipmentByOrder(ctx context.Context, orderID pgtype.UUID) (
 		&i.History,
 		&i.LastStatus,
 		&i.LastEventAt,
+		&i.ShippedAt,
 	)
 	return i, err
 }

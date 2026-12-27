@@ -68,9 +68,9 @@ value of the client.
 
 `orderNumber` follows the pattern `ORD-YYYYMMDD-NNN`:
 - `YYYYMMDD`: the UTC date of order creation
-- `NNN`: a zero-padded sequence number starting at `001`, incremented per order within the same UTC day. Numbers are unique but may have gaps: a checkout that fails late uses up its number
+- `NNN`: a sequence number of at least three digits, incremented per order within the same UTC day and starting at `10000`. Numbers are unique but may have gaps: a checkout that fails late uses up its number. Older orders have numbers from `001`
 
-Example: the first order on 2025-12-07 is `ORD-20251207-001`, the second is `ORD-20251207-002`.
+Example: the first order on 2027-01-07 is `ORD-20270107-10000`, the second is `ORD-20270107-10001`.
 
 ### Payment Methods
 
@@ -127,7 +127,7 @@ total, stock.
 | 400 | `MISSING_TENANT` | The request names no store |
 | 401 | `UNAUTHORIZED` | Missing or invalid token |
 | 403 | `TENANT_FORBIDDEN` | The user is not a member of the store |
-| 409 | `PRICE_CHANGED` | A price is higher than the cart showed (`details: {items: [{itemId, productId, variantId, title, from, to}], retryable: true}`). The cart has the new prices: show them, then send the request again. When a bundle saves less than shown, `details.bundles` has `[{bundleId, name, from, to}]`. A lower price is charged without asking |
+| 409 | `PRICE_CHANGED` | A price is higher than the cart showed (`details: {items: [{itemId, productId, variantId, title, from, to}], retryable: true}`). Read the cart or the draft again and show the new prices; until then the request is refused again. When a bundle saves less than shown, `details.bundles` has `[{bundleId, name, from, to}]`. When the request has `expectedTotal` and the order would cost more, `items` can be empty and `details.total` has the new total. A lower price is charged without asking |
 | 409 | `SHIPPING_COST_CHANGED` | `shippingCost` was sent and differs from the server's rate. `details: {expected, actual}`: `expected` is the value the client sent. Show the new price |
 | 409 | `PRODUCT_UNAVAILABLE` | A cart line's product is no longer published (`details: {productId, slug}`) |
 | 409 | `VOUCHER_NOT_APPLICABLE` | The voucher does not apply to these lines. `details: {voucherCode, reason}` with `reason` `NOT_STARTED`, `EXPIRED`, `MIN_SPEND` (plus `minSpend`) or `NO_ELIGIBLE_ITEMS` |
@@ -149,7 +149,8 @@ A use is recorded when the order is paid. With `VOUCHER_RESERVE_AT_CHECKOUT=true
 
 `POST /api/v1/checkout/draft` takes the same body and answers `201` with the totals the order would get
 (`CheckoutDraft` in the spec). It creates nothing, but it gives the cart its current prices, so the checkout does
-not answer `PRICE_CHANGED` for them.
+not answer `PRICE_CHANGED` for them. `priceChanges` lists the lines that got another price, as in the
+[cart](cart.md#32-get-cart); they are listed once, by whichever of the two is read first.
 
 - `paymentMethod` may be left out.
 - `shippingCost` is ignored: the draft always has the current rate, in `shippingOption.cost` and `totals.shipping`.

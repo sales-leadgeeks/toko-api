@@ -913,6 +913,7 @@ func (s *Service) ListRelatedProducts(ctx context.Context, slug string) ([]Produ
 			Price:   row.Price,
 			InStock: row.InStock,
 			Badges:  row.Badges,
+			Stock:   int(row.TotalStock), Rating: row.Rating, ReviewCount: int(row.ReviewCount),
 		}
 		if row.CompareAt.Valid {
 			compareAt := row.CompareAt.Int64
