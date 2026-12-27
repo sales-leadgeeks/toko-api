@@ -550,7 +550,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	alertsHandler := &alerts.Handler{Svc: &alerts.Service{Q: queries, Alerts: alertsRunner}}
 	invoiceHandler := &invoice.Handler{Svc: &invoice.Service{Q: queries, Pool: pool, Renderer: invoice.NewRenderer()}}
 
-	orderHandler := &order.Handler{Q: queries, Pool: pool, Alerts: alertsRunner}
+	orderHandler := &order.Handler{Q: queries, Pool: pool, Alerts: alertsRunner, Events: bus}
 	orderAdmin := &order.AdminHandler{Q: queries, Pool: pool, Events: bus}
 	notifyAdmin := &notify.AdminHandler{Store: notifyStore, Disp: dispatcher}
 	queueAdmin := &queue.AdminHandler{

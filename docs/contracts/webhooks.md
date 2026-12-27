@@ -112,6 +112,15 @@ Processing rules:
 | Payment webhook (`FAILED` / `EXPIRED` notification for a pending order) | payment status (`FAILED` / `EXPIRED`) | `paymentId` |
 | Checkout-expiry job (payment deadline + grace passed; see [checkout](checkout.md)) | `EXPIRED` | `paymentId?`, `orderNumber?`, `reason: "payment_deadline"`, `source: "worker"` |
 | Admin `PATCH /admin/orders/{id}/status` to `CANCELLED` | `CANCELLED` | `source: "admin"` |
+| Customer `POST /orders/{orderId}/cancel` | `CANCELLED` | `source: "customer"` |
+
+**`return.*` events.** `return.requested`, `return.approved`, `return.rejected`,
+`return.received`, `return.canceled` and `return.refunded` are emitted when a return changes
+to that status. The aggregate is the order. Payloads carry `returnId`, `orderId`, `tenantId`
+and `status`, plus `orderNumber`, `userId` and `email` when known. `return.refunded` adds
+`refundId`, `refundAmount` and `refundStatus` (`SUCCEEDED`, or `PENDING` while the gateway
+still processes it). Endpoints without a list of topics receive them too.
+
 - Replay protection: the key `wh:<provider>:sha256(body)` is kept only when the request succeeded
   (2xx). After a failed request (4xx/5xx other than `409 REPLAY`) the provider's retry with the same
   body is processed again.
@@ -140,7 +149,9 @@ endpoints. Events emitted without a tenant are not delivered (logged as a warnin
 `order.created`, `order.paid`, `order.canceled`, `payment.failed`, `payment.expired`,
 `payment.late` (ops only, see payment.md 6.5), `payment.proof_unreviewed` (ops only, see
 payment.md 6.4), `shipment.shipped`, `shipment.out_for_delivery`,
-`shipment.delivered`. Events are emitted only on real state changes.
+`shipment.delivered`, `return.requested`, `return.approved`, `return.rejected`,
+`return.received`, `return.canceled`, `return.refunded`. Events are emitted only on real state
+changes.
 
 ---
 

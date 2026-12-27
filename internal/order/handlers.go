@@ -17,6 +17,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/db/txretry"
+	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/reservation"
 )
 
@@ -27,6 +28,8 @@ type Handler struct {
 	// Alerts, when set, is kicked after a cancellation releases stock so the
 	// alerts runner drains the outbox promptly. Kick never blocks.
 	Alerts AlertKicker
+	// Events, when set, receives order.canceled.
+	Events *events.Bus
 }
 
 // AlertKicker wakes the background alerts runner (alerts.Runner).
@@ -337,7 +340,26 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 		// Released stock may re-arm back-in-stock alerts.
 		h.Alerts.Kick()
 	}
+	h.emitCanceled(r.Context(), tID, uID, oID)
 	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{"status": "cancelled"}})
+}
+
+// emitCanceled announces a cancellation by the customer once it is durable.
+func (h *Handler) emitCanceled(ctx context.Context, tenantID, userID, orderID pgtype.UUID) {
+	if h.Events == nil {
+		return
+	}
+	payload := map[string]any{
+		"orderId":  cart.UUIDString(orderID),
+		"tenantId": cart.UUIDString(tenantID),
+		"status":   string(dbgen.OrderStatusCANCELLED),
+		"source":   "customer",
+		"userId":   cart.UUIDString(userID),
+	}
+	if user, err := h.Q.GetUserByID(ctx, userID); err == nil && user.Email != "" {
+		payload["email"] = user.Email
+	}
+	h.Events.EmitLogged(ctx, events.TopicOrderCanceled, orderID, payload)
 }
 
 func buildStatusHistory(ord dbgen.Order, currentStatus string) []map[string]any {
