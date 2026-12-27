@@ -26,6 +26,7 @@ import (
 
 type replayStore interface {
 	SetNX(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.BoolCmd
+	Del(ctx context.Context, keys ...string) *redis.IntCmd
 }
 
 // Webhook handles courier callbacks and synchronises shipment state.
@@ -97,6 +98,14 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusConflict, "REPLAY", "duplicate webhook payload", nil)
 		return
 	}
+	// Only a recorded event is remembered: when this request fails, the
+	// courier's retry with the same body must be processed.
+	recorded := false
+	defer func() {
+		if !recorded {
+			_ = h.Replay.Del(context.WithoutCancel(ctx), key).Err()
+		}
+	}()
 	payload, err := decodeWebhookPayload(body, r)
 	if err != nil {
 		span.RecordError(err)
@@ -134,6 +143,7 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	outcome = "success"
+	recorded = true
 	w.WriteHeader(http.StatusNoContent)
 }
 
