@@ -1,5 +1,3 @@
-//go:build integration
-
 package order
 
 import (
@@ -23,11 +21,11 @@ import (
 	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
-// Run: DATABASE_URL=... go test -tags integration ./internal/order -run 'Status|Cancel'
+// Run: TEST_DATABASE_URL=... go test ./internal/order -run 'Status|Cancel'
 
 func statusTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
+	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("DATABASE_URL not set")
 	}

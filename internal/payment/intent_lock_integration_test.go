@@ -1,5 +1,3 @@
-//go:build integration
-
 package payment
 
 import (
@@ -27,10 +25,10 @@ import (
 // real Postgres and Redis. The per-order lock must leave exactly one payment
 // row, and both calls must return it.
 //
-// Run: DATABASE_URL=... REDIS_URL=redis://localhost:6379 go test -tags integration ./internal/payment -run TestIntentLock
+// Run: TEST_DATABASE_URL=... REDIS_URL=redis://localhost:6379 go test ./internal/payment -run TestIntentLock
 // The test uses Redis DB 5 unless REDIS_URL names a non-zero DB.
 func TestIntentLockConcurrentCreateIntentIntegration(t *testing.T) {
-	dsn, redisURL := os.Getenv("DATABASE_URL"), os.Getenv("REDIS_URL")
+	dsn, redisURL := os.Getenv("TEST_DATABASE_URL"), os.Getenv("REDIS_URL")
 	if dsn == "" || redisURL == "" {
 		t.Skip("DATABASE_URL and REDIS_URL must be set")
 	}
@@ -133,11 +131,11 @@ func TestIntentLockConcurrentCreateIntentIntegration(t *testing.T) {
 // RESERVATION_EXPIRED, on a PAID order 409 ORDER_NOT_PAYABLE; neither calls
 // the provider or writes a payment.
 //
-// Run: DATABASE_URL=... go test -tags integration ./internal/payment -run TestIntentRefusesNonPayable
+// Run: TEST_DATABASE_URL=... go test ./internal/payment -run TestIntentRefusesNonPayable
 func TestIntentRefusesNonPayableOrdersIntegration(t *testing.T) {
-	dsn := os.Getenv("DATABASE_URL")
+	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
-		t.Skip("DATABASE_URL must be set")
+		t.Skip("TEST_DATABASE_URL not set; skipping Postgres integration test")
 	}
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)

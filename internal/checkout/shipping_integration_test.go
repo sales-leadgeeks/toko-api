@@ -1,5 +1,3 @@
-//go:build integration
-
 package checkout
 
 import (
@@ -16,7 +14,7 @@ import (
 
 // The order and the payment intent are both priced from the server quote
 // (MockClient jne REG = 15000), whatever the client claims the price was.
-// Run with: TEST_DATABASE_URL=<migrated db> go test -tags integration ./internal/checkout -run ShippingIntegration
+// Run with: TEST_DATABASE_URL=<migrated db> go test ./internal/checkout -run ShippingIntegration
 func TestShippingIntegration_OrderAndPaymentUseServerRate(t *testing.T) {
 	d := fx.Open(t)
 	ten := d.Tenant()

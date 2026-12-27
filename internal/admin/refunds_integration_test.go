@@ -1,5 +1,3 @@
-//go:build integration
-
 package admin
 
 import (
@@ -57,9 +55,9 @@ func (*topicCounter) RecordDomainEventDispatchFailure(context.Context, dbgen.Rec
 // mark-refunded drain against a real Postgres, across two fresh tenants, then
 // replays the original settlement webhook to prove REFUNDED is terminal.
 //
-// Run: DATABASE_URL=... go test -tags integration ./internal/admin -run TestRefundNeededIntegration
+// Run: TEST_DATABASE_URL=... go test ./internal/admin -run TestRefundNeededIntegration
 func TestRefundNeededIntegration(t *testing.T) {
-	dsn := os.Getenv("DATABASE_URL")
+	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("DATABASE_URL not set")
 	}

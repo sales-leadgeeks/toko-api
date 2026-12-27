@@ -486,16 +486,9 @@ func TestIntegrationRatingSort(t *testing.T) {
 	require.Equal(t, 2, res.Items[0].ReviewCount)
 }
 
-// Cross-stream guard (catalog-ops adds products.status): when the column exists,
-// a non-published product must not appear in data, facets or suggestions.
+// A product that is not published must not appear in data, facets or suggestions.
 func TestIntegrationSearchHidesUnpublishedProducts(t *testing.T) {
 	f := newSearchFixture(t)
-	var hasStatus bool
-	require.NoError(t, f.pool.QueryRow(context.Background(),
-		`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'products' AND column_name = 'status')`).Scan(&hasStatus))
-	if !hasStatus {
-		t.Skip("products.status not present on this branch (added by catalog-ops); nothing to hide")
-	}
 	_, err := f.pool.Exec(context.Background(), `UPDATE products SET status = 'draft' WHERE id = $1`, f.ids["kemeja"])
 	require.NoError(t, err)
 
