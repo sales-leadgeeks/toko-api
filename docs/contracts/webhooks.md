@@ -27,13 +27,36 @@ The `{provider}` path parameter is the payment provider key (`midtrans`, `xendit
   "transaction_status": "settlement",
   "status_code": "200",
   "gross_amount": "21135000.00",
+  "fraud_status": "accept",
   "signature_key": "<128 lowercase hex chars>"
 }
 ```
 
+| `transaction_status` | `fraud_status` | Payment status |
+|---|---|---|
+| `settlement`, `capture` | absent or `accept` | `PAID` |
+| `settlement`, `capture` | anything else (e.g. `challenge`) | `PENDING`; Midtrans sends another notification once it is decided |
+| `deny`, `failure`, `cancel` | any | `FAILED` |
+| `expire` | any | `EXPIRED` |
+| `refund`, `partial_refund` | any | recorded as an event only |
+| `pending`, others | any | `PENDING` |
+
+A Midtrans callback names the order, so it applies to the order's **latest** payment.
+
 `signature_key = SHA512(order_id + status_code + gross_amount + ServerKey)`, a plain SHA-512 digest (not an HMAC) over the concatenated strings exactly as they appear in the body, encoded as lowercase hex. A mismatch returns `401 INVALID_SIGNATURE`.
 
-**Xendit** authenticates with the `x-callback-token` header (compared with `XENDIT_CALLBACK_TOKEN`, falling back to `XENDIT_SECRET_KEY`).
+**Xendit** authenticates with the `x-callback-token` header, compared with `XENDIT_CALLBACK_TOKEN` (the callback verification token of the Xendit dashboard). Without a configured token every Xendit callback is rejected with `401 INVALID_SIGNATURE`, and the API does not start when `PAYMENT_PROVIDER=xendit`.
+
+```json
+{
+  "id": "579c8d61f23fa4ca35e52da4",
+  "external_id": "order-uuid",
+  "status": "PAID",
+  "amount": 21135000
+}
+```
+
+A Xendit callback names its invoice (`id`), so it applies to the payment of the order `external_id` that was created with that invoice, whether or not it is the latest one. A callback without `id` returns `400 WEBHOOK_INVALID`; an invoice that does not belong to the order returns `404 PAYMENT_NOT_FOUND`.
 
 **Response:** `204 No Content`
 
@@ -41,6 +64,11 @@ Processing rules:
 
 - The settlement transaction locks the order row first, so it serialises with the checkout-expiry
   job, customer cancel, admin payment confirmation and intent creation.
+- `PAID` settles only for exactly the payment's amount (`payments.amount`, or the order total for a
+  payment stored without one). A missing, fractional or different amount returns
+  `400 AMOUNT_MISMATCH`, changes nothing, and increments
+  `toko_payment_amount_mismatch_total{provider}` (alert `PaymentAmountMismatch`, RUNBOOK "Payment
+  amount mismatch"). For the other statuses an amount is optional but must match when present.
 - Payment rows and `payment_events` change only on a real state transition: `PAID` is applied
   unless the payment is already `PAID`/`REFUNDED`; `FAILED`/`EXPIRED` only replace `PENDING`;
   `PENDING`/`REFUNDED` callbacks never overwrite anything. A callback that changes nothing returns
@@ -55,7 +83,9 @@ Processing rules:
   payment for a `PAID` order): late-payment path (payment.md 6.5). The payment is stored as `PAID`
   because the money arrived, the order is left as it is (no stock or voucher settlement, no
   `order.paid`), the ops-only `payment.late` event is emitted (no email in its payload) and the
-  response is still `204`. `GET /payments/{orderId}/status` then reports `REFUND_PENDING`; admins
+  response is still `204`. `GET /payments/{orderId}/status` then reports `REFUND_PENDING` (an order
+  that another payment already settled stays `PAID`; the second payment gets an extra
+  `payment_events` row with `event: "webhook.duplicate_capture"`); admins
   list these payments with `GET /api/v1/admin/payments/refund-needed` ([admin 6.35](admin.md)) and,
   after refunding at the provider, record it with `POST /api/v1/admin/payments/{id}/mark-refunded`
   ([admin 6.36](admin.md)). Each late payment increments
@@ -68,6 +98,11 @@ Processing rules:
 - `EXPIRED` for a pending order: order `EXPIRED`, stock released, `payment.expired` +
   `order.canceled`. `FAILED`: order `CANCELLED`, stock released, `payment.failed` + `order.canceled`.
   Stock is released only when this callback terminated the order.
+- `EXPIRED` and `FAILED` end the order only when the callback concerns the order's latest payment and
+  no other payment of the order is `PENDING` or paid. Otherwise only that payment changes, and the
+  checkout-expiry job ends the order once the deadlines of all its payments have passed. For a
+  payment that is not the latest one, or for a paid order, nothing is emitted: the customer is not
+  told about an invoice they no longer need.
 
 **`order.canceled` emitters.** Payloads carry `orderId`, `tenantId`, `status`, plus `userId` and
 `email` when the order has a customer. Events are emitted only after the change commits.
@@ -91,6 +126,8 @@ Processing rules:
   }
 }
 ```
+
+Error messages are fixed texts. The cause (provider, Redis or database error) is only in the API log.
 
 Common error codes: `PAYMENT_NOT_CONFIGURED`, `PROVIDER_NOT_SUPPORTED`, `INVALID_BODY`, `WEBHOOK_INVALID`, `INVALID_SIGNATURE`, `REPLAY`, `REPLAY_STORE_ERROR`, `INVALID_ORDER_ID`, `ORDER_NOT_FOUND`, `PAYMENT_NOT_FOUND`, `AMOUNT_MISMATCH`, `SETTLEMENT_ERROR`.
 

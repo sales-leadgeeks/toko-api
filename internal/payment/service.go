@@ -337,14 +337,14 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 	return payment, nil
 }
 
-// StatusRefundPending is reported by ConsolidatedStatus when the latest
-// payment is PAID but the order never reached a paid state (the money arrived
-// after the order was cancelled; operations must refund it manually).
+// StatusRefundPending is reported by ConsolidatedStatus when the order has a
+// PAID payment but is not in a paid state (the money arrived after the order
+// ended, or a paid order was cancelled; operations must refund it manually).
 const StatusRefundPending = "REFUND_PENDING"
 
 // statusQueries is the slice of *dbgen.Queries ConsolidatedStatus reads.
 type statusQueries interface {
-	GetLatestPaymentByOrder(ctx context.Context, orderID pgtype.UUID) (dbgen.Payment, error)
+	GetCurrentPaymentByOrder(ctx context.Context, orderID pgtype.UUID) (dbgen.Payment, error)
 	GetOrderByID(ctx context.Context, id pgtype.UUID) (dbgen.Order, error)
 }
 
@@ -409,7 +409,7 @@ func (s *Service) ConsolidatedStatus(ctx context.Context, orderID string) (strin
 }
 
 func consolidatedStatus(ctx context.Context, q statusQueries, orderUUID pgtype.UUID) (string, error) {
-	payment, err := q.GetLatestPaymentByOrder(ctx, orderUUID)
+	payment, err := q.GetCurrentPaymentByOrder(ctx, orderUUID)
 	if err == nil {
 		if payment.Status != dbgen.PaymentStatusPAID {
 			return string(payment.Status), nil

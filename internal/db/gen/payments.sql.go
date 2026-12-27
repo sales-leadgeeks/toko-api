@@ -108,6 +108,42 @@ func (q *Queries) ExpirePendingPaymentsByOrder(ctx context.Context, orderID pgty
 	return items, nil
 }
 
+const getCurrentPaymentByOrder = `-- name: GetCurrentPaymentByOrder :one
+SELECT id, order_id, provider, status, provider_payload, created_at, updated_at, channel, intent_token, redirect_url, amount,
+       expires_at, tenant_id, refunded_amount
+FROM payments
+WHERE order_id = $1
+ORDER BY CASE status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END,
+         created_at DESC, id DESC
+LIMIT 1
+`
+
+// The payment that describes the order to people: a captured payment (PAID or
+// PARTIALLY_REFUNDED) if there is one, then a REFUNDED one, else the latest.
+// An order can be settled by an older intent than its latest one. The status
+// subqueries of the admin order, export and invoice queries use the same rule.
+func (q *Queries) GetCurrentPaymentByOrder(ctx context.Context, orderID pgtype.UUID) (Payment, error) {
+	row := q.db.QueryRow(ctx, getCurrentPaymentByOrder, orderID)
+	var i Payment
+	err := row.Scan(
+		&i.ID,
+		&i.OrderID,
+		&i.Provider,
+		&i.Status,
+		&i.ProviderPayload,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Channel,
+		&i.IntentToken,
+		&i.RedirectUrl,
+		&i.Amount,
+		&i.ExpiresAt,
+		&i.TenantID,
+		&i.RefundedAmount,
+	)
+	return i, err
+}
+
 const getLatestPaymentByOrder = `-- name: GetLatestPaymentByOrder :one
 SELECT id, order_id, provider, status, provider_payload, created_at, updated_at, channel, intent_token, redirect_url, amount,
        expires_at, tenant_id, refunded_amount
@@ -153,6 +189,54 @@ type InsertPaymentEventParams struct {
 func (q *Queries) InsertPaymentEvent(ctx context.Context, arg InsertPaymentEventParams) error {
 	_, err := q.db.Exec(ctx, insertPaymentEvent, arg.PaymentID, arg.Status, arg.Payload)
 	return err
+}
+
+const listPaymentsByOrderForUpdate = `-- name: ListPaymentsByOrderForUpdate :many
+SELECT id, order_id, provider, status, provider_payload, created_at, updated_at, channel, intent_token, redirect_url, amount,
+       expires_at, tenant_id, refunded_amount
+FROM payments
+WHERE order_id = $1
+ORDER BY created_at DESC, id DESC
+FOR NO KEY UPDATE
+`
+
+// Every payment of an order, newest first, locked. Callers hold the order row
+// lock (lock order: internal/reservation) and pick the payment they act on.
+// NO KEY UPDATE serialises with the refund flows, which lock the payment row,
+// without blocking the FK checks of payment_events inserts.
+func (q *Queries) ListPaymentsByOrderForUpdate(ctx context.Context, orderID pgtype.UUID) ([]Payment, error) {
+	rows, err := q.db.Query(ctx, listPaymentsByOrderForUpdate, orderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Payment
+	for rows.Next() {
+		var i Payment
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrderID,
+			&i.Provider,
+			&i.Status,
+			&i.ProviderPayload,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Channel,
+			&i.IntentToken,
+			&i.RedirectUrl,
+			&i.Amount,
+			&i.ExpiresAt,
+			&i.TenantID,
+			&i.RefundedAmount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updatePaymentStatus = `-- name: UpdatePaymentStatus :exec

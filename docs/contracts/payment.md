@@ -99,11 +99,15 @@ Authorization: Bearer <token>
 
 - `PENDING` — no successful payment yet
 - `PAID` — payment settled and the order is `paid` (or later in fulfilment)
-- `REFUND_PENDING` — the provider reported the payment as paid, but the order could not be settled (a late payment: the order had already expired or been cancelled). The money was received and must be refunded manually; see `payment.late` in [webhooks](webhooks.md). Admins list these payments with `GET /api/v1/admin/payments/refund-needed` ([admin 6.35](admin.md)); after the refund is made at the provider, `POST /api/v1/admin/payments/{id}/mark-refunded` ([admin 6.36](admin.md)) records it and the consolidated status becomes `REFUNDED`
+- `REFUND_PENDING` — the payment is paid, but the order is expired or cancelled (a late payment, or a paid order that staff cancelled). The money was received and must be refunded manually; see `payment.late` in [webhooks](webhooks.md). Admins list these payments with `GET /api/v1/admin/payments/refund-needed` ([admin 6.35](admin.md)); after the refund is made at the provider, `POST /api/v1/admin/payments/{id}/mark-refunded` ([admin 6.36](admin.md)) records it and the consolidated status becomes `REFUNDED`
 - `FAILED` — payment failed or order was cancelled
 - `EXPIRED` — payment intent expired, or the order expired (order status `EXPIRED`)
 - `PARTIALLY_REFUNDED` — part of the paid amount was refunded
 - `REFUNDED` — the whole paid amount was refunded
+
+An order can have several payments (a new one is created after an intent expired). The status is that
+of the captured payment if there is one, else of the latest payment, so an order paid through an
+older invoice reads `PAID`.
 
 Refund webhook notifications (Midtrans `refund` / `partial_refund`) are recorded as payment events
 and do not change `status`; the admin refund flow (`POST /api/v1/admin/returns/{returnId}/refund`,
@@ -166,7 +170,9 @@ period has passed:
   `orders_expired_proof_unreviewed`). Like `payment.late` it carries no email and never produces a
   customer email or in-app notification; it is delivered to the tenant's outbound webhooks.
 - A provider `expire` callback for a pending order has the same effect (order `EXPIRED`, not
-  `CANCELLED`); a provider `deny`/`cancel` callback still yields `CANCELLED`.
+  `CANCELLED`); a provider `deny`/`failure`/`cancel` callback yields `CANCELLED`. Both end the order
+  only when they concern its latest payment and no other payment is pending or paid (see
+  [webhooks](webhooks.md)).
 - `EXPIRED` is terminal: the customer cannot cancel it, admins cannot move it, and a new intent or
   proof upload returns `409 INVALID_STATE`.
 
@@ -174,8 +180,9 @@ period has passed:
 
 A `PAID` callback for an order that is already `EXPIRED` or `CANCELLED` is recorded but does not
 revive the order (its stock may already be sold): the payment becomes `PAID`, the order keeps its
-status, no stock moves, no voucher is settled and no `order.paid` is emitted. The webhook answers
-`204`, increments `payment_late_total{provider}`, logs a warning, and emits the ops-only topic
+status, no stock moves, no voucher is settled and no `order.paid` is emitted. The same applies to a
+second payment for an order that another payment already settled. The webhook answers
+`204`, increments `toko_payment_late_total{provider}`, logs a warning, and emits the ops-only topic
 `payment.late` `{orderId, paymentId, tenantId, status: "PAID", orderStatus, userId?}`. It carries no
 email and never produces a customer email or in-app notification. Ops refund the payment by hand
 (RUNBOOK "Late payments"). In the admin order detail such an order shows `paymentStatus: "PAID"`

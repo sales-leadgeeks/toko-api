@@ -324,12 +324,16 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 		return att, &apiError{status: 409, code: "REFUND_NOT_ALLOWED", message: "return must be approved or received"}
 	}
 
+	// A return is refunded from the payment that settled the order. A second
+	// payment captured for the same order is returned through the refund-needed
+	// list, so it is used only when nothing else is left.
 	var paid, refunded int64
 	paymentQuery := `SELECT p.id, COALESCE(p.provider,''), COALESCE(p.intent_token,''), COALESCE(p.amount, o.pricing_total), p.refunded_amount
 	   FROM payments p JOIN orders o ON o.id=p.order_id AND o.tenant_id=p.tenant_id
 	  WHERE p.order_id=$1 AND p.tenant_id=$2 AND p.status IN ('PAID','PARTIALLY_REFUNDED')
-	  ORDER BY p.created_at DESC LIMIT 1 FOR UPDATE OF p`
-	paymentArgs := []any{att.orderID, tenantID}
+	  ORDER BY EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id=p.id AND e.payload->>'event'=$3), p.created_at DESC
+	  LIMIT 1 FOR UPDATE OF p`
+	paymentArgs := []any{att.orderID, tenantID, payment.DuplicateCaptureEvent}
 	if hasRow && rowPaymentID.Valid {
 		paymentQuery = `SELECT p.id, COALESCE(p.provider,''), COALESCE(p.intent_token,''), COALESCE(p.amount, o.pricing_total), p.refunded_amount
 		   FROM payments p JOIN orders o ON o.id=p.order_id AND o.tenant_id=p.tenant_id

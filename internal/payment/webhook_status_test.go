@@ -11,10 +11,10 @@ func TestNormaliseWebhookStatusRefunds(t *testing.T) {
 		in   string
 		want dbgen.PaymentStatus
 	}{
-		{normaliseMidtransStatus("refund"), dbgen.PaymentStatusREFUNDED},
+		{normaliseMidtransStatus("refund", ""), dbgen.PaymentStatusREFUNDED},
 		{"REFUNDED", dbgen.PaymentStatusREFUNDED},
 		{"PARTIAL_REFUND", dbgen.PaymentStatusPARTIALLYREFUNDED},
-		{normaliseMidtransStatus("partial_refund"), dbgen.PaymentStatusPARTIALLYREFUNDED},
+		{normaliseMidtransStatus("partial_refund", ""), dbgen.PaymentStatusPARTIALLYREFUNDED},
 		{"PARTIALLY_REFUNDED", dbgen.PaymentStatusPARTIALLYREFUNDED},
 		{"something-new", dbgen.PaymentStatusPENDING},
 		{"SETTLED", dbgen.PaymentStatusPAID},

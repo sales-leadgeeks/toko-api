@@ -606,6 +606,25 @@ func TestAdminRefundReservationCountsOnlyUnsettledRefunds(t *testing.T) {
 	require.Equal(t, orderTotal, num(res.data()["amount"]))
 }
 
+// A return is refunded from the payment that settled the order, not from a
+// second payment that was captured for the same order.
+func TestAdminRefundUsesPaymentThatSettledOrder(t *testing.T) {
+	e := newRTest(t)
+	s := e.seed(e.tenA, e.userA, "fake")
+	ctx := context.Background()
+	var duplicate string
+	require.NoError(t, e.pool.QueryRow(ctx, `INSERT INTO payments(order_id,provider,status,intent_token,amount,tenant_id,created_at)
+	    VALUES($1,'fake','PAID','inv-2',$2,$3,now()+interval '1 minute') RETURNING id::text`, s.order, orderTotal, e.tenA).Scan(&duplicate))
+	e.exec(`INSERT INTO payment_events(payment_id,status,payload) VALUES($1,'PAID',jsonb_build_object('event',$2::text))`, duplicate, payment.DuplicateCaptureEvent)
+	res := e.refund(e.tenA, s.ret, nil)
+	require.Equal(t, http.StatusOK, res.Status, res.Raw)
+	require.Equal(t, "inv-1", e.gw.requests[0].PaymentRef)
+	status, _ := e.paymentRow(s.payment)
+	require.Equal(t, "REFUNDED", status)
+	status, _ = e.paymentRow(duplicate)
+	require.Equal(t, "PAID", status)
+}
+
 func TestAdminRefundRejectsBadAmount(t *testing.T) {
 	e := newRTest(t)
 	s := e.seed(e.tenA, e.userA, "fake")
@@ -1197,7 +1216,8 @@ func TestAdminRefundReconcilesRowWithoutPaymentID(t *testing.T) {
 	require.Equal(t, "REFUNDED", e.returnStatus(s.ret))
 }
 
-// webhookProvider verifies every callback as a settlement of orderID.
+// webhookProvider verifies every callback as a settlement of orderID for the
+// full amount.
 type webhookProvider struct {
 	noRefundProvider
 	orderID string
@@ -1205,7 +1225,7 @@ type webhookProvider struct {
 }
 
 func (p webhookProvider) VerifyWebhook(*http.Request, []byte) (payment.WebhookVerifyResult, error) {
-	return payment.WebhookVerifyResult{Valid: true, OrderID: p.orderID, Status: p.status}, nil
+	return payment.WebhookVerifyResult{Valid: true, OrderID: p.orderID, Amount: orderTotal, Status: p.status}, nil
 }
 
 func TestWebhookSettlementDoesNotRegressRefundedPayment(t *testing.T) {

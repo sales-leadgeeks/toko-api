@@ -32,7 +32,7 @@ SELECT o.id,
        u.name  AS customer_name,
        u.email AS customer_email,
        COALESCE((SELECT SUM(qty) FROM order_items WHERE order_id = o.id), 0)::int AS items_count,
-       COALESCE((SELECT status::text FROM payments WHERE order_id = o.id AND tenant_id = o.tenant_id ORDER BY created_at DESC LIMIT 1), '')::text AS payment_status,
+       COALESCE((SELECT status::text FROM payments WHERE order_id = o.id AND tenant_id = o.tenant_id ORDER BY CASE status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END, created_at DESC LIMIT 1), '')::text AS payment_status,
        (SELECT courier FROM shipments WHERE order_id = o.id AND tenant_id = o.tenant_id LIMIT 1) AS courier,
        (SELECT tracking_number FROM shipments WHERE order_id = o.id AND tenant_id = o.tenant_id LIMIT 1) AS tracking_number
 FROM orders o
@@ -68,7 +68,7 @@ SELECT o.id,
        u.name  AS customer_name,
        u.email AS customer_email,
        COALESCE((SELECT SUM(qty) FROM order_items WHERE order_id = o.id), 0)::int AS items_count,
-       COALESCE((SELECT status::text FROM payments WHERE order_id = o.id AND tenant_id = o.tenant_id ORDER BY created_at DESC LIMIT 1), '')::text AS payment_status,
+       COALESCE((SELECT status::text FROM payments WHERE order_id = o.id AND tenant_id = o.tenant_id ORDER BY CASE status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END, created_at DESC LIMIT 1), '')::text AS payment_status,
        (SELECT courier FROM shipments WHERE order_id = o.id AND tenant_id = o.tenant_id LIMIT 1) AS courier,
        (SELECT tracking_number FROM shipments WHERE order_id = o.id AND tenant_id = o.tenant_id LIMIT 1) AS tracking_number
 FROM orders o
@@ -189,49 +189,55 @@ DELETE FROM vouchers
 WHERE code = sqlc.arg(code)
   AND tenant_id = sqlc.arg(tenant_id);
 
--- Refund-needed payments: the latest payment per order (same "latest" rule as
--- GetLatestPaymentByOrder, plus id as a deterministic tie-break) is PAID while
--- the order is outside the paid lineage. Predicate identical to the
--- REFUND_PENDING derivation in payment.ConsolidatedStatus.
+-- Refund-needed payments: captured payments (PAID, or PARTIALLY_REFUNDED with
+-- the rest still to return) whose money the shop must give back by hand,
+-- because the order is outside the paid lineage (expired or cancelled) or
+-- because another payment had already settled the order. The webhook records
+-- the second case with a payment_events row whose payload "event" is
+-- payment.DuplicateCaptureEvent. All three queries use the same predicate.
 -- name: AdminCountRefundNeededPayments :one
-WITH latest AS (
-    SELECT DISTINCT ON (order_id) *
-    FROM payments
-    WHERE tenant_id = sqlc.arg(tenant_id)
-    ORDER BY order_id, created_at DESC, id DESC
-)
 SELECT COUNT(*)
-FROM latest p
+FROM payments p
 JOIN orders o ON o.id = p.order_id AND o.tenant_id = sqlc.arg(tenant_id)
-WHERE p.status = 'PAID'
-  AND o.status NOT IN ('PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED');
+WHERE p.tenant_id = sqlc.arg(tenant_id)
+  AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+  AND (o.status NOT IN ('PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED')
+       OR EXISTS (SELECT 1 FROM payment_events e
+                  WHERE e.payment_id = p.id AND e.payload ->> 'event' = 'webhook.duplicate_capture'));
 
+-- amount is what is still to be returned.
 -- name: AdminListRefundNeededPayments :many
-WITH latest AS (
-    SELECT DISTINCT ON (order_id) *
-    FROM payments
-    WHERE tenant_id = sqlc.arg(tenant_id)
-    ORDER BY order_id, created_at DESC, id DESC
-)
 SELECT p.id,
        p.order_id,
        o.order_number,
        p.provider,
-       p.amount,
+       (COALESCE(p.amount, o.pricing_total) - p.refunded_amount)::bigint AS amount,
        o.status AS order_status,
        p.updated_at AS paid_at,
        u.email
-FROM latest p
+FROM payments p
 JOIN orders o ON o.id = p.order_id AND o.tenant_id = sqlc.arg(tenant_id)
 LEFT JOIN users u ON u.id = o.user_id
-WHERE p.status = 'PAID'
-  AND o.status NOT IN ('PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED')
+WHERE p.tenant_id = sqlc.arg(tenant_id)
+  AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+  AND (o.status NOT IN ('PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED')
+       OR EXISTS (SELECT 1 FROM payment_events e
+                  WHERE e.payment_id = p.id AND e.payload ->> 'event' = 'webhook.duplicate_capture'))
 ORDER BY p.updated_at DESC, p.id
 LIMIT sqlc.arg(limit_value) OFFSET sqlc.arg(offset_value);
 
+-- Locks the payment row before AdminMarkPaymentRefunded reads the refunds of
+-- the payment, so a gateway refund being reserved under the same lock is seen.
+-- name: AdminLockPaymentForRefund :one
+SELECT p.refunded_amount
+FROM payments p
+WHERE p.id = sqlc.arg(id)
+  AND p.tenant_id = sqlc.arg(tenant_id)
+FOR UPDATE;
+
 -- Drains one refund-needed payment (manual ops: no provider refund is called).
--- Only the latest payment of a non-paid-lineage order that is still PAID
--- qualifies; anything else matches no row (ErrNoRows -> 409 NOT_REFUNDABLE).
+-- Anything outside the refund-needed set, or with a gateway refund still
+-- unsettled, matches no row (ErrNoRows -> 409 NOT_REFUNDABLE).
 -- refunded_amount is set to the paid amount, keeping the refund lifecycle rule
 -- (REFUNDED <=> refunded_amount equals the paid amount, migration 000044).
 -- name: AdminMarkPaymentRefunded :one
@@ -244,12 +250,14 @@ WHERE p.id = sqlc.arg(id)
   AND p.tenant_id = sqlc.arg(tenant_id)
   AND o.id = p.order_id
   AND o.tenant_id = sqlc.arg(tenant_id)
-  AND p.status = 'PAID'
-  AND o.status NOT IN ('PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED')
-  AND p.id = (
-      SELECT id FROM payments
-      WHERE order_id = p.order_id AND tenant_id = sqlc.arg(tenant_id)
-      ORDER BY created_at DESC, id DESC
-      LIMIT 1
-  )
-RETURNING p.id, p.order_id, p.status, p.amount;
+  AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+  AND (o.status NOT IN ('PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED')
+       OR EXISTS (SELECT 1 FROM payment_events e
+                  WHERE e.payment_id = p.id AND e.payload ->> 'event' = 'webhook.duplicate_capture'))
+  AND NOT EXISTS (SELECT 1 FROM refunds rf
+                  WHERE rf.tenant_id = sqlc.arg(tenant_id)
+                    AND rf.order_id = p.order_id
+                    AND (rf.payment_id = p.id OR rf.payment_id IS NULL)
+                    AND rf.settled_at IS NULL
+                    AND rf.status <> 'FAILED')
+RETURNING p.id, p.order_id, p.status, p.refunded_amount;

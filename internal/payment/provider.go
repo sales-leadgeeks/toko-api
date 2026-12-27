@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 )
@@ -36,8 +37,13 @@ type IntentResponse struct {
 
 // WebhookVerifyResult contains the normalised data extracted from a webhook notification after signature verification.
 type WebhookVerifyResult struct {
-	Valid           bool
-	OrderID         string
+	Valid   bool
+	OrderID string
+	// PaymentRef is the provider's id of the payment the callback is about, as
+	// stored in payments.intent_token. When set, the callback applies to exactly
+	// that payment of the order; when empty, to the order's latest payment.
+	PaymentRef string
+	// Amount is 0 when the callback has no amount in whole rupiah.
 	Amount          int64
 	Status          string
 	ProviderPayload []byte
@@ -111,6 +117,15 @@ func RefundErrorCode(err error) string {
 		return re.Code
 	}
 	return ""
+}
+
+// wholeAmount returns f as whole rupiah, or 0 when it has a fraction or does
+// not fit exactly in a float64.
+func wholeAmount(f float64) int64 {
+	if f != math.Trunc(f) || math.Abs(f) >= 1<<53 {
+		return 0
+	}
+	return int64(f)
 }
 
 func validateRefundRequest(req RefundRequest) error {

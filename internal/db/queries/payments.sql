@@ -45,3 +45,28 @@ SET status = 'EXPIRED',
 WHERE order_id = $1
   AND status = 'PENDING'
 RETURNING id;
+
+-- Every payment of an order, newest first, locked. Callers hold the order row
+-- lock (lock order: internal/reservation) and pick the payment they act on.
+-- NO KEY UPDATE serialises with the refund flows, which lock the payment row,
+-- without blocking the FK checks of payment_events inserts.
+-- name: ListPaymentsByOrderForUpdate :many
+SELECT id, order_id, provider, status, provider_payload, created_at, updated_at, channel, intent_token, redirect_url, amount,
+       expires_at, tenant_id, refunded_amount
+FROM payments
+WHERE order_id = $1
+ORDER BY created_at DESC, id DESC
+FOR NO KEY UPDATE;
+
+-- The payment that describes the order to people: a captured payment (PAID or
+-- PARTIALLY_REFUNDED) if there is one, then a REFUNDED one, else the latest.
+-- An order can be settled by an older intent than its latest one. The status
+-- subqueries of the admin order, export and invoice queries use the same rule.
+-- name: GetCurrentPaymentByOrder :one
+SELECT id, order_id, provider, status, provider_payload, created_at, updated_at, channel, intent_token, redirect_url, amount,
+       expires_at, tenant_id, refunded_amount
+FROM payments
+WHERE order_id = $1
+ORDER BY CASE status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END,
+         created_at DESC, id DESC
+LIMIT 1;

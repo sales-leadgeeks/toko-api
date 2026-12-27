@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -367,6 +366,7 @@ func (m Midtrans) VerifyWebhook(_ *http.Request, body []byte) (WebhookVerifyResu
 		GrossAmount       string `json:"gross_amount"`
 		SignatureKey      string `json:"signature_key"`
 		TransactionStatus string `json:"transaction_status"`
+		FraudStatus       string `json:"fraud_status"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return WebhookVerifyResult{Valid: false, Err: err}, nil
@@ -387,7 +387,7 @@ func (m Midtrans) VerifyWebhook(_ *http.Request, body []byte) (WebhookVerifyResu
 		return WebhookVerifyResult{Valid: false, Err: err}, nil
 	}
 
-	status := normaliseMidtransStatus(payload.TransactionStatus)
+	status := normaliseMidtransStatus(payload.TransactionStatus, payload.FraudStatus)
 
 	return WebhookVerifyResult{
 		Valid:           true,
@@ -408,6 +408,8 @@ func (m Midtrans) computeSignature(orderID, statusCode, grossAmount string) stri
 	return hex.EncodeToString(sum[:])
 }
 
+// parseMidtransAmount reads gross_amount ("150000.00"). An empty amount, or
+// one that is not whole rupiah, is 0.
 func parseMidtransAmount(value string) (int64, error) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
@@ -424,16 +426,25 @@ func parseMidtransAmount(value string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return int64(math.Round(f)), nil
+	return wholeAmount(f), nil
 }
 
-func normaliseMidtransStatus(status string) string {
+// normaliseMidtransStatus maps transaction_status and fraud_status. A captured
+// or settled transaction is PAID only when fraud detection accepted it (or did
+// not run); while it is under review the payment stays PENDING, and Midtrans
+// sends another notification once it is decided.
+func normaliseMidtransStatus(status, fraudStatus string) string {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "capture", "settlement":
-		return "PAID"
+		switch strings.ToLower(strings.TrimSpace(fraudStatus)) {
+		case "", "accept":
+			return "PAID"
+		default:
+			return "PENDING"
+		}
 	case "pending":
 		return "PENDING"
-	case "deny", "cancel":
+	case "deny", "cancel", "failure":
 		return "FAILED"
 	case "expire":
 		return "EXPIRED"

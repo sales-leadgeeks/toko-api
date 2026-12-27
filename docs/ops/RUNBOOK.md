@@ -224,22 +224,24 @@ Their stock stays reserved until the window closes (at most 24 h after the deplo
 
 ## Late payments
 A `PAID` provider callback for an order that is already `EXPIRED` or `CANCELLED` records the payment as `PAID` but leaves the order and its (released) stock alone. Midtrans Snap intents now carry an explicit expiry equal to `PAYMENT_INTENT_EXPIRES_MIN`, and older intents without it are kept payable for Midtrans' 24 h default (see "Old Midtrans intents"), so this should be rare: callbacks delayed past the grace period, payments on `CANCELLED` orders, or a Midtrans default window other than 24 h for some method.
-- Detection: metric `payment_late_total{provider}`; warn log `payment.late: payment captured for an order that is no longer payable; refund required` with `order_id`, `payment_id`, `tenant_id`; domain events `SELECT * FROM domain_events WHERE topic = 'payment.late' ORDER BY occurred_at DESC;`; or
-  ```sql
-  SELECT o.id, o.order_number, o.status, p.id AS payment_id, p.provider, p.amount, p.updated_at
-  FROM payments p JOIN orders o ON o.id = p.order_id
-  WHERE p.status = 'PAID' AND o.status IN ('EXPIRED', 'CANCELLED');
-  ```
-  In the admin UI the order shows `paymentStatus: PAID` on an `EXPIRED`/`CANCELLED` order.
+- A second payment for an order that another payment already settled is handled the same way (`order_status` in the log and event is then `PAID` or later). It gets an extra `payment_events` row with `event: "webhook.duplicate_capture"`.
+- Detection: alert `PaymentRefundNeeded` (`toko_payment_refund_needed_total{provider,reason="order_not_payable"}`); metric `toko_payment_late_total{provider}`; warn log `payment.late: payment captured for an order that is no longer payable; refund required` with `order_id`, `payment_id`, `tenant_id`; domain events `SELECT * FROM domain_events WHERE topic = 'payment.late' ORDER BY occurred_at DESC;`; or `GET /api/v1/admin/payments/refund-needed` (admin UI: Refunds) per tenant. In the admin UI the order shows `paymentStatus: PAID` on an `EXPIRED`/`CANCELLED` order.
 - The customer is **not** notified automatically (`payment.late` is ops-only). Contact them.
-- Refund in the provider dashboard (Midtrans/Xendit), then record it:
-  ```sql
-  BEGIN;
-  UPDATE payments SET status = 'REFUNDED', updated_at = now() WHERE id = '<payment_id>' AND status = 'PAID';
-  INSERT INTO payment_events (payment_id, status, payload) VALUES ('<payment_id>', 'REFUNDED', '{"source":"ops","reason":"late_payment"}');
-  COMMIT;
-  ```
-  An admin refund endpoint for this case is a follow-up.
+- Refund the listed `amount` in the provider dashboard (Midtrans/Xendit), then record it with `POST /api/v1/admin/payments/{id}/mark-refunded`. It does not call the provider. `409 NOT_REFUNDABLE` for a payment that is still listed means that a return refund of the same payment is in progress: finish that one first (`GET /api/v1/admin/returns`).
+
+## Cancelled paid orders
+Cancelling a `PAID` order (`PATCH /api/v1/admin/orders/{id}/status` with `CANCELLED`) returns its stock and flash-sale quota in the same transaction and never calls the payment provider. The captured payment stays `PAID` until staff have refunded it.
+- Detection: alert `PaymentRefundNeeded` with `reason="order_cancelled"`, and the refund-needed list.
+- Refund and record it exactly as for a late payment (above).
+
+## Payment amount mismatch
+Alert `PaymentAmountMismatch` (`toko_payment_amount_mismatch_total{provider}`): a `PAID` callback with a valid signature was refused with `400 AMOUNT_MISMATCH`, because its amount is missing or is not the amount the payment was created with. Nothing was changed: the order is still unpaid here and expires as usual. The counter increases on every delivery, and providers retry a refused callback, so one payment can count several times.
+- Find it: warn log `payment.amount_mismatch: PAID callback refused` with `order_id`, `payment_id`, `tenant_id`, `provider`, `expected_amount` and `callback_amount` (`0` = missing or not whole rupiah).
+- Look the transaction up in the provider dashboard and compare the amount received with `expected_amount`.
+  - The full amount was received: settle the order with `POST /api/v1/admin/orders/{id}/confirm-payment` (`note`: the provider's transaction id) while it is `PENDING_PAYMENT`. If it has already expired, refund the customer in the dashboard.
+  - A different amount was received: refund it in the dashboard and ask the customer to pay again.
+  - No money was received: do not confirm the order. Check who sent the callback (request logs of `POST /api/v1/webhooks/payment/{provider}`) and rotate the provider's callback token or server key.
+- Many orders at once: the provider changed its callback format, or the account adds fees to the amount. Check the provider's changelog and account settings.
 
 ## Manual bank transfer orders
 Customers paying by manual transfer upload a proof (`POST /api/v1/payments/{orderId}/proof`). An order with a proof is not expired for `JOB_CHECKOUT_PROOF_HOLD_HOURS` (default 72 h) counted from the **first** proof; re-uploading does not extend the hold. Stock stays reserved meanwhile.

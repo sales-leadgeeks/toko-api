@@ -1406,7 +1406,12 @@ GET /api/v1/admin/payments/refund-needed?page=1&limit=20
 Authorization: Bearer <admin_token>
 ```
 
-Requires `refunds:write`. Lists the tenant's payments that need a manual refund: for each order, the **latest** payment (newest `created_at`, then `id`) is `PAID` while the order is not in `paid`, `packed`, `shipped`, `out_for_delivery` or `delivered` (typically `cancelled`). This is the same rule that makes `GET /payments/{orderId}/status` report `REFUND_PENDING`. Newest first (`paidAt` descending).
+Requires `refunds:write`. Lists the tenant's payments that need a manual refund: captured payments (`PAID`, or `PARTIALLY_REFUNDED` with money left to return) where
+
+- the order is not in `paid`, `packed`, `shipped`, `out_for_delivery` or `delivered`: a late payment, or a paid order that staff cancelled (6.8); or
+- another payment had already settled the order (a second payment for a paid order). `orderStatus` is then `paid` or later.
+
+Any payment of an order can qualify, not only its latest one, so an order can appear more than once. Newest first (`paidAt` descending).
 
 **Query parameters:** `page` (default `1`), `limit` (default `20`, capped at `100`).
 
@@ -1430,7 +1435,7 @@ Requires `refunds:write`. Lists the tenant's payments that need a manual refund:
 }
 ```
 
-`orderNumber` and `customerEmail` are omitted when unknown. `paidAt` is the payment's last update time (when it became `PAID`).
+`amount` is what is still to be refunded: the paid amount less what return refunds already gave back. `orderNumber` and `customerEmail` are omitted when unknown. `paidAt` is the payment's last update time (when it became `PAID`).
 
 Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `INTERNAL`.
 
@@ -1443,7 +1448,7 @@ POST /api/v1/admin/payments/{id}/mark-refunded
 Authorization: Bearer <admin_token>
 ```
 
-Requires `refunds:write`. Records that a refund-needed payment (6.35) has been refunded. This is a **manual operations action**: no provider refund is triggered; refund the money at the provider first, then call this. The payment moves `PAID -> REFUNDED` and a `payment_events` row (`status: REFUNDED`, payload `event: "admin.mark_refunded"`) is written in the same transaction. Only a payment in the refund-needed set of the caller's tenant qualifies. The action is audited (`audit_logs.action = "payment.mark_refunded"`, `resource_type = "payment"`, metadata `tenantId`, `orderId`, `amount`). Afterwards `GET /payments/{orderId}/status` reports `REFUNDED`, and the payment webhook treats `REFUNDED` as terminal (see [webhooks](webhooks.md)).
+Requires `refunds:write`. Records that a refund-needed payment (6.35) has been refunded. This is a **manual operations action**: no provider refund is triggered; refund the money at the provider first, then call this. The payment becomes `REFUNDED` and a `payment_events` row (`status: REFUNDED`, payload `event: "admin.mark_refunded"`) is written in the same transaction. Only a payment in the refund-needed set of the caller's tenant qualifies. The action is audited (`audit_logs.action = "payment.mark_refunded"`, `resource_type = "payment"`, metadata `tenantId`, `orderId`, `amount` = what this call recorded as refunded). Afterwards `GET /payments/{orderId}/status` reports `REFUNDED`, and the payment webhook treats `REFUNDED` as terminal (see [webhooks](webhooks.md)).
 
 **Response:** `200 OK`
 
@@ -1456,11 +1461,11 @@ Requires `refunds:write`. Records that a refund-needed payment (6.35) has been r
 **Errors:**
 
 - `400 BAD_REQUEST` — `id` is not a UUID
-- `409 NOT_REFUNDABLE` — the payment is not in the refund-needed set (already refunded, not `PAID`, not the order's latest payment, the order is in the paid lineage, or the payment belongs to another tenant)
+- `409 NOT_REFUNDABLE` — the payment is not in the refund-needed set (already refunded, never paid, it is the payment that settled a paid order, or it belongs to another tenant), or a return refund of the same payment is still in progress: finish that one first
 
 Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_REFUNDABLE`, `INTERNAL`.
 
-The refund-needed payments are the late payments of the payment webhook (`payment.late`, see [webhooks](webhooks.md)): a `PAID` notification for an order that had already expired or been cancelled, or a second payment for a paid order. Mark-refunded also sets the payment's `refundedAmount` to the paid amount, as the refund flow does for a full refund.
+The refund-needed payments are the late payments of the payment webhook (`payment.late`, see [webhooks](webhooks.md)) and the payments of paid orders that staff cancelled. Mark-refunded also sets the payment's `refundedAmount` to the paid amount, as the refund flow does for a full refund.
 
 ---
 
