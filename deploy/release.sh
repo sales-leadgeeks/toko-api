@@ -12,7 +12,8 @@
 #   1. migrate.new up. When it fails nothing else has changed: the running
 #      release keeps running.
 #   2. Keep the current binaries as bin/*.prev, move the new ones into place and
-#      restart the services.
+#      restart the services. Nothing is replaced when the new ones are the same
+#      and the services are healthy.
 #   3. Wait until /health/ready answers 200, then watch both services for a while.
 #   4. When step 2 or 3 fails: restore bin/*.prev, restart, check again, and exit
 #      with an error. The rejected binaries stay as bin/*.failed.
@@ -178,9 +179,21 @@ main() {
   fi
   log "$(tail -n 1 bin/migrate.log)"
 
+  # A push that changes documents only builds the same binaries. bin/*.prev then has to stay
+  # the release before, and nothing has to restart.
+  local same=yes
+  for name in "${BINARIES[@]}"; do
+    cmp -s "bin/$name.new" "bin/$name" || same=no
+  done
+  if [ "$same" = yes ] && healthy; then
+    rm -f bin/api.new bin/worker.new bin/migrate.new
+    log "Released: the programs are the same as before"
+    return 0
+  fi
+
   log "Activating the new release"
   for name in "${BINARIES[@]}"; do
-    if [ -f "bin/$name" ]; then
+    if [ "$same" = no ] && [ -f "bin/$name" ]; then
       cp -p "bin/$name" "bin/$name.tmp"
       mv -f "bin/$name.tmp" "bin/$name.prev"
     fi

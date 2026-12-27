@@ -499,6 +499,9 @@ func validateBulkStock(items []bulkStockItem) ([]bulkStockTarget, bulkErrors) {
 		case item.Stock != nil && *item.Stock < 0:
 			errs.add(i, "stock", codeNegative, "stock must be zero or greater")
 			valid = false
+		case item.Stock != nil && *item.Stock > common.MaxStock:
+			errs.add(i, "stock", codeOutOfRange, "stock can be at most 1000000000")
+			valid = false
 		}
 		if valid {
 			targets = append(targets, bulkStockTarget{index: i, variantID: variantID, stock: item.Stock, delta: item.Delta})

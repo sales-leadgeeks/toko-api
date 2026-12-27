@@ -168,6 +168,33 @@ func TestReleaseSucceeds(t *testing.T) {
 	require.Equal(t, 1, strings.Count(calls, "restart toko-api"))
 }
 
+// A push that changes documents only must not replace the release to go back to.
+func TestReleaseOfTheSamePrograms(t *testing.T) {
+	h := withV1(t)
+	h.upload("v2", works)
+	code, out := h.release()
+	require.Zero(t, code, out)
+	h.write("state/calls", "")
+
+	h.upload("v2", works)
+	code, out = h.release()
+	require.Zero(t, code, out)
+	require.Contains(t, out, "Released")
+	require.Equal(t, "v2 v2", h.running())
+	require.Equal(t, "v2 v2 v2", h.installed(""))
+	require.Equal(t, "v1 v1 v1", h.installed(".prev"))
+	require.Empty(t, h.installed(".new"))
+	require.NotContains(t, h.read("state/calls"), "restart")
+
+	// One that stopped working is started again.
+	h.write("state/toko-api", "api v2 "+apiNotReady)
+	h.upload("v2", works)
+	code, out = h.release()
+	require.Zero(t, code, out)
+	require.Contains(t, h.read("state/calls"), "restart toko-api")
+	require.Equal(t, "v1 v1 v1", h.installed(".prev"))
+}
+
 func TestReleaseRollsBack(t *testing.T) {
 	t.Parallel()
 	for behaviour, reason := range map[string]string{

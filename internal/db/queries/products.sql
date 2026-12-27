@@ -52,7 +52,7 @@ SELECT p.id,
        b.name AS brand_name,
        COALESCE(rv.average, 0)::float8 AS rating,
        COALESCE(rv.reviews, 0)::int AS review_count,
-       COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
+       (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = p.id)::int AS total_stock
 FROM products p
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
@@ -236,7 +236,7 @@ SELECT id,
        brand_id,
        category_id,
        created_at,
-       COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = products.id), 0)::int AS total_stock
+       (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = products.id)::int AS total_stock
 FROM products
 WHERE slug = sqlc.arg(slug)
   AND products.tenant_id = sqlc.arg(tenant_id)
@@ -290,7 +290,7 @@ SELECT p.id,
        p.created_at,
        COALESCE(pr.average, 0)::float8 AS rating,
        COALESCE(pr.reviews, 0)::int AS review_count,
-       COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
+       (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = p.id)::int AS total_stock
 FROM products p
 LEFT JOIN product_ratings pr ON pr.product_id = p.id
 WHERE p.category_id = $1

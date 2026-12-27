@@ -34,7 +34,7 @@ WITH base AS (
            COALESCE(v.primary_sku, '')::text AS primary_sku
     FROM products p
     LEFT JOIN (
-        SELECT x.product_id, SUM(x.stock) AS total_stock, COUNT(*) AS variant_count, MIN(x.sku)::text AS primary_sku
+        SELECT x.product_id, LEAST(SUM(x.stock), 2147483647) AS total_stock, COUNT(*) AS variant_count, MIN(x.sku)::text AS primary_sku
         FROM product_variants x WHERE x.tenant_id = sqlc.arg(tenant_id) GROUP BY x.product_id
     ) v ON v.product_id = p.id
     LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
@@ -88,7 +88,7 @@ WITH base AS (
            COALESCE(v.primary_sku, '')::text AS primary_sku
     FROM products p
     LEFT JOIN (
-        SELECT x.product_id, SUM(x.stock) AS total_stock, COUNT(*) AS variant_count, MIN(x.sku)::text AS primary_sku
+        SELECT x.product_id, LEAST(SUM(x.stock), 2147483647) AS total_stock, COUNT(*) AS variant_count, MIN(x.sku)::text AS primary_sku
         FROM product_variants x WHERE x.tenant_id = sqlc.arg(tenant_id) GROUP BY x.product_id
     ) v ON v.product_id = p.id
     LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
@@ -153,7 +153,7 @@ WITH base AS (
            b.id   AS brand_id,
            b.name AS brand_name,
            b.slug AS brand_slug,
-           COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS total_stock,
+           (SELECT LEAST(COALESCE(SUM(v.stock), 0), 2147483647) FROM product_variants v WHERE v.product_id = p.id)::int AS total_stock,
            COALESCE((SELECT COUNT(*) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS variant_count,
            (SELECT v.sku FROM product_variants v WHERE v.product_id = p.id ORDER BY v.sku NULLS LAST LIMIT 1) AS primary_sku
     FROM products p
@@ -248,7 +248,7 @@ SELECT p.id,
        c.name AS category_name,
        b.id   AS brand_id,
        b.name AS brand_name,
-       COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock,
+       (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = p.id)::int AS total_stock,
        COALESCE((SELECT COUNT(*) FROM product_variants WHERE product_id = p.id), 0)::int AS variant_count,
        p.status,
        p.low_stock_threshold,

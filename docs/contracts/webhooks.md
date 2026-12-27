@@ -42,8 +42,9 @@ The `{provider}` path parameter is the payment provider key (`midtrans`, `xendit
 | `pending`, others | any | `PENDING` |
 
 A Midtrans callback names the payment by `order_id`: the id of the order for its first payment link, and `<order id>-<suffix>`
-for every further one. `cancel`, `deny` or `chargeback` for a payment that is already `PAID` changes nothing; it is recorded, and
-staff get the notification `payment.reversed`.
+for every further one. `cancel` or `chargeback` for a payment that is already `PAID` changes nothing; it is recorded, and
+staff get the notification `payment.reversed`. `deny` does the same when staff had confirmed the payment; otherwise it is
+about an earlier try with another card and is ignored.
 
 `signature_key = SHA512(order_id + status_code + gross_amount + ServerKey)`, a plain SHA-512 digest (not an HMAC) over the concatenated strings exactly as they appear in the body, encoded as lowercase hex. A mismatch returns `401 INVALID_SIGNATURE`.
 
@@ -95,7 +96,8 @@ Processing rules:
   `PaymentRefundNeeded`) and `toko_payment_late_total{provider}`.
 - Refund notifications (`REFUNDED`, `PARTIALLY_REFUNDED`), and any notification for a payment that
   is already (partially) refunded, are recorded as `payment_events` only: the payment, order and
-  voucher are not touched and nothing is emitted. `REFUNDED` is therefore terminal; it is written
+  voucher are not touched and nothing is emitted, except that staff are told when a partly refunded payment is
+  taken back (`payment.reversed`). `REFUNDED` is therefore terminal; it is written
   only by the admin refund flows (including mark-refunded).
 - `EXPIRED` for a pending order: order `EXPIRED`, stock released, `payment.expired` +
   `order.canceled`. `FAILED`: order `CANCELLED`, stock released, `payment.failed` + `order.canceled`.

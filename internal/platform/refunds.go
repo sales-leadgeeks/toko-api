@@ -693,9 +693,15 @@ func (h *Handler) AdminReturnStatus(w http.ResponseWriter, r *http.Request) {
 	var refundID pgtype.UUID
 	var refundStatus pgtype.Text
 	var refundUnsettled bool
+	// In a statement of its own: one that waits for a refund to be reserved would still
+	// not see it afterwards.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM returns WHERE id=$1 AND tenant_id=$2 FOR UPDATE`, id, tenantID); err != nil {
+		common.WriteError(w, r, err, "update return")
+		return
+	}
 	err = tx.QueryRow(ctx, `SELECT r.status, f.id, f.status, (f.id IS NOT NULL AND f.settled_at IS NULL AND f.status <> 'FAILED')
 	    FROM returns r LEFT JOIN refunds f ON f.return_id=r.id AND f.tenant_id=r.tenant_id
-	   WHERE r.id=$1 AND r.tenant_id=$2 FOR UPDATE OF r`, id, tenantID).Scan(&current, &refundID, &refundStatus, &refundUnsettled)
+	   WHERE r.id=$1 AND r.tenant_id=$2`, id, tenantID).Scan(&current, &refundID, &refundStatus, &refundUnsettled)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			common.JSONError(w, 404, "NOT_FOUND", "return not found", nil)

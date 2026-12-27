@@ -25,7 +25,7 @@ SELECT
     b.name AS brand_name,
     COALESCE(pr.average, 0)::float8 AS rating,
     COALESCE(pr.reviews, 0)::int AS review_count,
-    COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
+    (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = p.id)::int AS total_stock
 FROM order_product_pairs opp
 JOIN products p ON (
     (opp.product_id_a = $2 AND p.id = opp.product_id_b) OR
@@ -59,7 +59,7 @@ SELECT
     b.name AS brand_name,
     COALESCE(pr.average, 0)::float8 AS rating,
     COALESCE(pr.reviews, 0)::int AS review_count,
-    COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
+    (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = p.id)::int AS total_stock
 FROM user_product_views upv
 JOIN products p ON p.id = upv.product_id AND p.tenant_id = upv.tenant_id
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
@@ -139,7 +139,7 @@ SELECT p.id, p.title, p.slug, p.price, p.compare_at, p.in_stock, p.thumbnail, p.
        c.id AS category_id, c.name AS category_name, b.id AS brand_id, b.name AS brand_name,
        COALESCE(pr.average, 0)::float8 AS rating,
        COALESCE(pr.reviews, 0)::int AS review_count,
-       COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock,
+       (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = p.id)::int AS total_stock,
        picked.score
 FROM (SELECT * FROM category_picks UNION ALL SELECT * FROM brand_picks UNION ALL SELECT * FROM trending_picks) picked
 JOIN products p ON p.id = picked.id
@@ -161,7 +161,7 @@ WITH best AS (
 SELECT p.id, p.title, p.slug, p.price, p.compare_at, p.in_stock, p.thumbnail, p.badges, p.created_at,
        c.id AS category_id, c.name AS category_name, b.id AS brand_id, b.name AS brand_name,
        best.rating, best.review_count,
-       COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
+       (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = p.id)::int AS total_stock
 FROM best
 JOIN products p ON p.id = best.id
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id

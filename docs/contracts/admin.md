@@ -1409,7 +1409,8 @@ Requires `refunds:write`. Lists the tenant's payments that need a manual refund:
 - the order is not in `paid`, `packed`, `shipped`, `out_for_delivery` or `delivered`: a late payment, or a paid order that staff cancelled (6.8); or
 - another payment had already settled the order (a second payment for a paid order). `orderStatus` is then `paid` or later.
 
-Any payment of an order can qualify, not only its latest one, so an order can appear more than once. Newest first (`paidAt` descending).
+With `reversed: true` the provider took the money back already, for example after a chargeback: **do not pay the customer**, only
+record it (6.36). Any payment of an order can qualify, not only its latest one, so an order can appear more than once. Newest first (`paidAt` descending).
 
 **Query parameters:** `page` (default `1`), `limit` (default `20`, capped at `100`).
 
@@ -1426,6 +1427,7 @@ Any payment of an order can qualify, not only its latest one, so an order can ap
       "amount": 150000,
       "orderStatus": "cancelled",
       "paidAt": "2026-10-01T08:30:00Z",
+      "reversed": false,
       "customerEmail": "buyer@example.com"
     }
   ],
@@ -1567,7 +1569,8 @@ FEATURE_DISABLED` while `LOYALTY_PROGRAM_ENABLED` is off and for stores that
 - `{id}` of a product is its id or its slug.
 - `title` and `price` (or `name`) are required to create. Without a `slug` the server makes one from the title or name.
 - `PATCH` changes only the fields that are sent; `null` clears a field that may be empty.
-- A product has at most 500 `variants`, `images` and `specs` in a request (`400 VALIDATION_ERROR`). Saving a product, the bulk
+- A product has at most 500 `variants`, `images` and `specs` in a request (`400 VALIDATION_ERROR`), and a variant a stock of at
+  most 1,000,000,000. Saving a product or its stock, the bulk
   changes (6.21 to 6.23) and imports (6.25) take turns, so that the shop stays fast: when others run for more than 15 seconds,
   the answer is `503 UNAVAILABLE` and nothing has changed. Send it again.
 - `images` and `specs` replace the whole list. `variants` does not: an entry with an `id` changes that variant, one without

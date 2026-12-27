@@ -358,8 +358,14 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 	if mismatch {
 		return res, fail(http.StatusBadRequest, codeAmountMismatch, "provider amount mismatch")
 	}
-	res.reversed = newStatus == dbgen.PaymentStatusFAILED && !result.Denied &&
-		(payment.Status == dbgen.PaymentStatusPAID || payment.Status == dbgen.PaymentStatusPARTIALLYREFUNDED)
+	var origin dbgen.PaymentOriginRow
+	if newStatus == dbgen.PaymentStatusFAILED && (payment.Status == dbgen.PaymentStatusPAID || payment.Status == dbgen.PaymentStatusPARTIALLYREFUNDED) {
+		if origin, err = q.PaymentOrigin(ctx, payment.ID); err != nil {
+			return res, fmt.Errorf("load the origin of the payment: %w", err)
+		}
+		// The provider told that it was paid, so a refused card is an earlier try.
+		res.reversed = !result.Denied || origin.ByStaff
+	}
 	if (isRefundWebhookStatus(newStatus) || isRefundWebhookStatus(payment.Status)) && !res.reversed {
 		// Refund notifications, and any notification for a payment that has already
 		// been (partially) refunded, are recorded as events only: the admin refund
@@ -394,7 +400,7 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 			return res, fmt.Errorf("insert payment event: %w", err)
 		}
 		if res.reversed {
-			if err := notifyOfReversal(ctx, q, order, payment); err != nil {
+			if err := notifyOfReversal(ctx, q, order, payment, origin.IsSecond); err != nil {
 				return res, err
 			}
 		}
@@ -664,14 +670,18 @@ func (h Webhook) announce(ctx context.Context, providerLabel string, res settlem
 // payment back.
 const PaymentReversedType = "payment.reversed"
 
-func notifyOfReversal(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment) error {
+func notifyOfReversal(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment, second bool) error {
+	body := "Penyedia pembayaran membatalkan pembayaran pesanan " + order.OrderNumber.String + ". Uangnya tidak ada lagi pada toko: jangan kirim barang dan jangan transfer apa pun kepada pelanggan. Batalkan pesanan, lalu cukup tandai pembayarannya sebagai sudah dikembalikan."
+	if second {
+		body = "Penyedia pembayaran membatalkan pembayaran kedua untuk pesanan " + order.OrderNumber.String + ". Pesanan tetap lunas."
+	}
 	data, err := json.Marshal(map[string]any{rbac.StaffOrderKey: cart.UUIDString(order.ID), "paymentId": cart.UUIDString(payment.ID), "orderNumber": order.OrderNumber.String})
 	if err != nil {
 		return err
 	}
 	if _, err := q.NotifyStaff(ctx, dbgen.NotifyStaffParams{
 		Type: PaymentReversedType, Title: "Pembayaran ditarik kembali", Data: data, TenantID: order.TenantID, Roles: rbac.RolesWith(rbac.PermRefundsWrite),
-		Body: "Penyedia pembayaran membatalkan pembayaran pesanan " + order.OrderNumber.String + ". Jangan kirim barang sebelum jelas.",
+		Body: body,
 	}); err != nil {
 		return fmt.Errorf("notify staff: %w", err)
 	}

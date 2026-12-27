@@ -26,6 +26,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/catalog"
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/db/txretry"
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/payment"
 	"github.com/noah-isme/backend-toko/internal/rbac"
@@ -298,47 +299,38 @@ func (h *Handler) InventoryUpdate(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, 400, "BAD_REQUEST", "stock or delta is required", nil)
 		return
 	}
-	if input.Stock != nil && *input.Stock < 0 {
-		common.JSONError(w, 400, "BAD_REQUEST", "stock cannot be negative", nil)
+	if input.Stock != nil && (*input.Stock < 0 || *input.Stock > common.MaxStock) {
+		common.JSONError(w, 400, "BAD_REQUEST", "stock must be between 0 and 1000000000", nil)
 		return
 	}
 	ctx := r.Context()
-	tx, err := h.Pool.Begin(ctx)
-	if err != nil {
-		common.WriteError(w, r, err, "update inventory")
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	// Lock the variant first so the old value reported in the
-	// product.stock_changed event is the one this update replaced.
-	var oldStock int32
+	var oldStock, stock int32
 	var productID pgtype.UUID
 	var sku pgtype.Text
 	var slug string
-	err = tx.QueryRow(ctx, `SELECT v.stock,v.product_id,v.sku,p.slug FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=$1 AND p.tenant_id=$2 FOR UPDATE OF v`, id, tenantID).Scan(&oldStock, &productID, &sku, &slug)
+	// Another change of the product can hold the same rows the other way round.
+	err = txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
+		return pgx.BeginFunc(ctx, h.Pool, func(tx pgx.Tx) error {
+			// Lock the variant first so the old value reported in the
+			// product.stock_changed event is the one this update replaced.
+			if err := tx.QueryRow(ctx, `SELECT v.stock,v.product_id,v.sku,p.slug FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=$1 AND p.tenant_id=$2 FOR UPDATE OF v`, id, tenantID).Scan(&oldStock, &productID, &sku, &slug); errors.Is(err, pgx.ErrNoRows) {
+				return common.ErrNotFound("variant not found")
+			} else if err != nil {
+				return err
+			}
+			if input.Stock != nil {
+				stock = *input.Stock
+			} else {
+				stock = int32(min(max(int64(oldStock)+int64(*input.Delta), 0), common.MaxStock))
+			}
+			if _, err := tx.Exec(ctx, `UPDATE product_variants v SET stock=$1 FROM products p WHERE v.id=$2 AND p.id=v.product_id AND p.tenant_id=$3`, stock, id, tenantID); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `UPDATE products SET in_stock=EXISTS(SELECT 1 FROM product_variants WHERE product_id=products.id AND stock>0),updated_at=now() WHERE id=$1 AND tenant_id=$2`, productID, tenantID)
+			return err
+		})
+	})
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			common.JSONError(w, 404, "NOT_FOUND", "variant not found", nil)
-		} else {
-			common.WriteError(w, r, err, "update inventory")
-		}
-		return
-	}
-	var stock int32
-	if input.Stock != nil {
-		err = tx.QueryRow(ctx, `UPDATE product_variants v SET stock=$1 FROM products p WHERE v.id=$2 AND p.id=v.product_id AND p.tenant_id=$3 RETURNING v.stock`, *input.Stock, id, tenantID).Scan(&stock)
-	} else {
-		err = tx.QueryRow(ctx, `UPDATE product_variants v SET stock=GREATEST(0,v.stock+$1) FROM products p WHERE v.id=$2 AND p.id=v.product_id AND p.tenant_id=$3 RETURNING v.stock`, *input.Delta, id, tenantID).Scan(&stock)
-	}
-	if err != nil {
-		common.WriteError(w, r, err, "update inventory")
-		return
-	}
-	if _, err := tx.Exec(ctx, `UPDATE products SET in_stock=EXISTS(SELECT 1 FROM product_variants WHERE product_id=products.id AND stock>0),updated_at=now() WHERE id=$1 AND tenant_id=$2`, productID, tenantID); err != nil {
-		common.WriteError(w, r, err, "update inventory")
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
 		common.WriteError(w, r, err, "update inventory")
 		return
 	}

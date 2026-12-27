@@ -112,6 +112,7 @@ var upPause = 10 * time.Second // shorter in the test
 // release holds a table for longer than its lock_timeout. Every file that sets one can run
 // again, so up waits and repeats it.
 func up(databaseURL string) error {
+	last := uint(0)
 	for attempt := 1; ; attempt++ {
 		waited, err := upOnce(databaseURL)
 		if !waited || attempt == upAttempts {
@@ -123,6 +124,9 @@ func up(databaseURL string) error {
 		version, forceErr := stepBack(databaseURL)
 		if forceErr != nil {
 			return errors.Join(err, forceErr)
+		}
+		if version != last { // each file has its attempts
+			last, attempt = version, 1
 		}
 		fmt.Printf("migration %d waited too long for a table; trying again in %s\n", version, upPause)
 		time.Sleep(upPause)

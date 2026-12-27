@@ -28,7 +28,8 @@ info:
     - k6 scenarios under `perf/k6` with smoke/baseline guidance in `perf/README.md`.
 
     **Degradation Behaviour**
-    - Payment and shipping circuits return HTTP 503 with standard error schema when breakers open.
+    - Without the payment provider, starting a payment answers `400 INTENT_FAILED`. Without the courier service, quotes answer
+      `502 SHIPPING_ERROR`, and drafts and checkouts `502 SHIPPING_UNAVAILABLE`.
     - Webhook retries back off and land in the DLQ once max attempts are exhausted.
 
 paths:
@@ -5800,6 +5801,7 @@ paths:
                 stock: { type: integer, minimum: 0 }
                 inStock: { type: boolean }
       responses:
+        '503': { description: '`UNAVAILABLE`: other changes of products are still running; nothing has changed, send it again' }
         '200':
           description: Stock updated
           content:
@@ -8642,7 +8644,7 @@ components:
         parentId: { type: [string, "null"], format: uuid, description: Categories only }
     AdminRefundNeededPayment:
       type: object
-      required: [id, orderId, provider, amount, orderStatus, paidAt]
+      required: [id, orderId, provider, amount, orderStatus, paidAt, reversed]
       properties:
         id: { type: string, format: uuid, description: Payment ID }
         orderId: { type: string, format: uuid }
@@ -8656,6 +8658,7 @@ components:
             Lowercase order status. Usually `cancelled` or `expired`; `paid` and later mean a second payment was
             captured for an order that another payment had already settled.
         paidAt: { type: string, format: date-time, description: When the payment became PAID (its last update) }
+        reversed: { type: boolean, description: 'The provider took the money back already, for example after a chargeback. Do not pay the customer; only record it with `mark-refunded`' }
         customerEmail: { type: string }
     AdminOrderSummary:
       type: object

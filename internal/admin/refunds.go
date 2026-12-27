@@ -57,13 +57,15 @@ func (h *OrdersHandler) refundTx() refundTxRunner {
 }
 
 type refundNeededPaymentDTO struct {
-	ID            string  `json:"id"`
-	OrderID       string  `json:"orderId"`
-	OrderNumber   *string `json:"orderNumber,omitempty"`
-	Provider      string  `json:"provider"`
-	Amount        int64   `json:"amount"`
-	OrderStatus   string  `json:"orderStatus"`
-	PaidAt        string  `json:"paidAt"`
+	ID          string  `json:"id"`
+	OrderID     string  `json:"orderId"`
+	OrderNumber *string `json:"orderNumber,omitempty"`
+	Provider    string  `json:"provider"`
+	Amount      int64   `json:"amount"`
+	OrderStatus string  `json:"orderStatus"`
+	PaidAt      string  `json:"paidAt"`
+	// Reversed: the provider took the money back. Staff must not pay the customer.
+	Reversed      bool    `json:"reversed"`
 	CustomerEmail *string `json:"customerEmail,omitempty"`
 }
 
@@ -102,6 +104,7 @@ func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request)
 			Amount:        row.Amount,
 			OrderStatus:   strings.ToLower(string(row.OrderStatus)),
 			PaidAt:        timestamp(row.PaidAt).UTC().Format(timeLayout),
+			Reversed:      row.Reversed,
 			CustomerEmail: nullableString(row.Email),
 		})
 	}

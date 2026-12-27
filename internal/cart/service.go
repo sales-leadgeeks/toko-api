@@ -1,12 +1,10 @@
 package cart
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -218,7 +216,7 @@ func (s *Service) EnsureCart(ctx context.Context, userID *string, anonID *string
 		return dbgen.Cart{}, invalidInput("anonId is required")
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return s.Q.CreateCart(ctx, created)
+		return s.createCart(ctx, created)
 	}
 	if err != nil {
 		return dbgen.Cart{}, fmt.Errorf("load active cart: %w", err)
@@ -228,6 +226,24 @@ func (s *Service) EnsureCart(ctx context.Context, userID *string, anonID *string
 		return dbgen.Cart{}, fmt.Errorf("extend cart: %w", err)
 	}
 	return cart, nil
+}
+
+// createCart makes a cart. Of several requests of one customer only the first does.
+func (s *Service) createCart(ctx context.Context, created dbgen.CreateCartParams) (cart dbgen.Cart, err error) {
+	if !created.UserID.Valid {
+		return s.Q.CreateCart(ctx, created)
+	}
+	err = s.InTx(ctx, func(s *Service) error {
+		if err := s.Q.LockCustomerCart(ctx, dbgen.LockCustomerCartParams{UserID: created.UserID, TenantID: created.TenantID}); err != nil {
+			return fmt.Errorf("lock the customer: %w", err)
+		}
+		cart, err = s.Q.GetActiveCartByUser(ctx, dbgen.GetActiveCartByUserParams{UserID: created.UserID, TenantID: created.TenantID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			cart, err = s.Q.CreateCart(ctx, created)
+		}
+		return err
+	})
+	return cart, err
 }
 
 // AddItem inserts or increments a cart item.
@@ -513,6 +529,10 @@ func (s *Service) Merge(ctx context.Context, guestCartID string, userID string) 
 		if err != nil {
 			return err
 		}
+		// Another merge of the same cart waits here, and then sees that it has ended.
+		if guestCart, err = s.Q.GetCartByIDForUpdate(ctx, dbgen.GetCartByIDForUpdateParams{ID: guestCart.ID, TenantID: guestCart.TenantID}); err != nil {
+			return fmt.Errorf("lock guest cart: %w", err)
+		}
 		userCart, err := s.EnsureCart(ctx, &userID, nil)
 		if err != nil {
 			return err
@@ -527,18 +547,15 @@ func (s *Service) Merge(ctx context.Context, guestCartID string, userID string) 
 }
 
 func (s *Service) merge(ctx context.Context, guestCart, userCart dbgen.Cart, userID pgtype.UUID) error {
-	carts := []dbgen.Cart{guestCart, userCart}
-	slices.SortFunc(carts, func(a, b dbgen.Cart) int { return bytes.Compare(a.ID.Bytes[:], b.ID.Bytes[:]) })
-	for _, cart := range carts { // always in the same order, so two merges never wait for each other
-		if _, err := s.Q.GetCartByIDForUpdate(ctx, dbgen.GetCartByIDForUpdateParams{ID: cart.ID, TenantID: cart.TenantID}); err != nil {
-			return fmt.Errorf("lock cart: %w", err)
-		}
+	// After the guest cart, always in this order.
+	if _, err := s.Q.GetCartByIDForUpdate(ctx, dbgen.GetCartByIDForUpdateParams{ID: userCart.ID, TenantID: userCart.TenantID}); err != nil {
+		return fmt.Errorf("lock cart: %w", err)
 	}
 	guestItems, err := s.Q.ListCartItems(ctx, guestCart.ID)
 	if err != nil {
 		return fmt.Errorf("list guest cart: %w", err)
 	}
-	for _, item := range guestItems {
+	for _, item := range oneLineEach(guestItems) {
 		if err := s.mergeLine(ctx, userCart.ID, item); err != nil {
 			return err
 		}
@@ -560,6 +577,24 @@ func (s *Service) merge(ctx context.Context, guestCart, userCart dbgen.Cart, use
 		return fmt.Errorf("end guest cart: %w", err)
 	}
 	return nil
+}
+
+// oneLineEach adds up the lines of the same goods. There can be two after a sale has ended.
+func oneLineEach(items []dbgen.ListCartItemsRow) []dbgen.ListCartItemsRow {
+	type goods struct{ product, variant, campaign pgtype.UUID }
+	var out []dbgen.ListCartItemsRow
+	at := map[goods]int{}
+	for _, item := range items {
+		key := goods{item.ProductID, item.VariantID, item.CampaignID}
+		if i, ok := at[key]; ok {
+			out[i].Qty = int32(min(int64(out[i].Qty)+int64(item.Qty), maxQty))
+			out[i].Subtotal = int64(out[i].Qty) * out[i].UnitPrice
+			continue
+		}
+		at[key] = len(out)
+		out = append(out, item)
+	}
+	return out
 }
 
 // mergeLine brings one line into the cart. When both have the product, the larger

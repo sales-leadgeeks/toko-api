@@ -139,6 +139,9 @@ func (p productPayload) validateVariants() error {
 		if v.Stock != nil && *v.Stock < 0 {
 			return common.ErrValidation(fmt.Sprintf("variants.%d.stock", i), "stock must be zero or greater")
 		}
+		if v.Stock != nil && *v.Stock > common.MaxStock {
+			return common.ErrValidation(fmt.Sprintf("variants.%d.stock", i), "stock can be at most 1000000000")
+		}
 	}
 	return nil
 }
@@ -745,8 +748,8 @@ func (h *CatalogHandler) UpdateProductStock(w http.ResponseWriter, r *http.Reque
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "stock or inStock is required", nil)
 		return
 	}
-	if payload.Stock != nil && *payload.Stock < 0 {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "stock cannot be negative", nil)
+	if payload.Stock != nil && (*payload.Stock < 0 || *payload.Stock > common.MaxStock) {
+		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "stock must be between 0 and 1000000000", nil)
 		return
 	}
 	inStock := product.InStock

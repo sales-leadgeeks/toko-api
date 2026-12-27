@@ -3,6 +3,9 @@ INSERT INTO carts (user_id, anon_id, expires_at, tenant_id)
 VALUES ($1, $2, $3, $4)
 RETURNING id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at;
 
+-- name: LockCustomerCart :exec
+SELECT pg_advisory_xact_lock(hashtextextended('cart:' || sqlc.arg(tenant_id)::uuid::text || ':' || sqlc.arg(user_id)::uuid::text, 0));
+
 -- name: GetCartByID :one
 SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 FROM carts

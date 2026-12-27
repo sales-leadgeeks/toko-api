@@ -165,7 +165,7 @@ func (h *Handler) AdminGet(w http.ResponseWriter, r *http.Request) {
 // itemStock is what is left of item i: of its quota, or of the product when the sale
 // has none.
 const itemStock = `GREATEST(CASE WHEN i.stock_limit IS NULL
-		         THEN (SELECT COALESCE(SUM(v.stock),0) FROM product_variants v WHERE v.product_id=i.product_id)
+		         THEN (SELECT LEAST(COALESCE(SUM(v.stock),0),2147483647) FROM product_variants v WHERE v.product_id=i.product_id)
 		         ELSE i.stock_limit-i.sold_count END, 0)::int`
 
 // loadCampaign reads one tenant-scoped campaign with its items in the admin

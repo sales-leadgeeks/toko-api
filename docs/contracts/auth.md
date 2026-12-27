@@ -428,6 +428,6 @@ Send the challenge token with a code to `verify` within five minutes.
 
 **Errors:** `400 TWO_FACTOR_CODE_INVALID` (wrong, or used before), `400
 PASSWORD_INVALID`, `401 TWO_FACTOR_CHALLENGE_EXPIRED` (also a challenge token that is not valid), `403 FORBIDDEN` (setup by a
-customer account), `409 TWO_FACTOR_ALREADY_ENABLED`, `409 TWO_FACTOR_NOT_ENABLED`,
+customer account), `409 EMAIL_NOT_VERIFIED` (setup before the address is confirmed), `409 TWO_FACTOR_ALREADY_ENABLED`, `409 TWO_FACTOR_NOT_ENABLED`,
 `409 TWO_FACTOR_SETUP_REQUIRED`, `429 RATE_LIMIT_EXCEEDED` (10 wrong codes in 15
 minutes for one account, or 10 requests in 5 minutes from one address).

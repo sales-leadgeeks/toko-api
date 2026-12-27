@@ -51,6 +51,10 @@ func Truncate(s string, most int) string {
 	return s
 }
 
+// MaxStock is the most pieces staff can enter for a variant. Sums and the pieces that come
+// back from orders have to fit as well.
+const MaxStock = 1_000_000_000
+
 // CheckLength refuses a text of more than most characters.
 func CheckLength(field, text string, most int) error {
 	if utf8.RuneCountInString(text) > most {

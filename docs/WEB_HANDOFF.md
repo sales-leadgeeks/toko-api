@@ -268,8 +268,12 @@ payment is still in progress and offer a refresh.
 - A voucher without `perUserLimit` can be used once by each customer (`VOUCHER_PER_USER_LIMIT_DEFAULT`);
   `0` means without a limit. The form shows "Tanpa batas" for an empty field today.
 
+- Cancelling an unpaid order now also ends its open payment: its status is `EXPIRED` (it stayed
+  `PENDING`), and `failed` in the order of the customer (`pending` before).
+
 **UI:** before cancelling a paid order, warn that the customer must be refunded
-by hand, and link to the refund list afterwards. Validate the voucher form with
+by hand, unless the provider took the payment back (`reversed` in the refund list, WEB-48), and link to
+the refund list afterwards. Validate the voucher form with
 the same limits.
 
 ### WEB-06 Shipping weight
@@ -530,7 +534,8 @@ with status `401`. In `verify` and `disable`, `code` accepts a six-digit code or
 recovery code. Every code works once.
 
 Errors: `400 TWO_FACTOR_CODE_INVALID`, `400 PASSWORD_INVALID`, `401
-TWO_FACTOR_CHALLENGE_EXPIRED` (sign in again), `403 FORBIDDEN` (setup by a customer),
+TWO_FACTOR_CHALLENGE_EXPIRED` (sign in again), `403 FORBIDDEN` (setup by a customer), `409
+EMAIL_NOT_VERIFIED` (setup before the address is confirmed),
 `404 FEATURE_DISABLED` (hide the settings), `409 TWO_FACTOR_ALREADY_ENABLED`, `409
 TWO_FACTOR_NOT_ENABLED`, `409 TWO_FACTOR_SETUP_REQUIRED` (start the setup again),
 `429 RATE_LIMIT_EXCEEDED`.
@@ -571,7 +576,7 @@ of an old value ends the session with `401`.
 The upload `POST /payments/{orderId}/proof` now accepts files up to the documented
 5 MB (it stopped at 1 MB). It recognises the file by its content and answers `415
 UNSUPPORTED_MEDIA_TYPE` for anything but an image or a PDF, and `409
-PROOF_LIMIT_REACHED` when the order has 10 proofs. The current storefront already
+PROOF_LIMIT_REACHED` when the order has 10 proofs or the customer sent 20 in 24 hours. The current storefront already
 translates the `415`.
 
 **UI:** on the admin order page list the proofs, next to the button "confirm payment", which has to be
@@ -1361,6 +1366,9 @@ Link both to the order in the admin area (`/admin/orders`). The key is not `orde
 `src/entities/notifications/href.ts` turns that into the customer's order page, which staff cannot
 open; until it knows the new key it opens the list.
 
+Each payment of `GET /admin/payments/refund-needed` has `reversed`. `true` means that the provider took the
+money back already: say "do not pay the customer" instead of "refund by hand", and offer `mark-refunded` only.
+
 The conversion report has `expiredOrders`: orders that were never paid in time. They
 used to be missing; `cancelledOrders` are the cancelled ones only.
 
@@ -1377,7 +1385,7 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
 - **Flag:** none
 
 - `POST /auth/register`, `/auth/password/forgot` and `/auth/email/resend` can answer
-  `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. At most five mails an hour go to one address.
+  `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. At most five mails of each kind an hour go to one address.
 - Registration now sends the mail that confirms the address. `/verify-email` posts its token again after
   every success, because its effect depends on `refreshUser`, which changes each time. The API stops
   this for a signed-in browser with `409 EMAIL_ALREADY_VERIFIED`, whose message says that the address is
@@ -1406,7 +1414,8 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
 - A link to reset a password works once. A new password ends the other
   reset links.
 - `POST /checkout` answers `409 TOO_MANY_UNPAID_ORDERS` (`details: {"unpaid": 5}`) for a customer
-  with five unpaid orders of the last three days. **UI:** show the message with a link to the orders.
+  with five unpaid orders: those of the last three days, and older ones that can still be paid or have a
+  new transfer proof. **UI:** show the message with a link to the orders.
 - `POST /auth/register` answers `400 VALIDATION_ERROR` for something that is not an address.
 - Somebody who is made staff for the first time is signed out everywhere and gets a mail with a link
   to `/reset-password`; the old password no longer works. Whoever chose a password through such a

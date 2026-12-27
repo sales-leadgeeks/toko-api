@@ -79,6 +79,37 @@ func TestMergingAtOnceMovesTheLinesOnce(t *testing.T) {
 	require.Equal(t, 1, e.d.Int(`SELECT count(*) FROM carts WHERE id = $1 AND user_id::text = $2 AND expires_at <= now()`, guest.ID, e.user))
 }
 
+// At the first sign-in the customer has no cart yet.
+func TestMergingAtOnceForANewCustomer(t *testing.T) {
+	e := newCartEnv(t)
+	anon := "guest-3"
+	guest, err := e.svc.EnsureCart(e.ctx, nil, &anon)
+	require.NoError(t, err)
+	product, variant := e.d.Variant(guest.TenantID, 50)
+	id := variant.String()
+	require.NoError(t, e.svc.AddItem(e.ctx, guest.ID.String(), product.String(), &id, 2))
+	// After a sale the same goods can be on two lines.
+	e.d.Str(`INSERT INTO cart_items(cart_id, product_id, variant_id, title, slug, qty, unit_price, subtotal)
+		SELECT cart_id, product_id, variant_id, title, slug, 3, unit_price, 3 * unit_price FROM cart_items WHERE cart_id = $1 RETURNING 'ok'`, guest.ID)
+	var mu sync.Mutex
+	carts := map[string]bool{}
+	atOnce(t, 6, func() error {
+		merged, err := e.svc.Merge(e.ctx, guest.ID.String(), e.user)
+		if err != nil {
+			return err
+		}
+		seen, err := e.svc.EnsureCart(e.ctx, &e.user, nil)
+		mu.Lock()
+		defer mu.Unlock()
+		carts[merged], carts[seen.ID.String()] = true, true
+		return err
+	})
+	require.Len(t, carts, 1)
+	for own := range carts {
+		require.Equal(t, "1 5", e.d.Str(`SELECT count(*) || ' ' || sum(qty) FROM cart_items WHERE cart_id::text = $1`, own))
+	}
+}
+
 // A request that began before a merge must not take the ended guest cart for the customer's.
 func TestAMergedCartIsNotActiveForAnOlderTransaction(t *testing.T) {
 	e := newCartEnv(t)

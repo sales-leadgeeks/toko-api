@@ -532,7 +532,8 @@ type Querier interface {
 	GetVoucherByTenant(ctx context.Context, arg GetVoucherByTenantParams) (GetVoucherByTenantRow, error)
 	GetVoucherUsageByOrder(ctx context.Context, arg GetVoucherUsageByOrderParams) (VoucherUsage, error)
 	GetWebhookEndpoint(ctx context.Context, id pgtype.UUID) (WebhookEndpoint, error)
-	// The provider took a payment of the order back after it was captured.
+	// The provider took back the payment of the goods after it was captured. A second payment
+	// for the same order does not count, and a refused card only when staff had confirmed it.
 	HasReversedPayment(ctx context.Context, orderID pgtype.UUID) (bool, error)
 	HasReviewed(ctx context.Context, arg HasReviewedParams) (bool, error)
 	// Whether the account is signed in from this address.
@@ -743,6 +744,7 @@ type Querier interface {
 	// Freezes the lines while checkout prices and orders them. A quantity change that
 	// arrives meanwhile waits and then finds the line gone.
 	LockCartItems(ctx context.Context, cartID pgtype.UUID) ([]pgtype.UUID, error)
+	LockCustomerCart(ctx context.Context, arg LockCustomerCartParams) error
 	LockCustomerCheckout(ctx context.Context, arg LockCustomerCheckoutParams) error
 	// Waits for the exposures that are being recorded (RecordExposure).
 	LockExperiment(ctx context.Context, arg LockExperimentParams) (Experiment, error)
@@ -821,6 +823,8 @@ type Querier interface {
 	NotifyStaff(ctx context.Context, arg NotifyStaffParams) (int64, error)
 	// What the event streams watch. The streams checked whose orders these are.
 	OrderStates(ctx context.Context, ids []pgtype.UUID) ([]OrderStatesRow, error)
+	// by_staff: staff confirmed it. is_second: the order was paid by another payment.
+	PaymentOrigin(ctx context.Context, id pgtype.UUID) (PaymentOriginRow, error)
 	// Deletes what can no longer be used: expired sessions, and reset and
 	// verification tokens a week after they expired.
 	PruneExpiredAuth(ctx context.Context, arg PruneExpiredAuthParams) (int64, error)

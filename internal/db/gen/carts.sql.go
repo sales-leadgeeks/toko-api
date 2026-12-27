@@ -247,6 +247,20 @@ func (q *Queries) GetCartByIDForUpdate(ctx context.Context, arg GetCartByIDForUp
 	return i, err
 }
 
+const lockCustomerCart = `-- name: LockCustomerCart :exec
+SELECT pg_advisory_xact_lock(hashtextextended('cart:' || $1::uuid::text || ':' || $2::uuid::text, 0))
+`
+
+type LockCustomerCartParams struct {
+	TenantID pgtype.UUID `json:"tenant_id"`
+	UserID   pgtype.UUID `json:"user_id"`
+}
+
+func (q *Queries) LockCustomerCart(ctx context.Context, arg LockCustomerCartParams) error {
+	_, err := q.db.Exec(ctx, lockCustomerCart, arg.TenantID, arg.UserID)
+	return err
+}
+
 const touchCart = `-- name: TouchCart :exec
 UPDATE carts
 SET updated_at = now(),

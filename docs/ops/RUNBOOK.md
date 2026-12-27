@@ -225,9 +225,11 @@ A push to `main` runs `.github/workflows/deploy.yml`. It uploads the binaries an
 
 **The run says that the previous release is not healthy either (exit code 2).** The cause is not the release: check PostgreSQL (`/health/ready` is `503` without it) and Redis (the API does not start without it).
 
-**Roll back by hand**, for example when an error shows up hours later:
+**Roll back by hand**, for example when an error shows up hours later. `bin/*.prev` is the release that ran before the last
+one with other programs; a push that changed documents only leaves it alone.
 ```sh
 cd /opt/toko-api
+cmp bin/api bin/api.prev && echo "the same: this is no older release"
 for b in api worker migrate; do cp -p bin/$b.prev bin/$b.tmp && mv bin/$b.tmp bin/$b; done
 sudo systemctl restart toko-api toko-worker
 curl -fsS -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$(sed -n 's/^PORT=//p' .env | tail -1 | grep . || echo 8080)/health/ready"
@@ -237,6 +239,7 @@ the schema stays, and an older `migrate` that does not know its version stops th
 ```sh
 git revert --no-commit -m 1 <merge commit>
 git checkout HEAD -- migrations deploy/release.sh .github/workflows/deploy.yml
+git add docs   # when git reports a conflict there: the documents stay
 go test ./... && git commit && git push
 ```
 
@@ -419,6 +422,8 @@ is recorded at once; the worker job `refunds` asks the provider every hour (`JOB
   Nothing changes by itself; staff get the notification `payment.reversed`. Do not ship the order before it is clear. If the
   money is gone, cancel the order, also a packed one, with `PATCH /api/v1/admin/orders/{id}/status`. That puts the payment on the list of refunds;
   close it there with `POST /api/v1/admin/payments/{id}/mark-refunded` and **do not** pay the customer: the provider did.
+  An order that was shipped or delivered cannot be cancelled. The loss is then not recorded here, and the reports go on
+  counting the order as sold: keep it in your books. When "pembayaran kedua" was taken back, the order is still paid.
 
 ## Payment amount mismatch
 Alert `PaymentAmountMismatch` (`toko_payment_amount_mismatch_total{provider}`): a `PAID` callback with a valid signature was refused with `400 AMOUNT_MISMATCH`, because its amount is missing or is not the amount the payment was created with. Nothing was changed: the order is still unpaid here and expires as usual. The counter increases on every delivery, and providers retry a refused callback, so one payment can count several times.
@@ -546,7 +551,7 @@ A platform administrator (global role `admin`) creates a store with `POST /api/v
 and becomes its owner. With `STORE_SIGNUP_ENABLED=true` every signed-in user can. The answer holds its id.
 
 - The storefront or the admin shows nothing, or `MISSING_TENANT`: every request must carry the id of
-  the store in the header `X-Tenant-ID`, or go to a subdomain of the API host that is the slug of the store.
+  the store in the header `X-Tenant-ID`, or go to a host that is the slug of the store in front of the host in `PUBLIC_BASE_URL`.
 - `SELECT id, slug, status, timezone FROM tenants WHERE slug = '<slug>';`. The periodic jobs skip
   stores whose `status` is not `active`. Reports use `timezone`, which is `UTC` for a new store:
   `UPDATE tenants SET timezone = 'Asia/Jakarta', updated_at = now() WHERE id = '<tenant>';`
@@ -622,6 +627,9 @@ All of them only add to the schema and are compatible with the previous binaries
 | 000104 | nullable `payments.provider_reference` | ACCESS EXCLUSIVE on `payments`, milliseconds |
 | 000105 | nullable `users.tokens_valid_from` | ACCESS EXCLUSIVE on `users`, milliseconds |
 | 000072, 000074, 000076, 000079, 000080, 000084, 000093, 000096-000099, 000102 | indexes on `voucher_usages`, `orders`, `loyalty_transactions`, `payments`, `refunds`, `domain_events`, `carts`, `shipments`, `payment_events` and `reviews` | built `CONCURRENTLY`; writes continue |
+
+Renaming a category or brand writes the search text of its products at once, and checkouts of these products wait (3.5 s for
+18,000 products). Rename a very large one at a quiet time.
 
 After 000086 the worker writes the search text of all products once, 500 at a time, together with the popularity refresh (`PRODUCT_SALES_REFRESH_SEC`; not when that is `0`). Until then the search finds older products by title and description only. Progress: `SELECT count(*) FROM products WHERE search_version IS NULL`.
 

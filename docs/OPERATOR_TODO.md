@@ -341,6 +341,8 @@ The entries follow in the order of their numbers. Remove an entry when it is don
   `exit 124` means that it ran. Otherwise `panic: production ...` names the setting that is missing: add it to
   `.env` and try again. Only then set `APP_ENV=production`, restart both services at a quiet time, and check
   `systemctl is-active toko-api toko-worker`. If one does not start, take the line out again and restart.
+  With `production`, callbacks of couriers are accepted only with `SHIPPING_WEBHOOK_SECRET`: if a courier sends
+  any, agree on the secret with it first.
 
   ```sh
   command -v curl wget

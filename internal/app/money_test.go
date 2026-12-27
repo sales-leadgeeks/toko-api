@@ -175,6 +175,8 @@ func TestRefundedOrderIsNotPacked(t *testing.T) {
 	cancel.want = 204
 	c.call(cancel)
 	require.Equal(t, 50, c.stock(item.variant))
+	owed := c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200})
+	require.Equal(t, []any{kept, true}, []any{owed.at("data.0.orderId"), owed.at("data.0.reversed")}, "nobody has to pay the customer")
 	c.call(request{op: "POST /api/v1/webhooks/shipping/{courier}", path: []string{"jne"}, header: map[string]string{"X-Webhook-Secret": "contract"}, want: 204, body: obj{"orderId": kept, "externalStatus": "in_transit"}})
 	require.Zero(t, c.db.Int(`SELECT count(*) FROM domain_events WHERE aggregate_id = $1`, shipment), "no mail about a parcel nobody is to get")
 }
@@ -272,6 +274,60 @@ func TestCardUnderReviewKeepsItsOrder(t *testing.T) {
 	require.Equal(t, "PAID PARTIALLY_REFUNDED", c.status(order))
 	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM payment_events e JOIN payments p ON p.id = e.payment_id WHERE p.order_id = $1 AND e.status = 'FAILED'`, order))
 	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2`, c.owner.id, order))
+}
+
+// Staff can confirm a card that is under review. When Midtrans refuses it then, they were wrong.
+func TestRefusalOfAPaymentThatStaffConfirmed(t *testing.T) {
+	c := newContract(t)
+	order := c.order(c.seedCatalog("rs"), c.address())
+	callback := c.midtransCallback(order, "capture")
+	callback["fraud_status"] = "challenge"
+	hook := request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: callback}
+	c.call(hook)
+	c.call(request{op: "POST /api/v1/admin/orders/{id}/confirm-payment", path: []string{order}, as: c.owner, want: 200, body: obj{"method": "gateway"}})
+	status := request{op: "PATCH /api/v1/admin/orders/{id}/status", path: []string{order}, as: c.owner, want: 204, body: obj{"status": "PACKED"}}
+	c.call(status)
+	hook.body = c.midtransCallback(order, "deny")
+	c.call(hook)
+	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2`, c.owner.id, order))
+	status.body = obj{"status": "CANCELLED"}
+	c.call(status)
+}
+
+// The order stays paid when only its second payment is taken back.
+func TestSecondPaymentTakenBack(t *testing.T) {
+	c := newContract(t)
+	order := c.order(c.seedCatalog("sp"), c.address())
+	c.call(request{op: "POST /api/v1/admin/orders/{id}/confirm-payment", path: []string{order}, as: c.owner, want: 200})
+	status := request{op: "PATCH /api/v1/admin/orders/{id}/status", path: []string{order}, as: c.owner, want: 204, body: obj{"status": "PACKED"}}
+	c.call(status)
+	for _, step := range []string{"settlement", "cancel"} {
+		c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(order, step)})
+	}
+	require.Contains(t, c.db.Str(`SELECT body FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2`, c.owner.id, order), "tetap lunas")
+	status.body, status.want = obj{"status": "CANCELLED"}, 409
+	c.call(status)
+}
+
+func TestEndlessStock(t *testing.T) {
+	c := newContract(t)
+	item := c.seedCatalog("es")
+	many := list{}
+	for i := range 3 {
+		many = append(many, obj{"sku": fmt.Sprintf("ES%d-%s", i, c.run), "stock": 999_999_999})
+	}
+	save := request{op: "PATCH /api/v1/admin/products/{id}", path: []string{item.id}, as: c.owner, want: 204, body: obj{"variants": many}}
+	c.call(save)
+	c.call(request{op: "GET /api/v1/products", want: 200})
+	c.call(request{op: "GET /api/v1/products/{slug}", path: []string{item.slug}, want: 200})
+	c.call(request{op: "GET /api/v1/admin/products", as: c.owner, want: 200})
+	require.EqualValues(t, 2147483647, c.call(request{op: "GET /api/v1/admin/products/{id}", path: []string{item.id}, as: c.owner, want: 200}).at("data.stock"))
+	save.body, save.want = obj{"variants": list{obj{"id": item.variant, "stock": 1_000_000_001}}}, 400
+	c.call(save)
+	stock := request{op: "PATCH /api/v1/admin/inventory/{variantId}", path: []string{item.variant}, as: c.owner, want: 400, body: obj{"stock": 1_000_000_001}}
+	c.call(stock)
+	stock.want, stock.body = 200, obj{"delta": 2_000_000_000}
+	require.EqualValues(t, 1_000_000_000, c.call(stock).at("data.stock"))
 }
 
 // Midtrans takes an order id for one payment. A second link needs its own.

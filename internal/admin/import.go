@@ -473,7 +473,7 @@ func (p *importPlan) parseRow(rec csvRecord) *importRow {
 	row.price = parseImportInt(row, "price", math.MaxInt64)
 	row.compareAt = parseImportInt(row, "compare_at", math.MaxInt64)
 	row.variantPrice = parseImportInt(row, "variant_price", math.MaxInt64)
-	row.stock = parseImportInt(row, "stock", math.MaxInt32)
+	row.stock = parseImportInt(row, "stock", common.MaxStock)
 	row.stockBaseline = parseImportInt(row, "stock_baseline", math.MaxInt32)
 	row.threshold = parseImportInt(row, "low_stock_threshold", int64(catalog.MaxLowStockThreshold))
 	if raw := strings.ToLower(row.cell("status")); raw != "" {

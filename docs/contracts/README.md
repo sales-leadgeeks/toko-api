@@ -196,7 +196,9 @@ The lists of support tickets and the staff lists of customers and inventory answ
 | Login, password reset, email resend and two-factor together, per address | 10 in 300 s | `RATE_LIMIT_LOGIN` |
 | Wrong passwords, per account | 50 in 900 s | `RATE_LIMIT_LOGIN_ACCOUNT` |
 | New accounts, per address | 60 in 300 s | `RATE_LIMIT_REGISTER` |
-| Password reset, email resend and the mail after a registration, per email address | 5 in 3600 s | `RATE_LIMIT_ACCOUNT_MAIL` |
+| Password reset, per email address | 5 in 3600 s | `RATE_LIMIT_ACCOUNT_MAIL` |
+| Email resend and the mail after a registration, per email address | 5 in 3600 s | `RATE_LIMIT_ACCOUNT_MAIL` |
+| Mail after registrations and newsletter subscriptions, all together | 500 in 3600 s | `RATE_LIMIT_STRANGER_MAIL` |
 | Newsletter, per address | 30 in 300 s | `RATE_LIMIT_NEWSLETTER` |
 | Newsletter subscription, per email address | 5 in 3600 s | `RATE_LIMIT_NEWSLETTER_ADDRESS` |
 | Test push, per user | 5 in 60 s | `RATE_LIMIT_PUSH_TEST` |
