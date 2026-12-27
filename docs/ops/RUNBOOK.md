@@ -21,7 +21,7 @@
 
 ### Mitigation
 - Immediate: Disable checkout at the storefront or ingress while the provider is unavailable; this repository has no runtime `PAYMENT_ENABLED` flag.
-- Failover: If a secondary provider is configured (e.g., Xendit), update `PAYMENT_PROVIDER=xendit` and its credentials, then roll out the change.
+- Failover: If a secondary provider is configured (e.g., Xendit), update `PAYMENT_PROVIDER=xendit` and its credentials (`XENDIT_SECRET_KEY` and `XENDIT_CALLBACK_TOKEN`; the API does not start without the token), then roll out the change.
 - Workaround: Instruct users to use bank transfer (VA) which may route through different integration path.
 
 ### Resolution
@@ -131,6 +131,12 @@
 - Without the secret the API accepts courier webhooks only when `APP_ENV=development` (one warning log per request) and answers `401 UNAUTHORIZED` in every other environment, so a staging/production deploy without it rejects all courier callbacks.
 - The API logs `SHIPPING_WEBHOOK_SECRET is not set: courier webhooks are rejected outside development` at startup whenever it is unset. `APP_ENV` defaults to `development`, so treat that warning on a deployed instance as a misconfiguration (set `APP_ENV` and the secret).
 - Rotation: deploy the new value to the API and the courier at the same time; requests with the old value get `401` until the courier switches (couriers retry failed callbacks).
+
+## Deploy prerequisite: Xendit callback token
+- `POST /api/v1/webhooks/payment/xendit` accepts a callback only when its `x-callback-token` header equals `XENDIT_CALLBACK_TOKEN` (Xendit dashboard: Settings, Webhooks, verification token). With `PAYMENT_PROVIDER=xendit` the API refuses to start without the variable: `XENDIT_CALLBACK_TOKEN is required when PAYMENT_PROVIDER=xendit`. The worker starts without it.
+- With another active provider the variable is optional; every Xendit callback is then answered `401 INVALID_SIGNATURE`. Keep it set while old Xendit invoices can still be paid.
+- Set it before the release is deployed: `docs/OPERATOR_TODO.md` OP-03.
+- Rotation: change the token in the dashboard and in the API environment at the same time and restart the API. Callbacks sent in between get `401` and are retried by Xendit.
 
 ## Expired stock reservations
 - There is no separate reservation sweep: unpaid orders are expired, and their stock and flash-sale quota released, by the worker's `checkout_expiry` periodic job once the payment deadline plus `JOB_CHECKOUT_EXPIRY_GRACE_SEC` has passed (see "Periodic jobs"). The job only runs with `WORKER_JOBS_ENABLED=true` (default `false`); until it is enabled, abandoned `PENDING_PAYMENT` orders keep their stock reserved (checkout no longer sweeps expired reservations). `RESERVATION_SWEEP_INTERVAL_SEC` / `RESERVATION_SWEEP_BATCH` no longer exist.

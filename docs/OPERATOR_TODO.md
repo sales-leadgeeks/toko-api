@@ -29,3 +29,23 @@ to verify and how to roll back.
 - **Verify:** `journalctl -u toko-worker | grep periodic-jobs` shows
   `component started`.
 - **Roll back:** set it to `false` and restart the worker.
+
+## OP-03 Set the Xendit callback token before the release
+
+- **What:** set `XENDIT_CALLBACK_TOKEN` in the environment of `toko-api` **before** the
+  release is deployed, if `PAYMENT_PROVIDER=xendit` or if Xendit invoices created earlier
+  can still be paid. Nothing to do when Xendit was never used.
+- **Why:** Xendit callbacks are accepted only with this token. With
+  `PAYMENT_PROVIDER=xendit` and no token the API refuses to start, so the deploy fails
+  after the binaries were replaced.
+- **How:** copy the callback verification token from the Xendit dashboard (Settings,
+  Webhooks). Add `XENDIT_CALLBACK_TOKEN=<token>` to `/opt/toko-api/.env`. No restart is
+  needed before the deploy; the deploy restarts the service.
+- **Verify:** before the deploy,
+  `grep -c '^XENDIT_CALLBACK_TOKEN=.' /opt/toko-api/.env` prints `1`. After it,
+  `systemctl is-active toko-api` prints `active`, and a test webhook sent from the Xendit
+  dashboard is not answered with `401` (a test invoice that does not exist here gets `400`
+  or `404`).
+- **Roll back:** the previous release reads the same variable, so leave it set. If the
+  API does not start (`journalctl -u toko-api` shows `XENDIT_CALLBACK_TOKEN is required`),
+  add the token and run `sudo systemctl restart toko-api`.

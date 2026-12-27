@@ -17,6 +17,8 @@ Define a **`payment.Provider` interface** with methods `CreateIntent` and `Verif
 
 The active provider is selected at startup via `PAYMENT_PROVIDER` env var. Webhook handlers dispatch based on the `{provider}` URL parameter.
 
+`VerifyWebhook` authenticates the callback with the provider's own secret (Midtrans server key, Xendit callback token) and reports which payment it is about: `PaymentRef` for a provider that names the payment (Xendit invoice id, stored as `payments.intent_token`), or only the order id for one that does not (Midtrans), in which case the order's latest payment is meant.
+
 Shared concerns:
 - Redis-based replay protection prevents double-processing of webhook callbacks.
 - Idempotent payment intent creation via the `Idem` middleware.
