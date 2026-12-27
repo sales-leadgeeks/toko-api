@@ -199,5 +199,5 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   Waiting for the gateway would keep the return open for days in the normal case.
 - 2026-12-27: Order mail also goes to addresses that are not confirmed, since it is about a
   purchase. In mail of stores that are not the operator's, links in titles and names are left out.
-- 2026-12-27: Every usable voucher code is public in `GET /vouchers`, as documented. A code for
-  one person should have `usageLimit` 1 and be sent out just before its `validFrom`.
+- 2026-12-27: `GET /vouchers` lists every usable code, as documented and as the storefront's
+  voucher page expects. Codes for single customers would need a field that hides them.

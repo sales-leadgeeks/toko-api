@@ -191,7 +191,7 @@ func TestAlertsOfOtherStoresGoToConfirmedAddressesOnly(t *testing.T) {
 			people = append(people, a)
 		}
 		c.call(request{op: "PATCH /api/v1/admin/products/{id}", path: []string{item.id}, as: c.owner, want: 204, body: obj{"price": 90000}})
-		_, err := (&alerts.Dispatcher{Pool: c.db.Pool, Q: c.db.Q, Home: home}).Flush(context.Background())
+		_, err := (&alerts.Dispatcher{Pool: c.db.Pool, Q: c.db.Q, Home: home, BatchSize: 10000, MaxSubscriptions: 10000}).Flush(context.Background())
 		require.NoError(t, err)
 		mailed := func(a account) string {
 			return c.db.Str(`SELECT coalesce(payload->>'email', '') FROM domain_events WHERE topic = 'alert.price_drop' AND payload->>'userId' = $1`, a.id)
