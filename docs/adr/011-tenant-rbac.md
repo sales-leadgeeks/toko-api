@@ -37,6 +37,11 @@ authorization boundary at the tenant membership.
   for existing global admins, so their access is unchanged; 000056 validates
   the constraint without blocking readers.
 - Audit sampling only drops safe methods; every mutation is recorded.
+- Customer routes filter by tenant and user. A row of another customer or tenant
+  is answered like one that does not exist, so its existence is not revealed. A
+  cart that belongs to a customer needs that customer's token; guests use their
+  own cart by its id. `cmd/api/access_routes_test.go` states who may call every
+  route, and `TestAccessMatrix` proves it against the real router and database.
 
 ## Consequences
 

@@ -8,8 +8,6 @@ import (
 	"mime/multipart"
 	"net/textproto"
 	"time"
-
-	"github.com/stretchr/testify/require"
 )
 
 // catalogItem is a published product with one variant in stock.
@@ -192,7 +190,7 @@ func (c *contract) shopping() {
 	c.call(request{op: "POST /api/v1/payments/intent", as: c.customer, want: 404, body: obj{"orderId": unknownID, "channel": "snap"}})
 	c.call(request{op: "GET /api/v1/payments/{orderId}/status", path: []string{manual}, as: c.customer, want: 200})
 	c.call(request{op: "GET /api/v1/payments/{orderId}/instructions", path: []string{manual}, as: c.customer, want: 200})
-	proof, proofType := multipartFile(c, "proof", "proof.png", "image/png", []byte("proof"))
+	proof, proofType := multipartBody("proof", "proof.png", "image/png", []byte("proof"))
 	c.call(request{op: "POST /api/v1/payments/{orderId}/proof", path: []string{manual}, as: c.customer, raw: proof, contentType: proofType, want: 201})
 	c.call(request{op: "POST /api/v1/orders/{orderId}/cancel", path: []string{cancelled}, as: c.customer, want: 200})
 	c.call(request{op: "POST /api/v1/orders/{orderId}/cancel", path: []string{cancelled}, as: c.customer, want: 400})
@@ -265,17 +263,15 @@ func (c *contract) midtransCallback(order, status string) obj {
 	return obj{"order_id": order, "status_code": "200", "gross_amount": amount, "transaction_status": status, "signature_key": hex.EncodeToString(sum[:])}
 }
 
-func multipartFile(c *contract, field, name, contentType string, content []byte) ([]byte, string) {
-	c.t.Helper()
+// multipartBody is a form with one file. Writing to memory cannot fail.
+func multipartBody(field, name, contentType string, content []byte) ([]byte, string) {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
-	part, err := w.CreatePart(textproto.MIMEHeader{
+	part, _ := w.CreatePart(textproto.MIMEHeader{
 		"Content-Disposition": {fmt.Sprintf(`form-data; name="%s"; filename="%s"`, field, name)},
 		"Content-Type":        {contentType},
 	})
-	require.NoError(c.t, err)
-	_, err = part.Write(content)
-	require.NoError(c.t, err)
-	require.NoError(c.t, w.Close())
+	_, _ = part.Write(content)
+	_ = w.Close()
 	return buf.Bytes(), w.FormDataContentType()
 }

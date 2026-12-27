@@ -51,14 +51,14 @@ func (c *contract) staffCatalog() {
 	c.call(request{op: "POST /api/v1/admin/products/bulk/status", as: c.owner, want: 200, body: obj{"items": list{obj{"productId": item.id, "status": "draft"}}}})
 
 	export := c.call(request{op: "GET /api/v1/admin/products/export", as: c.owner, want: 200})
-	upload, uploadType := multipartFile(c, "file", "products.csv", "text/csv", export.raw)
+	upload, uploadType := multipartBody("file", "products.csv", "text/csv", export.raw)
 	c.call(request{op: "POST /api/v1/admin/products/import", query: "type=products&dryRun=true", as: c.owner, raw: upload, contentType: uploadType, want: 200})
 	for csv, want := range map[string]int{
 		"sku,stock\r\nSKU-" + item.slug + ",12\r\n": 200, // changes a row
 		"sku,stock\r\nunknown,12\r\n":               422,
 		"sku\r\n":                                   400,
 	} {
-		upload, uploadType = multipartFile(c, "file", "stock.csv", "text/csv", []byte(csv))
+		upload, uploadType = multipartBody("file", "stock.csv", "text/csv", []byte(csv))
 		c.call(request{op: "POST /api/v1/admin/products/import", query: "type=stock&dryRun=false", as: c.owner, raw: upload, contentType: uploadType, want: want})
 	}
 
