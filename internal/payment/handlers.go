@@ -4,14 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/noah-isme/backend-toko/internal/cart"
@@ -174,81 +171,4 @@ func (h *Handler) Instructions(w http.ResponseWriter, r *http.Request) {
 		steps = []string{"Klik tombol Lanjut ke Pembayaran untuk memilih bank, e-wallet, atau kartu.", "Selesaikan pembayaran di halaman penyedia pembayaran.", "Jika membayar di luar halaman gateway, unggah bukti pembayaran di bawah ini."}
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{"provider": provider, "channel": channel, "steps": steps, "bank": map[string]any{"name": h.BankName, "accountName": h.BankAccountName, "accountNumber": h.BankAccountNumber}, "qrUrl": h.QRURL}})
-}
-
-// UploadProof stores a payment proof privately against the authenticated order.
-func (h *Handler) UploadProof(w http.ResponseWriter, r *http.Request) {
-	if h == nil || h.Q == nil || h.Pool == nil {
-		common.JSONError(w, 500, "PAYMENT_NOT_CONFIGURED", "payment handler unavailable", nil)
-		return
-	}
-	userID, ok := common.UserID(r.Context())
-	if !ok {
-		common.JSONError(w, 401, "UNAUTHORIZED", "login required", nil)
-		return
-	}
-	orderID, err := cart.ToUUID(chi.URLParam(r, "orderId"))
-	if err != nil {
-		common.JSONError(w, 400, "BAD_REQUEST", "invalid orderId", nil)
-		return
-	}
-	userUUID, err := cart.ToUUID(userID)
-	if err != nil {
-		common.JSONError(w, 401, "UNAUTHORIZED", "invalid user", nil)
-		return
-	}
-	order, err := h.Q.GetOrderByIDForUser(r.Context(), dbgen.GetOrderByIDForUserParams{ID: orderID, UserID: userUUID})
-	if err != nil {
-		common.JSONError(w, 404, "NOT_FOUND", "order not found", nil)
-		return
-	}
-	// A proof keeps an order from expiring for the proof hold window, so it is
-	// only accepted while the order can still be paid.
-	if order.Status != dbgen.OrderStatusPENDINGPAYMENT {
-		common.JSONError(w, http.StatusConflict, "INVALID_STATE", "payment proof can only be uploaded for pending orders", nil)
-		return
-	}
-	if err := r.ParseMultipartForm(5 << 20); err != nil {
-		common.JSONError(w, 400, "BAD_REQUEST", "payment proof must be a file up to 5MB", nil)
-		return
-	}
-	file, header, err := r.FormFile("proof")
-	if err != nil {
-		common.JSONError(w, 400, "BAD_REQUEST", "proof file is required", nil)
-		return
-	}
-	content, err := io.ReadAll(io.LimitReader(file, 5<<20+1))
-	closeErr := file.Close()
-	if err != nil || closeErr != nil || len(content) > 5<<20 {
-		common.JSONError(w, 400, "BAD_REQUEST", "payment proof must be a file up to 5MB", nil)
-		return
-	}
-	contentType := header.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
-	// Insert under the order row lock, re-checking the status, so a proof can
-	// never land on an order the checkout-expiry job is expiring right now.
-	var proofID pgtype.UUID
-	stillPending := true
-	err = pgx.BeginFunc(r.Context(), h.Pool, func(tx pgx.Tx) error {
-		var status string
-		if err := tx.QueryRow(r.Context(), `SELECT status::text FROM orders WHERE id = $1 FOR UPDATE`, orderID).Scan(&status); err != nil {
-			return err
-		}
-		if status != string(dbgen.OrderStatusPENDINGPAYMENT) {
-			stillPending = false
-			return nil
-		}
-		return tx.QueryRow(r.Context(), `INSERT INTO payment_proofs(order_id,user_id,filename,content_type,content) VALUES($1,$2,$3,$4,$5) RETURNING id`, orderID, userUUID, header.Filename, contentType, content).Scan(&proofID)
-	})
-	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to store payment proof", nil)
-		return
-	}
-	if !stillPending {
-		common.JSONError(w, http.StatusConflict, "INVALID_STATE", "payment proof can only be uploaded for pending orders", nil)
-		return
-	}
-	common.JSON(w, http.StatusCreated, map[string]any{"data": map[string]any{"id": cart.UUIDString(proofID), "orderId": cart.UUIDString(orderID), "filename": header.Filename}})
 }

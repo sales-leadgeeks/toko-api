@@ -133,6 +133,10 @@ Common error codes: `UNAUTHORIZED`, `BAD_REQUEST`, `NOT_FOUND`, `STATUS_ERROR`.
 
 - `GET /api/v1/payments/{orderId}/instructions` returns the configured method-specific steps, bank details, and QR URL.
 - `POST /api/v1/payments/{orderId}/proof` accepts a multipart `proof` file up to 5 MB and stores it privately against the order.
+  - The file is a JPEG, PNG, WebP, GIF or HEIC image or a PDF. Its content decides, not its name:
+    `415 UNSUPPORTED_MEDIA_TYPE` for anything else.
+  - `409 PROOF_LIMIT_REACHED` when the order already has 10 proofs.
+  - Staff read them with `GET /api/v1/admin/orders/{id}/payment-proofs` (see admin.md).
   - `409 INVALID_STATE` (`"payment proof can only be uploaded for pending orders"`) when the order
     is not `pending_payment` (expired, cancelled or paid). Hide or disable the upload for those
     orders and handle the 409.

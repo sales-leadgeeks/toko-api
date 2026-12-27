@@ -55,6 +55,7 @@ release, so its state stays `planned`.
 | [WEB-20](#web-20-two-factor-sign-in-for-staff) | Two-factor sign-in for staff | planned | 3 |
 | [WEB-21](#web-21-error-messages) | Error messages | planned | 3 |
 | [WEB-22](#web-22-signed-in-devices) | Signed-in devices | planned | 3 |
+| [WEB-23](#web-23-payment-proofs-for-staff) | Payment proofs (admin) | planned | 3 |
 | [WEB-30](#web-30-product-images) | Product images (admin) | planned | 4 |
 | [WEB-31](#web-31-search-facets-and-corrections) | Search facets and corrections | planned | 4 |
 | [WEB-32](#web-32-low-stock-alerts) | Low-stock alerts (admin) | planned | 4 |
@@ -533,6 +534,27 @@ of an old value ends the session with `401`.
 
 **UI:** mark the current device and show "last active". No change is needed for
 `POST /auth/refresh`.
+
+### WEB-23 Payment proofs for staff
+
+- **State:** planned. **Built**, waits for its release.
+- **Role:** `orders:read`
+- **Flag:** none
+
+| Endpoint | Answer |
+|---|---|
+| `GET /admin/orders/{id}/payment-proofs` | `{"data": [{"id", "filename", "contentType", "size", "createdAt"}]}`, oldest first |
+| `GET /admin/orders/{id}/payment-proofs/{proofId}` | the file |
+
+The upload `POST /payments/{orderId}/proof` now accepts files up to the documented
+5 MB (it stopped at 1 MB). It recognises the file by its content and answers `415
+UNSUPPORTED_MEDIA_TYPE` for anything but an image or a PDF, and `409
+PROOF_LIMIT_REACHED` when the order has 10 proofs. The current storefront already
+translates the `415`.
+
+**UI:** on the admin order page, next to "confirm payment", list the proofs. Load a
+file with `fetch` and the token, then show it from a blob URL. `image/heic` files
+have no preview in most browsers: offer the download.
 
 ### WEB-21 Error messages
 

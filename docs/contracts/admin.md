@@ -527,6 +527,19 @@ Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `MISSING_TENANT`
 
 ---
 
+## 6.8b Payment Proofs
+
+| Endpoint | Answer |
+|---|---|
+| `GET /api/v1/admin/orders/{id}/payment-proofs` | `{"data": [{"id", "filename", "contentType", "size", "createdAt"}]}`, oldest first |
+| `GET /api/v1/admin/orders/{id}/payment-proofs/{proofId}` | the file, as an attachment |
+
+Permission `orders:read`. The files need the bearer token, so load them with `fetch`
+and show a blob URL; an `<img src>` to the API does not work. An order or proof of
+another store answers `404 NOT_FOUND`.
+
+---
+
 ## 6.8a Confirm Manual Payment
 
 ```http

@@ -96,3 +96,34 @@ func TestAllowCORSPreflightAllowsIdempotencyKey(t *testing.T) {
 		}
 	}
 }
+
+func TestHeadersMiddlewareOnProxiedAndPrivateAnswers(t *testing.T) {
+	middleware := Headers{Enable: true, EnableHSTS: true}
+	handler := middleware.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	for _, tc := range []struct {
+		path, authorization, proto string
+		hsts, noStore              bool
+	}{
+		{path: "/api/v1/products"},
+		{path: "/api/v1/products", proto: "https", hsts: true},
+		{path: "/api/v1/orders", authorization: "Bearer x", noStore: true},
+		{path: "/api/v1/auth/login", noStore: true},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://example.com"+tc.path, nil)
+		if tc.authorization != "" {
+			req.Header.Set("Authorization", tc.authorization)
+		}
+		req.Header.Set("X-Forwarded-Proto", tc.proto)
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if got := rr.Header().Get("Strict-Transport-Security") != ""; got != tc.hsts {
+			t.Errorf("%+v: hsts = %v", tc, got)
+		}
+		if got := rr.Header().Get("Cache-Control") == "no-store"; got != tc.noStore {
+			t.Errorf("%+v: no-store = %v", tc, got)
+		}
+		if rr.Header().Get("Content-Security-Policy") == "" {
+			t.Errorf("%+v: no content security policy", tc)
+		}
+	}
+}

@@ -26,6 +26,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/obs"
 	"github.com/noah-isme/backend-toko/internal/queue"
@@ -363,7 +364,7 @@ func (d *Dispatcher) deliver(ctx context.Context, ep dbgen.WebhookEndpoint, ev d
 	defer func() {
 		_ = resp.Body.Close()
 	}()
-	responseBody, err := io.ReadAll(resp.Body)
+	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, maxStoredResponse))
 	if err != nil {
 		span.RecordError(err)
 		return resp.StatusCode, "", err
@@ -372,11 +373,14 @@ func (d *Dispatcher) deliver(ctx context.Context, ep dbgen.WebhookEndpoint, ev d
 	return resp.StatusCode, string(responseBody), nil
 }
 
+// maxStoredResponse bounds what is kept of a receiver's answer.
+const maxStoredResponse = 16 << 10
+
 func (d *Dispatcher) httpClient() *resilience.HTTPClient {
 	if d.HTTP != nil {
 		return d.HTTP
 	}
-	base := HttpClient(5000, false)
+	base := HttpClient(5*time.Second, false, false)
 	d.HTTP = &resilience.HTTPClient{
 		Client:      base,
 		Breaker:     resilience.NewBreaker(5, 0.5, 30*time.Second),
@@ -426,22 +430,16 @@ func ComputeSignature(secret string, ts int64, eventID string, body []byte) stri
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// HttpClient returns an HTTP client configured for webhook delivery.
-func HttpClient(timeoutMs int, insecure bool) *http.Client {
-	if timeoutMs <= 0 {
-		timeoutMs = 5000
+// HttpClient returns the client for webhook deliveries. It does not follow
+// redirects and connects to public addresses only, unless allowPrivate is set.
+func HttpClient(timeout time.Duration, insecureTLS, allowPrivate bool) *http.Client {
+	client := common.NewOutboundHTTPClient(timeout, allowPrivate)
+	if transport, ok := client.Transport.(*http.Transport); ok && insecureTLS {
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // opt-in, WEBHOOK_ALLOW_INSECURE_TLS
 	}
-	transport := &http.Transport{}
-	if insecure {
-		transport.TLSClientConfig = insecureTLSConfig
-	}
-	return &http.Client{
-		Timeout:   time.Duration(timeoutMs) * time.Millisecond,
-		Transport: otelhttp.NewTransport(transport),
-	}
+	client.Transport = otelhttp.NewTransport(client.Transport)
+	return client
 }
-
-var insecureTLSConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec
 
 // ReplayProtector guards against sending duplicate deliveries within a TTL.
 type ReplayProtector interface {

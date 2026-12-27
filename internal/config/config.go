@@ -120,38 +120,41 @@ type Config struct {
 	WebhookBackoffBaseSec         int
 	WebhookRequestTimeout         time.Duration
 	WebhookAllowInsecureTLS       bool
-	WebhookReplayTTL              time.Duration
-	EventWorkerConcurrency        int
-	CircuitPaymentMinReq          int
-	CircuitPaymentFailureRate     float64
-	CircuitPaymentOpenFor         time.Duration
-	CircuitShippingMinReq         int
-	CircuitShippingFailureRate    float64
-	CircuitShippingOpenFor        time.Duration
-	CircuitWebhookMinReq          int
-	CircuitWebhookFailureRate     float64
-	CircuitWebhookOpenFor         time.Duration
-	RetryBase                     time.Duration
-	RetryMaxAttempts              int
-	RetryJitterPercent            float64
-	OutboundTimeout               time.Duration
-	QueueVisibilityTimeout        time.Duration
-	QueueMaxAttempts              int
-	QueueBackoffBase              time.Duration
-	QueueBackoffJitter            float64
-	QueueDLQRetentionDays         int
-	QueueConcurrencyWebhook       int
-	QueueConcurrencyEmail         int
-	QueueConcurrencyAnalytics     int
-	LockTTL                       time.Duration
-	LockRetryBackoff              time.Duration
-	WorkerShutdownGrace           time.Duration
-	WorkerHeartbeatInterval       time.Duration
-	WorkerJobSoftDeadline         time.Duration
-	APIMaxShutdownGrace           time.Duration
-	EnableAPIEmbeddedWorkers      bool
-	AdminDLQPageSize              int
-	ProductSalesRefresh           time.Duration // worker recompute interval for product_sales (popularity sort); 0 disables
+	// WebhookAllowPrivateTargets lets webhooks reach loopback and private
+	// addresses (WEBHOOK_ALLOW_PRIVATE_TARGETS); on in development only.
+	WebhookAllowPrivateTargets bool
+	WebhookReplayTTL           time.Duration
+	EventWorkerConcurrency     int
+	CircuitPaymentMinReq       int
+	CircuitPaymentFailureRate  float64
+	CircuitPaymentOpenFor      time.Duration
+	CircuitShippingMinReq      int
+	CircuitShippingFailureRate float64
+	CircuitShippingOpenFor     time.Duration
+	CircuitWebhookMinReq       int
+	CircuitWebhookFailureRate  float64
+	CircuitWebhookOpenFor      time.Duration
+	RetryBase                  time.Duration
+	RetryMaxAttempts           int
+	RetryJitterPercent         float64
+	OutboundTimeout            time.Duration
+	QueueVisibilityTimeout     time.Duration
+	QueueMaxAttempts           int
+	QueueBackoffBase           time.Duration
+	QueueBackoffJitter         float64
+	QueueDLQRetentionDays      int
+	QueueConcurrencyWebhook    int
+	QueueConcurrencyEmail      int
+	QueueConcurrencyAnalytics  int
+	LockTTL                    time.Duration
+	LockRetryBackoff           time.Duration
+	WorkerShutdownGrace        time.Duration
+	WorkerHeartbeatInterval    time.Duration
+	WorkerJobSoftDeadline      time.Duration
+	APIMaxShutdownGrace        time.Duration
+	EnableAPIEmbeddedWorkers   bool
+	AdminDLQPageSize           int
+	ProductSalesRefresh        time.Duration // worker recompute interval for product_sales (popularity sort); 0 disables
 
 	// JobsConfig holds the worker's periodic job settings (internal/jobs).
 	JobsConfig
@@ -300,6 +303,7 @@ func Load() (*Config, error) {
 		WebhookBackoffBaseSec:      parsePositiveIntAllowZero(k.String("WEBHOOK_BACKOFF_BASE_SEC"), 5),
 		WebhookRequestTimeout:      time.Duration(parsePositiveIntAllowZero(k.String("WEBHOOK_REQUEST_TIMEOUT_MS"), 5000)) * time.Millisecond,
 		WebhookAllowInsecureTLS:    parseBool(k.String("WEBHOOK_ALLOW_INSECURE_TLS")),
+		WebhookAllowPrivateTargets: parseBoolWithDefault(k.String("WEBHOOK_ALLOW_PRIVATE_TARGETS"), strings.EqualFold(strings.TrimSpace(valueOrDefault(k.String("APP_ENV"), "development")), "development")),
 		WebhookReplayTTL:           time.Duration(parsePositiveIntAllowZero(k.String("WEBHOOK_REPLAY_TTL_SEC"), 600)) * time.Second,
 		EventWorkerConcurrency:     parsePositiveIntAllowZero(k.String("EVENT_WORKER_CONCURRENCY"), 1),
 		CircuitPaymentMinReq:       parsePositiveIntAllowZero(k.String("CB_PAYMENT_MIN_REQUESTS"), 20),

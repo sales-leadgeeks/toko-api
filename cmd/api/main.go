@@ -431,7 +431,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	// backlogged worker would let a re-dispatch queue a second copy.
 	notifyQueue := taskQueue
 	notifyQueue.DedupTTL = cfg.OutboxRelayMaxAge
-	webhookHTTPClient := notify.HttpClient(int(cfg.WebhookRequestTimeout/time.Millisecond), cfg.WebhookAllowInsecureTLS)
+	webhookHTTPClient := notify.HttpClient(cfg.WebhookRequestTimeout, cfg.WebhookAllowInsecureTLS, cfg.WebhookAllowPrivateTargets)
 	dispatcher := &notify.Dispatcher{
 		Store: notifyStore,
 		HTTP: &resilience.HTTPClient{
@@ -638,6 +638,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		Locker:          &lock.Locker{R: redisClient, RetryBackoff: cfg.LockRetryBackoff},
 		LockTTL:         cfg.LockTTL,
 	}
+	proofHandler := &payment.ProofHandler{Pool: pool, Q: queries}
 	paymentHandler := &payment.Handler{Svc: paymentSvc, Q: queries, Pool: pool, BankName: cfg.PaymentBankName, BankAccountName: cfg.PaymentBankAccountName, BankAccountNumber: cfg.PaymentBankAccountNumber, QRURL: cfg.PaymentQRURL}
 
 	checkoutSvc := &checkout.Service{
@@ -905,9 +906,9 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	if strings.TrimSpace(corsOrigins) != "" {
 		r.Use(security.AllowCORS(corsOrigins))
 	}
-	// The CSV import has its own 5 MiB cap (enforced in the handler), so it is
-	// exempt from the global limit; every other route keeps bodyLimitBytes.
-	r.Use(security.BodyLimit{Max: int64(bodyLimitBytes), Overrides: admin.BodyLimitOverrides()}.Middleware)
+	// File uploads have a limit of their own; every other route keeps bodyLimitBytes.
+	bodyLimits := append(admin.BodyLimitOverrides(), payment.ProofBodyLimit())
+	r.Use(security.BodyLimit{Max: int64(bodyLimitBytes), Overrides: bodyLimits}.Middleware)
 	if csrfEnabled {
 		r.Use(security.CSRF{
 			Header:         csrfHeader,
@@ -1133,6 +1134,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 			AdminReports:   adminReports,
 			Invoices:       invoiceHandler,
 			Payments:       webhookHandler,
+			Proofs:         proofHandler,
 			Newsletter:     newsletterHandler,
 			Analytics:      analyticsHandler,
 			Staff:          staffHandler,
@@ -1149,7 +1151,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 			})
 			p.Get("/{orderId}/status", paymentHandler.Status)
 			p.Get("/{orderId}/instructions", paymentHandler.Instructions)
-			p.Post("/{orderId}/proof", paymentHandler.UploadProof)
+			p.Post("/{orderId}/proof", proofHandler.Upload)
 		})
 
 		v.Post("/webhooks/shipping/{courier}", shipWebhook.Handle)
@@ -1158,7 +1160,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 
 	// Fail fast if a body-limit override no longer names a mounted route
 	// (e.g. the admin prefix moved): CSV imports would silently get 413.
-	if err := checkBodyLimitOverrides(r, admin.BodyLimitOverrides()); err != nil {
+	if err := checkBodyLimitOverrides(r, bodyLimits); err != nil {
 		return nil, fmt.Errorf("body limit overrides: %w", err)
 	}
 

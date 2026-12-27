@@ -177,6 +177,9 @@ type Querier interface {
 	CountNotifications(ctx context.Context, arg CountNotificationsParams) (int64, error)
 	CountOrderItems(ctx context.Context, orderID pgtype.UUID) (int64, error)
 	CountOrdersForUser(ctx context.Context, userID pgtype.UUID) (int64, error)
+	// Run it after LockOrderForProof, as a statement of its own: only then does it
+	// see the proofs of the request the lock waited for.
+	CountPaymentProofs(ctx context.Context, orderID pgtype.UUID) (int64, error)
 	CountProductQuestions(ctx context.Context, arg CountProductQuestionsParams) (int64, error)
 	// Search predicate shared by every public list/facet query below:
 	//   match_mode 'fts'   -> websearch_to_tsquery('simple', q) against the stored
@@ -216,6 +219,7 @@ type Querier interface {
 	// was introduced; it is empty for anything that looks like a hash.
 	CreatePasswordReset(ctx context.Context, arg CreatePasswordResetParams) (PasswordReset, error)
 	CreatePayment(ctx context.Context, arg CreatePaymentParams) (Payment, error)
+	CreatePaymentProof(ctx context.Context, arg CreatePaymentProofParams) (pgtype.UUID, error)
 	CreatePushSubscription(ctx context.Context, arg CreatePushSubscriptionParams) (PushSubscription, error)
 	// Every statement is scoped to the tenant and the product. Votes belong to a
 	// question, so they are only changed after LockQuestion found it.
@@ -325,6 +329,7 @@ type Querier interface {
 	// first and is seen here, or waits until the invoice row is committed.
 	GetOrderStatusForInvoice(ctx context.Context, arg GetOrderStatusForInvoiceParams) (OrderStatus, error)
 	GetOrderThumbnail(ctx context.Context, orderID pgtype.UUID) (string, error)
+	GetPaymentProof(ctx context.Context, arg GetPaymentProofParams) (GetPaymentProofRow, error)
 	GetPersonalizedRecommendations(ctx context.Context, arg GetPersonalizedRecommendationsParams) ([]GetPersonalizedRecommendationsRow, error)
 	GetProductBySlug(ctx context.Context, arg GetProductBySlugParams) (GetProductBySlugRow, error)
 	GetProductDetailByTenant(ctx context.Context, arg GetProductDetailByTenantParams) (GetProductDetailByTenantRow, error)
@@ -453,6 +458,9 @@ type Querier interface {
 	// rows are locked in ascending variant_id; SKIP LOCKED so the sweep never
 	// waits on a transaction that holds the order.
 	ListOrphanExpiredReservationsForTenant(ctx context.Context, arg ListOrphanExpiredReservationsForTenantParams) ([]InventoryReservation, error)
+	// An order without proofs gives one row with a null proof; no row means that
+	// the store has no such order.
+	ListPaymentProofs(ctx context.Context, arg ListPaymentProofsParams) ([]ListPaymentProofsRow, error)
 	// Every payment of an order, newest first, locked. Callers hold the order row
 	// lock (lock order: internal/reservation) and pick the payment they act on.
 	// NO KEY UPDATE serialises with the refund flows, which lock the payment row,
@@ -523,6 +531,8 @@ type Querier interface {
 	// Upserts the tenant's counter row and takes its row lock, serializing invoice
 	// number assignment per tenant for the rest of the transaction.
 	LockInvoiceCounter(ctx context.Context, tenantID pgtype.UUID) (int64, error)
+	// The order a customer uploads a transfer proof for.
+	LockOrderForProof(ctx context.Context, arg LockOrderForProofParams) (OrderStatus, error)
 	// Phase B re-check under the order row lock. ErrNoRows means the order is
 	// locked by another transaction or is no longer pending. payment_deadline
 	// uses the same rule as ListExpiredUnpaidOrderCandidates (NULL without

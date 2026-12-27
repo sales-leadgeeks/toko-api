@@ -169,3 +169,16 @@ to verify and how to roll back.
 - **Verify:** `curl -i https://<api-host>/metrics` answers `401`, and the Prometheus
   target is up.
 - **Roll back:** remove the variable and restart.
+
+## OP-12 Check webhook endpoints on private addresses
+
+- **What:** before the release, look for outbound webhook endpoints on the server
+  itself or on a private network.
+- **Why:** deliveries now go to public addresses only.
+- **How:** run
+  `psql "$DATABASE_URL" -c "SELECT id, url, active FROM webhook_endpoints"`. If one of
+  them is on `localhost` or in a private network and is still needed, set
+  `WEBHOOK_ALLOW_PRIVATE_TARGETS=true` for `toko-api` and `toko-worker`.
+- **Verify:** after the release, `GET /api/v1/admin/webhook-deliveries` shows no new
+  failed delivery with `destination address not allowed`.
+- **Roll back:** set the variable to `true` and restart both services.

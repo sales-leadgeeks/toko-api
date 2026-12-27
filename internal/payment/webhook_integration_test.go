@@ -362,31 +362,65 @@ func TestWebhookIntegration_AdminConfirmPaymentRejectsExpiredAndForeignOrders(t 
 	require.Equal(t, http.StatusBadRequest, e.confirm(t, pending.ID, e.tenant, `{"note":"`+strings.Repeat("x", 501)+`"}`).Code)
 }
 
-func TestUploadProofRejectsNonPendingOrderIntegration(t *testing.T) {
+func TestUploadProofIntegration(t *testing.T) {
 	e := newWebhookEnv(t)
-	h := &payment.Handler{Q: e.d.Q, Pool: e.d.Pool}
+	h := &payment.ProofHandler{Q: e.d.Q, Pool: e.d.Pool}
 	r := chi.NewRouter()
-	r.Post("/payments/{orderId}/proof", func(w http.ResponseWriter, req *http.Request) {
-		h.UploadProof(w, req.WithContext(common.WithUserID(req.Context(), fx.UUIDString(e.user))))
-	})
-	upload := func(orderID pgtype.UUID) int {
+	r.Post("/payments/{orderId}/proof", h.Upload)
+	r.Get("/orders/{id}/proofs/{proofId}", h.AdminDownload)
+	image := "\x89PNG\r\n\x1a\n transfer"
+	send := func(req *http.Request, tenantID, userID pgtype.UUID) *httptest.ResponseRecorder {
+		ctx := tenant.WithTenant(common.WithUserID(req.Context(), fx.UUIDString(userID)), fx.UUIDString(tenantID))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req.WithContext(ctx))
+		return rec
+	}
+	upload := func(orderID, tenantID, userID pgtype.UUID) *httptest.ResponseRecorder {
 		var buf bytes.Buffer
 		mw := multipart.NewWriter(&buf)
 		part, err := mw.CreateFormFile("proof", "proof.png")
 		require.NoError(t, err)
-		_, _ = part.Write([]byte("png"))
+		_, _ = part.Write([]byte(image))
 		require.NoError(t, mw.Close())
 		req := httptest.NewRequest(http.MethodPost, "/payments/"+fx.UUIDString(orderID)+"/proof", &buf)
 		req.Header.Set("Content-Type", mw.FormDataContentType())
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
-		return rec.Code
+		return send(req, tenantID, userID)
 	}
 	expired := e.order(dbgen.OrderStatusEXPIRED, dbgen.PaymentStatusEXPIRED, dbgen.InventoryReservationStatusRELEASED)
-	require.Equal(t, http.StatusConflict, upload(expired.ID))
+	require.Equal(t, http.StatusConflict, upload(expired.ID, e.tenant, e.user).Code)
+
 	pending := e.order(dbgen.OrderStatusPENDINGPAYMENT, dbgen.PaymentStatusPENDING, dbgen.InventoryReservationStatusRESERVED)
-	require.Equal(t, http.StatusCreated, upload(pending.ID))
-	require.Equal(t, 1, e.d.Int(`SELECT count(*) FROM payment_proofs WHERE order_id = $1`, pending.ID))
+	otherTenant := e.d.Tenant()
+	otherUser, _ := e.d.User()
+	require.Equal(t, http.StatusNotFound, upload(pending.ID, otherTenant, e.user).Code)
+	require.Equal(t, http.StatusNotFound, upload(pending.ID, e.tenant, otherUser).Code)
+	first := upload(pending.ID, e.tenant, e.user)
+	require.Equal(t, http.StatusCreated, first.Code, first.Body.String())
+
+	var created struct {
+		Data struct{ ID string } `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &created))
+	path := "/orders/" + fx.UUIDString(pending.ID) + "/proofs/" + created.Data.ID
+	file := send(httptest.NewRequest(http.MethodGet, path, nil), e.tenant, otherUser)
+	require.Equal(t, http.StatusOK, file.Code)
+	require.Equal(t, image, file.Body.String())
+	require.Equal(t, "image/png", file.Header().Get("Content-Type"))
+	require.Equal(t, `attachment; filename=proof.png`, file.Header().Get("Content-Disposition"))
+	require.Equal(t, http.StatusNotFound, send(httptest.NewRequest(http.MethodGet, path, nil), otherTenant, otherUser).Code)
+
+	// Uploads at the same moment stay within the limit of ten.
+	codes := make([]int, 14)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Add(1)
+		go func() { defer wg.Done(); codes[i] = upload(pending.ID, e.tenant, e.user).Code }()
+	}
+	wg.Wait()
+	for _, code := range codes {
+		require.Contains(t, []int{http.StatusCreated, http.StatusConflict}, code)
+	}
+	require.Equal(t, 10, e.d.Int(`SELECT count(*) FROM payment_proofs WHERE order_id = $1`, pending.ID))
 }
 
 // expiringProvider simulates the order being expired while the provider call

@@ -72,7 +72,7 @@ func main() {
 	// backlogged worker would let a re-dispatch queue a second copy.
 	notifyQueue := taskQueue
 	notifyQueue.DedupTTL = cfg.OutboxRelayMaxAge
-	webhookHTTPClient := notify.HttpClient(int(cfg.WebhookRequestTimeout/time.Millisecond), cfg.WebhookAllowInsecureTLS)
+	webhookHTTPClient := notify.HttpClient(cfg.WebhookRequestTimeout, cfg.WebhookAllowInsecureTLS, cfg.WebhookAllowPrivateTargets)
 	dispatcher := &notify.Dispatcher{
 		Store: notifyStore,
 		HTTP: &resilience.HTTPClient{

@@ -43,7 +43,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | C3 | Search: saved, suggestions, trending | done | migration 000081; `internal/search/search_test.go`; worker job `search_alerts` |
 | C4 | Storefront schemas compared with real responses | done | contract check without known mismatch; storefront real-API E2E 13 of 13 at `f336d39` |
 | S1 | Authorization and tenancy tests on every route | todo | |
-| S2 | Session, reset, CSRF, CORS, limits, uploads, webhooks | doing | sessions, mailed tokens and limits: `internal/auth/auth_integration_test.go`, `internal/security/clientip_test.go`; OP-10, OP-11 |
+| S2 | Session, reset, CSRF, CORS, limits, uploads, webhooks | done | `internal/auth/auth_integration_test.go`, `internal/security/*_test.go`, `internal/payment/proof_test.go`, `TestUploadProofIntegration`, `TestHttpClientTargets`; OP-10, OP-11, OP-12 |
 | S3 | Two-factor sign-in for staff | done | `STAFF_2FA_ENABLED` (off); migration 000082; `TestTwoFactorIntegration`, RFC 6238 vectors, contract scenario; OP-09 |
 | S4 | Error responses | todo | |
 | S5 | Data protection checklist | todo | |
