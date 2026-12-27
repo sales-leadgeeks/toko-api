@@ -47,9 +47,9 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | S3 | Two-factor sign-in for staff | done | `STAFF_2FA_ENABLED` (off); migration 000082; `TestTwoFactorIntegration`, RFC 6238 vectors, contract scenario; OP-09 |
 | S4 | Error responses | done | `TestErrorAnswers`, `TestErrorAnswersHoldNoErrorText` |
 | S5 | Data protection checklist | done | `docs/ops/DATA_PROTECTION.md`; migrations 000083-000084; `internal/privacy/privacy_test.go`, `TestExportCoversEveryTable`; OP-13 |
-| S6 | `govulncheck` and secret scanning in CI | todo | |
-| S7 | Shutdown, timeouts, retries, Redis loss, job metrics | todo | |
-| S8 | Deploy health check and rollback, backup and restore | todo | |
+| S6 | `govulncheck` and secret scanning in CI | done | `.github/workflows/security.yml`; Go 1.26.12 and current modules: no reachable finding; actions pinned by commit |
+| S7 | Shutdown, timeouts, retries, Redis loss, job metrics | done | `TestAPIProcessShutsDownInOrder`, `TestWorkerProcessFinishesTheTaskUnderWay`, `TestRedisOutage`, `internal/httpserver`, `internal/redisclient`, `deploy/prometheus/alerts_test.yml`; OP-18, OP-19, OP-20 |
+| S8 | Deploy health check and rollback, backup and restore | done | `deploy/release.sh`, `scripts/ops/{backup,restore}.sh` with tests, `docs/ops/DISASTER_RECOVERY.md`; OP-15, OP-16, OP-17. Not run on GitHub or a real host yet |
 | P1 | Product images, review photos | done | `MEDIA_STORAGE_ENABLED` (off); migration 000085; `internal/media`, `internal/admin/images_integration_test.go`, `TestReviewPhotos`; adapter also run against a real S3 gateway; OP-14 |
 | P2 | Search quality | done | migration 000086; `internal/catalog/search_terms_integration_test.go`, `internal/catalog/correction.go` |
 | P3 | Admin operations | done | migration 000088; `internal/stockalert`, `TestBulkStatusIntegration`, `TestListExportsIntegration`, `TestReportPDF`, `TestReturnListsShowTheRefundAndPages`, `TestAdminReviews`, `TestProductIsSavedAsAWholeIntegration`; import and bulk catalog actions existed |
@@ -135,3 +135,9 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 - 2026-12-27: Cart lines have the current price instead of the price at the time they
   were added. The checkout never charges more than the shopper last saw: a price that
   rose since is refused once with `PRICE_CHANGED`.
+- 2026-12-27: Go 1.26. The last 1.24 release has known vulnerabilities that this code
+  reaches, and its line gets no more fixes.
+- 2026-12-27: `/health/ready` stays `200` while Redis is away. The API works without
+  it, and an outage must not take every instance out of rotation.
+- 2026-12-27: The deploy puts the previous binaries back when the new ones are not
+  healthy. Migrations stay, since they only add.

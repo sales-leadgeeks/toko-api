@@ -12,6 +12,8 @@ spec:
       labels:
         app: backend-toko-api
     spec:
+      # Longer than API_SHUTDOWN_DRAIN_SEC + API_MAX_SHUTDOWN_GRACE_SEC (5 + 30 s).
+      terminationGracePeriodSeconds: 45
       securityContext:
         runAsNonRoot: true
         seccompProfile:

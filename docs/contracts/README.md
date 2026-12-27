@@ -161,6 +161,8 @@ GET /health/ready
 ```json
 { "db": "ok", "redis": "ok" }
 ```
+Nilai selain `ok` adalah `unavailable`. Tanpa database jawabannya `503`. Tanpa Redis jawabannya tetap `200`,
+karena katalog dan checkout masih dilayani. Saat proses sedang berhenti jawabannya `503` dengan kode `UNAVAILABLE`.
 
 While the process starts or stops the answer is `503` with the error code `UNAVAILABLE`.
 

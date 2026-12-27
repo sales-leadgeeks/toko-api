@@ -9,7 +9,10 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	"github.com/noah-isme/backend-toko/internal/httpserver"
 )
 
 // CSV conventions shared by the catalog/orders exports and the catalog import
@@ -62,10 +65,13 @@ func csvUnescapeCell(s string) string {
 
 // csvStream writes a streamed CSV download.
 type csvStream struct {
-	w       http.ResponseWriter
-	csv     *csv.Writer
-	flusher http.Flusher
+	w   http.ResponseWriter
+	csv *csv.Writer
 }
+
+// csvBatchTimeout is how long one batch of rows may take to load and send. A
+// large export takes longer than the server's write timeout as a whole.
+const csvBatchTimeout = time.Minute
 
 // newCSVStream sets the download headers, writes the BOM and the header row.
 // Nothing is sent to the client until the first Flush.
@@ -81,9 +87,6 @@ func newCSVStream(w http.ResponseWriter, filename string, columns []string) (*cs
 	cw := csv.NewWriter(w)
 	cw.UseCRLF = true
 	s := &csvStream{w: w, csv: cw}
-	if f, ok := w.(http.Flusher); ok {
-		s.flusher = f
-	}
 	if err := cw.Write(columns); err != nil {
 		return nil, err
 	}
@@ -94,12 +97,15 @@ func (s *csvStream) write(record []string) error { return s.csv.Write(record) }
 
 // flush pushes the buffered rows to the client (once per batch).
 func (s *csvStream) flush() error {
+	if err := httpserver.KeepOpen(s.w, csvBatchTimeout); err != nil {
+		return err
+	}
 	s.csv.Flush()
 	if err := s.csv.Error(); err != nil {
 		return err
 	}
-	if s.flusher != nil {
-		s.flusher.Flush()
+	if err := http.NewResponseController(s.w).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
 	}
 	return nil
 }

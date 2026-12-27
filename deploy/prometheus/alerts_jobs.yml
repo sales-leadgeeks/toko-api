@@ -1,0 +1,31 @@
+# Periodic jobs (worker_job_* metrics of the worker and the API).
+#
+# Every process reports the runs it did itself, and a job runs on one replica at
+# a time, so the newest success of all replicas counts.
+groups:
+  - name: periodic-jobs
+    rules:
+      - alert: PeriodicJobStalled
+        expr: time() - max by (job) (worker_job_last_success_timestamp_seconds) > 5 * max by (job) (worker_job_interval_seconds)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Periodic job {{ $labels.job }} has stopped succeeding"
+          description: "{{ $labels.job }} has not succeeded for more than five of its intervals. See RUNBOOK 'Periodic jobs'."
+      - alert: PeriodicJobsMissing
+        expr: absent(worker_job_interval_seconds{job="checkout_expiry"})
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No worker runs the periodic jobs"
+          description: "Unpaid orders are not expired and keep their stock. The worker is down, is not scraped, or runs with WORKER_JOBS_ENABLED=false."
+      - alert: PeriodicJobItemErrors
+        expr: sum by (job) (increase(worker_job_items_total{action="errors"}[30m])) > 5
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Periodic job {{ $labels.job }} cannot handle some items"
+          description: "{{ $value }} items failed in 30 minutes while the runs went on. Search the logs for the job's name."

@@ -38,7 +38,9 @@ paths:
   /health/ready:
     get:
       summary: Readiness probe
-      description: Checks connectivity to critical dependencies such as the database and Redis.
+      description: >-
+        Whether this instance should receive traffic. Without the database the answer is 503. Without
+        Redis the API still serves the catalog and checkout, so the answer stays 200 with `redis: unavailable`.
       responses:
         '200':
           description: Ready for traffic
@@ -49,9 +51,9 @@ paths:
                 required: [db, redis]
                 properties:
                   db: { type: string, const: ok }
-                  redis: { type: string, const: ok }
+                  redis: { type: string, enum: [ok, unavailable] }
         '503':
-          description: A dependency is unavailable, or the process is starting or shutting down (error body `UNAVAILABLE`)
+          description: The database is unavailable, or the process is starting or shutting down (error body `UNAVAILABLE`)
           content:
             application/json:
               schema:
@@ -3550,7 +3552,7 @@ paths:
     post:
       x-permission: platform-admin
       summary: Replay a webhook delivery
-      description: Resets the delivery for retry and releases any related DLQ lock. Requires the global `admin` role (`users.roles`); not granted by any tenant role.
+      description: Resets the delivery, removes its dead-letter entry and queues it for delivery now. Requires the global `admin` role (`users.roles`); not granted by any tenant role.
       security:
         - bearerAuth: []
       parameters:
@@ -3578,6 +3580,12 @@ paths:
           description: Delivery not found
         '500':
           description: Server error
+        '503':
+          description: "`QUEUE_UNAVAILABLE`: the delivery was reset but could not be queued. Send the request again."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
   /api/v1/admin/queue/dlq:
     get:
       x-permission: platform-admin

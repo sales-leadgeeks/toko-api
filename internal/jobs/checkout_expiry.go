@@ -97,6 +97,9 @@ func (j *CheckoutExpiryJob) Run(ctx context.Context) (Result, error) {
 		res.Add("tenants", 1)
 		tctx := tenant.WithTenant(ctx, cart.UUIDString(tenantID))
 		if err := j.expireOrders(tctx, tenantID, res); err != nil {
+			if ctx.Err() != nil {
+				return res, ctx.Err()
+			}
 			j.logger().Error().Err(err).Str("tenant_id", cart.UUIDString(tenantID)).Msg("checkout_expiry: phase B failed")
 			if firstErr == nil {
 				firstErr = err
@@ -136,6 +139,9 @@ func (j *CheckoutExpiryJob) expireOrders(ctx context.Context, tenantID pgtype.UU
 		}
 		expired := 0
 		for _, id := range ids {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			outcome, err := j.expireOrder(ctx, tenantID, id)
 			if err != nil {
 				res.Add("errors", 1)
@@ -163,6 +169,9 @@ func (j *CheckoutExpiryJob) expireOrders(ctx context.Context, tenantID pgtype.UU
 	}
 	return nil
 }
+
+// emitTimeout bounds writing the events of one expired order.
+const emitTimeout = 15 * time.Second
 
 type expiryOutcome struct {
 	counter              string
@@ -253,11 +262,15 @@ func (j *CheckoutExpiryJob) expireOrder(ctx context.Context, tenantID, orderID p
 	if err != nil {
 		return expiryOutcome{}, err
 	}
+	// The order is committed as expired and will not be looked at again, so its
+	// events are written even when the run is cancelled at this moment.
+	emitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), emitTimeout)
+	defer cancel()
 	if out.expired && !out.silent {
-		j.emitExpired(ctx, row, paymentIDs)
+		j.emitExpired(emitCtx, row, paymentIDs)
 	}
 	if out.expired && out.proofUnreviewed {
-		j.emitProofUnreviewed(ctx, row)
+		j.emitProofUnreviewed(emitCtx, row)
 	}
 	return out, nil
 }

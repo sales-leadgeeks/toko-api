@@ -16,13 +16,16 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -38,6 +41,9 @@ jobs:
     name: Build and Deploy
     needs: test
     runs-on: ubuntu-latest
+    # A slow migration must not be cut off: the script on the host goes on
+    # without the connection, but nobody sees its result.
+    timeout-minutes: 45
     environment: production
 
     env:
@@ -47,10 +53,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -92,6 +100,9 @@ jobs:
       - name: Configure SSH
         env:
           SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          # Optional: the host's public keys, as printed by ssh-keyscan. When it is
+          # not set they are read from the host.
+          KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
 
@@ -101,10 +112,14 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
 
-          ssh-keyscan \
-            -p "$DEPLOY_PORT" \
-            "$DEPLOY_HOST" \
-            >> ~/.ssh/known_hosts
+          if [ -n "$KNOWN_HOSTS" ]; then
+            printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            ssh-keyscan \
+              -p "$DEPLOY_PORT" \
+              "$DEPLOY_HOST" \
+              > ~/.ssh/known_hosts
+          fi
 
           chmod 600 ~/.ssh/known_hosts
 
@@ -138,42 +153,25 @@ jobs:
             dist/migrate \
             "$DEPLOY_USER@$DEPLOY_HOST:/opt/toko-api/bin/migrate.new"
 
-      - name: Activate release
+      - name: Release
+        # deploy/release.sh migrates, activates the binaries, checks health, and
+        # puts the previous release back when the new one does not work. The step
+        # fails unless the new release runs.
+        env:
+          # Optional: the API's port on the host, when PORT in .env is not it.
+          HEALTH_PORT: ${{ vars.DEPLOY_HEALTH_PORT }}
         run: |
+          set -euo pipefail
+
+          if ! [[ "$HEALTH_PORT" =~ ^[0-9]*$ ]]; then
+            echo "DEPLOY_HEALTH_PORT must be a number" >&2
+            exit 1
+          fi
+
           ssh \
             -i ~/.ssh/deploy_key \
-            -p "$DEPLOY_PORT" \
-            "$DEPLOY_USER@$DEPLOY_HOST" <<'EOF'
-              set -euo pipefail
-
-              cd /opt/toko-api
-
-              chmod +x \
-                bin/api.new \
-                bin/worker.new \
-                bin/migrate.new
-
-              # Run database migrations using the new release first.
-              ./bin/migrate.new up
-
-              # Replace binaries only after migrations succeed.
-              mv bin/api.new bin/api
-              mv bin/worker.new bin/worker
-              mv bin/migrate.new bin/migrate
-
-              sudo systemctl restart toko-api
-              sudo systemctl restart toko-worker
-
-              sudo systemctl is-active --quiet toko-api
-              sudo systemctl is-active --quiet toko-worker
-
-              echo "Deployment successful"
-          EOF
-
-      - name: Verify API service
-        run: |
-          ssh \
-            -i ~/.ssh/deploy_key \
+            -o ServerAliveInterval=15 \
+            -o ServerAliveCountMax=8 \
             -p "$DEPLOY_PORT" \
             "$DEPLOY_USER@$DEPLOY_HOST" \
-            "sudo systemctl is-active toko-api && sudo systemctl is-active toko-worker"
+            "HEALTH_PORT=$HEALTH_PORT bash -s" < deploy/release.sh

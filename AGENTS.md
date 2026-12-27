@@ -19,6 +19,9 @@
 - `make migrate-up`: apply DB migrations using `DATABASE_URL`.
 - `make sqlc`: regenerate sqlc output after editing `internal/db/queries`.
 - `./verify_all.sh`: smoke-test key HTTP flows against a running API.
+- `deploy/release.sh`: runs on the production host during a deploy; `go test ./deploy` tests it with stub binaries.
+- `scripts/ops/backup.sh`, `scripts/ops/restore.sh`: database backup and restore (`docs/ops/DISASTER_RECOVERY.md`); `go test ./scripts/ops` needs `TEST_DATABASE_URL`.
+- `promtool test rules deploy/prometheus/alerts_test.yml`: test the alert rules; `go test ./deploy` checks that rules and dashboards read existing metrics.
 
 ## Coding Style & Naming Conventions
 - Go formatting: run `gofmt` (tabs for indentation); keep files gofmt-clean.
@@ -29,6 +32,7 @@
 ## Testing Guidelines
 - Use Go’s `testing` package (with `testify` where helpful).
 - Test files end with `*_test.go`, colocated with the package.
+- A type that wraps `http.ResponseWriter` needs an `Unwrap` method (checked by `internal/httpserver`), or streams behind it cannot flush or extend their deadline.
 - Prefer table-driven tests for handlers/services; keep mocks in `_test.go`.
 - Postgres-backed integration tests (for example `internal/campaign/handlers_integration_test.go`) are opt-in: set `TEST_DATABASE_URL` to a migrated database (`make migrate-up` first) and run `go test ./internal/campaign/ -run Integration`; they skip when it is unset.
 - `openapi.yaml` is checked against the running router (`cmd/api/contract_*_test.go`). Without a database, `go test ./cmd/api -run TestOpenAPI` compares paths and lints the document. With `TEST_DATABASE_URL` (migrated) and `REDIS_URL` set, it also calls the API and validates every response against its schema. A new endpoint must be called in a `contract_scenarios_*_test.go` scenario (`c.call(request{op: "GET /api/v1/...", as: c.customer, want: 200})`) or be listed in `notExercised` with a reason.

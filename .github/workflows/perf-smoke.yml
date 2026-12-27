@@ -3,6 +3,9 @@ name: perf-smoke
 on:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   k6-smoke:
     runs-on: ubuntu-latest
@@ -54,8 +57,10 @@ jobs:
       HTTP_P95: 250
       HTTP_P99: 400
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Download dependencies
@@ -63,7 +68,7 @@ jobs:
       - name: Install migrate
         run: go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@v4.19.0
       - name: Run migrations
-        run: $(go env GOPATH)/bin/migrate -path migrations -database "$DATABASE_URL" up
+        run: '"$(go env GOPATH)/bin/migrate" -path migrations -database "$DATABASE_URL" up'
       - name: Seed database
         run: go run ./cmd/tools/seeder
       - name: Build API
@@ -82,7 +87,7 @@ jobs:
           done
           echo "API did not become ready" >&2
           exit 1
-      - uses: grafana/setup-k6-action@v1
+      - uses: grafana/setup-k6-action@c47136d33d365efbeb9ae7266908b5dcf98cdece # v1.3.0
       - name: Run k6 smoke
         run: |
           k6 run perf/k6/read_heavy.js --summary-export perf/smoke.json
@@ -95,7 +100,7 @@ jobs:
           if [ -f api.pid ]; then kill $(cat api.pid) || true; fi
       - name: Upload smoke summary
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: k6-smoke-summary
           path: perf/smoke.json

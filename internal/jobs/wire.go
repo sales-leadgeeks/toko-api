@@ -34,8 +34,12 @@ type Deps struct {
 // trackingJitter is the error-backoff jitter for carrier calls.
 const trackingJitter = 0.2
 
-// New builds the periodic job runner with the checkout_expiry,
-// shipment_tracking and search_alerts jobs.
+// Names lists the jobs New schedules.
+func Names() []string {
+	return []string{CheckoutExpiryJobName, ShipmentTrackingJobName, SearchAlertsJobName, HousekeepingJobName}
+}
+
+// New builds the periodic job runner with the jobs of Names.
 func New(d Deps) (*Runner, error) {
 	if d.Cfg == nil || d.Pool == nil || d.Queries == nil || d.Redis == nil {
 		return nil, fmt.Errorf("jobs: config, pool, queries and redis are required")

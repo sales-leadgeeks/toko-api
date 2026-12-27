@@ -1,0 +1,299 @@
+package deploy_test
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// host is a stand-in for the production host. Its "binaries" are text files
+// naming a version and how that version behaves; its systemctl notes which
+// version was started. Health and is-active are answered from the version that
+// runs, not from the file in bin/, so a missing restart is noticed.
+type host struct {
+	t      *testing.T
+	dir    string
+	health *httptest.Server
+	env    []string
+}
+
+// Behaviours of a stub release.
+const (
+	works        = "works"
+	apiNotReady  = "api-not-ready"
+	workerDies   = "worker-dies"
+	workerLoops  = "worker-loops"
+	apiWontStart = "api-wont-start"
+	migrateFails = "migrate-fails"
+)
+
+const stubSystemctl = `#!/usr/bin/env bash
+# usage: systemctl restart|is-active [--quiet] SERVICE | show -p NRestarts --value SERVICE...
+echo "systemctl $*" >> state/calls
+case "$1" in
+  restart)
+    name=${2#toko-}
+    cp "bin/$name" "state/$2"
+    if [ "$name" = api ] && grep -q api-wont-start "bin/$name"; then exit 1; fi ;;
+  is-active)
+    if [ "${!#}" = toko-worker ] && grep -q worker-dies state/toko-worker; then exit 3; fi ;;
+  show)
+    if grep -q worker-loops state/toko-worker; then echo x >> state/restarts; fi
+    echo 0; wc -l < state/restarts ;;
+esac
+`
+
+func newHost(t *testing.T) *host {
+	t.Helper()
+	h := &host{t: t, dir: t.TempDir()}
+	for _, dir := range []string{"bin", "state"} {
+		require.NoError(t, os.Mkdir(filepath.Join(h.dir, dir), 0o755))
+	}
+	h.write("state/restarts", "")
+	h.write("systemctl", stubSystemctl)
+	require.NoError(t, os.Chmod(filepath.Join(h.dir, "systemctl"), 0o755))
+	h.health = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health/ready" || strings.Contains(h.read("state/toko-api"), apiNotReady) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		_, _ = w.Write([]byte("secret-body"))
+	}))
+	t.Cleanup(h.health.Close)
+	h.write(".env", "DATABASE_URL=postgres://user:secret-password@db/toko\nSUPPORT=1\nexport PORT=\"8081\"\nPORT = '"+h.port()+"' # the API\n")
+	return h
+}
+
+func (h *host) port() string { return h.health.URL[strings.LastIndex(h.health.URL, ":")+1:] }
+
+func (h *host) write(name, content string) {
+	h.t.Helper()
+	require.NoError(h.t, os.WriteFile(filepath.Join(h.dir, name), []byte(content), 0o644))
+}
+
+func (h *host) read(name string) string {
+	raw, err := os.ReadFile(filepath.Join(h.dir, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	require.NoError(h.t, err)
+	return string(raw)
+}
+
+// upload puts a release next to the running one, as the workflow does.
+func (h *host) upload(version, behaviour string) {
+	for _, name := range []string{"api", "worker"} {
+		h.write("bin/"+name+".new", fmt.Sprintf("%s %s %s\n", name, version, behaviour))
+	}
+	exit := 0
+	if behaviour == migrateFails {
+		exit = 1
+	}
+	h.write("bin/migrate.new", fmt.Sprintf("#!/bin/sh\n# %s\necho \"migrate $1 %s\" >> state/calls\necho 'migrations applied: %s secret-password'\nexit %d\n", version, version, version, exit))
+}
+
+// release runs the script the way the workflow does: piped into bash.
+func (h *host) release(env ...string) (int, string) {
+	h.t.Helper()
+	script, err := os.Open("release.sh")
+	require.NoError(h.t, err)
+	defer func() { _ = script.Close() }()
+	cmd := exec.Command("bash", "-s")
+	cmd.Stdin = script
+	cmd.Dir = h.t.TempDir()
+	cmd.Env = append(append(os.Environ(),
+		"APP_DIR="+h.dir, "SYSTEMCTL=./systemctl", "SYSTEMCTL_SHOW=./systemctl",
+		"HEALTH_TIMEOUT=1", "STABLE_SECONDS=1", "POLL_INTERVAL=0.1"), append(h.env, env...)...)
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		h.t.Fatal(err)
+	}
+	h.t.Logf("release output:\n%s", out)
+	require.NotContains(h.t, string(out), "secret-body", "response bodies stay on the host")
+	return cmd.ProcessState.ExitCode(), string(out)
+}
+
+// running returns the versions of the two running services.
+func (h *host) running() string {
+	return strings.Fields(h.read("state/toko-api"))[1] + " " + strings.Fields(h.read("state/toko-worker"))[1]
+}
+
+func (h *host) installed(suffix string) string {
+	var out []string
+	for _, name := range []string{"api", "worker"} {
+		if f := strings.Fields(h.read("bin/" + name + suffix)); len(f) > 1 {
+			out = append(out, f[1])
+		}
+	}
+	if lines := strings.Split(h.read("bin/migrate"+suffix), "\n"); len(lines) > 1 {
+		out = append(out, strings.TrimPrefix(lines[1], "# "))
+	}
+	return strings.Join(out, " ")
+}
+
+// withV1 is a host where release v1 runs.
+func withV1(t *testing.T) *host {
+	t.Helper()
+	h := newHost(t)
+	h.upload("v1", works)
+	code, out := h.release()
+	require.Zero(t, code, out)
+	require.Equal(t, "v1 v1", h.running())
+	h.write("state/calls", "")
+	return h
+}
+
+func TestReleaseSucceeds(t *testing.T) {
+	t.Parallel()
+	h := withV1(t)
+	h.upload("v2", works)
+	code, out := h.release()
+	require.Zero(t, code)
+	require.Contains(t, out, "Released")
+	require.Equal(t, "v2 v2", h.running())
+	require.Equal(t, "v2 v2 v2", h.installed(""))
+	require.Equal(t, "v1 v1 v1", h.installed(".prev"))
+	require.Empty(t, h.installed(".new"))
+	calls := h.read("state/calls")
+	require.Less(t, strings.Index(calls, "migrate up v2"), strings.Index(calls, "restart toko-api"), "the schema is ready before the new binaries start")
+	require.Equal(t, 1, strings.Count(calls, "restart toko-api"))
+}
+
+func TestReleaseRollsBack(t *testing.T) {
+	t.Parallel()
+	for behaviour, reason := range map[string]string{
+		apiNotReady:  "was not ready within 1s",
+		workerDies:   "toko-worker does not stay active",
+		workerLoops:  "crashed and was restarted",
+		apiWontStart: "Restarting toko-api failed",
+	} {
+		t.Run(behaviour, func(t *testing.T) {
+			t.Parallel()
+			h := withV1(t)
+			h.upload("v2", behaviour)
+			code, out := h.release()
+			require.Equal(t, 1, code)
+			require.Contains(t, out, reason)
+			require.Contains(t, out, "The previous release runs again. Migrations stay applied")
+			require.Equal(t, "v1 v1", h.running())
+			require.Equal(t, "v1 v1 v1", h.installed(""))
+			require.Equal(t, "v2 v2 v2", h.installed(".failed"))
+			require.Equal(t, 1, strings.Count(h.read("state/calls"), "migrate"), "the schema is not touched again")
+
+			// The next release starts from the version that works.
+			h.upload("v3", works)
+			code, _ = h.release()
+			require.Zero(t, code)
+			require.Equal(t, "v3 v3", h.running())
+			require.Equal(t, "v1 v1 v1", h.installed(".prev"))
+			require.Empty(t, h.installed(".failed"))
+
+			// And can itself be rolled back to v3.
+			h.upload("v4", behaviour)
+			code, _ = h.release()
+			require.Equal(t, 1, code)
+			require.Equal(t, "v3 v3", h.running())
+		})
+	}
+}
+
+func TestReleaseWithAFailedMigrationChangesNothing(t *testing.T) {
+	t.Parallel()
+	h := withV1(t)
+	h.upload("v2", migrateFails)
+	code, out := h.release()
+	require.Equal(t, 1, code)
+	require.Contains(t, out, "the migration failed; the running release was not touched")
+	require.NotContains(t, out, "secret-password", "the reason stays on the host")
+	require.Contains(t, h.read("bin/migrate.log"), "secret-password")
+	require.Equal(t, "v1 v1", h.running())
+	require.Equal(t, "v1 v1 v1", h.installed(""))
+	require.NotContains(t, h.read("state/calls"), "restart")
+
+	h.upload("v3", works)
+	code, _ = h.release()
+	require.Zero(t, code)
+	require.Equal(t, "v3 v3", h.running())
+}
+
+func TestReleaseReportsWhenNothingWorks(t *testing.T) {
+	t.Parallel()
+	t.Run("the previous release is not healthy either", func(t *testing.T) {
+		h := withV1(t)
+		h.upload("v2", apiNotReady)
+		require.NoError(t, os.WriteFile(filepath.Join(h.dir, "bin/api"), []byte("api v1 "+apiNotReady), 0o644))
+		code, out := h.release()
+		require.Equal(t, 2, code)
+		require.Contains(t, out, "Act now")
+	})
+	t.Run("first release", func(t *testing.T) {
+		h := newHost(t)
+		h.upload("v1", apiNotReady)
+		code, out := h.release()
+		require.Equal(t, 2, code)
+		require.Contains(t, out, "There is no previous api binary")
+	})
+}
+
+func TestReleaseChecksBeforeItStarts(t *testing.T) {
+	t.Parallel()
+	h := withV1(t)
+	code, out := h.release()
+	require.Equal(t, 1, code)
+	require.Contains(t, out, "bin/api.new was not uploaded")
+	h.upload("v2", works)
+	code, out = h.release("HEALTH_PORT=80a")
+	require.Equal(t, 1, code)
+	require.Contains(t, out, "set HEALTH_PORT")
+	require.Empty(t, h.read("state/calls"))
+	require.Equal(t, "v1 v1", h.running())
+}
+
+func TestReleasePort(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		dotenv string
+		env    []string
+	}{
+		"override wins":   {"PORT=1\n", []string{"HEALTH_PORT=%s"}},
+		"url wins":        {"PORT=1\n", []string{"HEALTH_PORT=2", "HEALTH_URL=http://127.0.0.1:%s/health/ready"}},
+		"address in .env": {"PORT=:%s\r\n", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHost(t)
+			h.write(".env", strings.ReplaceAll(tc.dotenv, "%s", h.port()))
+			for _, e := range tc.env {
+				h.env = append(h.env, strings.ReplaceAll(e, "%s", h.port()))
+			}
+			h.upload("v1", works)
+			code, _ := h.release()
+			require.Zero(t, code)
+		})
+	}
+}
+
+// A truncated script must not do anything.
+func TestReleaseScriptCutOffByTheConnection(t *testing.T) {
+	t.Parallel()
+	h := withV1(t)
+	h.upload("v2", works)
+	script, err := os.ReadFile("release.sh")
+	require.NoError(t, err)
+	cmd := exec.Command("bash", "-s")
+	cmd.Stdin = strings.NewReader(string(script[:strings.LastIndex(string(script), "\nmain ")]))
+	cmd.Env = append(os.Environ(), "APP_DIR="+h.dir, "SYSTEMCTL=./systemctl")
+	cmd.WaitDelay = time.Second
+	require.NoError(t, cmd.Run())
+	require.Empty(t, h.read("state/calls"))
+	require.Equal(t, "v1 v1 v1", h.installed(""))
+}

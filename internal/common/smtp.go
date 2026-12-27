@@ -176,9 +176,9 @@ func (s *SMTPSender) Send(to, subject, body string) error {
 		return &SendError{Stage: "close body", Err: err}
 	}
 
-	if err := client.Quit(); err != nil {
-		return &SendError{Stage: "quit", Err: err}
-	}
+	// The relay has accepted the message. Reporting a failed goodbye as an
+	// error would make the caller send it again.
+	_ = client.Quit()
 	return nil
 }
 

@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/pprof"
 	"net/url"
@@ -16,7 +17,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/redis/go-redis/extra/redisotel/v9"
 	redis "github.com/redis/go-redis/v9"
@@ -39,6 +39,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/favorites"
 	"github.com/noah-isme/backend-toko/internal/health"
+	"github.com/noah-isme/backend-toko/internal/httpserver"
 	"github.com/noah-isme/backend-toko/internal/invoice"
 	"github.com/noah-isme/backend-toko/internal/lock"
 	"github.com/noah-isme/backend-toko/internal/loyalty"
@@ -57,6 +58,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/ratelimit"
 	"github.com/noah-isme/backend-toko/internal/rbac"
 	"github.com/noah-isme/backend-toko/internal/recommendations"
+	"github.com/noah-isme/backend-toko/internal/redisclient"
 	"github.com/noah-isme/backend-toko/internal/resilience"
 	"github.com/noah-isme/backend-toko/internal/reviews"
 	"github.com/noah-isme/backend-toko/internal/search"
@@ -110,7 +112,8 @@ func main() {
 			tracingEnabled = false
 		} else {
 			defer func() {
-				ctx := context.Background()
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
 				if err := shutdown(ctx); err != nil {
 					logger.Error().Err(err).Msg("shutdown tracer")
 				}
@@ -162,55 +165,25 @@ func main() {
 	if err != nil {
 		logger.Fatal().Err(err).Msg("connect database")
 	}
-	defer pool.Close()
+	defer func() {
+		if !httpserver.CloseWithin(5*time.Second, pool.Close) {
+			logger.Warn().Msg("database connections still in use at exit")
+		}
+	}()
 
 	if err := pool.Ping(ctx); err != nil {
 		logger.Fatal().Err(err).Msg("ping database")
 	}
 
 	if metricsEnabled {
-		prometheus.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
-			Namespace: metricsNamespace,
-			Name:      "db_pool_acquired_conns",
-			Help:      "Current number of acquired PostgreSQL connections.",
-		}, func() float64 {
-			if pool == nil {
-				return 0
-			}
-			return float64(pool.Stat().AcquiredConns())
-		}))
-		prometheus.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
-			Namespace: metricsNamespace,
-			Name:      "db_pool_idle_conns",
-			Help:      "Current number of idle PostgreSQL connections.",
-		}, func() float64 {
-			if pool == nil {
-				return 0
-			}
-			return float64(pool.Stat().IdleConns())
-		}))
-		prometheus.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
-			Namespace: metricsNamespace,
-			Name:      "db_pool_in_use_ratio",
-			Help:      "Fraction of PostgreSQL pool connections currently acquired.",
-		}, func() float64 {
-			if pool == nil {
-				return 0
-			}
-			stat := pool.Stat()
-			max := stat.MaxConns()
-			if max <= 0 {
-				return 0
-			}
-			return float64(stat.AcquiredConns()) / float64(max)
-		}))
+		obs.RegisterDBPool(metricsNamespace, pool)
 	}
 
-	redisOpts, err := redis.ParseURL(cfg.RedisURL)
+	redisclient.LogTo(logger)
+	redisClient, err := redisclient.New(cfg.RedisURL, redisclient.NewBreaker().WithLogger(logger))
 	if err != nil {
 		logger.Fatal().Err(err).Msg("parse redis url")
 	}
-	redisClient := redis.NewClient(redisOpts)
 	if err := redisotel.InstrumentTracing(redisClient); err != nil {
 		logger.Error().Err(err).Msg("instrument redis tracing")
 	}
@@ -224,6 +197,8 @@ func main() {
 			logger.Error().Err(err).Msg("close redis")
 		}
 	}()
+	// Redis must answer at start, so a wrong REDIS_URL fails the deploy. Losing
+	// it later does not stop the API (docs/ops/RUNBOOK.md "Redis outage").
 	if err := redisClient.Ping(ctx).Err(); err != nil {
 		logger.Fatal().Err(err).Msg("ping redis")
 	}
@@ -242,50 +217,36 @@ func main() {
 		logger.Fatal().Err(err).Msg("build api")
 	}
 
-	srv := &http.Server{
-		Addr:    cfg.HTTPAddr(),
-		Handler: app.Router,
+	ln, err := net.Listen("tcp", cfg.HTTPAddr())
+	if err != nil {
+		logger.Fatal().Err(err).Msg("listen")
 	}
+	srv := httpserver.New(app.Router, httpserver.Timeouts{
+		ReadHeader: cfg.HTTPReadHeaderTimeout,
+		Read:       cfg.HTTPReadTimeout,
+		Write:      cfg.HTTPWriteTimeout,
+		Idle:       cfg.HTTPIdleTimeout,
+	})
 
 	app.Alerts.Start(context.Background())
 	app.AlertsMail.Start(context.Background())
 
-	health.SetReady(true)
-	logger.Info().Str("addr", srv.Addr).Msg("server starting")
-	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Fatal().Err(err).Msg("server exited unexpectedly")
-		}
-	}()
-
-	shutdownCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	runCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	<-shutdownCtx.Done()
-	health.SetReady(false)
-	ctxTimeout := cfg.APIMaxShutdownGrace
-	if ctxTimeout <= 0 {
-		ctxTimeout = 15 * time.Second
-	}
-	shutdownTimeout, cancel := context.WithTimeout(context.Background(), ctxTimeout)
-	defer cancel()
-	// Stop starting new alert passes and wait, within the same grace period
-	// and in parallel with the HTTP drain, for the in-flight ones. Emails not
-	// sent when the grace period ends stay in product_alert_deliveries (leased
-	// rows become due again when their lease expires) and are sent by the next
-	// process.
-	alertsStopped := make(chan error, 2)
-	go func() { alertsStopped <- app.Alerts.Stop(shutdownTimeout) }()
-	go func() { alertsStopped <- app.AlertsMail.Stop(shutdownTimeout) }()
-	if err := srv.Shutdown(shutdownTimeout); err != nil {
-		logger.Error().Err(err).Msg("server shutdown")
-	}
-	for i := 0; i < 2; i++ {
-		if err := <-alertsStopped; err != nil {
-			logger.Warn().Err(err).Msg("alerts runner did not finish before shutdown grace elapsed")
-		}
-	}
-	if err := app.Background.Wait(shutdownTimeout); err != nil {
-		logger.Warn().Err(err).Msg("account mail was still being sent when the shutdown grace elapsed")
+	// A second signal ends the process at once.
+	context.AfterFunc(runCtx, stop)
+	// Emails the alert runners did not send within the grace period stay in
+	// product_alert_deliveries (leased rows become due again when their lease
+	// expires) and are sent by the next process.
+	if err := httpserver.Serve(runCtx, srv, ln, httpserver.Options{
+		SetReady: health.SetReady,
+		Drain:    cfg.APIShutdownDrain,
+		Grace:    cfg.APIMaxShutdownGrace,
+		Stop:     []func(context.Context) error{app.Alerts.Stop, app.AlertsMail.Stop},
+		Finish:   app.Background.Wait, // account mail
+		Logger:   logger,
+	}); err != nil {
+		logger.Fatal().Err(err).Msg("server exited unexpectedly")
 	}
 }
 
@@ -519,6 +480,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		},
 	}
 	alertsMailRunner := &alerts.Runner{
+		Name:    "product_alert_emails",
 		Flusher: alertsMailer,
 		OnError: func(err error) {
 			logger.Error().Err(err).Msg("drain product alert emails")
@@ -538,6 +500,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		},
 	}
 	alertsRunner := &alerts.Runner{
+		Name:    "product_alerts",
 		Flusher: alertsDispatcher,
 		OnError: func(err error) {
 			logger.Error().Err(err).Msg("drain product alerts")
@@ -593,21 +556,29 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	}
 	switch cfg.ShippingProvider {
 	case "rajaongkir", "":
-		shippingQuoter.Client = shipping.RajaOngkirClient{APIKey: cfg.RajaOngkirAPIKey, BaseURL: cfg.RajaOngkirBaseURL}
+		shippingQuoter.Client = shipping.RajaOngkirClient{APIKey: cfg.RajaOngkirAPIKey, BaseURL: cfg.RajaOngkirBaseURL,
+			HTTPClient: shipping.NewRateHTTPClient(resilience.NewBreaker(cfg.CircuitShippingMinReq, cfg.CircuitShippingFailureRate, cfg.CircuitShippingOpenFor).
+				WithTarget("shipping-rates").WithLogger(logger))}
 	case "rajaongkir-mock", "mock":
 		shippingQuoter.Client = shipping.MockClient{}
 	}
 
+	paymentClient := func(target string) *http.Client {
+		return payment.NewHTTPClient(resilience.NewBreaker(cfg.CircuitPaymentMinReq, cfg.CircuitPaymentFailureRate, cfg.CircuitPaymentOpenFor).
+			WithTarget(target).WithLogger(logger))
+	}
 	providers := map[string]payment.Provider{
 		"midtrans": payment.Midtrans{
-			ServerKey: cfg.MidtransServerKey,
-			BaseURL:   cfg.MidtransBaseURL,
-			Sandbox:   cfg.PaymentSandbox,
+			ServerKey:  cfg.MidtransServerKey,
+			BaseURL:    cfg.MidtransBaseURL,
+			Sandbox:    cfg.PaymentSandbox,
+			HTTPClient: paymentClient("payment-midtrans"),
 		},
 		"xendit": payment.Xendit{
 			SecretKey:     cfg.XenditSecretKey,
 			BaseURL:       cfg.XenditBaseURL,
 			CallbackToken: cfg.XenditCallbackToken,
+			HTTPClient:    paymentClient("payment-xendit"),
 		},
 		"stub": payment.Midtrans{Stub: true, Sandbox: true},
 	}
@@ -762,7 +733,8 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	rateLimitPrefix := envOrDefault("RATE_LIMIT_REDIS_PREFIX", "rl:")
 	limiter := ratelimit.Limiter{Client: redisClient, Prefix: rateLimitPrefix}
 	rateLimitErr := func(err error) {
-		if err != nil {
+		// The breaker logs that it opened; one more line per request adds nothing.
+		if err != nil && !errors.Is(err, resilience.ErrOpenCircuit) {
 			logger.Error().Err(err).Msg("rate limiter failure")
 		}
 	}

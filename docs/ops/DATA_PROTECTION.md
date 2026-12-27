@@ -52,7 +52,7 @@ in neither the data export nor its list of exceptions.
 | Audit log of staff actions | `internal/audit` |
 | TLS to the outside, HSTS, no caching of private answers | `internal/security` |
 | Private transfer proofs, readable by staff with `orders:read` | `internal/payment/proof.go` |
-| Backups | [RUNBOOK](RUNBOOK.md); a restored backup can bring back deleted accounts, see below |
+| Backups | [DISASTER_RECOVERY](DISASTER_RECOVERY.md); a restored backup can bring back deleted accounts, see below |
 
 ## What people have to do
 

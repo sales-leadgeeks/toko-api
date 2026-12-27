@@ -155,8 +155,13 @@ type Worker struct {
 	RetryJitter       float64
 	Store             Store
 	HeartbeatInterval time.Duration
-	SoftDeadline      time.Duration
-	Logger            *zerolog.Logger
+	// SoftDeadline bounds one run of the handler; it is shorter than the
+	// visibility timeout.
+	SoftDeadline time.Duration
+	// ShutdownGrace is how long running tasks may finish after Run's context is
+	// cancelled; the default is SoftDeadline, which lets every task finish.
+	ShutdownGrace time.Duration
+	Logger        *zerolog.Logger
 	// DoneMarkerTTL, when positive, keeps a task's dedup key for this long
 	// after a successful run instead of deleting it on ack, so re-enqueueing
 	// the same idempotency key (e.g. the outbox relay re-dispatching an event
@@ -166,8 +171,15 @@ type Worker struct {
 	DoneMarkerTTL time.Duration
 }
 
-// Run starts processing tasks until the context is cancelled. Active tasks are
-// tracked in a processing set to enable redelivery when workers crash.
+// Run processes tasks until ctx is cancelled. A task under way is kept in a
+// processing set and becomes available again when its worker disappears, so
+// every task runs at least once.
+//
+// After ctx is cancelled no new task is taken. Running tasks may finish within
+// ShutdownGrace; what is still running then is cancelled and handed back to the
+// queue without counting the attempt.
+//
+// A Redis failure does not end Run: it is logged and tried again.
 func (w Worker) Run(ctx context.Context) error {
 	if w.R == nil {
 		return errors.New("queue: worker redis client not configured")
@@ -179,10 +191,6 @@ func (w Worker) Run(ctx context.Context) error {
 	if kind == "" {
 		return errors.New("queue: worker kind is required")
 	}
-	concurrency := w.Concurrency
-	if concurrency <= 0 {
-		concurrency = 1
-	}
 	visibility := w.VisibilityTimeout
 	if visibility <= 0 {
 		visibility = 30 * time.Second
@@ -193,196 +201,276 @@ func (w Worker) Run(ctx context.Context) error {
 	}
 	softDeadline := w.SoftDeadline
 	if softDeadline <= 0 || softDeadline >= visibility {
-		margin := visibility / 4
-		if margin <= 0 {
-			margin = time.Second
-		}
-		softDeadline = visibility - margin
-		if softDeadline <= 0 {
-			softDeadline = visibility / 2
-			if softDeadline <= 0 {
-				softDeadline = visibility
-			}
-		}
+		softDeadline = visibility - visibility/4
+	}
+	grace := w.ShutdownGrace
+	if grace <= 0 {
+		grace = softDeadline
 	}
 
-	sem := make(chan struct{}, concurrency)
+	logger := w.logger().With().Str("queue_kind", kind).Logger()
+	processingKey, queueKey := w.processingKey(kind), w.queueKey(kind)
+	// Tasks outlive ctx: running is cancelled only when the grace period ends.
+	running, cancelRunning := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelRunning()
+	sem := make(chan struct{}, max(w.Concurrency, 1))
 	var wg sync.WaitGroup
-	processingKey := w.processingKey(kind)
-	queueKey := w.queueKey(kind)
-	retryBase := w.RetryBase
-	if retryBase <= 0 {
-		retryBase = 200 * time.Millisecond
-	}
 
 	requeueTicker := time.NewTicker(time.Second)
 	defer requeueTicker.Stop()
 	heartbeatTicker := time.NewTicker(heartbeat)
 	defer heartbeatTicker.Stop()
-
-	logger := w.logger().With().Str("queue_kind", kind).Logger()
+	failures := 0
+	redisFailed := func(err error, doing string) {
+		if ctx.Err() != nil {
+			return
+		}
+		failures++
+		logger.Error().Err(err).Int("failures", failures).Msg(doing + " failed; trying again")
+		pause(ctx, min(resilience.Backoff(retryPollBase, min(failures, 10), 0.2), retryPollMax))
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			logger.Info().Msg("worker shutdown initiated")
-			wg.Wait()
-			_ = w.requeueExpired(context.Background(), processingKey, queueKey)
-			w.updateDepth(context.Background(), queueKey, kind)
-			w.updateDLQSize(context.Background(), kind)
+			if !waitFor(&wg, grace) {
+				logger.Warn().Dur("grace", grace).Msg("tasks still running after the grace period are cancelled and handed back")
+				cancelRunning()
+				if !waitFor(&wg, bookkeepingTimeout) {
+					logger.Warn().Msg("tasks ignored the cancellation; another worker repeats them after the visibility timeout")
+				}
+			}
+			endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bookkeepingTimeout)
+			defer cancel()
+			w.updateDepth(endCtx, queueKey, kind)
+			w.updateDLQSize(endCtx, kind)
 			return nil
 		case <-requeueTicker.C:
 			if err := w.requeueExpired(ctx, processingKey, queueKey); err != nil {
-				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-					continue
-				}
-				logger.Error().Err(err).Msg("requeue expired jobs failed")
-				return err
+				redisFailed(err, "requeueing expired tasks")
+				continue
 			}
 			w.updateDepth(ctx, queueKey, kind)
 		case <-heartbeatTicker.C:
 			w.updateDepth(ctx, queueKey, kind)
 			w.updateDLQSize(ctx, kind)
-		default:
-		}
-
-		res, err := w.R.ZPopMin(ctx, queueKey, 1).Result()
-		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return nil
-			}
-			if err == redis.Nil {
-				time.Sleep(100 * time.Millisecond)
+		case sem <- struct{}{}:
+			// The slot is taken before the task: a claimed task's visibility
+			// timeout is already running.
+			raw, err := w.claim(ctx, queueKey, processingKey, visibility)
+			if err != nil {
+				<-sem
+				redisFailed(err, "taking a task")
 				continue
 			}
-			return err
-		}
-		if len(res) == 0 {
-			time.Sleep(100 * time.Millisecond)
-			continue
-		}
-		member, ok := res[0].Member.(string)
-		if !ok {
-			continue
-		}
-		msg, err := decodeMessage(member)
-		if err != nil {
-			continue
-		}
-		now := time.Now().UnixNano()
-		if msg.AvailableAt > now {
-			// not due yet, push back and wait
-			_ = w.R.ZAdd(ctx, queueKey, redis.Z{Score: float64(msg.AvailableAt), Member: member})
-			sleep := time.Duration(msg.AvailableAt-now) * time.Nanosecond
-			if sleep > time.Second {
-				sleep = time.Second
+			failures = 0
+			if raw == "" {
+				<-sem
+				pause(ctx, idlePoll)
+				continue
 			}
-			time.Sleep(sleep)
-			continue
+			wg.Add(1)
+			go func() {
+				defer func() { <-sem }()
+				defer wg.Done()
+				w.process(running, logger, queueKey, processingKey, raw, softDeadline)
+			}()
 		}
-
-		msg.Attempt++
-		rawBytes, err := json.Marshal(msg)
-		if err != nil {
-			continue
-		}
-		raw := string(rawBytes)
-		deadline := time.Now().Add(visibility).UnixNano()
-		if err := w.R.ZAdd(ctx, processingKey, redis.Z{Score: float64(deadline), Member: raw}).Err(); err != nil {
-			return err
-		}
-
-		w.updateDepth(ctx, queueKey, kind)
-
-		sem <- struct{}{}
-		wg.Add(1)
-		go func(raw string, m taskMessage) {
-			defer func() { <-sem }()
-			defer wg.Done()
-			jobCtx, cancel := context.WithTimeout(ctx, softDeadline)
-			defer cancel()
-			task := Task{Kind: kind, Payload: m.Payload, IdempotencyKey: m.Key, MaxAttempts: m.MaxAttempts, Attempt: m.Attempt}
-			err := w.Handler(jobCtx, task)
-			if err != nil {
-				if err != context.Canceled && err != context.DeadlineExceeded {
-					logger.Warn().Err(err).Str("status", "retry").Msg("job failed")
-				}
-				w.handleFailure(jobCtx, queueKey, processingKey, raw, m, retryBase, err)
-				return
-			}
-			w.ack(jobCtx, processingKey, raw, m)
-		}(raw, msg)
 	}
 }
 
-func (w Worker) handleFailure(ctx context.Context, queueKey, processingKey, raw string, msg taskMessage, base time.Duration, cause error) {
-	if raw != "" {
-		_ = w.R.ZRem(ctx, processingKey, raw)
+const (
+	// idlePoll is the wait between looks at an empty queue.
+	idlePoll = 100 * time.Millisecond
+	// retryPollBase and retryPollMax bound the wait after a Redis failure.
+	retryPollBase = 200 * time.Millisecond
+	retryPollMax  = 5 * time.Second
+	// bookkeepingTimeout bounds recording a task's outcome.
+	bookkeepingTimeout = 5 * time.Second
+)
+
+// claimScript moves the first due task from the queue (KEYS[1]) to the
+// processing set (KEYS[2]) in one step, so it is never in neither. ARGV is the
+// current time and the end of the visibility timeout.
+var claimScript = redis.NewScript(`
+local due = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, 1)
+if not due[1] then
+  return false
+end
+redis.call('ZREM', KEYS[1], due[1])
+redis.call('ZADD', KEYS[2], ARGV[2], due[1])
+return due[1]
+`)
+
+// returnScript moves a task from the processing set (KEYS[1]) back to the queue
+// (KEYS[2]). ARGV is the claimed member, the new score and the new member. A
+// task that is no longer in the processing set was already returned or
+// finished, and nothing is added.
+var returnScript = redis.NewScript(`
+if redis.call('ZREM', KEYS[1], ARGV[1]) == 0 then
+  return 0
+end
+redis.call('ZADD', KEYS[2], ARGV[2], ARGV[3])
+return 1
+`)
+
+func (w Worker) claim(ctx context.Context, queueKey, processingKey string, visibility time.Duration) (string, error) {
+	now := time.Now()
+	raw, err := claimScript.Run(ctx, w.R, []string{queueKey, processingKey},
+		formatScore(now), formatScore(now.Add(visibility))).Text()
+	if errors.Is(err, redis.Nil) {
+		return "", nil
 	}
-	if cause != nil {
-		msg.LastError = cause.Error()
+	return raw, err
+}
+
+func (w Worker) giveBack(ctx context.Context, processingKey, queueKey, raw string, msg taskMessage) error {
+	encoded, err := json.Marshal(msg)
+	if err != nil {
+		return err
 	}
-	if msg.MaxAttempts > 0 && msg.Attempt >= msg.MaxAttempts {
-		w.pushToDLQ(ctx, raw, msg)
-		if QueueProcessedTotal != nil {
-			label := queueLabel(msg.Kind)
-			QueueProcessedTotal.WithLabelValues(label, "dlq").Inc()
-		}
+	return returnScript.Run(ctx, w.R, []string{processingKey, queueKey},
+		raw, formatScore(time.Unix(0, msg.AvailableAt)), encoded).Err()
+}
+
+func formatScore(t time.Time) string {
+	return strconv.FormatInt(t.UnixNano(), 10)
+}
+
+// process runs one claimed task and records its outcome. The outcome is
+// recorded on a context of its own: a finished task must not run again because
+// its deadline passed or the worker is stopping.
+func (w Worker) process(running context.Context, logger zerolog.Logger, queueKey, processingKey, raw string, softDeadline time.Duration) {
+	record := func(fn func(context.Context)) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(running), bookkeepingTimeout)
+		defer cancel()
+		fn(ctx)
+	}
+	msg, err := decodeMessage(raw)
+	if err != nil {
+		logger.Error().Err(err).Msg("unreadable task dropped")
+		record(func(ctx context.Context) { _ = w.R.ZRem(ctx, processingKey, raw).Err() })
+		return
+	}
+	claimed := msg
+	msg.Attempt++
+
+	jobCtx, cancel := context.WithTimeout(running, softDeadline)
+	defer cancel()
+	err = w.Handler(jobCtx, Task{Kind: msg.Kind, Payload: msg.Payload, IdempotencyKey: msg.Key, MaxAttempts: msg.MaxAttempts, Attempt: msg.Attempt})
+	switch {
+	case err == nil:
+		record(func(ctx context.Context) { w.ack(ctx, processingKey, raw, msg) })
+	case running.Err() != nil:
+		// Cut off by the shutdown: the next worker repeats the same attempt.
+		record(func(ctx context.Context) {
+			claimed.AvailableAt = time.Now().UnixNano()
+			if err := w.giveBack(ctx, processingKey, queueKey, raw, claimed); err != nil {
+				logger.Error().Err(err).Msg("handing back a task failed; it runs again after the visibility timeout")
+			}
+		})
+	default:
+		logger.Warn().Err(err).Str("status", "retry").Int("attempt", msg.Attempt).Msg("job failed")
+		record(func(ctx context.Context) { w.handleFailure(ctx, queueKey, processingKey, raw, msg, err) })
+	}
+}
+
+// pause waits for d or until ctx is done.
+func pause(ctx context.Context, d time.Duration) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
+// waitFor reports whether wg finished within d.
+func waitFor(wg *sync.WaitGroup, d time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
+
+// handleFailure queues the next attempt, or dead-letters the task after its
+// last one. A task whose dead letter could not be stored stays in the queue.
+func (w Worker) handleFailure(ctx context.Context, queueKey, processingKey, raw string, msg taskMessage, cause error) {
+	msg.LastError = cause.Error()
+	exhausted := msg.MaxAttempts > 0 && msg.Attempt >= msg.MaxAttempts
+	if exhausted && w.pushToDLQ(ctx, msg) {
+		_ = w.R.ZRem(ctx, processingKey, raw).Err()
 		if msg.Key != "" {
 			_ = w.R.Del(ctx, w.dedupKey(msg.Kind, msg.Key)).Err()
 		}
+		w.countProcessed(msg.Kind, "dlq")
 		w.updateDLQSize(ctx, msg.Kind)
 		return
 	}
-	delay := resilience.Backoff(base, msg.Attempt, w.RetryJitter)
-	msg.AvailableAt = time.Now().Add(delay).UnixNano()
-	rawBytes, err := json.Marshal(msg)
-	if err != nil {
-		return
+	base := w.RetryBase
+	if base <= 0 {
+		base = 200 * time.Millisecond
 	}
-	_ = w.R.ZAdd(ctx, queueKey, redis.Z{Score: float64(msg.AvailableAt), Member: string(rawBytes)}).Err()
-	if QueueProcessedTotal != nil {
-		label := queueLabel(msg.Kind)
-		QueueProcessedTotal.WithLabelValues(label, "retry").Inc()
+	msg.AvailableAt = time.Now().Add(resilience.Backoff(base, msg.Attempt, w.RetryJitter)).UnixNano()
+	if err := w.giveBack(ctx, processingKey, queueKey, raw, msg); err != nil {
+		w.logger().Error().Err(err).Str("queue_kind", msg.Kind).Msg("queueing the next attempt failed; the task runs again after the visibility timeout")
 	}
+	w.countProcessed(msg.Kind, "retry")
 	w.updateDepth(ctx, queueKey, msg.Kind)
 }
 
 func (w Worker) ack(ctx context.Context, processingKey, raw string, msg taskMessage) {
-	if raw != "" {
-		_ = w.R.ZRem(ctx, processingKey, raw)
-	}
-	if msg.Key != "" {
-		if w.DoneMarkerTTL > 0 {
-			_ = w.R.Set(ctx, w.dedupKey(msg.Kind, msg.Key), "done", w.DoneMarkerTTL).Err()
-		} else {
-			_ = w.R.Del(ctx, w.dedupKey(msg.Kind, msg.Key)).Err()
+	_, err := w.R.TxPipelined(ctx, func(p redis.Pipeliner) error {
+		p.ZRem(ctx, processingKey, raw)
+		switch {
+		case msg.Key == "":
+		case w.DoneMarkerTTL > 0:
+			p.Set(ctx, w.dedupKey(msg.Kind, msg.Key), "done", w.DoneMarkerTTL)
+		default:
+			p.Del(ctx, w.dedupKey(msg.Kind, msg.Key))
 		}
+		return nil
+	})
+	if err != nil {
+		w.logger().Error().Err(err).Str("queue_kind", msg.Kind).Msg("recording a finished task failed; it runs again after the visibility timeout")
 	}
-	if QueueProcessedTotal != nil {
-		QueueProcessedTotal.WithLabelValues(queueLabel(msg.Kind), "success").Inc()
-	}
+	w.countProcessed(msg.Kind, "success")
 	w.updateDepth(ctx, w.queueKey(msg.Kind), msg.Kind)
 }
 
+func (w Worker) countProcessed(kind, status string) {
+	if QueueProcessedTotal != nil {
+		QueueProcessedTotal.WithLabelValues(queueLabel(kind), status).Inc()
+	}
+}
+
+// requeueExpired returns the tasks whose worker did not finish them within the
+// visibility timeout. Their attempt counts: a task that takes its worker down
+// must not be repeated forever.
 func (w Worker) requeueExpired(ctx context.Context, processingKey, queueKey string) error {
-	now := float64(time.Now().UnixNano())
-	due, err := w.R.ZRangeByScore(ctx, processingKey, &redis.ZRangeBy{Min: "-inf", Max: fmt.Sprintf("%f", now)}).Result()
-	if err != nil && err != redis.Nil {
+	due, err := w.R.ZRangeByScore(ctx, processingKey, &redis.ZRangeBy{Min: "-inf", Max: formatScore(time.Now())}).Result()
+	if err != nil {
 		return err
 	}
 	for _, raw := range due {
 		msg, err := decodeMessage(raw)
 		if err != nil {
+			_ = w.R.ZRem(ctx, processingKey, raw).Err()
 			continue
 		}
-		_ = w.R.ZRem(ctx, processingKey, raw).Err()
+		msg.Attempt++
 		msg.AvailableAt = time.Now().UnixNano()
-		encoded, err := json.Marshal(msg)
-		if err != nil {
-			continue
+		if err := w.giveBack(ctx, processingKey, queueKey, raw, msg); err != nil {
+			return err
 		}
-		_ = w.R.ZAdd(ctx, queueKey, redis.Z{Score: float64(msg.AvailableAt), Member: encoded}).Err()
 	}
 	return nil
 }
@@ -450,24 +538,31 @@ func (w Worker) updateDLQSize(ctx context.Context, kind string) {
 	QueueDLQSize.WithLabelValues(label).Set(float64(count))
 }
 
-func (w Worker) pushToDLQ(ctx context.Context, raw string, msg taskMessage) {
+// pushToDLQ stores the dead letter. It reports false when the task has to stay
+// in the queue because the store failed; without a store there is nothing to wait
+// for.
+func (w Worker) pushToDLQ(ctx context.Context, msg taskMessage) bool {
 	if w.Store == nil {
-		return
+		return true
+	}
+	payload, err := json.Marshal(msg)
+	if err != nil {
+		return true
 	}
 	entry := DLQEntry{
 		Kind:           msg.Kind,
 		IdempotencyKey: msg.Key,
-		Payload:        []byte(raw),
+		Payload:        payload,
 		Attempts:       msg.Attempt,
 	}
 	if msg.LastError != "" {
 		entry.LastError = &msg.LastError
 	}
-	if _, err := w.Store.InsertQueueDlq(ctx, entry); err != nil {
-		if !errors.Is(err, ErrStoreUnavailable) {
-			w.logger().Error().Err(err).Str("queue_kind", queueLabel(msg.Kind)).Msg("insert dlq entry failed")
-		}
+	if _, err := w.Store.InsertQueueDlq(ctx, entry); err != nil && !errors.Is(err, ErrStoreUnavailable) {
+		w.logger().Error().Err(err).Str("queue_kind", queueLabel(msg.Kind)).Msg("insert dlq entry failed")
+		return false
 	}
+	return true
 }
 
 func (w Worker) logger() *zerolog.Logger {

@@ -62,7 +62,12 @@ func (p BreakerProvider) TrackWithSummary(ctx context.Context, req shipping.Trac
 	} else {
 		res.Events, err = p.Inner.Track(ctx, req)
 	}
-	if p.Breaker != nil {
+	switch {
+	case p.Breaker == nil:
+	case errors.Is(ctx.Err(), context.Canceled):
+		// The worker is stopping: this says nothing about the carrier.
+		p.Breaker.Release()
+	default:
 		// A normal "nothing for this waybill yet" answer is not a carrier
 		// failure: fresh shipments must not open the breaker for everyone.
 		p.Breaker.Report(ctx, err == nil || errors.Is(err, shipping.ErrNoTrackingData))

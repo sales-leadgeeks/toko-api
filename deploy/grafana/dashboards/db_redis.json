@@ -25,8 +25,8 @@
       "title": "DB Connections (acquired vs idle)",
       "datasource": {"type": "prometheus", "uid": "$ds"},
       "targets": [
-        {"expr": "db_pool_acquired_conns", "legendFormat": "acquired"},
-        {"expr": "db_pool_idle_conns", "legendFormat": "idle"}
+        {"expr": "toko_db_pool_acquired_conns", "legendFormat": "acquired"},
+        {"expr": "toko_db_pool_idle_conns", "legendFormat": "idle"}
       ],
       "fieldConfig": {"defaults": {"unit": "conn"}},
       "options": {"legend": {"displayMode": "table", "placement": "bottom"}}
@@ -37,7 +37,7 @@
       "datasource": {"type": "prometheus", "uid": "$ds"},
       "fieldConfig": {"defaults": {"unit": "percent"}},
       "targets": [
-        {"expr": "db_pool_in_use_ratio * 100", "legendFormat": "in-use %"}
+        {"expr": "toko_db_pool_in_use_ratio * 100", "legendFormat": "in-use %"}
       ],
       "options": {"legend": {"displayMode": "hidden"}}
     },
@@ -60,7 +60,7 @@
       "datasource": {"type": "prometheus", "uid": "$ds"},
       "targets": [
         {
-          "expr": "sum(rate(redis_commands_processed_total[$__interval]))",
+          "expr": "sum(rate(redis_client_commands_total[$__interval]))",
           "legendFormat": "ops/s"
         }
       ],

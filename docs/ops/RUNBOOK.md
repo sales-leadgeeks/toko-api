@@ -6,17 +6,17 @@
 ## P1 -- Payment Failover
 
 ### Trigger
-- Circuit breaker for payment provider (e.g., Midtrans) trips: payment_circuit_open alert fires.
-- Payment circuit metrics show the provider is unavailable; `/health/ready` only checks the database and Redis.
+- The circuit breaker of a payment provider opens: alert `PaymentCircuitOpen` (`breaker_state{target="payment-midtrans"}` or `payment-xendit` is not 0).
+- `/health/ready` does not check providers.
 
 ### Impact
-- New checkouts fail at the payment step; existing paid orders are unaffected.
-- Users see "Payment temporarily unavailable" with retry guidance.
+- `POST /checkout` still creates orders, without a payment link; `POST /payments/intent` fails until the provider answers again, and the customer can retry it. Existing paid orders are unaffected.
+- Refunds that were sent keep an unknown outcome and are looked up at the provider before they are sent again.
 
 ### Diagnosis
 1. Check provider status page / Midtrans dashboard.
 2. Inspect toko_http_request_duration_ms for /checkout -> p99 spike.
-3. Verify payment_circuit_open metric = 1 in Prometheus.
+3. Check `breaker_state{target=~"payment-.*"}` in Prometheus: 0 closed, 1 open, 2 trying again. Logs: `breaker_transition`.
 4. Check the recent deploy or configuration change for payment credentials.
 
 ### Mitigation
@@ -26,7 +26,7 @@
 
 ### Resolution
 - Root-cause: provider outage / bad credentials / rate limit.
-- Reset circuit: breakers transition out of the open state automatically after their configured interval; redeploy after correcting credentials or provider configuration if an immediate reset is required.
+- Reset circuit: an open breaker lets one request through after `CB_PAYMENT_OPEN_SEC` (30) and closes when it succeeds. It opens when at least `CB_PAYMENT_FAILURE_RATE_THRESHOLD` (0.5) of `CB_PAYMENT_MIN_REQUESTS` (20) calls end without an answer or with a 5xx; refusals (4xx) do not count. Restart the API for an immediate reset.
 - Verify that a smoke checkout succeeds before restoring normal traffic.
 
 ### Postmortem Template
@@ -39,8 +39,7 @@
 ## P2 -- Flash Sale Exhaustion
 
 ### Trigger
-- flash_sale_stock_depleted alert fires or admin notices campaign sold out early.
-- toko_flash_sale_stock_remaining metric hits 0 for active campaign items.
+- An admin notices that a campaign sold out early. There is no metric or alert for it.
 
 ### Impact
 - Campaign shows "Sold Out" prematurely or before scheduled end.
@@ -123,8 +122,69 @@
 ## Scaling
 - Tambah replicas API/worker; pantau queue_depth & webhook latency p95.
 
-## Drain & Rolling Update
-- Set readiness=false, tunggu job selesai, deploy, verifikasi health & alerts clear.
+## Shutdown
+On `SIGTERM` (systemd stop and restart, Kubernetes) both processes finish what they do. A second signal ends them at once.
+
+- **API:** `/health/ready` answers `503` while requests are still served for `API_SHUTDOWN_DRAIN_SEC` (5; 0 in development), then the port closes. Requests in flight get `API_MAX_SHUTDOWN_GRACE_SEC` (30) to finish; what is left is cancelled. Redis and PostgreSQL connections close last.
+- **Worker:** it takes no new task. Running tasks get `WORKER_SHUTDOWN_GRACE_SEC` (25) to finish; what is left is cancelled and returned to the queue without counting the attempt. Periodic jobs stop after the current step and log `status=interrupted`; the next run repeats it.
+- The process manager must wait longer than that: `TimeoutStopSec` of at least 45 (systemd default: 90), `terminationGracePeriodSeconds: 45` in `deploy/k8s`.
+
+## Release and rollback
+A push to `main` runs `.github/workflows/deploy.yml`. It uploads the binaries and runs `deploy/release.sh` on the host:
+
+1. `migrate.new up`. **When it fails, nothing else changes**: the running release keeps running. The reason is in `/opt/toko-api/bin/migrate.log` on the host, not in the public workflow log. Recover as described for the migration, then run the workflow again.
+2. The running binaries are kept as `bin/*.prev`, the new ones are activated and both services restart.
+3. `/health/ready` must answer `200` within 60 s, and both services must stay active, without a restart by systemd, for another 15 s.
+4. When step 2 or 3 fails, `bin/*.prev` is put back, the services restart and are checked again. The workflow run fails either way. The rejected binaries stay as `bin/*.failed` until the next successful release; `journalctl -u toko-api -u toko-worker` has the reason.
+
+**Migrations are not rolled back.** By policy a migration only adds to the schema, so the previous release works with the new schema: add columns with a default or nullable, never rename or drop something the previous release uses, and remove it one release later.
+
+**The run says that the previous release is not healthy either (exit code 2).** The cause is not the release: check PostgreSQL (`/health/ready` is `503` without it) and Redis (the API does not start without it).
+
+**Roll back by hand**, for example when an error shows up hours later:
+```sh
+cd /opt/toko-api
+for b in api worker migrate; do cp -p bin/$b.prev bin/$b.tmp && mv bin/$b.tmp bin/$b; done
+sudo systemctl restart toko-api toko-worker
+curl -fsS -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$(sed -n 's/^PORT=//p' .env | tail -1 | grep . || echo 8080)/health/ready"
+```
+Then revert the commit on `main`, or the next push releases it again.
+
+**Settings** (GitHub environment `production`): `DEPLOY_HEALTH_PORT` when the API's port is not `PORT` of `/opt/toko-api/.env` (default 8080); `DEPLOY_KNOWN_HOSTS` with the host's public keys (`ssh-keyscan -p <port> <host>`, compared with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host). The deploy user needs `sudo systemctl restart` and `is-active` for both services, as before, and `curl` or `wget` on the host.
+
+## Redis outage
+The API and the worker need Redis to **start**: a wrong `REDIS_URL` then fails the deploy instead of running without it. An outage **later** stops neither. Alerts: `RedisUnavailable`, `RedisCommandErrors`, `LockFailOpen`, `IdempotencyFailOpen`.
+
+Commands wait at most 2 s for a connection and 1 s for an answer (`dial_timeout`, `read_timeout` and `write_timeout` in `REDIS_URL` change that). After three failures the API stops asking and tries again every 3 s (`breaker_state{target="redis"}`), so requests stay fast.
+
+| Use | While Redis is away | Afterwards |
+|---|---|---|
+| Catalog, analytics and shipping quote cache | Read from PostgreSQL or the carrier; slower, more load | Fills again |
+| Rate limits, login limit included | Off | On; counts start at zero |
+| `Idempotency-Key` on carts, cancel, returns, payment intent | Off (`toko_idempotency_fail_open_total`): a repeated request is handled again | On |
+| `Idempotency-Key` on checkout | Works: it is kept on the order | |
+| Lock on payment intents | Off (`toko_lock_fail_open_total`): two simultaneous requests may create two intents; only one can settle the order | On |
+| Payment callbacks | `500 REPLAY_STORE_ERROR`; the order stays unpaid here | The provider sends them again: [Midtrans](https://docs.midtrans.com/reference/best-practices-to-handle-notification) once after a `500`, [Xendit](https://docs.xendit.co/webhook/delivery-attempts-and-retries) up to six times. After an outage of more than two minutes, do step 3 below |
+| Courier callbacks | `500`; the courier sends them again, and `shipment_tracking` polls the carrier | |
+| Emails, pushes, outbound webhooks | Not queued; the event stays in `domain_events` | The outbox relay queues it at its next sweep (15 s). It makes no attempt while Redis is away, so none is used up; events older than `OUTBOX_RELAY_MAX_AGE_SEC` (24 h) are skipped |
+| Worker queues | The worker keeps running and tries again every 0.2 to 5 s | Goes on; tasks that were under way run again after `QUEUE_VISIBILITY_TIMEOUT_SEC` |
+| Periodic jobs and outbox relay | Do not run: each run needs its lock (`status=error`) | Run at the next interval |
+| `/health/ready` | `200` with `"redis":"unavailable"`: the instance still serves the shop | `"redis":"ok"` |
+
+What to do:
+1. `redis-cli -u "$REDIS_URL" ping`, `systemctl status redis`, memory (`OOM command not allowed` means `maxmemory` is reached).
+2. Restart Redis. The API and the worker reconnect by themselves.
+3. After more than two minutes, compare the provider's dashboard with orders in `PENDING_PAYMENT`. For a payment that is settled there, send its notification again from the dashboard, or confirm it with `POST /api/v1/admin/orders/{id}/confirm-payment`. Do it before `JOB_CHECKOUT_EXPIRY_GRACE_SEC` (10 minutes after the payment deadline) ends, or set `WORKER_JOBS_ENABLED=false` meanwhile: a payment that arrives for an expired order has to be refunded.
+4. If Redis came back empty, see [DISASTER_RECOVERY.md](DISASTER_RECOVERY.md#redis).
+
+## Worker metrics
+The worker serves `/metrics` and `/health/live` on `WORKER_METRICS_ADDR` (default `127.0.0.1:8081`, `off` for none). A port that is taken is logged as an error and does not stop the worker. In Kubernetes use `:8081` (`deploy/k8s/worker.yaml`). The API serves `/metrics` on its own port; do not publish either to the internet.
+
+- `worker_job_last_success_timestamp_seconds`, `worker_job_interval_seconds`, `worker_job_runs_total`, `worker_job_duration_seconds`, `worker_job_items_total` by `job`: `checkout_expiry`, `shipment_tracking`, `search_alerts`, `housekeeping`, `outbox_relay`, `product_sales_refresh` (worker) and `product_alerts`, `product_alert_emails` (API).
+- `PeriodicJobStalled`: a job has not succeeded for five intervals. Read its log lines (`"job":"<name>"`), then check Redis (the lock) and PostgreSQL.
+- `PeriodicJobsMissing`: no process reports `checkout_expiry`: the worker is down or not scraped, or `WORKER_JOBS_ENABLED` is `false`.
+- `PeriodicJobItemErrors`: runs succeed but skip items with errors.
+- Rules: `deploy/prometheus/alerts*.yml`; dashboard: `deploy/grafana/dashboards/jobs.json`. Check changes with `promtool test rules deploy/prometheus/alerts_test.yml`.
 
 ## Deploy prerequisite: courier webhook secret
 - `POST /api/v1/webhooks/shipping/{courier}` advances shipment and order status, so it is authenticated with a shared secret: set `SHIPPING_WEBHOOK_SECRET` in the API deploy config (Kubernetes secret / environment) and give the same value to each courier, who must send it in the `X-Webhook-Secret` header.
@@ -183,7 +243,9 @@ Both files start with `SET LOCAL lock_timeout = '5s';` and run while the old api
 ## Periodic jobs (worker)
 `cmd/worker` runs these jobs when `WORKER_JOBS_ENABLED=true`: `checkout_expiry` (expire unpaid orders, sweep orphaned reservations), `shipment_tracking` (poll the carrier), `search_alerts` (saved searches), `low_stock` (tell staff about low stock) and `housekeeping` (delete expired sign-in data). Each tick takes the Redis lock `lock:job:<name>`, so only one worker replica runs a job at a time.
 
-**Confirm runs.** Every run logs `"message":"job run"` with `job`, `status` (`success`/`error`), `duration_ms` and `counters` (e.g. `orders_expired`, `orders_expired_silent`, `orders_expired_proof_unreviewed`, `skipped_proof_hold`, `skipped_renewed`, `no_tracking_data`, `reservations_expired`, `reservations_anomalous`, `polled`, `events_applied`, `errors`, `skipped_breaker`, `deferred_cap`, `stopped_*`). Replicas that lost the lock log `job run skipped` with `reason=lock_held` at debug level. The runner logs `jobs heartbeat` every `WORKER_HEARTBEAT_SEC` with each job's `last_run_age_sec` and `last_status`. Metrics (`worker_job_runs_total`, `worker_job_last_success_timestamp_seconds`, ...) exist but the standalone worker has no `/metrics` listener yet; use the logs.
+**Confirm runs.** Every run logs `"message":"job run"` with `job`, `status` (`success`/`error`/`interrupted`), `duration_ms` and `counters` (e.g. `orders_expired`, `orders_expired_silent`, `orders_expired_proof_unreviewed`, `skipped_proof_hold`, `skipped_renewed`, `no_tracking_data`, `reservations_expired`, `reservations_anomalous`, `polled`, `events_applied`, `errors`, `skipped_breaker`, `deferred_cap`, `stopped_*`). Replicas that lost the lock log `job run skipped` with `reason=lock_held` at debug level. The runner logs `jobs heartbeat` every `WORKER_HEARTBEAT_SEC` with each job's `last_run_age_sec` and `last_status`. Metrics and alerts: section "Worker metrics".
+
+**What runs.** The first log line of the worker, `worker starting`, lists the queues and every job with its interval. With `WORKER_JOBS_ENABLED=false` another line lists the jobs that are off, as a warning when `APP_ENV=production`.
 
 **Old Midtrans intents.** Intents created by the previous release were sent to Midtrans without an expiry, so a VA / bank-transfer intent stays payable at Midtrans for about 24 h although its local `payments.expires_at` is creation + 15 min. The job treats a `PENDING` Midtrans payment without `response.ExpirySynced` in `provider_payload` as payable until `created_at + 24 h` (+ grace), so those orders are not expired early and no wait is needed before enabling. Orders still inside that window:
 ```sql

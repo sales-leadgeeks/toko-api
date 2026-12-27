@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/redis/go-redis/extra/redisotel/v9"
 	redis "github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog"
@@ -21,6 +24,8 @@ import (
 	"github.com/noah-isme/backend-toko/internal/config"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
+	"github.com/noah-isme/backend-toko/internal/health"
+	"github.com/noah-isme/backend-toko/internal/httpserver"
 	"github.com/noah-isme/backend-toko/internal/jobs"
 	"github.com/noah-isme/backend-toko/internal/lock"
 	"github.com/noah-isme/backend-toko/internal/notifications"
@@ -28,6 +33,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/obs"
 	"github.com/noah-isme/backend-toko/internal/push"
 	"github.com/noah-isme/backend-toko/internal/queue"
+	"github.com/noah-isme/backend-toko/internal/redisclient"
 	"github.com/noah-isme/backend-toko/internal/resilience"
 )
 
@@ -42,6 +48,8 @@ func main() {
 	logger := obs.NewLogger(logFormat, logLevel).With().Str("component", "worker").Logger()
 	// Contexts without a request logger (relay, queue jobs) still log.
 	zerolog.DefaultContextLogger = &logger
+	metricsNamespace := envOrDefault("OBS_METRICS_NAMESPACE", "toko")
+	obs.MustRegisterDomainMetrics(metricsNamespace, nil)
 
 	// Registered first so it runs last, after the pool and Redis are closed.
 	exitCode := 0
@@ -53,9 +61,16 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// A second signal ends the process at once.
+	context.AfterFunc(ctx, stop)
 
 	pool, queries := mustInitDatabase(ctx, cfg, logger)
-	defer pool.Close()
+	defer func() {
+		if !httpserver.CloseWithin(5*time.Second, pool.Close) {
+			logger.Warn().Msg("database connections still in use at exit")
+		}
+	}()
+	obs.RegisterDBPool(metricsNamespace, pool)
 
 	redisClient := mustInitRedis(ctx, cfg, logger)
 	defer func() {
@@ -114,6 +129,7 @@ func main() {
 			Store:             dlqStore,
 			HeartbeatInterval: cfg.WorkerHeartbeatInterval,
 			SoftDeadline:      cfg.WorkerJobSoftDeadline,
+			ShutdownGrace:     cfg.WorkerShutdownGrace,
 			Logger:            &logger,
 			Handler: func(jobCtx context.Context, task queue.Task) error {
 				return handle(jobCtx, task.Payload)
@@ -199,12 +215,17 @@ func main() {
 		"outbox-relay":     relay.Run,
 	}
 
+	// What runs, and how often, for the startup log line.
+	schedule := zerolog.Dict().Str(events.OutboxRelayJobName, cfg.OutboxRelayInterval.String())
 	if cfg.WorkerJobsEnabled {
 		// Periodic jobs emit through the same bus as the outbox relay, so their
 		// email/push/in-app notifications take the queue path too.
 		runner, err := jobs.New(jobs.Deps{Cfg: cfg, Pool: pool, Queries: queries, Redis: redisClient, Logger: &logger, Events: bus})
 		if err != nil {
 			logger.Fatal().Err(err).Msg("build periodic jobs")
+		}
+		for _, spec := range runner.Jobs {
+			schedule = schedule.Str(spec.Job.Name(), spec.Interval.String())
 		}
 		components["periodic-jobs"] = func(ctx context.Context) error {
 			// A failing job runner is logged but does not stop the delivery
@@ -215,11 +236,17 @@ func main() {
 			return nil
 		}
 	} else {
-		logger.Info().Msg("periodic jobs disabled (WORKER_JOBS_ENABLED=false)")
+		level := zerolog.InfoLevel
+		if strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "production") {
+			level = zerolog.WarnLevel
+		}
+		logger.WithLevel(level).Strs("jobs_off", jobs.Names()).
+			Msg("periodic jobs are off (WORKER_JOBS_ENABLED=false): unpaid orders keep their stock and shipments are not tracked")
 	}
 
 	if cfg.ProductSalesRefresh > 0 {
 		popularity := catalog.PopularityRefresher{Pool: pool, Interval: cfg.ProductSalesRefresh, Logger: &logger}
+		schedule = schedule.Str(catalog.PopularityJobName, cfg.ProductSalesRefresh.String())
 		components["popularity-refresh"] = func(ctx context.Context) error {
 			// Like the periodic jobs, a stopped refresher is logged without
 			// taking the delivery consumers down with it.
@@ -230,7 +257,12 @@ func main() {
 		}
 	}
 
-	logger.Info().Msg("worker starting")
+	defer serveMetrics(cfg.WorkerMetricsAddr, logger)()
+
+	logger.Info().
+		Strs("queues", []string{notify.WebhookDeliveryTask(), notify.EmailDeliveryTask(), push.PushDeliveryTask()}).
+		Dict("jobs", schedule).
+		Msg("worker starting")
 	group, groupCtx := errgroup.WithContext(ctx)
 	for name, run := range components {
 		group.Go(func() error {
@@ -247,6 +279,32 @@ func main() {
 		return
 	}
 	logger.Info().Msg("worker shutdown complete")
+}
+
+// serveMetrics answers /metrics and /health/live on addr and returns the
+// function that stops it. The worker's work does not depend on it: a port that
+// is taken is logged, not fatal.
+func serveMetrics(addr string, logger zerolog.Logger) func() {
+	if addr == "" || strings.EqualFold(addr, "off") {
+		logger.Info().Msg("metrics listener is off (WORKER_METRICS_ADDR=off)")
+		return func() {}
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		logger.Error().Err(err).Str("addr", addr).Msg("metrics listener not started; set WORKER_METRICS_ADDR to a free address")
+		return func() {}
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", promhttp.Handler())
+	mux.HandleFunc("GET /health/live", health.Handler{}.Live)
+	srv := httpserver.New(mux, httpserver.Timeouts{ReadHeader: 5 * time.Second, Read: 5 * time.Second, Write: 30 * time.Second, Idle: time.Minute})
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error().Err(err).Msg("metrics listener stopped")
+		}
+	}()
+	logger.Info().Str("addr", ln.Addr().String()).Msg("metrics listener started")
+	return func() { _ = srv.Close() }
 }
 
 func mustInitDatabase(ctx context.Context, cfg *config.Config, logger zerolog.Logger) (*pgxpool.Pool, *dbgen.Queries) {
@@ -295,11 +353,11 @@ func mustInitDatabase(ctx context.Context, cfg *config.Config, logger zerolog.Lo
 }
 
 func mustInitRedis(ctx context.Context, cfg *config.Config, logger zerolog.Logger) *redis.Client {
-	redisOpts, err := redis.ParseURL(cfg.RedisURL)
+	redisclient.LogTo(logger)
+	redisClient, err := redisclient.New(cfg.RedisURL, nil)
 	if err != nil {
 		logger.Fatal().Err(err).Msg("parse redis url")
 	}
-	redisClient := redis.NewClient(redisOpts)
 	if err := redisotel.InstrumentTracing(redisClient); err != nil {
 		logger.Error().Err(err).Msg("instrument redis tracing")
 	}

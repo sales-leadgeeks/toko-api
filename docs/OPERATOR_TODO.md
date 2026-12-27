@@ -10,7 +10,8 @@ to verify and how to roll back.
   `main` of `noah-isme/toko-api`.
 - **Why:** the session that did the work can push only to the fork. A push to
   `main` of `noah-isme/toko-api` is what deploys to production.
-- **How:** read the other entries first, since some must be done before the merge.
+- **How:** read the other entries first. OP-03, OP-12 and OP-15 must be done before the
+  merge.
   Then open a pull request from the fork's branch, wait for CI, and merge it.
 - **Verify:** the "Deploy Production" run is green and
   `curl -fsS https://<api-host>/health/ready` answers `200`.
@@ -213,3 +214,71 @@ to verify and how to roll back.
   4. Allow the domain in the storefront's `next.config.mjs` (WEB-30).
 - **Verify:** upload an image to a product; its `url` opens in a browser.
 - **Roll back:** set `MEDIA_STORAGE_ENABLED=false`. Stored images stay visible.
+
+## OP-15 Prepare the host for the release check
+
+- **What:** have `curl` or `wget` on the host and `TimeoutStopSec` of at least 45 in both
+  systemd units. Optional: `DEPLOY_HEALTH_PORT` and `DEPLOY_KNOWN_HOSTS` as variables of
+  the GitHub environment `production`.
+- **Why:** the deploy now checks `/health/ready` and puts the previous binaries back
+  when the check fails. A wrong port would roll back a good release. Do this before the
+  first release (OP-01).
+- **How:** compare `PORT` in `/opt/toko-api/.env` with `ss -ltnp` and set
+  `DEPLOY_HEALTH_PORT` if they differ. For the host key, run
+  `ssh-keyscan -p <port> <host>`, compare it with
+  `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host, and store it in
+  `DEPLOY_KNOWN_HOSTS`.
+- **Verify:** `curl -fsS http://127.0.0.1:<port>/health/ready` answers on the host, and
+  the deploy log ends with `Released`.
+- **Roll back:** delete the variables.
+
+## OP-16 Back up the database every night
+
+- **What:** a timer for `scripts/ops/backup.sh`, an encrypted copy in another account,
+  and a restore drill.
+- **Why:** without a backup a lost database cannot be recovered.
+- **How:** follow "Backup" in [DISASTER_RECOVERY.md](ops/DISASTER_RECOVERY.md). The
+  deploy uploads only binaries, so copy `scripts/ops/` to the host.
+- **Verify:** `scripts/ops/restore.sh` into an empty database ends with
+  `restored N tables`. Write down the date and the duration.
+- **Roll back:** disable the timer.
+
+## OP-17 Recover to a point in time
+
+- **What:** archive the write-ahead log with pgBackRest or WAL-G, or use the option of
+  the database provider.
+- **Why:** a nightly backup can lose a day of orders; this cuts it to about five minutes.
+- **How:** "WAL archiving" in [DISASTER_RECOVERY.md](ops/DISASTER_RECOVERY.md).
+- **Verify:** `last_archived_time` in `pg_stat_archiver` is younger than 15 minutes, and
+  a test recovery works.
+- **Roll back:** `archive_mode = off` and a restart of Postgres.
+
+## OP-18 Collect the worker's metrics and load the alerts
+
+- **What:** scrape `127.0.0.1:8081/metrics` on the host, and load
+  `deploy/prometheus/alerts*.yml` (not `alerts_test.yml`) and the dashboards in
+  `deploy/grafana`.
+- **Why:** a stopped expiry job keeps stock reserved without anybody noticing.
+- **How:** add the target to Prometheus. If the port is taken, set
+  `WORKER_METRICS_ADDR` and restart `toko-worker`.
+- **Verify:** `curl -s 127.0.0.1:8081/metrics | grep worker_job_interval_seconds` lists
+  the jobs.
+- **Roll back:** `WORKER_METRICS_ADDR=off`.
+
+## OP-19 Send webhook deliveries again that stayed failed
+
+- **What:** replay outbound deliveries with the status `FAILED`.
+- **Why:** deliveries that failed before this release are not repeated by themselves.
+- **How:** `GET /api/v1/admin/webhook-deliveries?status=FAILED`, then
+  `POST /api/v1/admin/webhook-deliveries/{id}/replay` for those that are still useful. A
+  receiver may get an event twice.
+- **Verify:** their status becomes `DELIVERED`.
+- **Roll back:** not possible once sent.
+
+## OP-20 Keep queued work in Redis
+
+- **What:** `appendonly yes` and `maxmemory-policy noeviction` in `redis.conf`.
+- **Why:** Redis holds queued emails and webhooks. Other settings may lose them.
+- **How:** change the file and restart Redis. The API and the worker connect again.
+- **Verify:** `redis-cli config get maxmemory-policy` prints `noeviction`.
+- **Roll back:** the old values.

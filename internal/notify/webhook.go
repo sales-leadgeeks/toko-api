@@ -182,7 +182,8 @@ func (d *Dispatcher) DeliverByID(ctx context.Context, deliveryID string) error {
 		return nil
 	}
 	if delivery.NextAttemptAt.Valid && delivery.NextAttemptAt.Time.After(time.Now()) {
-		return d.EnqueueDelivery(ctx, deliveryID, time.Until(delivery.NextAttemptAt.Time), int(delivery.MaxAttempt))
+		// This task is replaced by the one queued here, so it needs no dedup key.
+		return d.enqueue(ctx, deliveryID, "", time.Until(delivery.NextAttemptAt.Time), int(delivery.MaxAttempt))
 	}
 	return d.processDelivery(ctx, delivery)
 }
@@ -254,7 +255,7 @@ func (d *Dispatcher) processDelivery(ctx context.Context, del dbgen.WebhookDeliv
 	if err := d.Store.MarkFailedWithBackoff(ctx, dbgen.MarkFailedWithBackoffParams{DelaySec: int32(delay), LastError: reasonText, ID: del.ID}); err != nil {
 		return err
 	}
-	return d.EnqueueDelivery(ctx, uuidFrom(del.ID), time.Duration(delay)*time.Second, int(del.MaxAttempt))
+	return d.enqueueRetry(ctx, del, time.Duration(delay)*time.Second)
 }
 
 func (d *Dispatcher) nextDelay(attempt int32) int {
@@ -292,10 +293,10 @@ func (d *Dispatcher) failDelivery(ctx context.Context, del dbgen.WebhookDelivery
 	if err := d.Store.MarkFailedWithBackoff(ctx, dbgen.MarkFailedWithBackoffParams{DelaySec: int32(delay), LastError: reasonText, ID: del.ID}); err != nil {
 		return err
 	}
-	return d.EnqueueDelivery(ctx, uuidFrom(del.ID), time.Duration(delay)*time.Second, int(del.MaxAttempt))
+	return d.enqueueRetry(ctx, del, time.Duration(delay)*time.Second)
 }
 
-func (d *Dispatcher) deliver(ctx context.Context, ep dbgen.WebhookEndpoint, ev dbgen.DomainEvent, del dbgen.WebhookDelivery) (int, string, error) {
+func (d *Dispatcher) deliver(ctx context.Context, ep dbgen.WebhookEndpoint, ev dbgen.DomainEvent, del dbgen.WebhookDelivery) (status int, respBody string, err error) {
 	httpClient := d.httpClient()
 	ctx, span := otel.Tracer("notify.Dispatcher").Start(ctx, "Dispatcher.deliver")
 	defer span.End()
@@ -342,6 +343,14 @@ func (d *Dispatcher) deliver(ctx context.Context, ep dbgen.WebhookEndpoint, ev d
 			span.AddEvent("delivery replay prevented")
 			return http.StatusOK, "replay-suppressed", nil
 		}
+		// The key marks an event the endpoint has accepted. After any other
+		// outcome the retry must reach the endpoint, which can recognise a
+		// repeated delivery by X-Idempotency-Key.
+		defer func() {
+			if err != nil || status < 200 || status >= 300 {
+				_ = d.Replay.Release(context.WithoutCancel(ctx), key)
+			}
+		}()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep.Url, bytes.NewReader(body))
 	if err != nil {
@@ -364,13 +373,18 @@ func (d *Dispatcher) deliver(ctx context.Context, ep dbgen.WebhookEndpoint, ev d
 	defer func() {
 		_ = resp.Body.Close()
 	}()
-	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, maxStoredResponse))
-	if err != nil {
-		span.RecordError(err)
-		return resp.StatusCode, "", err
-	}
 	span.SetAttributes(attribute.Int("http.status_code", resp.StatusCode))
-	return resp.StatusCode, string(responseBody), nil
+	// The status decides; the body is only kept for the delivery log.
+	responseBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxStoredResponse))
+	if readErr != nil {
+		span.RecordError(readErr)
+	}
+	return resp.StatusCode, storableText(responseBody), nil
+}
+
+// storableText drops what a Postgres text column refuses: invalid UTF-8 and NUL.
+func storableText(b []byte) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(string(b), ""), "\x00", "")
 }
 
 // maxStoredResponse bounds what is kept of a receiver's answer.
