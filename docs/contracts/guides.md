@@ -1,57 +1,52 @@
 # Frontend Implementation Guides
 
-## Authentication Flow
+> **Last Updated:** 2026-12-27
 
-1. **Login/Register** → Simpan `accessToken` di memory (state management)
-2. **Store** `refresh_token` automatically via HTTP-only cookie
-3. **Auto-refresh** token sebelum expired (set interval 14 menit)
-4. **Logout** → Clear token dari memory dan call logout endpoint
+## Sign-in
 
-## Cart Management
+1. `POST /auth/login` returns `accessToken`. Keep it in memory, not in `localStorage`. The browser keeps the
+   refresh cookie; send requests to `/auth` with credentials.
+2. Refresh the token shortly before `accessTokenExpiresAt`, and once after a `401 UNAUTHORIZED`. Sign the
+   user out only when the refresh itself answers `401`, never on a `5xx`.
+3. After a reload, get a new token with `POST /auth/refresh`.
+4. `POST /auth/logout` ends the session. Then forget the access token.
 
-1. **Guest User:**
-   - Generate `anonId` di localStorage saat pertama kali
-   - Create cart dengan `anonId`
-   - Simpan `cartId` di localStorage
-   
-2. **Setelah Login:**
-   - Call `/api/v1/carts/merge` dengan `cartId` dari localStorage
-   - Replace `cartId` dengan user cart
-   - Hapus `anonId` dari localStorage
+## Cart
 
-## Error Handling
+1. **Guest:** create an `anonId` (a UUID), keep it in `localStorage`, and call `POST /carts` with it. Keep the
+   `cartId` of the answer.
+2. **After the login:** call `POST /carts/merge` with that `cartId`. Use the `cartId` of the answer from now
+   on and send the token with every cart request.
+3. **After a reload:** `GET /carts` returns the id of the active cart of the customer, or of
+   `?anonId=...` for a guest.
+4. Show `priceChanges` of the cart to the shopper before the checkout.
+
+## Errors
+
+Decide by `error.code` ([list](README.md#common-error-codes)); `error.message` can be shown as a
+fallback.
 
 ```typescript
-try {
-  const response = await api.post('/api/v1/carts/123/items', payload);
-  // handle success
-} catch (error) {
-  if (error.response?.status === 401) {
-    // Token expired, try refresh
-    await refreshToken();
-    // Retry request
-  } else if (error.response?.data?.error?.code === 'OUT_OF_STOCK') {
-    // Show out of stock message
-    showError('Product is out of stock');
-  } else {
-    // Generic error
-    showError(error.response?.data?.error?.message || 'Something went wrong');
-  }
+const code = error.response?.data?.error?.code;
+if (error.response?.status === 401) {
+  await refreshToken(); // then send the request again, once
+} else if (code === 'CSRF_FAILED') {
+  await fetchCsrfCookie(); // any GET, then send the request again
+} else if (code === 'OUT_OF_STOCK') {
+  showError('Product is out of stock');
+} else {
+  showError(error.response?.data?.error?.message ?? 'Something went wrong');
 }
 ```
 
-## Optimistic Updates
+## Optimistic updates
 
-Untuk update quantity cart:
 ```typescript
-// 1. Update UI immediately
 updateCartItemQtyInState(itemId, newQty);
-
-// 2. Call API
 try {
-  await api.patch(`/api/v1/carts/${cartId}/items/${itemId}`, { qty: newQty });
+  const cart = await api.patch(`/api/v1/carts/${cartId}/items/${itemId}`, { qty: newQty });
+  setCart(cart.data.data); // the answer is the whole cart
 } catch (error) {
-  // 3. Rollback on error
   revertCartItemQty(itemId);
   showError(error);
 }
@@ -61,14 +56,11 @@ try {
 
 ```typescript
 const fetchProducts = async (page = 1, limit = 20) => {
-  const response = await api.get('/api/v1/products', {
-    params: { page, limit, category: 'electronics' }
-  });
-  
+  const { data } = await api.get('/api/v1/products', { params: { page, limit, category: 'electronics' } });
   return {
-    products: response.data.data,
-    totalPages: Math.ceil(response.data.pagination.totalItems / limit),
-    currentPage: response.data.pagination.page
+    products: data.data,
+    currentPage: data.pagination.page,
+    totalPages: Math.ceil(data.pagination.totalItems / data.pagination.perPage),
   };
 };
 ```

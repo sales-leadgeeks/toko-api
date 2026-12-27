@@ -1,21 +1,13 @@
 # Product Alerts (Back in Stock / Price Drop)
 
-> **Last Updated:** 2026-10-25
+> **Last Updated:** 2026-12-27
 
 Signed-in customers can subscribe to a product, or to one variant of it, and get
 told once when it becomes available again (`BACK_IN_STOCK`) or when its price
 drops below the price at subscribe time (`PRICE_DROP`).
 
-All endpoints require a Bearer token and an active membership in the tenant
-(`X-Tenant-ID` resolved as usual). Every read and write is scoped to the caller
-**and** the active tenant: another user's or another tenant's subscription
-behaves as if it does not exist (`404`).
-
-Base path: `/api/v1/alerts`
-
-Money: every price field is in **whole currency units** (rupiah), exactly like
-`products.price` and the cart/order responses. Format it with the existing
-`formatCurrency`. Do not divide it by 100.
+All endpoints need a signed-in member of the store. A subscription of another
+customer or store is `404 NOT_FOUND`. Prices are whole rupiah.
 
 ## AlertSubscription object
 
@@ -112,11 +104,6 @@ return `{ "data": AlertSubscription }`.
 sellable when its `stock > 0` (the product's `inStock` flag is not consulted
 for variant lines). A product-level target is sellable when the product's
 `inStock` flag is on. `PRICE_DROP` can be created at any time.
-
-If the target becomes sellable (or, for `PRICE_DROP`, cheaper than
-`priceAtSubscribe`) while the request is in flight, the subscription is still
-created and the alert fires within the normal delay: the API re-checks the
-target after saving the subscription and queues it for the drainer.
 
 ---
 

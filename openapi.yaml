@@ -5,6 +5,15 @@ info:
   description: |
     Backend for catalogue, checkout, and webhook flows.
 
+    **Every request** (details in `docs/contracts/README.md`)
+    - `X-Tenant-ID` names the store. Without it the default store of the server is used. A value that is not a UUID
+      is `400 MISSING_TENANT` or, on an endpoint for signed-in users, `401 UNAUTHORIZED`.
+    - A write without a bearer token needs the cookie `X-CSRF-Token`, which every `GET` sets, repeated in the
+      header `X-CSRF-Token`; otherwise the answer is `403 CSRF_FAILED`.
+    - Any endpoint can answer `429 RATE_LIMIT_EXCEEDED` with `Retry-After`, `413 PAYLOAD_TOO_LARGE` for a body over
+      1 MiB, and `500 INTERNAL`.
+    - Admin endpoints answer `403 FORBIDDEN` with the missing permission in `details.required`.
+
     **SLOs**
     - Public HTTP endpoints: p95 latency < 250 ms (rolling 5 minutes), error rate < 0.01.
     - Webhook dispatch: p99 latency < 1500 ms.
@@ -85,6 +94,9 @@ paths:
   /api/v1/auth/register:
     post:
       summary: Register a new account
+      description: >-
+        Creates the account and makes it a customer of the store. It does not sign in and sends no mail:
+        continue with `POST /api/v1/auth/login`.
       requestBody:
         required: true
         content:
@@ -102,13 +114,13 @@ paths:
                   data:
                     $ref: '#/components/schemas/User'
         '400':
-          description: Validation failed
+          description: '`VALIDATION_ERROR`: name or email missing, password not 8 to 200 characters, or unknown locale; `BAD_REQUEST`: malformed body'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
         '409':
-          description: Email already registered
+          description: '`EMAIL_ALREADY_USED`'
           content:
             application/json:
               schema:
@@ -119,7 +131,8 @@ paths:
       description: >-
         Also sets the refresh token as an HttpOnly cookie. An account with
         two-factor sign-in gets `401 TWO_FACTOR_REQUIRED` instead; finish with
-        `POST /api/v1/auth/2fa/verify`.
+        `POST /api/v1/auth/2fa/verify`. The store does not matter here: a user who is
+        not a member of the store gets `403 TENANT_FORBIDDEN` from its endpoints.
       requestBody:
         required: true
         content:
@@ -442,7 +455,8 @@ paths:
       description: >-
         Replaces the refresh cookie; each cookie value is exchanged once. The
         previous value still answers for 30 seconds, for a second tab or an answer
-        that got lost. Using it later ends the session.
+        that got lost; when the session has moved on since, that answer sets no cookie.
+        Using it later ends the session.
       responses:
         '200':
           description: New access token
@@ -451,7 +465,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/RefreshResponse'
         '401':
-          description: Missing or invalid refresh cookie
+          description: '`UNAUTHORIZED`: the refresh cookie is missing, unknown, expired or was used before'
           content:
             application/json:
               schema:
@@ -459,6 +473,7 @@ paths:
   /api/v1/auth/logout:
     post:
       summary: Revoke the current refresh token
+      description: Also answers 204 without a cookie. The access token stays valid until it expires.
       responses:
         '204':
           description: Logged out; refresh cookie cleared
@@ -493,7 +508,7 @@ paths:
         The signed-in devices of the user, the last active one first.
         `lastActive` is when the session last refreshed its access token.
         `current` marks the caller's own session and needs the refresh cookie:
-        send the request with credentials. `location` is never set yet.
+        send the request with credentials. `location` is never set.
       security:
         - bearerAuth: []
       responses:
@@ -524,6 +539,9 @@ paths:
   /api/v1/auth/me:
     get:
       summary: Get the current authenticated user
+      description: >-
+        With the role and the permissions of the user in the store of the request. `401` means that the token
+        is not valid or the account is gone; a database failure is a `500`.
       security:
         - bearerAuth: []
       responses:
@@ -547,8 +565,8 @@ paths:
     post:
       summary: Send a password reset email
       description: >-
-        Always returns 204 so the endpoint cannot be used to discover which
-        addresses are registered.
+        Always returns 204, whether or not the address is registered. The link in the
+        mail works once, for `PASSWORD_RESET_TTL` (1 hour by default).
       requestBody:
         required: true
         content:
@@ -569,9 +587,9 @@ paths:
               $ref: '#/components/schemas/ResetPasswordRequest'
       responses:
         '204':
-          description: Password updated; all sessions revoked
+          description: Password updated; all sessions and the other reset links of the account end
         '400':
-          description: Invalid or expired token
+          description: '`INVALID_TOKEN`: unknown, used or expired; `WEAK_PASSWORD`: not 8 to 200 characters'
           content:
             application/json:
               schema:
@@ -601,7 +619,7 @@ paths:
                       user:
                         $ref: '#/components/schemas/User'
         '400':
-          description: Token unknown, already used, or expired
+          description: '`INVALID_TOKEN`: unknown, already used, or older than 72 hours'
           content:
             application/json:
               schema:
@@ -733,6 +751,7 @@ paths:
   /api/v1/users/me/data-export:
     get:
       summary: Export the authenticated user's data
+      description: Everything stored about the person, in every store of the server.
       security: [{ bearerAuth: [] }]
       responses:
         '200':
@@ -746,12 +765,16 @@ paths:
                   data: { $ref: '#/components/schemas/DataExport' }
         '401': { description: Unauthorized }
         '403': { $ref: '#/components/responses/TenantForbidden' }
-        '404': { description: User not found }
+        '404': { description: '`NOT_FOUND`: the account no longer exists' }
   /api/v1/users/me/addresses:
     get:
       summary: List saved addresses
+      description: Newest first. Addresses belong to the account and are the same in every store.
       security:
         - bearerAuth: []
+      parameters:
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, default: 20 } }
       responses:
         '200':
           description: Saved addresses
@@ -851,6 +874,7 @@ paths:
                 $ref: '#/components/schemas/ApiError'
     delete:
       summary: Delete an address
+      description: The default address can be deleted too; no other address becomes the default.
       security:
         - bearerAuth: []
       responses:
@@ -867,6 +891,7 @@ paths:
   /api/v1/categories:
     get:
       summary: List categories
+      description: All categories of the store, without paging. A category at the top has no `parentId`.
       responses:
         '200':
           description: All categories
@@ -882,6 +907,7 @@ paths:
   /api/v1/brands:
     get:
       summary: List brands
+      description: All brands of the store by name, without paging.
       responses:
         '200':
           description: All brands
@@ -1010,7 +1036,9 @@ paths:
                   facets:
                     $ref: '#/components/schemas/ProductFacets'
         '400':
-          description: Invalid filter (`q` longer than 200 characters, `page`, `limit`, `minPrice`, `maxPrice`, `price`, `inStock` or `include`); `error.details.field` names it.
+          description: >-
+            `BAD_REQUEST`: a filter is not valid; `error.details.field` names it (`price` when `minPrice` is above
+            `maxPrice`). A `limit` above the maximum counts as the maximum.
           content:
             application/json:
               schema:
@@ -1018,6 +1046,7 @@ paths:
   /api/v1/products/{slug}:
     get:
       summary: Get product detail by slug
+      description: Only published products. The answer is cached for up to 2 minutes, except `priceTiers` and `bundles`.
       parameters:
         - in: path
           name: slug
@@ -1043,6 +1072,8 @@ paths:
   /api/v1/products/{slug}/related:
     get:
       summary: List products related to a product
+      description: >-
+        Up to 8 products of the same category, newest first. `stock`, `rating` and `reviewCount` are always 0 here.
       parameters:
         - in: path
           name: slug
@@ -1143,12 +1174,6 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/RecommendedProduct'
-        '404':
-          description: Product not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
   /api/v1/products/{id}/also-viewed:
     get:
       summary: Get customers also viewed products
@@ -1175,12 +1200,6 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/RecommendedProduct'
-        '404':
-          description: Product not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
   /api/v1/events/product-view:
     post:
       summary: Record that a visitor looks at a product
@@ -1224,14 +1243,14 @@ paths:
   /api/v1/products/{id}/reviews:
     get:
       summary: List product reviews
+      description: Public. The answer is a plain array.
       parameters:
         - name: id
           in: path
           required: true
           schema:
             type: string
-            format: uuid
-          description: Product ID
+          description: Product id or slug
         - name: page
           in: query
           schema:
@@ -1243,6 +1262,7 @@ paths:
           schema:
             type: integer
             default: 10
+            maximum: 100
           description: Page size
         - name: sort
           in: query
@@ -1264,6 +1284,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
     post:
       summary: Create a product review
+      description: One review per customer and product; a purchase is not needed.
       security:
         - bearerAuth: []
       parameters:
@@ -1272,8 +1293,7 @@ paths:
           required: true
           schema:
             type: string
-            format: uuid
-          description: Product ID
+          description: Product id or slug
       requestBody:
         required: true
         content:
@@ -1343,18 +1363,15 @@ paths:
           required: true
           schema:
             type: string
-            format: uuid
-          description: Product ID
+          description: Product id or slug
       responses:
         '204':
           description: Review deleted
-        '400':
-          description: Invalid product ID
         '401':
           description: Unauthorized
         '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
-          description: Review not found
+          description: The customer has no review of this product, or there is no such product
         '500':
           description: Server error
   /api/v1/reviews/{id}/vote:
@@ -1388,7 +1405,7 @@ paths:
         '401':
           description: Unauthorized
         '403':
-          description: '`OWN_REVIEW`: customers cannot vote on their own review'
+          description: '`OWN_REVIEW`: customers cannot vote on their own review; or `TENANT_FORBIDDEN`'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -1411,8 +1428,7 @@ paths:
           required: true
           schema:
             type: string
-            format: uuid
-          description: Product ID
+          description: Product id or slug
       responses:
         '200':
           description: Review statistics
@@ -1487,7 +1503,7 @@ paths:
   /api/v1/products/{id}/questions/{questionId}/answer:
     post:
       summary: Answer a product question (staff)
-      description: Needs `support:write` or `catalog:write` in the store.
+      description: Needs `support:write` or `catalog:write` in the store. A second answer replaces the first one.
       security:
         - bearerAuth: []
       parameters:
@@ -1631,7 +1647,8 @@ paths:
       summary: Record a search
       description: >
         Sent once per search a visitor makes. With a token the query joins the customer's recent
-        queries. A query that matches a product counts towards suggestions and trending.
+        queries. A query that matches a product counts towards suggestions and trending; that of a
+        customer only with the consent in the privacy preferences.
       requestBody:
         required: true
         content:
@@ -1678,7 +1695,7 @@ paths:
               required: [name, filters]
               properties:
                 name: { type: string, minLength: 1, maxLength: 100 }
-                filters: { $ref: '#/components/schemas/SearchFilters' }
+                filters: { $ref: '#/components/schemas/SearchFilters', description: At most 4 KB }
                 alertEnabled: { type: boolean, default: false }
       responses:
         '201':
@@ -1867,6 +1884,8 @@ paths:
     post:
       summary: Redeem a loyalty reward
       description: |
+        Books the points only: the answer has no voucher code, and the store hands the reward out.
+
         The balance check, the deduction and the ledger row happen together, so a
         point is never spent twice. Send an optional `Idempotency-Key` per attempt:
         repeating the request with it returns the first redemption with
@@ -1890,6 +1909,7 @@ paths:
               properties:
                 reward_id:
                   type: string
+                  description: Id or name of a reward of `GET /loyalty/program`
       responses:
         '200':
           description: Reward redeemed
@@ -1998,21 +2018,18 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
         '429':
-          description: Rate limit exceeded. Carries `Retry-After` and `X-RateLimit-*` headers.
+          description: '`RATE_LIMIT_EXCEEDED`'
           headers:
             Retry-After:
               description: Seconds until the next call is allowed.
               schema:
                 type: integer
           content:
-            text/plain:
-              schema:
-                type: string
-                example: rate limit exceeded
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '500':
           description: |
-            Subscriptions could not be loaded (`PUSH_SEND_FAILED`, no details), or
-            the token's user id is not a UUID (`INVALID_USER_ID`).
+            `PUSH_SEND_FAILED`: the subscriptions could not be loaded.
           content:
             application/json:
               schema:
@@ -2089,8 +2106,7 @@ paths:
             `MISSING_FIELDS` (endpoint or keys empty), `INVALID_BODY` (malformed JSON,
             endpoint > 2048 bytes or a key > 512 bytes) or `INVALID_ENDPOINT`
             (endpoint is not an https URL of an allowlisted push service;
-            `error.details` is the validation reason, e.g.
-            `push: invalid subscription endpoint: scheme must be https`).
+            `error.details` is `{field, reason}`, e.g. `scheme must be https`).
           content:
             application/json:
               schema:
@@ -2136,7 +2152,7 @@ paths:
         - bearerAuth: []
       responses:
         '200':
-          description: Push preferences
+          description: The preferences; all `true` until the user saves a choice
           content:
             application/json:
               schema:
@@ -2146,6 +2162,9 @@ paths:
         '403': { $ref: '#/components/responses/TenantForbidden' }
     patch:
       summary: Update push notification preferences
+      description: >-
+        Send all four values: a value that is left out is stored as `true` and does not keep the
+        earlier choice.
       security:
         - bearerAuth: []
       requestBody:
@@ -2167,6 +2186,8 @@ paths:
                     stock_updates:
                       type: boolean
       responses:
+        '400':
+          description: '`INVALID_BODY`'
         '200':
           description: Preferences updated
           content:
@@ -2179,6 +2200,7 @@ paths:
   /api/v1/favorites:
     get:
       summary: List user favorites
+      description: The latest first, without paging. The answer is a plain array.
       security:
         - bearerAuth: []
       responses:
@@ -2197,6 +2219,7 @@ paths:
           description: Server error
     post:
       summary: Toggle favorite for a product
+      description: Adds the product, or removes it when it is a favorite already.
       security:
         - bearerAuth: []
       requestBody:
@@ -2213,7 +2236,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/FavoriteToggleResponse'
         '400':
-          description: Invalid request
+          description: '`INVALID_BODY` or `INVALID_PRODUCT_ID`'
         '401':
           description: Unauthorized
         '403': { $ref: '#/components/responses/TenantForbidden' }
@@ -2232,16 +2255,16 @@ paths:
           schema:
             type: string
             format: uuid
-          description: Product ID
+          description: Product id
       responses:
         '200':
-          description: Favorite status
+          description: Whether it is a favorite; `false` for an unknown product
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/FavoriteToggleResponse'
         '400':
-          description: Invalid product ID
+          description: '`INVALID_PRODUCT_ID`: not a UUID'
         '401':
           description: Unauthorized
         '403': { $ref: '#/components/responses/TenantForbidden' }
@@ -2342,8 +2365,9 @@ paths:
     get:
       summary: Get the active cart
       description: >-
-        Resolves the cart id only; read the lines and totals with
-        `GET /api/v1/carts/{id}`.
+        The active cart of the signed-in customer, or of `anonId` for a guest; created when there is
+        none. It has only the id; read the lines and totals with `GET /api/v1/carts/{id}`. The call
+        extends the life of the cart, but does not count as a change for cart reminders.
       parameters:
         - in: query
           name: anonId
@@ -2351,7 +2375,7 @@ paths:
             type: string
       responses:
         '200':
-          description: The active cart of `anonId`, created when there is none; without `anonId` an error body with code `NO_CONTENT`
+          description: The active cart. Without a valid token and without `anonId`, an error body with the code `NO_CONTENT` (still status 200)
           content:
             application/json:
               schema:
@@ -2365,6 +2389,9 @@ paths:
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       summary: Create a cart
+      description: >-
+        Creates a guest cart, also when the request has a token. An `anonId` that already has an active cart gets
+        that cart. A cart ends 7 days (`CART_TTL_HOURS`) after its last change.
       requestBody:
         content:
           application/json:
@@ -2394,6 +2421,9 @@ paths:
           format: uuid
     get:
       summary: Get a cart by id
+      description: >-
+        Gives every line its current price first and lists the differences in `priceChanges`. Reading does not
+        count as a change for cart reminders. Works without a token, also for the cart of a customer.
       responses:
         '200':
           description: The cart
@@ -2406,7 +2436,7 @@ paths:
                     $ref: '#/components/schemas/Cart'
         '400': { description: Invalid id }
         '404':
-          description: Cart not found
+          description: '`NOT_FOUND`: no such cart, the cart of another customer, or an expired cart'
           content:
             application/json:
               schema:
@@ -2423,6 +2453,10 @@ paths:
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       summary: Add an item to the cart
+      description: >-
+        A product that is already in the cart gets `qty` more. With `campaignId` the line has the price of
+        that running flash sale. The change and the answer are one transaction: after an error the cart is
+        as it was.
       requestBody:
         required: true
         content:
@@ -2444,7 +2478,9 @@ paths:
                   data:
                     $ref: '#/components/schemas/Cart'
         '400':
-          description: Validation failed, including "product is not available" for draft or archived products
+          description: >-
+            `BAD_REQUEST`: an invalid id or `qty`, more than the stock or the flash sale has left, a flash sale that is
+            over, or a draft or archived product ("product is not available")
           content:
             application/json:
               schema:
@@ -2474,7 +2510,7 @@ paths:
             schema:
               $ref: '#/components/schemas/UpdateCartItemRequest'
       responses:
-        '400': { description: Invalid id, quantity or stock }
+        '400': { description: 'Invalid id, quantity or stock' }
         '401': { $ref: '#/components/responses/CartOwnerRequired' }
         '404': { description: 'Cart or cart item not found, or its product is gone' }
         '409':
@@ -2492,6 +2528,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       summary: Remove an item from the cart
+      description: Also answers 200 when the item was already gone.
       responses:
         '400': { description: Invalid id }
         '401': { $ref: '#/components/responses/CartOwnerRequired' }
@@ -2520,6 +2557,7 @@ paths:
         price for as many complete sets as its lines have.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -2543,13 +2581,12 @@ paths:
         '400': { description: Invalid id or qty }
         '401': { description: '`UNAUTHORIZED`: the cart belongs to a customer who is not signed in' }
         '404': { description: '`NOT_FOUND` (cart or bundle), or `FEATURE_DISABLED` while the feature is off' }
-        '409': { description: '`BUNDLE_UNAVAILABLE` (over, or an item is not for sale) | `OUT_OF_STOCK` (`details: {productId, variantId, slug}`)' }
+        '409': { description: '`BUNDLE_UNAVAILABLE` (over, or an item is not for sale) | `OUT_OF_STOCK` (`details: {productId, variantId, slug}`) | `IDEMPOTENT_REPLAY`' }
   /api/v1/carts/{id}/apply-voucher:
     post:
       summary: Apply voucher
       description: >-
-        Vouchers belong to one tenant. A code that belongs to another tenant
-        is treated exactly like an unknown code (400 VOUCHER_INVALID).
+        Replaces the voucher the cart has. Works without a token, also for the cart of a customer.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
         - in: path
@@ -2592,7 +2629,7 @@ paths:
                       value: { type: number, description: 'Percent (10 means 10%) or rupiah, by `discountType`' }
                       expiresAt: { type: string, format: date-time }
                       minSubtotal: { type: integer, format: int64 }
-                  appliedSubtotal: { type: integer, format: int64, description: Cart subtotal after the discount }
+                  appliedSubtotal: { type: integer, format: int64, description: Cart subtotal after the bundle and voucher discounts }
                   finalTotal: { type: integer, format: int64, description: Cart total with tax and without shipping }
         '400':
           description: >-
@@ -2618,6 +2655,7 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - $ref: '#/components/parameters/IdempotencyKey'
       summary: Remove voucher
+      description: Works without a token, also for the cart of a customer.
       responses:
         '200':
           description: Voucher removed
@@ -2664,8 +2702,8 @@ paths:
                 courier:
                   type: string
                   description: |
-                    Courier code (jne, pos, tiki, sicepat, jnt). Required; there is no
-                    default (an empty courier is 400, it no longer falls back to jne).
+                    Courier code, one of the couriers the server allows (`SHIPPING_COURIERS`,
+                    only `jne` by default).
                 weightGram:
                   type: integer
                   deprecated: true
@@ -2699,9 +2737,12 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - $ref: '#/components/parameters/IdempotencyKey'
       summary: Tax quote
+      description: >-
+        The tax on the lines after bundle discounts and before the voucher. `pricing.tax` of the cart also takes
+        the voucher into account.
       responses:
         '200':
-          description: Tax on the cart subtotal
+          description: The tax
           content:
             application/json:
               schema:
@@ -2723,6 +2764,9 @@ paths:
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       summary: Merge guest cart into user cart
+      description: >-
+        Moves the lines of a guest cart into the customer's active cart, and creates that one when needed. A
+        product in both keeps the larger quantity. The guest cart ends and its voucher is not taken over.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -2767,10 +2811,7 @@ paths:
         address row's city and `shippingService` (`<courier>-<service>`), and
         that price is what the order is charged. `shippingCost` is optional and
         only asserts the cost the shopper saw; a different value is refused
-        with 409 `SHIPPING_COST_CHANGED`, never used. The created order's
-        `shipping_option` JSON is `{courier, service, etd, cost}` where
-        `service` is the provider's value (e.g. `REG`), not the request's
-        `jne-reg` id.
+        with 409 `SHIPPING_COST_CHANGED`, never used.
 
         Send one `Idempotency-Key` per checkout attempt. The first request
         answers `201`; repeating the same request with the same key answers
@@ -2813,17 +2854,15 @@ paths:
                     $ref: '#/components/schemas/CheckoutResponse'
         '400':
           description: |
-            `BAD_REQUEST`: a missing or invalid field, an empty cart, or a cart
-            or shipping address that does not exist or is not the customer's.
+            `BAD_REQUEST`: a missing or invalid field, an empty cart, a cart
+            or shipping address that does not exist or is not the customer's, an
+            address without a city, or a cart line without a variant.
 
             `OUT_OF_STOCK`: a line has more units than there are left. Nothing
             is ordered. `details: {productId, slug}`.
 
             `SHIPPING_SERVICE_INVALID`: `shippingService` has no courier prefix
             or names an unknown courier or service. `details: {shippingService}`.
-
-            `BAD_REQUEST`: also returned when the shipping address has an empty
-            city (shipping cannot be quoted).
 
             `VOUCHER_INVALID`: the cart's voucher does not exist in this store.
             `details: {voucherCode}`.
@@ -2905,10 +2944,14 @@ paths:
         Same request as `POST /checkout`. Shipping is quoted on the server;
         `shippingCost` is ignored here (the draft always returns the server's
         rate in `shippingOption.cost` and `totals.shipping`), so a stale value
-        never fails the preview. `shippingOption` is `{id, courier, service,
-        etd, cost}`: `id` echoes the request's `shippingService`, `service` is
-        the quoted provider service (e.g. `REG`). A total of 0 or less is still
-        returned (checkout refuses it with `ORDER_TOTAL_NOT_PAYABLE`).
+        never fails the preview. `shippingOption.id` echoes the request's
+        `shippingService`, `shippingOption.service` is the provider's name of the
+        service (e.g. `REG`). A total of 0 or less is still returned (checkout
+        refuses it with `ORDER_TOTAL_NOT_PAYABLE`).
+
+        `paymentMethod` may be left out here. The draft creates nothing, but it gives the
+        cart its current prices. It does not check the stock or whether the
+        products are still for sale.
 
         `voucher` is present when the cart has a voucher. When the voucher does
         not apply, `applied` is false, no discount is given and `error` holds
@@ -2942,7 +2985,7 @@ paths:
   /api/v1/orders:
     get:
       summary: List user orders
-      description: Returns a paginated list of the authenticated user's orders.
+      description: The orders of the signed-in customer in this store, newest first. `X-Total-Count` has the number of all orders.
       security:
         - bearerAuth: []
       parameters:
@@ -2977,7 +3020,9 @@ paths:
   /api/v1/orders/{orderId}:
     get:
       summary: Get order detail
-      description: Returns the full order detail including items, pricing, payment, shipping, and status history.
+      description: >-
+        `shipping` and `voucher` are left out when the order has none. When a part of the order cannot be loaded, the
+        whole answer is a `500`.
       security:
         - bearerAuth: []
       parameters:
@@ -3000,12 +3045,13 @@ paths:
         '401':
           description: Authentication required
         '403': { $ref: '#/components/responses/TenantForbidden' }
+        '400': { description: Invalid order id }
         '404':
           description: Order not found
   /api/v1/orders/{orderId}/cancel:
     post:
       summary: Cancel order if pending
-      description: Runs under the order row lock with the status guard; only pending_payment orders can be cancelled (expired, paid or cancelled orders return 400 INVALID_STATE).
+      description: Only a `pending_payment` order can be cancelled. Its stock is free again at once.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: orderId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -3027,7 +3073,7 @@ paths:
         '400':
           description: >
             `INVALID_STATE` when the order is not `pending_payment` (only pending orders
-            can be cancelled), or `BAD_REQUEST` for an invalid order or user id.
+            can be cancelled), or `BAD_REQUEST` for an invalid order id.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -3039,12 +3085,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '409':
-          description: >
-            `IDEMPOTENT_REPLAY`: the same `Idempotency-Key` was used within the TTL and
-            the first response was not a 5xx.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/ApiError' }
+          $ref: '#/components/responses/IdempotentReplay'
         '500': { description: Server error }
   /api/v1/orders/{orderId}/events:
     get:
@@ -3084,7 +3125,7 @@ paths:
         '400': { description: Invalid order id }
         '401': { description: Unauthorized }
         '403': { $ref: '#/components/responses/TenantForbidden' }
-        '404': { description: Order not found, or not shipped yet }
+        '404': { description: 'Order not found, or it has no shipment yet' }
         '500': { description: Server error }
   /api/v1/orders/{orderId}/invoice:
     get:
@@ -3130,8 +3171,9 @@ paths:
         '500': { description: Server error }
   /api/v1/admin/orders/{id}/payment-proofs:
     get:
+      x-permission: orders:read
       summary: List the transfer proofs of an order
-      description: "Requires orders:read. Oldest first."
+      description: Oldest first.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -3164,8 +3206,8 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/admin/orders/{id}/payment-proofs/{proofId}:
     get:
+      x-permission: orders:read
       summary: Download a transfer proof
-      description: "Requires orders:read."
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -3230,7 +3272,7 @@ paths:
         '404':
           description: Order not found (or it belongs to another tenant)
         '409':
-          description: Conflict (invalid state or shipment already exists)
+          description: '`INVALID_STATE`: the order is not PAID or PACKED; `ALREADY_EXISTS`: it has a shipment'
         '500':
           description: Server error
   /api/v1/admin/orders/{id}/status:
@@ -3282,7 +3324,7 @@ paths:
         created when none exists; a payment that is already PAID is used instead, so no second capture is
         recorded) with a payment_events row {source: admin, reason: manual_confirmation,
         actorId, note}, order PAID via the status guard, reservations and flash-sale quota committed,
-        voucher settled, order.paid emitted. Admin role required; audit-logged. Tenant-scoped.
+        voucher settled, order.paid emitted. Audit-logged.
       security:
         - bearerAuth: []
       parameters:
@@ -3398,7 +3440,9 @@ paths:
     delete:
       x-permission: promotions:write
       summary: Delete voucher (admin)
-      description: Deletes an unused voucher of the current tenant.
+      description: >-
+        Deletes an unused voucher. The code is looked up in upper case, so a voucher whose code has lower-case
+        letters is not found.
       security:
         - bearerAuth: []
       parameters:
@@ -3646,7 +3690,7 @@ paths:
     get:
       x-permission: platform-admin
       summary: List webhook deliveries
-      description: Returns webhook delivery attempts with optional filtering. Requires the global `admin` role (`users.roles`); not granted by any tenant role.
+      description: The deliveries of all stores. A filter that is not a UUID is ignored. Requires the global `admin` role (`users.roles`); not granted by any tenant role.
       security:
         - bearerAuth: []
       parameters:
@@ -3666,7 +3710,7 @@ paths:
           in: query
           schema:
             type: string
-          description: Delivery status filter
+          description: '`PENDING`, `DELIVERING`, `DELIVERED`, `FAILED` or `DLQ`'
         - name: limit
           in: query
           schema:
@@ -3755,7 +3799,7 @@ paths:
           in: query
           schema:
             type: string
-          description: Queue kind filter
+          description: '`webhook-delivery`, `email-delivery` or `push-delivery`'
         - name: limit
           in: query
           schema:
@@ -3824,7 +3868,7 @@ paths:
           required: true
           schema:
             type: string
-          description: Queue kind
+          description: '`webhook-delivery`, `email-delivery` or `push-delivery`'
       responses:
         '200':
           description: Queue stats
@@ -3869,7 +3913,7 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/AuditLog' }
                   pagination: { $ref: '#/components/schemas/Pagination' }
-        '400': { description: Invalid userId, startDate or endDate }
+        '400': { description: 'Invalid userId, startDate or endDate' }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
         '500': { description: Server error }
@@ -3880,7 +3924,7 @@ paths:
       description: >-
         Returns daily sales aggregates for the requested date range, bucketed by tenant-local day
         (tenants.timezone). Range is inclusive of `from` and exclusive of `to`. When `from`/`to` are
-        omitted the `days` window ends at the next tenant-local midnight. Tenant-scoped (tenant from X-Tenant-ID/subdomain; 400 TENANT_REQUIRED without one). Revenue rule: an order counts iff status is PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY or DELIVERED and it is not fully refunded; order-level revenue is net (pricing_total minus PENDING and SUCCEEDED refunds; FAILED refunds ignored). See docs/contracts/analytics.md. Requires a staff role with `analytics:read`.
+        omitted the `days` window ends at the next tenant-local midnight. Tenant-scoped (store from X-Tenant-ID; 400 TENANT_REQUIRED without one). Revenue rule: an order counts iff status is PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY or DELIVERED and it is not fully refunded; order-level revenue is net (pricing_total minus PENDING and SUCCEEDED refunds; FAILED refunds ignored). See docs/contracts/analytics.md. Requires a staff role with `analytics:read`.
       security:
         - bearerAuth: []
       parameters:
@@ -3935,7 +3979,7 @@ paths:
         Returns the tenant's top-selling products ordered by quantity sold (all time unless `from`/`to`
         are given). Item-level gross: sums order_items.subtotal of orders matching the revenue rule
         (partially refunded orders keep their full item value, fully refunded orders are excluded).
-        Tenant-scoped (tenant from X-Tenant-ID/subdomain; 400 TENANT_REQUIRED without one). Revenue rule: an order counts iff status is PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY or DELIVERED and it is not fully refunded; order-level revenue is net (pricing_total minus PENDING and SUCCEEDED refunds; FAILED refunds ignored). See docs/contracts/analytics.md. Requires a staff role with `analytics:read`.
+        Tenant-scoped (store from X-Tenant-ID; 400 TENANT_REQUIRED without one). Revenue rule: an order counts iff status is PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY or DELIVERED and it is not fully refunded; order-level revenue is net (pricing_total minus PENDING and SUCCEEDED refunds; FAILED refunds ignored). See docs/contracts/analytics.md. Requires a staff role with `analytics:read`.
       security:
         - bearerAuth: []
       parameters:
@@ -3990,7 +4034,7 @@ paths:
       summary: Overview for dashboard
       description: >-
         Aggregated order and revenue metrics for the requested date range (sum of /analytics/sales
-        rows). Default window is `days` (default 30) whole tenant-local days. Tenant-scoped (tenant from X-Tenant-ID/subdomain; 400 TENANT_REQUIRED without one). Revenue rule: an order counts iff status is PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY or DELIVERED and it is not fully refunded; order-level revenue is net (pricing_total minus PENDING and SUCCEEDED refunds; FAILED refunds ignored). See docs/contracts/analytics.md. Requires a staff role with `analytics:read`.
+        rows). Default window is `days` (default 30) whole tenant-local days. Tenant-scoped (store from X-Tenant-ID; 400 TENANT_REQUIRED without one). Revenue rule: an order counts iff status is PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY or DELIVERED and it is not fully refunded; order-level revenue is net (pricing_total minus PENDING and SUCCEEDED refunds; FAILED refunds ignored). See docs/contracts/analytics.md. Requires a staff role with `analytics:read`.
       security:
         - bearerAuth: []
       parameters:
@@ -4016,6 +4060,9 @@ paths:
   /api/v1/vouchers:
     get:
       summary: List active public vouchers
+      description: >-
+        The vouchers that can be used now and still have uses left. The cart and the checkout decide whether one
+        applies.
       responses:
         '200':
           description: Active vouchers, by priority
@@ -4031,6 +4078,9 @@ paths:
   /api/v1/flash-sales:
     get:
       summary: List scheduled and active flash-sale campaigns
+      description: >-
+        Published campaigns that have not ended and start within 90 days. `phase` is `upcoming` or `live`. Add a
+        product to the cart with `campaignId` to get the sale price.
       responses:
         '200':
           description: Flash-sale campaigns and server-calculated prices
@@ -4090,7 +4140,8 @@ paths:
       description: |
         Send it when the variant is first shown (`EXPERIMENTS_ENABLED`). A visitor counts once
         per experiment, so sending it again changes nothing. Only the variant that
-        `GET /features` answers for this visitor is accepted.
+        `GET /features` answers for this visitor is accepted. A customer is counted only with the
+        privacy preferences `analyticsTracking` and `dataProcessing` on; the answer is the same.
       parameters:
         - name: key
           in: path
@@ -4156,7 +4207,7 @@ paths:
         whether it is subscribed or not, and the address gets a mail with a
         confirmation link. Asking again sends a new link, which replaces the earlier
         one. A subscriber gets a mail that says so. Without the flag the address is
-        `SUBSCRIBED` at once.
+        `SUBSCRIBED` at once and gets a welcome mail.
       requestBody:
         required: true
         content:
@@ -4279,6 +4330,7 @@ paths:
     get:
       x-permission: customers:read
       summary: List newsletter subscribers
+      description: Every address with its status. `meta.total` counts only the subscribed ones.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: limit, in: query, schema: { type: integer, default: 20 } }
@@ -4620,7 +4672,8 @@ paths:
         - $ref: '#/components/parameters/IdempotencyKey'
       summary: Create or reuse a payment intent
       description: |
-        Intent creation is serialised per order with a Redis lock (`lock:payment-intent:<tenant>:<orderId>`): concurrent calls for the same order wait for the first one and then reuse its `PENDING` intent instead of creating a second one. If the lock store (Redis) is unavailable the call proceeds without the lock (fail open, the behaviour before the lock existed); this is logged and counted in `toko_lock_fail_open_total{scope="payment_intent"}`.
+        An intent that is still pending and has not expired is returned again, also when `channel` is another one.
+        Calls for one order run one after the other, so they never create two intents.
       security:
         - bearerAuth: []
       requestBody:
@@ -4642,7 +4695,7 @@ paths:
                   data:
                     $ref: '#/components/schemas/PaymentIntent'
         '400':
-          description: Invalid request or order not eligible
+          description: '`BAD_REQUEST`: malformed body or invalid `orderId`; `INTENT_FAILED`: the payment provider or the server failed, retry'
         '401':
           description: Unauthorized
         '403': { $ref: '#/components/responses/TenantForbidden' }
@@ -4657,7 +4710,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
         '500':
-          description: Payment provider error
+          description: Server error
+        '504':
+          description: '`INTENT_FAILED`: the payment provider did not answer in time'
   /api/v1/payments/{orderId}/instructions:
     get:
       summary: Get payment instructions for an order
@@ -4715,7 +4770,7 @@ paths:
                       orderId: { type: string, format: uuid }
                       filename: { type: string }
         '400':
-          description: Missing file or file larger than 5 MB
+          description: '`BAD_REQUEST`: invalid order id, missing file or file larger than 5 MB'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -4746,7 +4801,7 @@ paths:
     post:
       summary: Shipping webhook receiver (idempotent)
       description: |
-        Courier callback that appends a shipment event and updates shipment status. Payload may be sent as JSON or query parameters. Idempotent via Redis replay protection.
+        Courier callback. The tracking event, the shipment and the status of the order change together. The payload can be sent as JSON or as query parameters. The same body from the same courier is answered with 409 for 10 minutes after it was recorded; an empty body counts too, so prefer JSON.
         Authenticated by the shared secret SHIPPING_WEBHOOK_SECRET in the X-Webhook-Secret header, checked before replay protection. When the secret is not configured, requests are accepted only with APP_ENV=development (logged as a warning) and rejected with 401 in every other environment.
       parameters:
         - name: courier
@@ -4777,7 +4832,7 @@ paths:
         '404':
           description: Shipment not found
         '409':
-          description: Duplicate webhook payload or invalid shipment state transition
+          description: '`REPLAY`: the same body was recorded a moment ago; `INVALID_STATE`: the shipment cannot take this status now'
         '500':
           description: Server error
   /api/v1/payments/{orderId}/status:
@@ -4805,13 +4860,14 @@ paths:
                 properties:
                   data:
                     $ref: '#/components/schemas/PaymentStatus'
+        '400': { description: Invalid order id }
         '401':
           description: Unauthorized
         '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
           description: Order not found
         '500':
-          description: Status lookup error
+          description: '`STATUS_ERROR`: the status could not be read'
   /api/v1/webhooks/payment/{provider}:
     post:
       summary: Payment webhook receiver
@@ -4899,6 +4955,7 @@ paths:
           schema:
             type: integer
             default: 20
+            maximum: 100
           description: Page size
       responses:
         '200':
@@ -4947,7 +5004,7 @@ paths:
   /api/v1/notifications/{id}/read:
     post:
       summary: Mark a notification as read
-      description: Idempotent. Marks the notification as read for the authenticated user.
+      description: Answers the same for a notification that is already read, unknown or somebody else's.
       security:
         - bearerAuth: []
       parameters:
@@ -4966,7 +5023,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/MarkReadResponse'
         '400':
-          description: Invalid notification ID
+          description: '`INVALID_ID`: not a UUID'
         '401':
           description: Unauthorized
         '403': { $ref: '#/components/responses/TenantForbidden' }
@@ -5039,7 +5096,7 @@ paths:
                       $ref: '#/components/schemas/AdminProduct'
                   pagination:
                     $ref: '#/components/schemas/Pagination'
-        '400': { description: Invalid sort, status or stockStatus }
+        '400': { description: 'Invalid sort, status or stockStatus' }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
         '500': { description: Server error }
@@ -5490,6 +5547,7 @@ paths:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
     get:
+      x-permission: catalog:read
       summary: List the images of a product
       description: Requires catalog:read. In display order.
       security: [{ bearerAuth: [] }]
@@ -5513,6 +5571,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
     post:
+      x-permission: catalog:write
       summary: Upload a product image
       description: >-
         Requires catalog:write. A JPEG, PNG, WebP or GIF (first frame) of at most
@@ -5578,6 +5637,7 @@ paths:
       - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       - { name: imageId, in: path, required: true, schema: { type: string, format: uuid } }
     patch:
+      x-permission: catalog:write
       summary: Change the text or the position of a product image
       description: Requires catalog:write. The other images move to make room.
       security: [{ bearerAuth: [] }]
@@ -5613,6 +5673,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
     delete:
+      x-permission: catalog:write
       summary: Delete a product image
       description: Requires catalog:write.
       security: [{ bearerAuth: [] }]
@@ -5936,7 +5997,7 @@ paths:
         customer personal data (name, email).
       security: [{ bearerAuth: [] }]
       parameters:
-        - { name: status, in: query, schema: { type: string, description: Order status enum, case-insensitive; ALL or empty for every status } }
+        - { name: status, in: query, schema: { type: string, description: 'An order status in any case; `all` or empty for every status' } }
         - { name: search, in: query, schema: { type: string } }
         - { name: startDate, in: query, schema: { type: string, description: 'RFC3339 timestamp or YYYY-MM-DD (UTC)' } }
         - { name: endDate, in: query, schema: { type: string, description: 'RFC3339 timestamp or YYYY-MM-DD (UTC), exclusive' } }
@@ -5961,7 +6022,7 @@ paths:
         averageOrderValue follow the revenue rule; totalOrders and the status counters count every
         order. Note: a date-only startDate/endDate is UTC midnight here (unlike the
         /admin/reports endpoints, which use tenant-local midnight), so pass RFC3339 bounds with the
-        tenant offset to get tenant-day totals. Tenant-scoped (tenant from X-Tenant-ID/subdomain; 400 TENANT_REQUIRED without one). Revenue rule: an order counts iff status is PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY or DELIVERED and it is not fully refunded; order-level revenue is net (pricing_total minus PENDING and SUCCEEDED refunds; FAILED refunds ignored). See docs/contracts/analytics.md.
+        tenant offset to get tenant-day totals. Tenant-scoped (store from X-Tenant-ID; 400 TENANT_REQUIRED without one). Revenue rule: an order counts iff status is PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY or DELIVERED and it is not fully refunded; order-level revenue is net (pricing_total minus PENDING and SUCCEEDED refunds; FAILED refunds ignored). See docs/contracts/analytics.md.
       security:
         - bearerAuth: []
       parameters:
@@ -6056,7 +6117,7 @@ paths:
       x-permission: refunds:write
       summary: Mark a refund-needed payment as refunded (admin)
       description: >-
-        Manual operations action: no provider refund is triggered. Moves a payment of the refund-needed set
+        Manual operations action: no provider refund is triggered. An unknown payment is 409 NOT_REFUNDABLE. Moves a payment of the refund-needed set
         (see GET /api/v1/admin/payments/refund-needed) to REFUNDED and records a payment event
         (admin.mark_refunded) in the same transaction; refundedAmount is set to the paid amount. Requires
         `refunds:write`. Audited as payment.mark_refunded with tenantId,
@@ -6088,7 +6149,6 @@ paths:
         '400': { description: Invalid payment ID }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
-        '404': { description: Route not found. An unknown or other-tenant payment ID answers 409 NOT_REFUNDABLE. }
         '409':
           description: NOT_REFUNDABLE - the payment is not in the refund-needed set, or a return refund of it is still in progress
           content:
@@ -6166,7 +6226,7 @@ paths:
       description: >-
         Revenue, order, customer, and product counters plus top products by revenue (item-level gross
         of revenue-rule orders). totalRevenue, revenueOrders and averageOrderValue follow the revenue
-        rule. Tenant-scoped (tenant from X-Tenant-ID/subdomain; 400 TENANT_REQUIRED without one). Revenue rule: an order counts iff status is PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY or DELIVERED and it is not fully refunded; order-level revenue is net (pricing_total minus PENDING and SUCCEEDED refunds; FAILED refunds ignored). See docs/contracts/analytics.md.
+        rule. Tenant-scoped (store from X-Tenant-ID; 400 TENANT_REQUIRED without one). Revenue rule: an order counts iff status is PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY or DELIVERED and it is not fully refunded; order-level revenue is net (pricing_total minus PENDING and SUCCEEDED refunds; FAILED refunds ignored). See docs/contracts/analytics.md.
       security:
         - bearerAuth: []
       parameters:
@@ -6290,7 +6350,7 @@ paths:
       x-permission: analytics:read
       summary: Checkout conversion funnel (admin report)
       description: >-
-        Carts created -> checkouts started (orders created) -> paid orders for the tenant in [from, to). checkoutsStarted = paidOrders + pendingOrders + cancelledOrders + refundedOrders. Rates are 4-decimal fractions, 0 when the denominator is 0, and can exceed 1 (a cart can be checked out several times). Approximation: anonymous carts that never reach checkout are included.
+        Carts created -> checkouts started (orders created) -> paid orders for the tenant in [from, to). checkoutsStarted also counts expired orders, which have no counter of their own. Rates are 4-decimal fractions, 0 when the denominator is 0, and can exceed 1 (a cart can be checked out several times). Approximation: anonymous carts that never reach checkout are included.
       security:
         - bearerAuth: []
       parameters:
@@ -6365,7 +6425,7 @@ paths:
         '500': { description: INTERNAL }
   /api/v1/tenant:
     get:
-      summary: Get the current tenant context
+      summary: Get the store of the request
       security: [{ bearerAuth: [] }]
       responses:
         '200':
@@ -6382,7 +6442,8 @@ paths:
         '404': { description: Tenant not found }
   /api/v1/onboarding:
     post:
-      summary: Create a new store tenant for the authenticated user
+      summary: Create a new store
+      description: The caller becomes its owner. The caller must be a member of the store in the request, for example of the default one.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -6393,7 +6454,7 @@ paths:
               required: [name, slug]
               properties:
                 name: { type: string }
-                slug: { type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$' }
+                slug: { type: string, minLength: 2, maxLength: 63, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', description: Taken in any case and stored in lower case }
       responses:
         '201':
           description: Tenant created; its id is also in the `X-Tenant-ID` response header
@@ -6414,10 +6475,11 @@ paths:
         '400': { description: Missing name or invalid slug }
         '401': { description: Unauthorized }
         '403': { $ref: '#/components/responses/TenantForbidden' }
-        '409': { description: Tenant slug already exists }
+        '409': { description: '`TENANT_EXISTS`: the slug is already in use' }
   /api/v1/orders/{orderId}/returns:
     post:
-      summary: Request a return for an eligible order
+      summary: Request a return for an order
+      description: The order must be `PAID`, `SHIPPED` or `DELIVERED`, and may have one open return at a time.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: orderId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -6451,8 +6513,8 @@ paths:
         '404': { description: Order not found }
         '409':
           description: >
-            `RETURN_NOT_ALLOWED` (order is not eligible), `RETURN_EXISTS` (an active return
-            already exists) or `IDEMPOTENT_REPLAY` (same `Idempotency-Key` within the TTL).
+            `RETURN_NOT_ALLOWED` (the status of the order), `RETURN_EXISTS` (an open return
+            already exists) or `IDEMPOTENT_REPLAY` (the `Idempotency-Key` was already used).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -6540,10 +6602,10 @@ paths:
                       id: { type: string, format: uuid }
                       subject: { type: string }
                       status: { $ref: '#/components/schemas/SupportTicketStatus' }
-        '400': { description: Missing subject or message, or invalid orderId }
+        '400': { description: '`BAD_REQUEST`: missing subject or message, or invalid orderId; `VALIDATION_ERROR`: subject over 200 or message over 10,000 characters' }
         '401': { description: Unauthorized }
         '403': { $ref: '#/components/responses/TenantForbidden' }
-        '404': { description: Order not found }
+        '404': { description: 'Order not found, or not an order of the caller' }
   /api/v1/support/tickets/{ticketId}/messages:
     get:
       summary: List messages for a customer support ticket
@@ -6566,6 +6628,7 @@ paths:
         '404': { description: Ticket not found }
     post:
       summary: Add a message to a support ticket
+      description: The ticket becomes `PENDING_AGENT`, also when it was resolved or closed.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: ticketId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -6720,7 +6783,7 @@ paths:
                     properties:
                       variantId: { type: string, format: uuid }
                       stock: { type: integer }
-        '400': { description: Neither stock nor delta, or a negative stock }
+        '400': { description: 'Neither stock nor delta, or a negative stock' }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
         '404': { description: Variant not found in this tenant }
@@ -6865,7 +6928,7 @@ paths:
       parameters:
         - { name: status, in: query, schema: { type: string, description: A ReturnStatus in any case } }
         - { name: page, in: query, schema: { type: integer, minimum: 1 } }
-        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
       responses:
         '200':
           description: Return requests, each with its refund (null when none).
@@ -6917,7 +6980,7 @@ paths:
                       id: { type: string, format: uuid }
                       status: { $ref: '#/components/schemas/ReturnStatus' }
                       updatedAt: { type: string, format: date-time }
-        '400': { description: Invalid return id, payload or status }
+        '400': { description: 'Invalid return id, payload or status' }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
         '404': { description: Return not found in this tenant }
@@ -6925,7 +6988,8 @@ paths:
           description: >
             `RETURN_REFUND_PENDING`: the return has an unsettled refund; retry the refund first
             (details `{refundId, refundStatus}`). `REFUND_ALREADY_ISSUED`: the return is
-            `REFUNDED`; its status can no longer change.
+            `REFUNDED`; its status can no longer change. `RETURN_EXISTS`: the change would open
+            this return again, and the order has another open one.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -6989,15 +7053,15 @@ paths:
             since the unknown-outcome attempt, or no payment exists for an accepted refund): retrying
             does not help, an operator must reconcile it with the gateway);
             `REFUND_UNSUPPORTED` (the payment provider has no refund support);
-            `IDEMPOTENT_REPLAY` (same `Idempotency-Key` within the TTL after a 2xx/4xx response).
+            `IDEMPOTENT_REPLAY` (the first request with this `Idempotency-Key` is still running or succeeded).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '500':
           description: >
             `REFUND_RECORD_FAILED`: the gateway accepted the refund but local records could not be
-            finalised. Details `{refundId, providerRef}`. Retry the same request (same or new
-            `Idempotency-Key`; a 5xx releases the key) to complete it; the gateway is not called again.
+            finalised. Details `{refundId, providerRef}`. Send the same request again to complete it;
+            the gateway is not called again.
             `INTERNAL`: nothing was sent to the gateway.
           content:
             application/json:
@@ -7128,6 +7192,7 @@ paths:
     post:
       x-permission: support:write
       summary: Add an agent message to a ticket
+      description: The ticket becomes `PENDING_CUSTOMER`, also when it was resolved or closed.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: ticketId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -7402,6 +7467,7 @@ paths:
     post:
       x-permission: settings:write
       summary: Complete tenant onboarding
+      description: Stores the body, with `completed` set to true, as the setting `onboarding`.
       security: [{ bearerAuth: [] }]
       requestBody:
         content:
@@ -8124,7 +8190,7 @@ components:
         returnId: { type: string, format: uuid }
         orderId: { type: string, format: uuid }
         provider: { type: string, example: xendit }
-        providerRef: { type: string, description: Gateway refund reference (Xendit refund id, Midtrans refund key). }
+        providerRef: { type: string, description: 'Gateway refund reference (Xendit refund id, Midtrans refund key)' }
         amount: { type: integer, description: Amount of this refund. }
         status:
           type: string
@@ -8816,7 +8882,7 @@ components:
           example: pending_payment
         total:
           type: integer
-          description: Total amount in IDR
+          description: Total amount in `currency`
         currency:
           type: string
           example: IDR
@@ -8825,7 +8891,7 @@ components:
           description: Echo of request paymentMethod
         paymentUrl:
           type: string
-          description: Payment gateway redirect URL. Empty string if no provider configured.
+          description: Payment gateway redirect URL. Empty when no payment intent could be created; retry with `POST /payments/intent`.
         paymentExpiry:
           type: [string, 'null']
           format: date-time
@@ -9290,15 +9356,19 @@ components:
       properties:
         enabled:
           type: boolean
+          description: Every push, and product alerts
         types:
           type: object
           properties:
             order_update:
               type: boolean
+              description: Orders, payments and shipments
             promo_updates:
               type: boolean
+              description: Reminders of a cart
             stock_updates:
               type: boolean
+              description: Product alerts, in the app and by mail
     PushPreferencesUpdated:
       allOf:
         - $ref: '#/components/schemas/PushPreferences'
@@ -9440,6 +9510,7 @@ components:
         password:
           type: string
           minLength: 8
+          maxLength: 200
         locale: { $ref: '#/components/schemas/Locale' }
         referralCode:
           type: string
@@ -9524,6 +9595,7 @@ components:
         newPassword:
           type: string
           minLength: 8
+          maxLength: 200
     TwoFactorStatus:
       type: object
       required: [enabled, available, recoveryCodesRemaining]
@@ -9994,9 +10066,6 @@ components:
         variantId:
           type: [string, 'null']
           format: uuid
-        campaignId:
-          type: [string, 'null']
-          format: uuid
         title:
           type: string
         slug:
@@ -10061,7 +10130,7 @@ components:
           type: string
         priceChanges:
           type: array
-          description: Lines whose price changed since the cart was last read. The items already have the new price.
+          description: Lines whose price changed since the last answer that showed the cart. The items already have the new price.
           items: { $ref: '#/components/schemas/CartPriceChange' }
     CartPriceChange:
       type: object
@@ -10112,6 +10181,7 @@ components:
         campaignId:
           type: [string, 'null']
           format: uuid
+          description: The flash sale whose price the line gets
         qty:
           type: integer
           minimum: 1
@@ -10124,8 +10194,8 @@ components:
           minimum: 1
     Address:
       type: object
-      description: Address payloads use camelCase on both request and response.
-      required: [id, receiverName, phone, country, province, city, postalCode, addressLine1, isDefault]
+      description: A text field that is empty is left out.
+      required: [id, receiverName, phone, addressLine1, isDefault, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -10158,7 +10228,8 @@ components:
           format: date-time
     AddressRequest:
       type: object
-      required: [receiverName, phone, country, province, city, postalCode, addressLine1]
+      required: [receiverName, phone, addressLine1]
+      description: Send a `city` too; checkout refuses an address without one.
       properties:
         label:
           type: string
@@ -10184,7 +10255,7 @@ components:
       type: object
       description: |
         Partial update body. Every property is optional; absent properties keep
-        their stored value. Same camelCase keys as AddressRequest.
+        their stored value.
       properties:
         label:
           type: [string, 'null']
@@ -10477,7 +10548,7 @@ components:
           example: IDR
         itemCount:
           type: integer
-          description: Number of distinct items in the order
+          description: Number of lines in the order
         thumbnailUrl:
           type: string
           description: First product image URL for the order. Empty string if no images.
@@ -10517,16 +10588,21 @@ components:
               oneOf:
                 - $ref: '#/components/schemas/OrderVoucher'
                 - type: 'null'
+              description: Left out when the order has no voucher
             shipping:
               oneOf:
                 - $ref: '#/components/schemas/OrderShipping'
                 - type: 'null'
+              description: Left out until the order has a shipment
             payment:
               $ref: '#/components/schemas/OrderPayment'
             notes:
               type: [string, 'null']
             statusHistory:
               type: array
+              description: >-
+                `pending_payment` with the time of the order, then the current status with the time of the
+                last change. The steps between them are not listed.
               items:
                 type: object
                 properties:
@@ -10599,20 +10675,23 @@ components:
           type: string
         discount:
           type: integer
+          description: The whole discount of the order, with that of its bundles (`pricing.discount`)
     OrderShipping:
       type: object
+      description: A short form; `GET /orders/{orderId}/shipment` has the service, the delivery time and the tracking.
       properties:
         courier:
           type: string
         service:
           type: string
+          description: Always empty here
         trackingNumber:
           type: [string, 'null']
-        estimatedDelivery:
-          type: [string, 'null']
+          description: Left out when unknown
         shippedAt:
           type: [string, 'null']
           format: date-time
+          description: Time of the latest tracking event; null before the first one
     OrderShipment:
       type: object
       description: Shipment of an order as shown to the customer.
@@ -10652,11 +10731,12 @@ components:
             - pending
             - paid
             - failed
-        paidAt:
-          type: [string, 'null']
-          format: date-time
+          description: >-
+            `paid` also after a partial refund; `failed` also for an expired or fully refunded payment;
+            `pending` also without a payment
         paymentUrl:
           type: string
+          description: Left out when there is none
         expiryAt:
           type: [string, 'null']
           format: date-time
@@ -11197,7 +11277,7 @@ components:
           format: uuid
         type:
           type: string
-          description: Machine-readable notification kind
+          description: Machine-readable kind, listed in `docs/contracts/notifications.md`. New kinds can be added.
         title:
           type: string
         body:

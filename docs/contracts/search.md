@@ -21,7 +21,7 @@ The product search itself is `GET /api/v1/products?q=...` ([catalog.md](catalog.
 ]
 ```
 
-`value` is the query text, or the slug of the product, category or brand. `count` is the number of searches of a query, or of published products of a category or brand. `limit` is 1 to 20 (default 10). Text shorter than 2 characters gives `[]`.
+`value` is the query text, or the slug of the product, category or brand. `count` is the number of searches of a query, or of published products of a category or brand. `limit` is 1 to 20 (default 10). Text shorter than 2 or longer than 100 characters gives `[]`.
 
 ## 2. Recording a search
 
@@ -31,10 +31,10 @@ POST /api/v1/search/events
 
 **Request:** `{"query": "sepatu lari"}` → `204 No Content`
 
-The storefront sends it once per search a visitor makes, with the token when the visitor is signed in. The text is compared in lower case with single spaces.
+The storefront sends it once per search a visitor makes, with the token when the visitor is signed in. The text is compared in lower case with single spaces; a text shorter than 2 or longer than 100 characters is ignored.
 
 - With a token, the query joins the customer's recent queries (kept for 180 days, exported and deleted with the account).
-- A query that matches at least one product counts towards suggestions and trending. It is shown only after 3 different visitors made it. Visitors are told apart by a keyed hash that is deleted after 30 days.
+- A query that matches at least one product counts towards suggestions and trending. That of a signed-in customer counts only with the consent in the [privacy preferences](privacy.md#preferences). It is shown only after 3 different visitors made it. Visitors are told apart by a keyed hash that is deleted after 30 days.
 
 ## 3. Saved searches
 
@@ -45,7 +45,7 @@ The storefront sends it once per search a visitor makes, with the token when the
 | `DELETE /api/v1/search/saved/{id}` | | `204` |
 | `PATCH /api/v1/search/saved/{id}/alert` | `{"alertEnabled": true}` | `200` |
 
-`filters` is the storefront's filter state, stored and returned as sent (at most 4 KB). A customer can save 50 searches per store.
+`name` has 1 to 100 characters. `filters` is the storefront's filter state, stored and returned as sent (at most 4 KB). A customer can save 50 searches per store.
 
 **Errors:** `400 VALIDATION_ERROR` (`details.field`), `404 NOT_FOUND`, `409 LIMIT_REACHED` (`details.limit`).
 

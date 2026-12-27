@@ -2,7 +2,10 @@
 
 > **Last Updated:** 2026-12-27
 
-All review routes are scoped to a product. The `{id}` path parameter is the product UUID or slug. An unknown or unpublished product is `404 NOT_FOUND`.
+`{id}` is the id or the slug of the product. An unknown or unpublished product is `404 NOT_FOUND`. The answers have no
+`data` envelope, and their fields are in `snake_case`.
+
+Staff list and delete reviews with [the admin endpoints](admin.md).
 
 ## 7.1 List Product Reviews
 
@@ -10,13 +13,14 @@ All review routes are scoped to a product. The `{id}` path parameter is the prod
 GET /api/v1/products/{id}/reviews?page=1&limit=10
 ```
 
-Public endpoint. Returns reviews for the product ordered by newest first.
+Public. With a valid token, `my_vote` is `"up"` for a review the caller voted for, else `null`.
 
 **Query parameters:**
 
-- `page` — page number (default: 1)
-- `limit` — page size (default: 10, maximum: 100)
-- `sort` — `recent` (default, newest first), `rating` (highest first), `helpful` (most helpful first)
+- `page`: page number (default: 1)
+- `limit`: page size (default: 10, maximum: 100)
+- `sort`: `recent` (default, newest first), `rating` (highest first), `helpful` (most helpful first); any other value
+  counts as `recent`
 
 **Response:** `200 OK`
 
@@ -38,7 +42,7 @@ Public endpoint. Returns reviews for the product ordered by newest first.
 ]
 ```
 
-Note: the backend currently returns a raw array, not the standard `{ "data": ... }` envelope.
+The answer does not have the number of reviews; read it from 7.2.
 
 ---
 
@@ -48,7 +52,7 @@ Note: the backend currently returns a raw array, not the standard `{ "data": ...
 GET /api/v1/products/{id}/reviews/stats
 ```
 
-Public endpoint. Returns aggregate rating statistics for the product.
+Public.
 
 **Response:** `200 OK`
 
@@ -64,8 +68,6 @@ Public endpoint. Returns aggregate rating statistics for the product.
 }
 ```
 
-Note: the backend currently returns a plain object, not the standard `{ "data": ... }` envelope.
-
 ---
 
 ## 7.3 Create Review
@@ -76,7 +78,7 @@ Content-Type: application/json
 Authorization: Bearer <token>
 ```
 
-Requires authentication. Creates a review for the specified product on behalf of the authenticated user.
+A customer can review any published product; a purchase is not needed.
 
 **Request:**
 
@@ -87,13 +89,13 @@ Requires authentication. Creates a review for the specified product on behalf of
 }
 ```
 
-- `rating` — integer, required, 1–5
-- `comment` — string, optional, at most 2000 characters. A review without text has an empty `comment`.
+- `rating`: integer, required, 1–5
+- `comment`: string, optional, at most 2000 characters. A review without text has an empty `comment`.
 
 **With photos:** send `multipart/form-data` with `rating`, `comment` and up to five
 `photos` (JPEG, PNG, WebP or GIF, at most 5 MB each). They are stored without their
 metadata, such as the place they were taken. `413 PAYLOAD_TOO_LARGE` and `415
-UNSUPPORTED_MEDIA_TYPE` refuse a file; `503 STORAGE_UNAVAILABLE` means that photos cannot
+UNSUPPORTED_MEDIA_TYPE` refuse a file; more than five are `400 VALIDATION_ERROR`; `503 STORAGE_UNAVAILABLE` means that photos cannot
 be stored now (`MEDIA_STORAGE_ENABLED`), and the review works without them.
 
 Each customer can review a product once; a second review is `409 REVIEW_EXISTS`. Invalid input is `400 VALIDATION_ERROR`.
@@ -116,8 +118,6 @@ Each customer can review a product once; a second review is `409 REVIEW_EXISTS`.
 }
 ```
 
-Note: the backend currently returns a plain review object, not the standard `{ "data": ... }` envelope.
-
 ---
 
 ## 7.4 Delete Review
@@ -127,7 +127,7 @@ DELETE /api/v1/products/{id}/reviews
 Authorization: Bearer <token>
 ```
 
-Requires authentication. The endpoint deletes the authenticated user's review for the product and returns `204 No Content`.
+Deletes the customer's own review of the product: `204 No Content`, or `404 NOT_FOUND` when there is none.
 
 ---
 
@@ -139,7 +139,7 @@ Content-Type: application/json
 Authorization: Bearer <token>
 ```
 
-**Request:** `{"dir": "up"}` or `{"dir": "clear"}`
+**Request:** `{"dir": "up"}` or `{"dir": "clear"}`. The name `direction` is accepted too.
 
 **Response:** `200 OK`
 

@@ -1,10 +1,10 @@
 # Webhook Endpoints
 
-> **Last Updated:** 2026-10-25
+> **Last Updated:** 2026-12-27
 
-Webhooks are public endpoints invoked by external payment gateways and shipping couriers. They do **not** require a `Bearer` token; authentication is provider-specific (signature verification, API keys, etc.).
-
-> Outbound webhook endpoints (`/api/v1/admin/webhooks`) never receive the product alert topics `alert.back_in_stock` and `alert.price_drop`. Those events carry customer data and are only delivered as in-app notifications and email (see [Product Alerts](alerts.md)).
+Two kinds: the [payment](#payment-notification-webhook) and [courier](#shipping-courier-webhook) callbacks this API
+receives, and the [outbound webhooks](#outbound-webhooks-domain-events) it sends to the endpoints of a store. Callbacks need
+no bearer token and no CSRF token; each checks a signature or a secret.
 
 ---
 
@@ -26,7 +26,7 @@ The `{provider}` path parameter is the payment provider key (`midtrans`, `xendit
   "payment_type": "bank_transfer",
   "transaction_status": "settlement",
   "status_code": "200",
-  "gross_amount": "21135000.00",
+  "gross_amount": "21327000.00",
   "fraud_status": "accept",
   "signature_key": "<128 lowercase hex chars>"
 }
@@ -52,7 +52,7 @@ A Midtrans callback names the order, so it applies to the order's **latest** pay
   "id": "579c8d61f23fa4ca35e52da4",
   "external_id": "order-uuid",
   "status": "PAID",
-  "amount": 21135000
+  "amount": 21327000
 }
 ```
 
@@ -142,16 +142,36 @@ Common error codes: `PAYMENT_NOT_CONFIGURED`, `PROVIDER_NOT_SUPPORTED`, `INVALID
 
 ### Outbound webhooks (domain events)
 
-Domain events are delivered only to the active webhook endpoints of the **event's tenant** (the
-order's tenant). Endpoints belong to the tenant they were created in (`POST /api/v1/admin/webhooks`
-stores the request's tenant), and the admin API only lists, updates or deletes the request tenant's
-endpoints. Events emitted without a tenant are not delivered (logged as a warning). Topics:
-`order.created`, `order.paid`, `order.canceled`, `payment.failed`, `payment.expired`,
-`payment.late` (ops only, see payment.md 6.5), `payment.proof_unreviewed` (ops only, see
-payment.md 6.4), `shipment.shipped`, `shipment.out_for_delivery`,
-`shipment.delivered`, `return.requested`, `return.approved`, `return.rejected`,
-`return.received`, `return.canceled`, `return.refunded`. Events are emitted only on real state
-changes.
+An event goes to the active endpoints of its store. Platform admins manage them with `/api/v1/admin/webhooks`
+([admin.md 6.10](admin.md#610-create-webhook-endpoint)). Events are sent only when something really changed, after the
+change is stored.
+
+**Topics:** `order.created`, `order.paid`, `order.canceled`, `payment.failed`, `payment.expired`, `payment.late` and
+`payment.proof_unreviewed` (for staff, see [payment.md](payment.md#65-late-payments)), `shipment.shipped`,
+`shipment.out_for_delivery`, `shipment.delivered`, `return.requested`, `return.approved`, `return.rejected`,
+`return.received`, `return.canceled`, `return.refunded`, `product.price_changed`, `product.stock_changed` and
+`product.status_changed` ([admin.md 6.28](admin.md#628-product-domain-events-webhooks)). An endpoint without topics gets all of
+them. `alert.*` and `cart.reminder` are messages to one customer and are never sent.
+
+**Request:** a `POST` with this body and these headers:
+
+```json
+{ "eventId": "event-uuid", "topic": "order.paid", "occurredAt": "2026-12-27T08:01:00Z", "data": { "orderId": "order-uuid" } }
+```
+
+| Header | Value |
+|---|---|
+| `X-Event-ID` | the `eventId` |
+| `X-Idempotency-Key` | the id of the delivery, the same for every attempt |
+| `X-Timestamp` | Unix seconds of this attempt |
+| `X-Signature` | HMAC-SHA256 with the secret of the endpoint over `<X-Timestamp>.<X-Event-ID>.<body>`, as lower-case hex |
+
+Check the signature over the bytes you received, before you read them. Refuse an old timestamp.
+
+**Answer** with any `2xx`. Anything else, a redirect or no answer within 5 seconds (`WEBHOOK_REQUEST_TIMEOUT_MS`) is a
+failure. The next attempt follows after 5 seconds, then the wait doubles each time (`WEBHOOK_BACKOFF_BASE_SEC`). After 6
+attempts (`WEBHOOK_DEFAULT_MAX_ATTEMPTS`) the delivery waits for a [replay](admin.md#615-replay-webhook-delivery) by
+hand. An event can arrive twice and out of order: remember the `eventId`.
 
 ---
 
@@ -191,12 +211,13 @@ POST /api/v1/webhooks/shipping/jne?orderId=order-uuid&tracking=JP1234567890&stat
 
 **Fields:**
 
-- `orderId` — required, order UUID or order number resolved by the service
-- `trackingNumber` — optional, courier tracking number
-- `externalStatus` / `status` — required, external courier status label
-- `description` — optional, human-readable event description
-- `location` — optional, event location
-- `occurredAt` — optional, RFC3339 timestamp
+- `orderId`: required, the id of the order (a UUID, not the order number)
+- `externalStatus` (in the query: `status`): required, see below
+- `trackingNumber` (in the query: `tracking`): accepted, but not compared with the shipment
+- `description`, `location`: optional texts for the customer
+- `occurredAt`: optional, RFC 3339; without it, the time of the callback
+
+A body that is not valid JSON counts as empty.
 
 **Recognised external status labels** (case-insensitive):
 
@@ -205,24 +226,24 @@ POST /api/v1/webhooks/shipping/jne?orderId=order-uuid&tracking=JP1234567890&stat
 - `out_for_delivery`, `out-for-delivery` → `OUT_FOR_DELIVERY`
 - `delivered` → `DELIVERED`
 
-Unknown statuses are rejected with `400 Bad Request`.
+Any other status is `400 BAD_REQUEST`. A new shipment is pending. The next status must be
+`SHIPPED`, then `OUT_FOR_DELIVERY` or `DELIVERED`, then `DELIVERED`; the same status can come again. Everything else is
+`409 INVALID_STATE`, also `PICKED`, which no shipment accepts.
 
 **Response:** `204 No Content`
 
-On success the backend appends a shipment event and updates the shipment status. The response body is empty.
+The tracking event, the shipment and the status of the order change together, or not at all.
 
-**Common Error Response:**
+| HTTP | Code | Meaning |
+|---|---|---|
+| 400 | `BAD_REQUEST` | No or an invalid `orderId`, or no known status |
+| 401 | `UNAUTHORIZED` | Missing or wrong `X-Webhook-Secret` |
+| 404 | `NOT_FOUND` | The order has no shipment |
+| 409 | `REPLAY` | The same body arrived from this courier less than 10 minutes ago (`SHIPPING_TRACK_REPLAY_TTL_SEC`) and was recorded |
+| 409 | `INVALID_STATE` | The shipment cannot take this status now (see above) |
 
-```json
-{
-  "error": {
-    "code": "INVALID_STATE",
-    "message": "shipment transition not allowed"
-  }
-}
-```
-
-Common error codes: `UNAUTHORIZED` (401, missing or wrong `X-Webhook-Secret`), `BAD_REQUEST`, `REPLAY`, `NOT_FOUND`, `INVALID_STATE`, `INTERNAL`.
+The replay check looks at the body only. A courier that sends query parameters and an empty body gets `409 REPLAY` for
+every callback in the 10 minutes after a recorded one, so send JSON.
 
 ---
 

@@ -2,6 +2,11 @@
 
 > **Last Updated:** 2026-12-27
 
+`POST /auth/login`, `/password/forgot`, `/password/reset`, `/email/resend` and the `POST`
+requests under `/2fa` share one rate limit: 10 requests in 5 minutes from one address, then
+`429 RATE_LIMIT_EXCEEDED`. Requests without a bearer token need a
+[CSRF token](README.md#csrf-token). A malformed body is `400 BAD_REQUEST` (`INVALID_BODY` under `/2fa`).
+
 ## 1.1 Register
 
 ```http
@@ -19,9 +24,11 @@ Content-Type: application/json
 }
 ```
 
-`locale` is optional: the language of the mail to this person, `id` (default) or `en`.
-Anything else is `400 VALIDATION_ERROR` with `details.field: "locale"`. Change it later
-with `PATCH /users/me`.
+`name`, `email` and `password` (8 to 200 characters) are required. The email address is stored in
+lower case.
+
+`locale` is optional: the language of the mail to this person, `id` (default) or `en`. Change it
+later with `PATCH /users/me`.
 
 `referralCode` is optional: the code of the customer who sent the link
 ([Loyalty](loyalty.md#7-referrals)). A code that does not work is ignored, and the answer
@@ -34,13 +41,21 @@ is the same with and without it.
     "id": "uuid-here",
     "name": "John Doe",
     "email": "john@example.com",
+    "roles": ["customer"],
+    "emailVerified": false,
     "locale": "id",
-    "createdAt": "2025-12-07T10:00:00Z"
+    "createdAt": "2025-12-07T10:00:00Z",
+    "updatedAt": "2025-12-07T10:00:00Z"
   }
 }
 ```
 
-Register returns only the created `<User>`: no access token is issued and no refresh cookie is set. Clients call `POST /api/v1/auth/login` next to sign in (login does not require a verified email).
+The new user becomes a customer of the store in `X-Tenant-ID`. The answer has no access token and sets
+no refresh cookie: call login next. No mail is sent either; `POST /auth/email/resend` sends
+the verification link. Login does not need a verified address.
+
+**Errors:** `400 VALIDATION_ERROR` (a missing name or email, the length of the password, or an unknown
+`locale` with `details.field: "locale"`), `409 EMAIL_ALREADY_USED`.
 
 ---
 
@@ -66,7 +81,12 @@ Content-Type: application/json
     "user": {
       "id": "uuid-here",
       "name": "John Doe",
-      "email": "john@example.com"
+      "email": "john@example.com",
+      "roles": ["customer"],
+      "emailVerified": true,
+      "locale": "id",
+      "createdAt": "2025-12-07T10:00:00Z",
+      "updatedAt": "2025-12-07T10:00:00Z"
     },
     "accessToken": "eyJhbGc...",
     "accessTokenExpiresAt": "2026-12-27T08:15:00Z",
@@ -79,8 +99,11 @@ Content-Type: application/json
 `REFRESH_COOKIE_NAME`).
 
 **Errors:** `401 INVALID_CREDENTIALS`; `401 TWO_FACTOR_REQUIRED` for an account
-with two-factor sign-in (see 1.13); `429 RATE_LIMIT_EXCEEDED` after 10 attempts in
-5 minutes from one address, or 20 in 15 minutes for one account.
+with two-factor sign-in (see 1.13); `429 RATE_LIMIT_EXCEEDED` (10 attempts in
+5 minutes from one address, or 20 in 15 minutes for one account).
+
+Login checks only the account, not the store: a user who is not a member of the store can sign in, and
+then gets `403 TENANT_FORBIDDEN` from the endpoints of the store.
 
 ---
 
@@ -105,8 +128,11 @@ Read `data.accessToken`; the top-level copy is for older clients.
 
 Each refresh replaces the cookie. The previous cookie value still answers for 30
 seconds, with the same next cookie, so two tabs or a repeated request are fine.
-After that, a previous value ends the session (`401 UNAUTHORIZED`) and every
-holder of the session must sign in again.
+When a third request has already replaced that next cookie, the answer has only an
+access token and no cookie. After 30 seconds, a previous value ends the session
+(`401 UNAUTHORIZED`) and every holder of the session must sign in again.
+
+A missing, unknown or expired cookie is also `401 UNAUTHORIZED`.
 
 ---
 
@@ -117,7 +143,8 @@ POST /api/v1/auth/logout
 Cookie: rt=...
 ```
 
-**Response:** `204 No Content`. Ends the session and clears the refresh cookie.
+**Response:** `204 No Content`, also without a cookie. Ends the session and clears the
+refresh cookie. The access token stays valid until it expires.
 
 ---
 
@@ -128,8 +155,10 @@ GET /api/v1/auth/me
 Authorization: Bearer <token>
 ```
 
-Requires `X-Tenant-ID` (or a tenant subdomain) and an ACTIVE membership in
-that tenant (`403 TENANT_FORBIDDEN` otherwise).
+The user must be an ACTIVE member of the store in `X-Tenant-ID`
+(`403 TENANT_FORBIDDEN` otherwise). `401 UNAUTHORIZED` means that the token is not valid or
+the account no longer exists. A database failure is a `500`, not a `401`, so do not sign the user out
+on a `5xx`.
 
 **Response:** `200 OK`
 ```json
@@ -150,16 +179,16 @@ that tenant (`403 TENANT_FORBIDDEN` otherwise).
 }
 ```
 
-- `locale` — the language of the user's mail, `id` or `en`.
-- `role` — the caller's role in the resolved tenant: one of `owner`, `admin`,
+- `locale`: the language of the user's mail, `id` or `en`.
+- `role`: the caller's role in the resolved tenant: one of `owner`, `admin`,
   `manager`, `catalog`, `fulfillment`, `support`, `analyst`, or `customer` for
   non-staff. Present on this endpoint only (login/register responses omit it).
-- `permissions` — the sorted permissions of `role` (`[]` for `customer`). Gate
+- `permissions`: the sorted permissions of `role` (`[]` for `customer`). Gate
   every tenant-scoped admin UI on this list, not on `role` (see 1.12).
-- `roles` — legacy global roles (`users.roles`), kept for compatibility. Its
-  only remaining gating use: the platform-admin areas (webhooks, webhook
-  deliveries, job queue, audit logs, `/analytics/*`) are available iff `roles`
-  contains `"admin"`.
+- `roles`: global roles of the account (`users.roles`). Use them for one thing only: the platform-admin
+  areas (webhooks, webhook deliveries, job queue, audit logs) are for users whose `roles`
+  contain `"admin"`.
+- `phone` is left out when the user has none.
 
 ---
 
@@ -177,7 +206,8 @@ Content-Type: application/json
 }
 ```
 
-**Response:** `204 No Content`, whether or not the address has an account.
+**Response:** `204 No Content`, whether or not the address has an account. The link in the mail works
+once, for one hour (`PASSWORD_RESET_TTL`).
 
 ---
 
@@ -228,7 +258,9 @@ Content-Type: application/json
       "id": "uuid-here",
       "name": "John Doe",
       "email": "john@example.com",
+      "roles": ["customer"],
       "emailVerified": true,
+      "locale": "id",
       "createdAt": "2025-12-07T10:00:00Z",
       "updatedAt": "2025-12-08T09:00:00Z"
     }
@@ -236,7 +268,7 @@ Content-Type: application/json
 }
 ```
 
-**Errors:** `400 INVALID_TOKEN` — token unknown, already used, or expired. Tokens
+**Errors:** `400 INVALID_TOKEN`: token unknown, already used, or expired. Tokens
 are single-use and valid for 72 hours.
 
 ---
@@ -264,8 +296,7 @@ Content-Type: application/json
 }
 ```
 
-Always returns `200` — unknown and already-verified addresses are indistinguishable
-from successful sends so the endpoint cannot be used to enumerate accounts.
+The answer is the same for an address that is unknown or already verified.
 
 ---
 
@@ -293,9 +324,8 @@ Authorization: Bearer <token>
 
 The signed-in devices, the last active one first. `lastActive` is when the session
 last refreshed its access token. `current` marks the caller's own session; it needs
-the refresh cookie, so send the request with credentials. `location` is not
-populated yet (omitted). **Errors:**
-`401 UNAUTHORIZED`, `403 TENANT_FORBIDDEN`.
+the refresh cookie, so send the request with credentials. `device` is the `User-Agent` of the
+login. **Errors:** `401 UNAUTHORIZED`, `403 TENANT_FORBIDDEN`.
 
 ---
 
@@ -338,25 +368,23 @@ the resolved tenant (`tenant_memberships.role`), not from the global
 `GET /api/v1/admin/roles` returns this matrix from the server; render role
 pickers from it.
 
-**Platform admin.** Webhooks, webhook deliveries, the job queue, audit logs and
-`/api/v1/analytics/*` are platform-global (not tenant-scoped) and are outside
-the matrix: they require the global `users.roles` to contain `admin`, exactly
-as before, so no tenant role (not even `owner` of a self-created tenant)
-grants them. Existing global admins also became `admin` in every tenant they
-belong to, so their access is unchanged. `/api/v1/analytics/*` moves to
-`analytics:read` once it is tenant-scoped.
+**Platform admin.** Webhooks, webhook deliveries, the job queue and audit logs
+belong to the whole server, not to one store. They need `admin` in the global
+`users.roles`, and no role of a store grants them, not even `owner`. The caller must
+also be staff of the store in the request (step 3 below).
 
-**Error precedence on `/api/v1/admin/*`:**
+**Order of the checks on `/api/v1/admin/*` and `/api/v1/analytics/*`:**
 
-1. `401 UNAUTHORIZED` — no or invalid token.
-2. `403 TENANT_FORBIDDEN` — no ACTIVE membership in the tenant.
-3. `403 FORBIDDEN`, `details.required = "staff"` — member whose role is `customer`.
-4. `403 FORBIDDEN`, `details.required = "platform-admin"` — platform-admin routes only.
-5. `403 FORBIDDEN`, `details.required = "<permission>"` — role lacks the route's permission.
-6. The handler. Reading, changing or deleting a resource of another tenant
-   by id or code returns `404`, never `403`. Voucher codes, product/category
-   slugs, brand names/slugs and variant SKUs are unique per tenant, so another
-   tenant's values never cause a `409 CONFLICT` (see ADR-011, Consequences).
+1. `401 UNAUTHORIZED`: no or invalid token.
+2. `403 TENANT_FORBIDDEN`: no ACTIVE membership in the tenant.
+3. `403 FORBIDDEN`, `details.required = "staff"`: member whose role is `customer`.
+4. `403 FORBIDDEN`, `details.required = "platform-admin"`: platform-admin routes only.
+5. `403 FORBIDDEN`, `details.required = "<permission>"`: role lacks the route's permission.
+6. `404 FEATURE_DISABLED`: the feature of the endpoint is off.
+7. The handler. A resource of another tenant is `404`, never `403`. Voucher codes,
+   product and category slugs, brand names and slugs, and variant SKUs are unique per
+   tenant, so another tenant's values never cause a `409 CONFLICT`
+   ([ADR-011](../adr/011-tenant-rbac.md)).
 
 ```json
 { "error": { "code": "FORBIDDEN", "message": "insufficient permissions", "details": { "required": "orders:write" } } }
@@ -379,7 +407,8 @@ while the server has `STAFF_2FA_ENABLED=true`; otherwise these endpoints answer
 | `POST /auth/2fa/disable` | `{"password", "code"}` | `204` |
 | `POST /auth/2fa/verify` | `{"challengeToken", "code"}` | as login, with the refresh cookie |
 
-A setup must be confirmed with `enable` within 15 minutes. The ten recovery codes
+`available` tells whether the caller may switch it on: staff while the feature is on. A new `setup`
+replaces one that was not finished. A setup must be confirmed with `enable` within 15 minutes. The ten recovery codes
 are shown once; each signs in once. `enable` and `recovery-codes` take the
 six-digit code of the app; `disable` and `verify` also take a recovery code.
 
@@ -393,7 +422,7 @@ six-digit code of the app; `disable` and `verify` also take a recovery code.
 Send the challenge token with a code to `verify` within five minutes.
 
 **Errors:** `400 TWO_FACTOR_CODE_INVALID` (wrong, or used before), `400
-PASSWORD_INVALID`, `401 TWO_FACTOR_CHALLENGE_EXPIRED`, `403 FORBIDDEN` (setup by a
+PASSWORD_INVALID`, `401 TWO_FACTOR_CHALLENGE_EXPIRED` (also a challenge token that is not valid), `403 FORBIDDEN` (setup by a
 customer account), `409 TWO_FACTOR_ALREADY_ENABLED`, `409 TWO_FACTOR_NOT_ENABLED`,
 `409 TWO_FACTOR_SETUP_REQUIRED`, `429 RATE_LIMIT_EXCEEDED` (10 wrong codes in 15
 minutes for one account, or 10 requests in 5 minutes from one address).

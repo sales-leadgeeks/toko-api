@@ -21,11 +21,7 @@ Authorization: Bearer <token>
 
 - `orderId` is required and must be a valid order belonging to the authenticated user.
 - `channel` is optional and is passed to the configured payment provider.
-- `Idempotency-Key` (header) is optional. Recommended value: `payment-intent:<orderId>:<uuid>`, stable while one attempt is in flight and regenerated for the next attempt.
-- Same key while the first request is still in flight, or after it succeeded (status < 400): `409 IDEMPOTENT_REPLAY` (`{"error":{"code":"IDEMPOTENT_REPLAY","message":"duplicate request"}}`); the handler does not run again. The key is kept for `IDEMPOTENCY_TTL_SEC` (default 600 s).
-- A non-2xx response (or a server panic) releases the key, so a retry with the same key reaches the handler again.
-- If the idempotency store (Redis) is unavailable the request is served **without** idempotency rather than failing (fail open; logged and counted in `toko_idempotency_fail_open_total`).
-- The server key is the hash of the header value only (not scoped to user, tenant or path), so clients must make keys unique, e.g. `<purpose>:<resourceId>:<uuid>`.
+- The header [`Idempotency-Key`](README.md#idempotency-key) is optional.
 
 **Response:** `200 OK`
 
@@ -35,7 +31,7 @@ Authorization: Bearer <token>
     "provider": "midtrans",
     "token": "snap-token-123",
     "redirectUrl": "https://payment.example.com/pay/xxx",
-    "expiresAt": "2025-12-08T10:00:00Z"
+    "expiresAt": "2025-12-07T10:15:00Z"
   }
 }
 ```
@@ -43,40 +39,32 @@ Authorization: Bearer <token>
 - `provider` is always present (e.g. `midtrans`, `xendit`, or `unknown`).
 - `token`, `redirectUrl`, and `expiresAt` are provider-dependent and may be omitted when not available.
 
-**Error Response:**
+An intent that is still pending and has not expired is returned again, also when `channel` is another one. Calls for one
+order run one after the other, so two calls at the same moment give the same intent.
 
-```json
-{
-  "error": {
-    "code": "INTENT_FAILED",
-    "message": "the payment could not be started, please retry"
-  }
-}
-```
-
-`INTENT_FAILED` (`400`, or `504` when the provider did not answer in time) means that the provider or the server failed; the message is always the same.
-
-Common error codes: `UNAUTHORIZED`, `TENANT_FORBIDDEN`, `BAD_REQUEST`, `NOT_FOUND` (also an order of another customer or store), `INTENT_FAILED`, `RESERVATION_EXPIRED`, `ORDER_NOT_PAYABLE`, `INTENT_IN_PROGRESS`, `IDEMPOTENT_REPLAY`.
-
-The backend checks that the order can still take a payment, both before the provider call and again under the order row lock when the new intent is stored (so an order that expired, was cancelled or was paid while the provider call was in flight gets no live payment link). These conflicts are returned as `409 Conflict` (same `error` envelope); no payment is stored:
+**Errors:**
 
 | HTTP | Code | Meaning |
 |------|------|---------|
-| 409 | `RESERVATION_EXPIRED` | The order is `expired`: its payment deadline (plus grace) passed and the checkout-expiry job, or a provider-reported expiry, released its stock. The customer must order again. |
-| 409 | `ORDER_NOT_PAYABLE` | The order is not `pending_payment` for another reason (already paid, cancelled, ...). |
-| 409 | `IDEMPOTENT_REPLAY` | A request with the same `Idempotency-Key` is still in flight or already succeeded. The handler did not run; an intent created by the first request is still valid. |
-| 409 | `INTENT_IN_PROGRESS` | Another request is creating the intent for this order and did not finish within the lock wait (about 20 s). No changes are made; retry after a few seconds (the retry reuses that request's intent). |
+| 400 | `BAD_REQUEST` | Malformed body, or a missing or invalid `orderId` |
+| 400 or 504 | `INTENT_FAILED` | The provider or the server failed (`504`: the provider did not answer in time). Send the request again |
+| 401 | `UNAUTHORIZED` | Missing or invalid token |
+| 403 | `TENANT_FORBIDDEN` | The user is not a member of the store |
+| 404 | `NOT_FOUND` | No such order, or an order of another customer or store |
+| 409 | `RESERVATION_EXPIRED` | The order is `expired` and its stock is released. The customer must order again |
+| 409 | `ORDER_NOT_PAYABLE` | The order is not `pending_payment` for another reason (already paid, cancelled) |
+| 409 | `INTENT_IN_PROGRESS` | Another request is still creating the intent after 20 seconds. Try again after a few seconds |
+| 409 | `IDEMPOTENT_REPLAY` | The `Idempotency-Key` was already used. An intent created by the first request is still valid |
 
-**Concurrency.** Everything from the order reload to the payment insert runs under a per-order Redis lock (`lock:payment-intent:<tenant>:<orderId>`, TTL `LOCK_TTL_SEC`, default 45 s; wait up to 20 s = provider timeout 15 s + 5 s). Two concurrent calls for the same order therefore produce one `PENDING` payment: the second waits and reuses it. If Redis itself fails, the call proceeds **without** the lock (fail open: the behaviour before the lock existed, so a Redis outage never blocks checkout); the API logs a warning and increments `toko_lock_fail_open_total{scope="payment_intent"}`.
+The order is checked again after the provider has answered: an order that was paid, cancelled or expired meanwhile gets
+no payment link.
 
 - `expiresAt` is the provider's own deadline. Midtrans Snap transactions are created with an
   explicit expiry equal to `PAYMENT_INTENT_EXPIRES_MIN` (default 15 minutes, rounded up to whole
   minutes) for **every** method, including virtual account and bank transfer, so the customer
-  cannot pay after the local deadline. This 15-minute VA/bank-transfer window is a deliberate
-  product decision (it replaces Midtrans' ~24 h default); raise `PAYMENT_INTENT_EXPIRES_MIN` to
-  give customers longer.
-- While the order is still `pending_payment` (deadline + grace, see 6.4) a new call issues a fresh
-  intent with a new deadline; the stock stays reserved.
+  cannot pay after the local deadline.
+- After an intent has expired, and while the order is still `pending_payment` (deadline + grace, see 6.4), a new call
+  creates a new intent with a new deadline; the stock stays reserved.
 
 ---
 
@@ -99,13 +87,14 @@ Authorization: Bearer <token>
 
 **Status values:**
 
-- `PENDING` — no successful payment yet
-- `PAID` — payment settled and the order is `paid` (or later in fulfilment)
-- `REFUND_PENDING` — the payment is paid, but the order is expired or cancelled (a late payment, or a paid order that staff cancelled). The money was received and must be refunded manually; see `payment.late` in [webhooks](webhooks.md). Admins list these payments with `GET /api/v1/admin/payments/refund-needed` ([admin 6.35](admin.md)); after the refund is made at the provider, `POST /api/v1/admin/payments/{id}/mark-refunded` ([admin 6.36](admin.md)) records it and the consolidated status becomes `REFUNDED`
-- `FAILED` — payment failed or order was cancelled
-- `EXPIRED` — payment intent expired, or the order expired (order status `EXPIRED`)
-- `PARTIALLY_REFUNDED` — part of the paid amount was refunded
-- `REFUNDED` — the whole paid amount was refunded
+- `PENDING`: no successful payment yet
+- `PAID`: payment settled and the order is `paid` (or later in fulfilment)
+- `REFUND_PENDING`: the payment is paid, but the order is expired or cancelled (a late payment, or a paid order that staff cancelled). The money was received and must be refunded manually; see `payment.late` in [webhooks](webhooks.md). Admins list these payments with `GET /api/v1/admin/payments/refund-needed` ([admin 6.35](admin.md)); after the refund is made at the provider, `POST /api/v1/admin/payments/{id}/mark-refunded` ([admin 6.36](admin.md)) records it and the consolidated status becomes `REFUNDED`
+- `FAILED`: the payment failed, or the order was cancelled before it had a payment. An order that the customer cancelled
+  while a payment was open can stay `PENDING` here, so look at the status of the order too
+- `EXPIRED`: payment intent expired, or the order expired (order status `EXPIRED`)
+- `PARTIALLY_REFUNDED`: part of the paid amount was refunded
+- `REFUNDED`: the whole paid amount was refunded
 
 An order can have several payments (a new one is created after an intent expired). The status is that
 of the captured payment if there is one, else of the latest payment, so an order paid through an
@@ -118,34 +107,25 @@ Once a payment is `PARTIALLY_REFUNDED` or `REFUNDED`, every later webhook for it
 re-delivered `settlement`) is likewise recorded as an event only: it never moves the payment back
 to `PAID` or re-settles the order.
 
-**Error Response:**
-
-```json
-{
-  "error": {
-    "code": "STATUS_ERROR",
-    "message": "..."
-  }
-}
-```
-
-Common error codes: `UNAUTHORIZED`, `BAD_REQUEST`, `NOT_FOUND`, `STATUS_ERROR`.
+**Errors:** `400 BAD_REQUEST` (invalid order id), `401 UNAUTHORIZED`, `403 TENANT_FORBIDDEN`, `404 NOT_FOUND`,
+`500 STATUS_ERROR` (the status could not be read; ask again).
 
 ## 6.3 Payment instructions and proof
 
-- `GET /api/v1/payments/{orderId}/instructions` returns the configured method-specific steps, bank details, and QR URL.
-- `POST /api/v1/payments/{orderId}/proof` accepts a multipart `proof` file up to 5 MB and stores it privately against the order.
+- `GET /api/v1/payments/{orderId}/instructions` returns the steps for the customer, the bank account and the QR address of the
+  server's configuration (empty texts when it has none), and the provider and channel of the latest payment.
+- `POST /api/v1/payments/{orderId}/proof` accepts a multipart file `proof` of up to 5 MB and answers `201` with
+  `{"data": {"id", "orderId", "filename"}}`.
   - The file is a JPEG, PNG, WebP, GIF or HEIC image or a PDF. Its content decides, not its name:
     `415 UNSUPPORTED_MEDIA_TYPE` for anything else.
+  - A missing or larger file is `400 BAD_REQUEST`; a request over 5 MB and 64 KB is `413 PAYLOAD_TOO_LARGE`.
   - `409 PROOF_LIMIT_REACHED` when the order already has 10 proofs.
-  - Staff read them with `GET /api/v1/admin/orders/{id}/payment-proofs` (see admin.md).
-  - `409 INVALID_STATE` (`"payment proof can only be uploaded for pending orders"`) when the order
-    is not `pending_payment` (expired, cancelled or paid). Hide or disable the upload for those
-    orders and handle the 409.
+  - `409 INVALID_STATE` when the order is not `pending_payment`.
+  - Only staff can read the proofs, with `GET /api/v1/admin/orders/{id}/payment-proofs` ([admin.md](admin.md)).
 - An uploaded proof keeps the order from expiring for `JOB_CHECKOUT_PROOF_HOLD_HOURS` (default
-  72 h) counted from the **first** proof (re-uploading does not extend it). An admin confirms the
+  72 h) counted from the **first** proof; another upload does not extend it. An admin confirms the
   transfer with `POST /api/v1/admin/orders/{id}/confirm-payment` (see admin.md), which settles the
-  order exactly like a provider `PAID` callback. If nobody confirms it within the hold, the order
+  order like a `PAID` callback of the provider. If nobody confirms it within the hold, the order
   expires with the normal `payment.expired` / `order.canceled` notifications (never silently,
   however old) and the ops-only `payment.proof_unreviewed` event (6.4).
 
@@ -156,10 +136,8 @@ The worker's `checkout_expiry` job (every `JOB_CHECKOUT_EXPIRY_INTERVAL_SEC`, de
 period has passed:
 
 - Deadline = the latest `expiresAt` over the order's payments, or
-  `createdAt + PAYMENT_INTENT_EXPIRES_MIN` when the order has no payment. Midtrans intents created
-  before this release were sent without a Snap expiry and stay payable at Midtrans for its default
-  window, so while such an intent is `PENDING` its deadline is at least `createdAt + 24 h` (new
-  intents record `response.ExpirySynced: true` in `provider_payload` and use `expiresAt`). Grace = `JOB_CHECKOUT_EXPIRY_GRACE_SEC` (default 600 s). Until then the
+  `createdAt + PAYMENT_INTENT_EXPIRES_MIN` when the order has no payment. Old Midtrans intents, created
+  without an expiry at the provider, have a deadline of at least `createdAt + 24 h`. Grace = `JOB_CHECKOUT_EXPIRY_GRACE_SEC` (default 600 s). Until then the
   order stays payable and its stock stays reserved.
 - Orders inside the proof hold (6.3) are skipped.
 - On expiry: every `PENDING` payment of the order becomes `EXPIRED` (with a `payment_events` row), stock and
@@ -179,8 +157,8 @@ period has passed:
   `CANCELLED`); a provider `deny`/`failure`/`cancel` callback yields `CANCELLED`. Both end the order
   only when they concern its latest payment and no other payment is pending or paid (see
   [webhooks](webhooks.md)).
-- `EXPIRED` is terminal: the customer cannot cancel it, admins cannot move it, and a new intent or
-  proof upload returns `409 INVALID_STATE`.
+- `EXPIRED` is final: neither the customer nor staff can change it. A new intent is `409 RESERVATION_EXPIRED`, a
+  proof upload `409 INVALID_STATE`.
 
 ## 6.5 Late payments
 
