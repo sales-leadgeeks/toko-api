@@ -161,6 +161,7 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 	provider, ok := h.Providers[providerKey]
 	if !ok {
 		span.RecordError(errors.New("unknown provider"))
+		providerLabel = "unknown" // not a metric for every name a client invents
 		common.JSONError(w, http.StatusNotFound, "PROVIDER_NOT_SUPPORTED", "unknown provider", nil)
 		return
 	}

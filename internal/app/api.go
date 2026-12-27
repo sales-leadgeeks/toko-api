@@ -95,11 +95,16 @@ func newWiring(ctx context.Context, d Deps) (*wiring, error) {
 		queries:    queries,
 		cache:      catalog.NewCache(d.Redis, cfg.CatalogCacheTTL, cfg.RedisCachePrefix),
 		background: background,
-		mail:       &mail.Mailer{Sender: d.Mailer, Stores: queries, BaseURL: cfg.PublicBaseURL, Background: background.Go},
 		delivery:   NewDelivery(cfg, queries, d.Redis, d.Logger),
 		idem:       common.Idem{R: d.Redis, TTL: cfg.IdempotencyTTL, Logger: &d.Logger, OnFailOpen: obs.IncIdempotencyFailOpen},
 		membership: rbac.RequireMembership(queries),
 	}
+	id, err := defaultTenant(ctx, d.Pool)
+	if err != nil {
+		return nil, err
+	}
+	w.defaultTenant = id
+	w.mail = &mail.Mailer{Sender: d.Mailer, Stores: queries, Home: id, BaseURL: cfg.PublicBaseURL, Background: background.Go}
 	w.alerts, w.alertsMail = w.alertRunners()
 
 	sampling := min(max(envFloat("AUDIT_SAMPLING_RATE", 1.0), 0), 1)
@@ -124,11 +129,6 @@ func newWiring(ctx context.Context, d Deps) (*wiring, error) {
 	w.authn = auth.Middleware{Service: authService}
 	w.limits = newLimits(d.Redis, w.authn, d.Logger)
 
-	id, err := defaultTenant(ctx, d.Pool)
-	if err != nil {
-		return nil, err
-	}
-	w.defaultTenant = id
 	baseDomain := "localhost"
 	if base, err := url.Parse(cfg.PublicBaseURL); err == nil && base.Hostname() != "" {
 		baseDomain = base.Hostname()

@@ -28,7 +28,7 @@ type StaffStore interface {
 	ListTenantStaff(ctx context.Context, arg dbgen.ListTenantStaffParams) ([]dbgen.ListTenantStaffRow, error)
 	CountTenantStaff(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	GetTenantStaffMember(ctx context.Context, arg dbgen.GetTenantStaffMemberParams) (dbgen.GetTenantStaffMemberRow, error)
-	GetTenantMemberUserIDByEmail(ctx context.Context, arg dbgen.GetTenantMemberUserIDByEmailParams) (pgtype.UUID, error)
+	GetTenantMemberByEmail(ctx context.Context, arg dbgen.GetTenantMemberByEmailParams) (dbgen.GetTenantMemberByEmailRow, error)
 	GetTenantMembershipForUpdate(ctx context.Context, arg dbgen.GetTenantMembershipForUpdateParams) (dbgen.TenantMembership, error)
 	CountTenantOwners(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	UpdateTenantMembershipRole(ctx context.Context, arg dbgen.UpdateTenantMembershipRoleParams) (dbgen.TenantMembership, error)
@@ -43,6 +43,9 @@ type StaffHandler struct {
 	// RunInTx runs fn inside one database transaction. When nil, a
 	// transaction is opened on Pool. Unit tests inject a fake.
 	RunInTx func(ctx context.Context, fn func(StaffStore) error) error
+	// VerifiedOnly gives a role only to accounts with a confirmed email address. It
+	// needs mail to work.
+	VerifiedOnly bool
 }
 
 const (
@@ -86,11 +89,14 @@ func newStaffError(status int, code, message string) *staffError {
 var (
 	errStaffNotFound = newStaffError(http.StatusNotFound, "STAFF_NOT_FOUND", "staff member not found")
 	errUserNotFound  = newStaffError(http.StatusNotFound, "USER_NOT_FOUND", "no member of this tenant has that email")
-	errStaffExists   = newStaffError(http.StatusConflict, "STAFF_EXISTS", "user is already staff; change the role instead")
-	errOwnerRequired = newStaffError(http.StatusForbidden, "OWNER_REQUIRED", "only an owner can grant or change the owner role")
-	errLastOwner     = newStaffError(http.StatusConflict, "LAST_OWNER", "the tenant must keep at least one active owner")
-	errActorRevoked  = newStaffError(http.StatusForbidden, "TENANT_FORBIDDEN", "user is not an active member of this tenant")
-	errActorNoManage = &staffError{status: http.StatusForbidden, code: "FORBIDDEN", message: "insufficient permissions", details: map[string]string{"required": string(PermStaffManage)}}
+	// errEmailNotVerified: anybody can register an address and wait for its owner to
+	// be made staff.
+	errEmailNotVerified = newStaffError(http.StatusConflict, "EMAIL_NOT_VERIFIED", "this person has not confirmed the email address yet; the link is in the confirmation mail, and signing in with a new password after \"forgot password\" confirms it too")
+	errStaffExists      = newStaffError(http.StatusConflict, "STAFF_EXISTS", "user is already staff; change the role instead")
+	errOwnerRequired    = newStaffError(http.StatusForbidden, "OWNER_REQUIRED", "only an owner can grant or change the owner role")
+	errLastOwner        = newStaffError(http.StatusConflict, "LAST_OWNER", "the tenant must keep at least one active owner")
+	errActorRevoked     = newStaffError(http.StatusForbidden, "TENANT_FORBIDDEN", "user is not an active member of this tenant")
+	errActorNoManage    = &staffError{status: http.StatusForbidden, code: "FORBIDDEN", message: "insufficient permissions", details: map[string]string{"required": string(PermStaffManage)}}
 )
 
 func writeStaffError(w http.ResponseWriter, r *http.Request, err error) {
@@ -203,13 +209,17 @@ func (h *StaffHandler) Assign(w http.ResponseWriter, r *http.Request) {
 		}
 		// Only users who already belong to this tenant can be found, so an
 		// email of another tenant's account reads exactly like an unknown one.
-		userID, err := q.GetTenantMemberUserIDByEmail(ctx, dbgen.GetTenantMemberUserIDByEmailParams{TenantID: scope.tenantID, Email: email})
+		found, err := q.GetTenantMemberByEmail(ctx, dbgen.GetTenantMemberByEmailParams{TenantID: scope.tenantID, Email: email})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errUserNotFound
 			}
 			return fmt.Errorf("resolve member email: %w", err)
 		}
+		if h.VerifiedOnly && !found.Verified {
+			return errEmailNotVerified
+		}
+		userID := found.UserID
 		audit.Annotate(ctx, "targetUserId", uuidString(userID))
 		target, err := q.GetTenantMembershipForUpdate(ctx, dbgen.GetTenantMembershipForUpdateParams{TenantID: scope.tenantID, UserID: userID})
 		if err != nil {

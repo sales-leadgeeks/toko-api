@@ -32,7 +32,8 @@ func (w *wiring) router(h *handlers) (chi.Router, error) {
 	w.operatorRoutes(r)
 
 	r.Route("/api/v1", func(v chi.Router) {
-		v.Use(w.limits.global, w.limits.ip, w.limits.user, w.tenant)
+		// The global limit comes last: what one address may not send does not use it up.
+		v.Use(w.limits.ip, w.limits.user, w.limits.global, w.tenant)
 		w.storeRoutes(v, h)
 		w.accountRoutes(v, h)
 		w.buyingRoutes(v, h)
@@ -56,7 +57,6 @@ func (w *wiring) edge(r chi.Router, bodyLimits []security.BodyLimitOverride) {
 	r.Use(obs.Recoverer(w.Logger))
 	r.Use(security.TrustedProxies(cfg.TrustedProxies))
 	r.Use(obs.RoutePatternMiddleware)
-	r.Use(inFlight(cfg.HTTPMaxInFlight))
 	if w.TracingEnabled {
 		r.Use(obs.TracingMiddleware)
 	}
@@ -79,6 +79,8 @@ func (w *wiring) edge(r chi.Router, bodyLimits []security.BodyLimitOverride) {
 	}
 	r.Use(security.AllowCORS(env("SECURITY_ALLOWED_ORIGINS", origins)))
 	r.Use(security.BodyLimit{Max: int64(envPositive("SECURITY_BODY_LIMIT_BYTES", defaultBodyLimit)), Overrides: bodyLimits}.Middleware)
+	// After the body was read: a client that sends it slowly holds no slot.
+	r.Use(inFlight(cfg.HTTPMaxInFlight))
 	if envBool("SECURITY_CSRF_ENABLED", true) {
 		r.Use(security.CSRF{
 			Header:         env("SECURITY_CSRF_HEADER", "X-CSRF-Token"),

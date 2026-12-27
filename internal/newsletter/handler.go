@@ -35,10 +35,15 @@ func (h *Handler) Subscribe(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, common.ErrMissingTenant(), action)
 		return
 	}
-	if h.AddressAttempts != nil && !h.AddressAttempts(w, r, req.Email) {
+	address, err := parseEmail(req.Email)
+	if err != nil {
+		common.WriteError(w, r, err, action)
 		return
 	}
-	email, status, err := h.Svc.Subscribe(r.Context(), tenantID, req.Email, req.Locale)
+	if h.AddressAttempts != nil && !h.AddressAttempts(w, r, address) {
+		return
+	}
+	email, status, err := h.Svc.Subscribe(r.Context(), tenantID, address, req.Locale)
 	if err != nil {
 		common.WriteError(w, r, err, action)
 		return

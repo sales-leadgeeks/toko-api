@@ -2,7 +2,9 @@ package ratelimit
 
 import (
 	"net/http"
+	"net/netip"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/noah-isme/backend-toko/internal/common"
@@ -51,11 +53,51 @@ func (h Handler) Allow(w http.ResponseWriter, r *http.Request, key string) bool 
 	headers.Set("X-RateLimit-Limit", strconv.Itoa(max(h.Config.Max, 0)))
 	headers.Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
 	headers.Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
-	if allowed {
-		return true
+	if !allowed {
+		h.Refuse(w, resetAt)
 	}
+	return allowed
+}
+
+// Refuse answers with 429.
+func (h Handler) Refuse(w http.ResponseWriter, resetAt time.Time) {
 	retryAfter := max(int(time.Until(resetAt).Seconds()), 0)
-	headers.Set("Retry-After", strconv.Itoa(retryAfter))
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 	common.JSONError(w, http.StatusTooManyRequests, "RATE_LIMIT_EXCEEDED", "too many requests, please try again later", map[string]any{"retryAfter": retryAfter})
-	return false
+}
+
+// Reached reports whether key was counted as often as allowed, and until when at most.
+// It counts nothing: together with Count it limits only what went wrong.
+func (h Handler) Reached(r *http.Request, key string) (until time.Time, reached bool) {
+	n, err := h.Limiter.count(r.Context(), key, h.Config.Window)
+	if err != nil && h.OnError != nil {
+		h.OnError(err)
+	}
+	return time.Now().Add(h.Config.Window), err == nil && h.Config.Max > 0 && n >= int64(h.Config.Max)
+}
+
+// Count counts one event against key.
+func (h Handler) Count(r *http.Request, key string) {
+	if _, _, _, err := h.Limiter.Allow(r.Context(), key, h.Config.Window, h.Config.Max); err != nil && h.OnError != nil {
+		h.OnError(err)
+	}
+}
+
+// EmailKey names an email address in a key without showing it.
+func EmailKey(email string) string {
+	return common.Fingerprint(strings.ToLower(strings.TrimSpace(email)))
+}
+
+// AddressKey names a network address in a key. A connection usually has a whole /64 of
+// IPv6 addresses, so that is what counts.
+func AddressKey(address string) string {
+	ip, err := netip.ParseAddr(address)
+	if err != nil {
+		return "unknown"
+	}
+	if ip = ip.Unmap().WithZone(""); ip.Is6() {
+		prefix, _ := ip.Prefix(64)
+		return prefix.String()
+	}
+	return ip.String()
 }

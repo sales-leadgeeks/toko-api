@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	_ "image/gif" // registers the format; the first frame is used
 	"image/jpeg"
 	"image/png"
@@ -16,9 +17,11 @@ import (
 )
 
 const (
-	// MaxFileBytes and MaxSide bound what is accepted for one image.
+	// MaxFileBytes, MaxSide and maxDecoded bound what is accepted for one image. A small
+	// file can hold a very large picture, so the memory of its pixels counts as well.
 	MaxFileBytes = 5 << 20
 	MaxSide      = 6000
+	maxDecoded   = 100 << 20 // 26 megapixels, or 13 with 16 bits per colour
 	jpegQuality  = 85
 )
 
@@ -35,7 +38,7 @@ var (
 )
 
 // decoding allows one image at a time: a decoded image of the largest size takes
-// over 100 MB.
+// 100 MB.
 var decoding = make(chan struct{}, 1)
 
 type rendition struct {
@@ -58,6 +61,9 @@ func render(ctx context.Context, file []byte) (picture, error) {
 		return picture{}, errUnsupported
 	}
 	if config.Width > MaxSide || config.Height > MaxSide || config.Width < 1 || config.Height < 1 {
+		return picture{}, errTooLarge
+	}
+	if config.Width*config.Height*bytesPerPixel(config.ColorModel) > maxDecoded {
 		return picture{}, errTooLarge
 	}
 	select {
@@ -100,18 +106,40 @@ func render(ctx context.Context, file []byte) (picture, error) {
 	return out, nil
 }
 
+func bytesPerPixel(model color.Model) int {
+	switch model {
+	case color.RGBA64Model, color.NRGBA64Model:
+		return 8
+	case color.Gray16Model:
+		return 2
+	case color.GrayModel:
+		return 1
+	}
+	return 4
+}
+
+// shrink halves the image until one more step is enough. Each step blends the four
+// nearest pixels, which is an exact average at one half, and needs no memory besides
+// the result; a scaler of higher order would take 300 MB for a large photo.
 func shrink(source image.Image, side int) *image.RGBA {
 	bounds := source.Bounds()
 	scale := math.Min(1, float64(side)/float64(max(bounds.Dx(), bounds.Dy())))
 	width := max(1, int(math.Round(float64(bounds.Dx())*scale)))
 	height := max(1, int(math.Round(float64(bounds.Dy())*scale)))
-	out := image.NewRGBA(image.Rect(0, 0, width, height))
-	if scale == 1 {
-		draw.Draw(out, out.Bounds(), source, bounds.Min, draw.Src)
-	} else {
-		draw.CatmullRom.Scale(out, out.Bounds(), source, bounds, draw.Src, nil)
+	for {
+		bounds = source.Bounds()
+		w, h := max(width, bounds.Dx()/2), max(height, bounds.Dy()/2)
+		out := image.NewRGBA(image.Rect(0, 0, w, h))
+		if w == bounds.Dx() && h == bounds.Dy() {
+			draw.Draw(out, out.Bounds(), source, bounds.Min, draw.Src)
+		} else {
+			draw.ApproxBiLinear.Scale(out, out.Bounds(), source, bounds, draw.Src, nil)
+		}
+		if w == width && h == height {
+			return out
+		}
+		source = out
 	}
-	return out
 }
 
 // orient turns an image the way its EXIF orientation says (1 to 8).

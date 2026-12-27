@@ -256,32 +256,6 @@ func (f *fakeQueries) GetUserByID(ctx context.Context, id pgtype.UUID) (dbgen.Ge
 	}, nil
 }
 
-func (f *fakeQueries) MarkUserEmailVerified(ctx context.Context, id pgtype.UUID) (dbgen.MarkUserEmailVerifiedRow, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	key := uuidString(id)
-	user, ok := f.usersByID[key]
-	if !ok {
-		return dbgen.MarkUserEmailVerifiedRow{}, pgx.ErrNoRows
-	}
-	if !user.EmailVerifiedAt.Valid {
-		user.EmailVerifiedAt = pgTimestamp(time.Now())
-	}
-	f.usersByID[key] = user
-	f.usersByEmail[strings.ToLower(user.Email)] = user
-	return dbgen.MarkUserEmailVerifiedRow{
-		ID:              user.ID,
-		Name:            user.Name,
-		Email:           user.Email,
-		Phone:           user.Phone,
-		Roles:           user.Roles,
-		Locale:          user.Locale,
-		EmailVerifiedAt: user.EmailVerifiedAt,
-		CreatedAt:       user.CreatedAt,
-		UpdatedAt:       user.UpdatedAt,
-	}, nil
-}
-
 func (f *fakeQueries) CreateEmailVerification(ctx context.Context, arg dbgen.CreateEmailVerificationParams) (dbgen.EmailVerification, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -308,29 +282,6 @@ func (f *fakeQueries) GetDeliveryByID(context.Context, pgtype.UUID) (dbgen.Webho
 
 func (f *fakeQueries) GetDomainEvent(context.Context, pgtype.UUID) (dbgen.DomainEvent, error) {
 	return dbgen.DomainEvent{}, errNotImplemented
-}
-
-func (f *fakeQueries) UpdateUserPassword(ctx context.Context, arg dbgen.UpdateUserPasswordParams) (dbgen.UpdateUserPasswordRow, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	key := uuidString(arg.ID)
-	user, ok := f.usersByID[key]
-	if !ok {
-		return dbgen.UpdateUserPasswordRow{}, pgx.ErrNoRows
-	}
-	user.PasswordHash = arg.PasswordHash
-	user.UpdatedAt = pgTimestamp(time.Now())
-	f.usersByID[key] = user
-	f.usersByEmail[strings.ToLower(user.Email)] = user
-	return dbgen.UpdateUserPasswordRow{
-		ID:        user.ID,
-		Name:      user.Name,
-		Email:     user.Email,
-		Roles:     user.Roles,
-		Locale:    user.Locale,
-		CreatedAt: user.CreatedAt,
-		UpdatedAt: user.UpdatedAt,
-	}, nil
 }
 
 func (f *fakeQueries) CreateSession(ctx context.Context, arg dbgen.CreateSessionParams) (dbgen.Session, error) {
@@ -393,19 +344,6 @@ func (f *fakeQueries) CreatePasswordReset(ctx context.Context, arg dbgen.CreateP
 	f.resetsByToken[arg.Token] = reset
 	f.resetsByID[id.String()] = reset
 	return reset, nil
-}
-
-func (f *fakeQueries) DeletePasswordResetsByUser(ctx context.Context, userID pgtype.UUID) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	key := uuidString(userID)
-	for token, reset := range f.resetsByToken {
-		if uuidString(reset.UserID) == key {
-			delete(f.resetsByToken, token)
-			delete(f.resetsByID, uuidString(reset.ID))
-		}
-	}
-	return nil
 }
 
 func (f *fakeQueries) CountOrdersForUser(context.Context, pgtype.UUID) (int64, error) {
@@ -736,34 +674,62 @@ func (f *fakeQueries) ListSessions(_ context.Context, arg dbgen.ListSessionsPara
 	return sessions, nil
 }
 
-func (f *fakeQueries) ClaimPasswordReset(_ context.Context, arg dbgen.ClaimPasswordResetParams) (pgtype.UUID, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, token := range []string{arg.TokenHash, arg.RawToken} {
-		reset, ok := f.resetsByToken[token]
-		if ok && !reset.UsedAt.Valid && reset.ExpiresAt.Time.After(arg.Now.Time) {
-			reset.UsedAt = arg.Now
-			f.resetsByToken[token] = reset
-			return reset.UserID, nil
-		}
-	}
-	return pgtype.UUID{}, pgx.ErrNoRows
+func (f *fakeQueries) GetTwoFactor(context.Context, pgtype.UUID) (dbgen.UserTwoFactor, error) {
+	return dbgen.UserTwoFactor{}, pgx.ErrNoRows
 }
 
-func (f *fakeQueries) ClaimEmailVerification(_ context.Context, arg dbgen.ClaimEmailVerificationParams) (pgtype.UUID, error) {
+func (f *fakeQueries) VerifyUserEmail(_ context.Context, arg dbgen.VerifyUserEmailParams) (dbgen.VerifyUserEmailRow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, token := range []string{arg.TokenHash, arg.RawToken} {
 		record, ok := f.verificationsByToken[token]
-		if ok && !record.UsedAt.Valid && record.ExpiresAt.Time.After(arg.Now.Time) {
-			record.UsedAt = arg.Now
-			f.verificationsByToken[token] = record
-			return record.UserID, nil
+		if !ok || record.UsedAt.Valid || !record.ExpiresAt.Time.After(arg.Now.Time) {
+			continue
 		}
+		record.UsedAt = arg.Now
+		f.verificationsByToken[token] = record
+		user := f.usersByID[uuidString(record.UserID)]
+		if !user.EmailVerifiedAt.Valid {
+			user.EmailVerifiedAt = arg.Now
+		}
+		f.store(user)
+		return dbgen.VerifyUserEmailRow{
+			ID: user.ID, Name: user.Name, Email: user.Email, Phone: user.Phone, Roles: user.Roles, Locale: user.Locale,
+			EmailVerifiedAt: user.EmailVerifiedAt, CreatedAt: user.CreatedAt, UpdatedAt: user.UpdatedAt,
+		}, nil
 	}
-	return pgtype.UUID{}, pgx.ErrNoRows
+	return dbgen.VerifyUserEmailRow{}, pgx.ErrNoRows
 }
 
-func (f *fakeQueries) GetTwoFactor(context.Context, pgtype.UUID) (dbgen.UserTwoFactor, error) {
-	return dbgen.UserTwoFactor{}, pgx.ErrNoRows
+func (f *fakeQueries) ResetPassword(_ context.Context, arg dbgen.ResetPasswordParams) (dbgen.ResetPasswordRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, token := range []string{arg.TokenHash, arg.RawToken} {
+		reset, ok := f.resetsByToken[token]
+		if !ok || reset.UsedAt.Valid || !reset.ExpiresAt.Time.After(arg.Now.Time) {
+			continue
+		}
+		reset.UsedAt = arg.Now
+		f.resetsByToken[token] = reset
+		user := f.usersByID[uuidString(reset.UserID)]
+		user.PasswordHash = arg.PasswordHash
+		f.store(user)
+		for key, session := range f.sessionsByID {
+			if session.UserID == user.ID {
+				delete(f.sessionsByID, key)
+				delete(f.sessionsByToken, session.RefreshToken)
+			}
+		}
+		return dbgen.ResetPasswordRow{Name: user.Name, Email: user.Email, Locale: user.Locale}, nil
+	}
+	return dbgen.ResetPasswordRow{}, pgx.ErrNoRows
+}
+
+func (f *fakeQueries) store(user dbgen.User) {
+	f.usersByID[uuidString(user.ID)] = user
+	f.usersByEmail[strings.ToLower(user.Email)] = user
+}
+
+func (f *fakeQueries) HasSessionFrom(context.Context, dbgen.HasSessionFromParams) (bool, error) {
+	return false, nil
 }

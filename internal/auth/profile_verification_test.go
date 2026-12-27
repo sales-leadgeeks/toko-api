@@ -14,6 +14,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/mail"
+	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
 // seedUser registers a user directly in the fake store and returns its id.
@@ -239,10 +240,9 @@ func TestResendVerificationSkipsAlreadyVerifiedUsers(t *testing.T) {
 	userID := seedUser(t, queries, "done@example.com")
 
 	// Mark the seeded user verified up front.
-	pgID, _ := pgUUIDFromString(userID)
-	if _, err := queries.MarkUserEmailVerified(t.Context(), pgID); err != nil {
-		t.Fatalf("mark verified: %v", err)
-	}
+	verified := queries.usersByID[userID]
+	verified.EmailVerifiedAt = pgTimestamp(time.Now())
+	queries.store(verified)
 
 	handler := newTestHandler(t, queries, mailer)
 	rec := httptest.NewRecorder()
@@ -312,16 +312,18 @@ func TestLocaleOfTheProfile(t *testing.T) {
 		t.Fatalf("locale not saved: %d %s", rec.Code, rec.Body)
 	}
 	rec = httptest.NewRecorder()
-	handler.Register(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/register",
-		bytes.NewBufferString(`{"name":"Ana","email":"ana@example.com","password":"hunter2!!","locale":"en"}`)))
+	inStore := func(body string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", strings.NewReader(body))
+		return req.WithContext(tenant.WithTenant(req.Context(), uuid.NewString()))
+	}
+	handler.Register(rec, inStore(`{"name":"Ana","email":"ana@example.com","password":"hunter2!!","locale":"en"}`))
 	if rec.Code != http.StatusCreated || decodeUserData(t, rec.Body.Bytes())["locale"] != "en" {
 		t.Fatalf("locale not registered: %d %s", rec.Code, rec.Body)
 	}
 
 	for _, locale := range []string{`"fr"`, `"EN"`, `""`} {
 		register := httptest.NewRecorder()
-		handler.Register(register, httptest.NewRequest(http.MethodPost, "/api/v1/auth/register",
-			bytes.NewBufferString(`{"name":"Budi","email":"budi@example.com","password":"hunter2!!","locale":`+locale+`}`)))
+		handler.Register(register, inStore(`{"name":"Budi","email":"budi@example.com","password":"hunter2!!","locale":`+locale+`}`))
 		for _, rec := range []*httptest.ResponseRecorder{patch(`{"locale":` + locale + `}`), register} {
 			var body struct {
 				Error struct {

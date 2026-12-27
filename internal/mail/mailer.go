@@ -9,7 +9,6 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
-	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
 // StoreQuery finds what a mail says about the store. Satisfied by *dbgen.Queries.
@@ -30,6 +29,10 @@ type Mailer struct {
 	Sender common.EmailSender
 	// Stores is optional; without it every mail is signed with a general name.
 	Stores StoreQuery
+	// Home is the store of the operator. It signs the mail about accounts, which are
+	// the same in every store: anybody can open a store under any name and have such a
+	// mail sent to somebody else.
+	Home pgtype.UUID
 	// BaseURL is the storefront (PUBLIC_BASE_URL).
 	BaseURL string
 	// Background runs the sending. The time an answer takes must not tell whether
@@ -37,10 +40,17 @@ type Mailer struct {
 	Background func(func())
 }
 
-// Send renders the mail name for the store of the request and sends it in the
-// background. A failure is logged and not returned: the caller could only tell
-// the client that the address exists.
+// Send sends the mail name about an account in the background. A failure is logged and
+// not returned: the caller could only tell the client that the address exists.
 func (m *Mailer) Send(ctx context.Context, to, locale, name string, d Data) {
+	if m != nil {
+		m.SendForStore(ctx, m.Home, to, locale, name, d)
+	}
+}
+
+// SendForStore is Send for the mail of one store. A store other than Home appears with
+// its name only, and with a general name when its own could carry a link.
+func (m *Mailer) SendForStore(ctx context.Context, tenantID pgtype.UUID, to, locale, name string, d Data) {
 	if m == nil || m.Sender == nil {
 		return
 	}
@@ -48,7 +58,7 @@ func (m *Mailer) Send(ctx context.Context, to, locale, name string, d Data) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sendTimeout)
 		defer cancel()
 		logger := zerolog.Ctx(ctx).With().Str("mail", name).Logger()
-		store := m.store(ctx)
+		store := m.store(ctx, tenantID)
 		d.Store, d.Contact = store.Name, store.Contact
 		msg, err := Render(name, locale, d)
 		if err == nil {
@@ -66,16 +76,23 @@ func (m *Mailer) Send(ctx context.Context, to, locale, name string, d Data) {
 	m.Background(work)
 }
 
-func (m *Mailer) store(ctx context.Context) dbgen.GetStoreForMailRow {
-	raw, _ := tenant.FromContext(ctx)
-	if id, ok := common.ParseUUID(raw); ok && m.Stores != nil {
-		store, err := m.Stores.GetStoreForMail(ctx, id)
-		if err == nil {
-			return store
-		}
-		zerolog.Ctx(ctx).Warn().Err(err).Msg("mail: store not found")
+func (m *Mailer) store(ctx context.Context, tenantID pgtype.UUID) dbgen.GetStoreForMailRow {
+	unknown := dbgen.GetStoreForMailRow{Name: defaultStore}
+	if !tenantID.Valid || m.Stores == nil {
+		return unknown
 	}
-	return dbgen.GetStoreForMailRow{Name: defaultStore}
+	store, err := m.Stores.GetStoreForMail(ctx, tenantID)
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("mail: store not found")
+		return unknown
+	}
+	if tenantID != m.Home {
+		store.Name, store.Contact = plainName(store.Name), ""
+		if store.Name == "" {
+			return unknown
+		}
+	}
+	return store
 }
 
 // Page is the address of a storefront page, or empty without a base URL.

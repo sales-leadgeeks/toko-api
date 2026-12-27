@@ -78,13 +78,9 @@ func errToken() error {
 // Subscribe adds an address and returns it in its normal form with its status. With
 // DoubleOptIn the answer is the same for every address, known or not.
 func (s *Service) Subscribe(ctx context.Context, tenantID pgtype.UUID, rawEmail string, locale *string) (email, status string, err error) {
-	rawEmail = strings.ToLower(strings.TrimSpace(rawEmail))
-	if rawEmail == "" {
-		return "", "", common.ErrValidation("email", "email is required")
-	}
-	parsed, err := netmail.ParseAddress(rawEmail)
+	email, err = parseEmail(rawEmail)
 	if err != nil {
-		return "", "", common.ErrValidation("email", "invalid email address")
+		return "", "", err
 	}
 	var language pgtype.Text
 	if locale != nil {
@@ -94,14 +90,14 @@ func (s *Service) Subscribe(ctx context.Context, tenantID pgtype.UUID, rawEmail 
 		language = pgtype.Text{String: *locale, Valid: true}
 	}
 	if s.DoubleOptIn {
-		return parsed.Address, StatusPending, s.requestConfirmation(ctx, tenantID, parsed.Address, language)
+		return email, StatusPending, s.requestConfirmation(ctx, tenantID, email, language)
 	}
-	row, err := s.Q.SubscribeNewsletter(ctx, dbgen.SubscribeNewsletterParams{TenantID: tenantID, Email: parsed.Address, Locale: language})
+	row, err := s.Q.SubscribeNewsletter(ctx, dbgen.SubscribeNewsletterParams{TenantID: tenantID, Email: email, Locale: language})
 	if err != nil {
 		return "", "", fmt.Errorf("subscribe newsletter: %w", err)
 	}
-	s.sendWelcome(ctx, tenantID, row.ID, parsed.Address, row.Locale)
-	return parsed.Address, row.Status, nil
+	s.sendWelcome(ctx, tenantID, row.ID, email, row.Locale)
+	return email, row.Status, nil
 }
 
 // requestConfirmation mails a new link, or tells a subscriber that there is
@@ -211,7 +207,20 @@ func (s *Service) send(ctx context.Context, tenantID, id pgtype.UUID, email, loc
 	if s.APIBaseURL != "" {
 		data.UnsubscribeOneClick = strings.TrimRight(s.APIBaseURL, "/") + "/api/v1/newsletter/unsubscribe?token=" + url.QueryEscape(token)
 	}
-	s.Mail.Send(ctx, email, locale, name, data)
+	s.Mail.SendForStore(ctx, tenantID, email, locale, name, data)
+}
+
+// parseEmail returns the address of what was typed, without a display name.
+func parseEmail(raw string) (string, error) {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	if raw == "" {
+		return "", common.ErrValidation("email", "email is required")
+	}
+	parsed, err := netmail.ParseAddress(raw)
+	if err != nil {
+		return "", common.ErrValidation("email", "invalid email address")
+	}
+	return parsed.Address, nil
 }
 
 func timestamp(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }

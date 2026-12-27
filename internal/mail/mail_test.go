@@ -18,7 +18,6 @@ import (
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
-	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
 // Run `go test ./internal/mail -update` after a change of the wording or a layout,
@@ -245,7 +244,7 @@ func TestGreetingCarriesNoAdvertisement(t *testing.T) {
 		"mail me@evil.example":        "",
 		strings.Repeat("a", 61):       "",
 	} {
-		require.Equal(t, want, greetingName(name))
+		require.Equal(t, want, plainName(name))
 	}
 }
 
@@ -288,22 +287,27 @@ func TestCheckLocale(t *testing.T) {
 	}
 }
 
-type stubStores struct{ err error }
+type stubStores struct {
+	name string
+	err  error
+}
 
 func (s stubStores) GetStoreForMail(context.Context, pgtype.UUID) (dbgen.GetStoreForMailRow, error) {
-	return dbgen.GetStoreForMailRow{Name: "Toko Kios"}, s.err
+	return dbgen.GetStoreForMailRow{Name: s.name, Contact: "halo@shop.example"}, s.err
 }
 
 func TestMailer(t *testing.T) {
 	outbox := &common.InMemoryEmail{}
-	m := &Mailer{Sender: outbox, Stores: stubStores{}, BaseURL: shop}
-	ctx := tenant.WithTenant(context.Background(), uuid.NewString())
+	home := pgtype.UUID{Bytes: uuid.New(), Valid: true}
+	m := &Mailer{Sender: outbox, Stores: stubStores{name: "Toko Kios"}, Home: home, BaseURL: shop}
+	ctx := context.Background()
 
 	m.Send(ctx, "budi@example.com", English, PasswordChanged, Data{At: sent, Link: m.Page("/forgot-password")})
 	require.Len(t, outbox.Outbox, 1)
 	require.Equal(t, "budi@example.com", outbox.Outbox[0].To)
 	require.Equal(t, "Your password was changed", outbox.Outbox[0].Subject)
 	require.Contains(t, outbox.Outbox[0].Text, "your account at Toko Kios")
+	require.Contains(t, outbox.Outbox[0].Text, "halo@shop.example")
 
 	// A mail about the security of an account is sent even if the store is unknown,
 	// and after the request has ended.
@@ -316,4 +320,21 @@ func TestMailer(t *testing.T) {
 
 	var none *Mailer
 	none.Send(ctx, "budi@example.com", Indonesian, PasswordChanged, Data{})
+}
+
+// Anybody can open a store and have a mail sent to somebody else's address.
+func TestStoreMailCarriesNoAdvertisement(t *testing.T) {
+	outbox := &common.InMemoryEmail{}
+	m := &Mailer{Sender: outbox, Home: pgtype.UUID{Bytes: uuid.New(), Valid: true}, BaseURL: shop}
+	for name, want := range map[string]string{
+		"Kios Budi": "Kios Budi",
+		"Locked! Verify at https://evil.example/login": "Toko",
+	} {
+		m.Stores = stubStores{name: name}
+		m.SendForStore(context.Background(), pgtype.UUID{Bytes: uuid.New(), Valid: true}, "ani@example.com", Indonesian, NewsletterWelcome, Data{})
+		msg := outbox.Outbox[len(outbox.Outbox)-1]
+		require.Contains(t, msg.Subject+msg.Text, want)
+		require.NotContains(t, msg.Subject+msg.Text+msg.HTML, "evil")
+		require.NotContains(t, msg.Text+msg.HTML, "halo@shop.example")
+	}
 }

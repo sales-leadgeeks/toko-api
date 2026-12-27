@@ -103,7 +103,7 @@ var exportSections = []struct {
 	{key: "newsletter", sql: `
 		SELECT t.slug::text AS store, n.status, n.locale, n.created_at AS "createdAt", n.confirmed_at AS "confirmedAt",
 		       n.unsubscribed_at AS "unsubscribedAt" FROM newsletter_subscribers n JOIN tenants t ON t.id = n.tenant_id
-		WHERE n.email = (SELECT email FROM users WHERE id = $1) ORDER BY n.created_at`},
+		WHERE n.email = (SELECT email FROM users WHERE id = $1 AND email_verified_at IS NOT NULL) ORDER BY n.created_at`},
 	{key: "privacyPreferences", single: true, sql: `
 		SELECT marketing_emails AS "marketingEmails", order_updates AS "orderUpdates", security_alerts AS "securityAlerts",
 		       profile_visibility AS "profileVisibility", data_processing AS "dataProcessing", analytics_tracking AS "analyticsTracking",

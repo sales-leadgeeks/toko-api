@@ -153,6 +153,8 @@ func newContract(t *testing.T, overrides ...string) *contract {
 		"RATE_LIMIT_IP_MAX":           "100000",
 		"RATE_LIMIT_USER_MAX":         "100000",
 		"RATE_LIMIT_LOGIN_MAX":        "100000",
+		"RATE_LIMIT_REGISTER_MAX":     "100000",
+		"RATE_LIMIT_ACCOUNT_MAIL_MAX": "100000",
 		"RATE_LIMIT_NEWSLETTER_MAX":   "100000",
 		"NEWSLETTER_DOUBLE_OPT_IN":    "true",
 		"API_PUBLIC_BASE_URL":         "https://api.example.test",

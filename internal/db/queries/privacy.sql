@@ -25,7 +25,7 @@ SELECT saved.user_id, jsonb_build_object(
 FROM saved;
 
 -- name: LockUserForDeletion :one
-SELECT name, email, locale FROM users WHERE id = $1 FOR UPDATE;
+SELECT name, email, locale, email_verified_at FROM users WHERE id = $1 FOR UPDATE;
 
 -- name: LockStaffOfOwnedStores :exec
 -- The lock of LockTenantStaff for every store the user owns, always in the same

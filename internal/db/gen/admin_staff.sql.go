@@ -71,8 +71,8 @@ func (q *Queries) CountTenantStaff(ctx context.Context, tenantID pgtype.UUID) (i
 	return count, err
 }
 
-const getTenantMemberUserIDByEmail = `-- name: GetTenantMemberUserIDByEmail :one
-SELECT tm.user_id
+const getTenantMemberByEmail = `-- name: GetTenantMemberByEmail :one
+SELECT tm.user_id, (u.email_verified_at IS NOT NULL)::boolean AS verified
 FROM tenant_memberships tm
 JOIN users u ON u.id = tm.user_id
 WHERE tm.tenant_id = $1
@@ -80,18 +80,23 @@ WHERE tm.tenant_id = $1
 LIMIT 1
 `
 
-type GetTenantMemberUserIDByEmailParams struct {
+type GetTenantMemberByEmailParams struct {
 	TenantID pgtype.UUID `json:"tenant_id"`
 	Email    string      `json:"email"`
 }
 
+type GetTenantMemberByEmailRow struct {
+	UserID   pgtype.UUID `json:"user_id"`
+	Verified bool        `json:"verified"`
+}
+
 // Resolves an email to a user only when that user already has a membership in
 // the tenant, so staff assignment cannot probe or enrol accounts platform-wide.
-func (q *Queries) GetTenantMemberUserIDByEmail(ctx context.Context, arg GetTenantMemberUserIDByEmailParams) (pgtype.UUID, error) {
-	row := q.db.QueryRow(ctx, getTenantMemberUserIDByEmail, arg.TenantID, arg.Email)
-	var user_id pgtype.UUID
-	err := row.Scan(&user_id)
-	return user_id, err
+func (q *Queries) GetTenantMemberByEmail(ctx context.Context, arg GetTenantMemberByEmailParams) (GetTenantMemberByEmailRow, error) {
+	row := q.db.QueryRow(ctx, getTenantMemberByEmail, arg.TenantID, arg.Email)
+	var i GetTenantMemberByEmailRow
+	err := row.Scan(&i.UserID, &i.Verified)
+	return i, err
 }
 
 const getTenantMembershipForUpdate = `-- name: GetTenantMembershipForUpdate :one

@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -92,11 +93,11 @@ func (s Service) Record(ctx context.Context, actor Actor, action, resourceType, 
 	_, err := s.Store.InsertAuditLog(ctx, dbgen.InsertAuditLogParams{
 		ActorKind:    dbgen.ActorKind(actorKind),
 		ActorUserID:  toNullUUID(userID),
-		Action:       normalizedAction,
-		ResourceType: normalizedResource,
+		Action:       storable(normalizedAction),
+		ResourceType: storable(normalizedResource),
 		ResourceID:   toNullText(resID),
-		Method:       method,
-		Path:         req.URL.Path,
+		Method:       storable(method),
+		Path:         storable(req.URL.Path),
 		Route:        toNullText(pointerOf(route)),
 		Status:       int32(finalStatus),
 		Ip:           toNullText(ip),
@@ -188,20 +189,58 @@ func toNullText(value *string) pgtype.Text {
 	if value == nil {
 		return pgtype.Text{}
 	}
-	return pgtype.Text{String: *value, Valid: true}
+	return pgtype.Text{String: storable(*value), Valid: true}
 }
 
 func toJSONB(metadata []byte, query string) []byte {
 	if len(metadata) > 0 {
-		return metadata
+		return storableJSON(metadata)
 	}
 	if strings.TrimSpace(query) == "" {
 		return nil
 	}
-	payload := map[string]string{"query": query}
-	data, err := json.Marshal(payload)
+	data, err := json.Marshal(map[string]string{"query": storable(query)})
 	if err != nil {
 		return nil
 	}
 	return data
+}
+
+// storable is s without what a text column refuses. An entry must not get lost because
+// the client sent such a byte.
+func storable(s string) string {
+	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "?")
+}
+
+// storableJSON is storable for the texts of a JSON document.
+func storableJSON(raw []byte) []byte {
+	if !bytes.Contains(raw, []byte(`\u0000`)) {
+		return raw
+	}
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return nil
+	}
+	var clean func(any) any
+	clean = func(v any) any {
+		switch v := v.(type) {
+		case string:
+			return storable(v)
+		case []any:
+			for i := range v {
+				v[i] = clean(v[i])
+			}
+		case map[string]any:
+			for key, item := range v {
+				delete(v, key)
+				v[storable(key)] = clean(item)
+			}
+		}
+		return v
+	}
+	out, err := json.Marshal(clean(value))
+	if err != nil {
+		return nil
+	}
+	return out
 }

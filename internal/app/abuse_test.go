@@ -1,0 +1,140 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// from sends a JSON request from a network address, without checking the document.
+func (c *contract) from(address, method, path, body string, header ...string) *httptest.ResponseRecorder {
+	c.t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.RemoteAddr = net.JoinHostPort(address, "4000")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Tenant-ID", c.tenant)
+	req.Header.Set("User-Agent", "contract-"+c.run)
+	req.Header.Set("X-CSRF-Token", "contract")
+	req.AddCookie(&http.Cookie{Name: "X-CSRF-Token", Value: "contract"})
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
+	}
+	rec := httptest.NewRecorder()
+	c.router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestWrongPasswordsLimitTheAccountNotItsOwner(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_LOGIN_ACCOUNT_MAX=3")
+	signIn := func(address, password string) int {
+		return c.from(address, http.MethodPost, "/api/v1/auth/login", fmt.Sprintf(`{"email":%q,"password":%q}`, c.customer.email, password)).Code
+	}
+	home := "198.51.100.7"
+	for range 5 {
+		require.Equal(t, 200, signIn(home, c.customer.password), "a sign-in that succeeds does not count")
+	}
+	for i := range 3 {
+		require.Equal(t, 401, signIn(fmt.Sprintf("203.0.113.%d", i+1), "wrong-password"))
+	}
+	require.Equal(t, 429, signIn("203.0.113.9", "wrong-password"))
+	require.Equal(t, 429, signIn("203.0.113.9", c.customer.password), "the answer does not tell that the password is right")
+	require.Equal(t, 200, signIn(home, c.customer.password), "signed in from here before")
+}
+
+func TestOneAddressCannotUseUpTheLimitOfAll(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_IP_MAX=40", "RATE_LIMIT_GLOBAL_MAX=100")
+	last := 0
+	for range 150 {
+		last = c.from("203.0.113.1", http.MethodGet, "/api/v1/categories", "").Code
+	}
+	require.Equal(t, 429, last)
+	require.Equal(t, 200, c.from("198.51.100.7", http.MethodGet, "/api/v1/categories", "").Code)
+}
+
+// Whoever has a connection with IPv6 has 2^64 addresses.
+func TestLimitsCountAnIPv6NetworkOnce(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_LOGIN_MAX=4")
+	last := 0
+	for i := range 6 {
+		last = c.from(fmt.Sprintf("2001:db8:1:2::%x", i+1), http.MethodPost, "/api/v1/auth/login", `{"email":"nobody@example.test","password":"wrong"}`).Code
+	}
+	require.Equal(t, 429, last)
+	require.Equal(t, 401, c.from("2001:db8:1:3::1", http.MethodPost, "/api/v1/auth/login", `{"email":"nobody@example.test","password":"wrong"}`).Code)
+}
+
+func TestMailToOneAddressIsLimited(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_ACCOUNT_MAIL_MAX=2", "RATE_LIMIT_NEWSLETTER_ADDRESS_MAX=2")
+	for i, want := range []int{204, 204, 429} {
+		address := fmt.Sprintf("203.0.113.%d", i+1)
+		require.Equal(t, want, c.from(address, http.MethodPost, "/api/v1/auth/password/forgot", fmt.Sprintf(`{"email":%q}`, c.customer.email)).Code, i)
+	}
+	require.Equal(t, 429, c.from("203.0.113.8", http.MethodPost, "/api/v1/auth/email/resend", fmt.Sprintf(`{"email":%q}`, c.customer.email)).Code)
+	for i, want := range []int{200, 200, 429} {
+		body := fmt.Sprintf(`{"email":"n%d <reader-%s@example.test>"}`, i, c.run) // one person under many names
+		require.Equal(t, want, c.from(fmt.Sprintf("203.0.113.%d", i+1), http.MethodPost, "/api/v1/newsletter/subscribe", body).Code, i)
+	}
+}
+
+// A client that sends its request slowly must not keep others waiting.
+func TestSlowClientsHoldNoSlot(t *testing.T) {
+	c := newContract(t, "HTTP_MAX_INFLIGHT=2")
+	server := httptest.NewServer(c.router)
+	defer server.Close()
+	for range 4 {
+		conn, err := net.Dial("tcp", server.Listener.Addr().String())
+		require.NoError(t, err)
+		defer func() { _ = conn.Close() }()
+		_, err = fmt.Fprint(conn, "POST /api/v1/auth/login HTTP/1.1\r\nHost: api\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{")
+		require.NoError(t, err)
+	}
+	time.Sleep(100 * time.Millisecond) // the server has read all four headers
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/health/live", nil)
+	res, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	_ = res.Body.Close()
+	require.Equal(t, 200, res.StatusCode)
+}
+
+// Bytes that Postgres refuses must not keep an action out of the audit log.
+func TestEveryActionIsAudited(t *testing.T) {
+	c := newContract(t)
+	t.Cleanup(func() { c.exec(`DELETE FROM audit_logs WHERE actor_user_id = $1`, c.owner.id) })
+	entries := func() int {
+		return int(c.db.Int(`SELECT count(*) FROM audit_logs WHERE actor_user_id = $1`, c.owner.id))
+	}
+	bearer := "Bearer " + c.owner.token
+	for i, send := range []func() *httptest.ResponseRecorder{
+		func() *httptest.ResponseRecorder {
+			return c.from("192.0.2.1", http.MethodPatch, "/api/v1/admin/settings", `{"storeName":"Kios"}`, "Authorization", bearer, "User-Agent", "agent \xff")
+		},
+		func() *httptest.ResponseRecorder {
+			return c.from("192.0.2.1", http.MethodDelete, "/api/v1/admin/vouchers/%00%ff", "", "Authorization", bearer)
+		},
+		func() *httptest.ResponseRecorder {
+			return c.from("192.0.2.1", http.MethodPost, "/api/v1/admin/staff", `{"email":"a\u0000@example.test","role":"manager"}`, "Authorization", bearer)
+		},
+	} {
+		before := entries()
+		res := send()
+		require.Equal(t, before+1, entries(), "%d: %d %s", i, res.Code, res.Body)
+	}
+}
+
+func TestRegistrationIsCompleteOrNot(t *testing.T) {
+	c := newContract(t)
+	email := "lost-" + c.run + "@example.test"
+	body := fmt.Sprintf(`{"name":"Budi","email":%q,"password":"Contract-pass-1"}`, email)
+	res := c.from("192.0.2.1", http.MethodPost, "/api/v1/auth/register", body, "X-Tenant-ID", "7c9e6679-7425-40de-944b-e07fc1f90ae7")
+	require.Equal(t, 400, res.Code, res.Body)
+	require.Zero(t, int(c.db.Int(`SELECT count(*) FROM users WHERE email = $1`, email)), "no account without a store")
+	require.Equal(t, 201, c.from("192.0.2.1", http.MethodPost, "/api/v1/auth/register", body).Code)
+}

@@ -11,29 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const claimPasswordReset = `-- name: ClaimPasswordReset :one
-UPDATE password_resets
-SET used_at = $1
-WHERE token IN ($2::text, $3::text)
-  AND used_at IS NULL
-  AND expires_at > $1
-RETURNING user_id
-`
-
-type ClaimPasswordResetParams struct {
-	Now       pgtype.Timestamptz `json:"now"`
-	TokenHash string             `json:"token_hash"`
-	RawToken  string             `json:"raw_token"`
-}
-
-// Uses a token up. Only the first of several requests gets a row.
-func (q *Queries) ClaimPasswordReset(ctx context.Context, arg ClaimPasswordResetParams) (pgtype.UUID, error) {
-	row := q.db.QueryRow(ctx, claimPasswordReset, arg.Now, arg.TokenHash, arg.RawToken)
-	var user_id pgtype.UUID
-	err := row.Scan(&user_id)
-	return user_id, err
-}
-
 const createPasswordReset = `-- name: CreatePasswordReset :one
 
 INSERT INTO password_resets (user_id, token, expires_at)
@@ -47,8 +24,9 @@ type CreatePasswordResetParams struct {
 	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
 }
 
-// token holds a hash. raw_token matches a token that was stored before hashing
-// was introduced; it is empty for anything that looks like a hash.
+// token holds a hash. raw_token (ResetPassword, VerifyUserEmail in users.sql) matches a
+// token that was stored before hashing was introduced; it is empty for anything that
+// looks like a hash.
 func (q *Queries) CreatePasswordReset(ctx context.Context, arg CreatePasswordResetParams) (PasswordReset, error) {
 	row := q.db.QueryRow(ctx, createPasswordReset, arg.UserID, arg.Token, arg.ExpiresAt)
 	var i PasswordReset
@@ -61,14 +39,4 @@ func (q *Queries) CreatePasswordReset(ctx context.Context, arg CreatePasswordRes
 		&i.CreatedAt,
 	)
 	return i, err
-}
-
-const deletePasswordResetsByUser = `-- name: DeletePasswordResetsByUser :exec
-DELETE FROM password_resets
-WHERE user_id = $1
-`
-
-func (q *Queries) DeletePasswordResetsByUser(ctx context.Context, userID pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, deletePasswordResetsByUser, userID)
-	return err
 }

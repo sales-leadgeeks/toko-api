@@ -160,7 +160,7 @@ func Render(name, locale string, d Data) (common.EmailMessage, error) {
 	if !ok {
 		locale, lang = Indonesian, languages[Indonesian]
 	}
-	d.Name = greetingName(d.Name)
+	d.Name = plainName(d.Name)
 	v := view{Data: d, Locale: locale}
 
 	var err error
@@ -226,15 +226,16 @@ func Link(baseURL, path, token string) string {
 	return strings.TrimRight(strings.TrimSpace(baseURL), "/") + path + "?token=" + url.QueryEscape(token)
 }
 
-const maxGreetingName = 60
+const maxPlainName = 60
 
 var looksLikeAddress = regexp.MustCompile(`[/@]|\.\S`)
 
-// greetingName drops names that mail programs would turn into a link. Anybody can
-// register somebody else's address, so a name must not carry an advertisement.
-func greetingName(name string) string {
+// plainName drops names of people and stores that mail programs would turn into a link.
+// Anybody can register somebody else's address, so a name must not carry an
+// advertisement.
+func plainName(name string) string {
 	name = oneLine(name)
-	if utf8.RuneCountInString(name) > maxGreetingName || looksLikeAddress.MatchString(name) {
+	if utf8.RuneCountInString(name) > maxPlainName || looksLikeAddress.MatchString(name) {
 		return ""
 	}
 	return name

@@ -59,3 +59,10 @@ WITH s AS (
   DELETE FROM email_verifications x WHERE x.expires_at < sqlc.arg(tokens_before) RETURNING 1
 )
 SELECT ((SELECT count(*) FROM s) + (SELECT count(*) FROM t) + (SELECT count(*) FROM r) + (SELECT count(*) FROM v))::bigint AS deleted;
+
+-- name: HasSessionFrom :one
+-- Whether the account is signed in from this address.
+SELECT EXISTS (
+  SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
+  WHERE u.email = sqlc.arg(email) AND s.ip = sqlc.arg(ip)::text AND s.expires_at > sqlc.arg(now)
+);

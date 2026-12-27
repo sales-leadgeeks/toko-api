@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"hash/crc32"
 	"image"
 	"testing"
 
@@ -113,12 +114,27 @@ func TestRenderRefuses(t *testing.T) {
 	}
 	_, err := render(context.Background(), mediafixture.JPEG(MaxSide+1, 1))
 	require.ErrorIs(t, err, errTooLarge)
+	// 36 megapixels with 16 bits per colour fit into a small file and 288 MB of memory.
+	_, err = render(context.Background(), pngHeader(6000, 6000, 16))
+	require.ErrorIs(t, err, errTooLarge)
+	_, err = render(context.Background(), pngHeader(6000, 6000, 8))
+	require.ErrorIs(t, err, errTooLarge)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	decoding <- struct{}{} // another image is being decoded
 	defer func() { <-decoding }()
 	_, err = render(ctx, mediafixture.JPEG(10, 10))
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+// pngHeader is the beginning of a PNG with alpha, enough to read its size.
+func pngHeader(width, height uint32, depth byte) []byte {
+	chunk := []byte("IHDR")
+	chunk = binary.BigEndian.AppendUint32(chunk, width)
+	chunk = binary.BigEndian.AppendUint32(chunk, height)
+	chunk = append(chunk, depth, 6, 0, 0, 0)
+	file := append([]byte("\x89PNG\r\n\x1a\n"), 0, 0, 0, 13)
+	return binary.BigEndian.AppendUint32(append(file, chunk...), crc32.ChecksumIEEE(chunk))
 }
 
 func FuzzExifOrientation(f *testing.F) {

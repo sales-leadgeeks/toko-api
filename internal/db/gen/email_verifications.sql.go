@@ -11,28 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const claimEmailVerification = `-- name: ClaimEmailVerification :one
-UPDATE email_verifications
-SET used_at = $1
-WHERE token IN ($2::text, $3::text)
-  AND used_at IS NULL
-  AND expires_at > $1
-RETURNING user_id
-`
-
-type ClaimEmailVerificationParams struct {
-	Now       pgtype.Timestamptz `json:"now"`
-	TokenHash string             `json:"token_hash"`
-	RawToken  string             `json:"raw_token"`
-}
-
-func (q *Queries) ClaimEmailVerification(ctx context.Context, arg ClaimEmailVerificationParams) (pgtype.UUID, error) {
-	row := q.db.QueryRow(ctx, claimEmailVerification, arg.Now, arg.TokenHash, arg.RawToken)
-	var user_id pgtype.UUID
-	err := row.Scan(&user_id)
-	return user_id, err
-}
-
 const createEmailVerification = `-- name: CreateEmailVerification :one
 
 INSERT INTO email_verifications (user_id, token, expires_at)

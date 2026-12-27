@@ -224,19 +224,25 @@ func (q *Queries) LockStaffOfOwnedStores(ctx context.Context, userID pgtype.UUID
 }
 
 const lockUserForDeletion = `-- name: LockUserForDeletion :one
-SELECT name, email, locale FROM users WHERE id = $1 FOR UPDATE
+SELECT name, email, locale, email_verified_at FROM users WHERE id = $1 FOR UPDATE
 `
 
 type LockUserForDeletionRow struct {
-	Name   string `json:"name"`
-	Email  string `json:"email"`
-	Locale string `json:"locale"`
+	Name            string             `json:"name"`
+	Email           string             `json:"email"`
+	Locale          string             `json:"locale"`
+	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
 }
 
 func (q *Queries) LockUserForDeletion(ctx context.Context, id pgtype.UUID) (LockUserForDeletionRow, error) {
 	row := q.db.QueryRow(ctx, lockUserForDeletion, id)
 	var i LockUserForDeletionRow
-	err := row.Scan(&i.Name, &i.Email, &i.Locale)
+	err := row.Scan(
+		&i.Name,
+		&i.Email,
+		&i.Locale,
+		&i.EmailVerifiedAt,
+	)
 	return i, err
 }
 

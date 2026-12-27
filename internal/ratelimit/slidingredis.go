@@ -46,3 +46,11 @@ func (l Limiter) Allow(ctx context.Context, key string, window time.Duration, ma
 	allowed = current <= max
 	return allowed, remaining, until, nil
 }
+
+// count returns how often key was registered in the window.
+func (l Limiter) count(ctx context.Context, key string, window time.Duration) (int64, error) {
+	if l.Client == nil || window <= 0 {
+		return 0, nil
+	}
+	return l.Client.ZCount(ctx, l.Prefix+key, fmt.Sprintf("%f", float64(time.Now().Add(-window).UnixNano())), "+inf").Result()
+}

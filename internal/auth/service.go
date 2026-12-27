@@ -9,10 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/alexedwards/argon2id"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -48,19 +46,17 @@ type QueryStore interface {
 	CreatePasswordReset(context.Context, db.CreatePasswordResetParams) (db.PasswordReset, error)
 	CreateSession(context.Context, db.CreateSessionParams) (db.Session, error)
 	CreateUser(context.Context, db.CreateUserParams) (db.CreateUserRow, error)
-	DeletePasswordResetsByUser(context.Context, pgtype.UUID) error
 	DeleteSession(context.Context, pgtype.UUID) error
 	DeleteSessionByToken(context.Context, string) error
 	DeleteSessionsByUser(context.Context, pgtype.UUID) error
-	ClaimEmailVerification(context.Context, db.ClaimEmailVerificationParams) (pgtype.UUID, error)
-	ClaimPasswordReset(context.Context, db.ClaimPasswordResetParams) (pgtype.UUID, error)
 	GetUsedSessionToken(context.Context, db.GetUsedSessionTokenParams) (db.GetUsedSessionTokenRow, error)
 	GetUserByEmail(context.Context, string) (db.GetUserByEmailRow, error)
 	GetUserByID(context.Context, pgtype.UUID) (db.GetUserByIDRow, error)
 	ListSessions(context.Context, db.ListSessionsParams) ([]db.Session, error)
-	MarkUserEmailVerified(context.Context, pgtype.UUID) (db.MarkUserEmailVerifiedRow, error)
+	VerifyUserEmail(context.Context, db.VerifyUserEmailParams) (db.VerifyUserEmailRow, error)
 	RotateSessionToken(context.Context, db.RotateSessionTokenParams) (db.RotateSessionTokenRow, error)
-	UpdateUserPassword(context.Context, db.UpdateUserPasswordParams) (db.UpdateUserPasswordRow, error)
+	ResetPassword(context.Context, db.ResetPasswordParams) (db.ResetPasswordRow, error)
+	HasSessionFrom(context.Context, db.HasSessionFromParams) (bool, error)
 	UpdateUserProfile(context.Context, db.UpdateUserProfileParams) (db.UpdateUserProfileRow, error)
 	twoFactorStore
 }
@@ -206,9 +202,9 @@ func (s *Service) WithNow(now func() time.Time) {
 	}
 }
 
-// Register creates a new user with the supplied credentials. locale is the
-// language of the user's mail; nil means the default.
-func (s *Service) Register(ctx context.Context, name, email, password string, locale *string) (User, error) {
+// Register creates a customer of a store. locale is the language of the user's mail;
+// nil means the default.
+func (s *Service) Register(ctx context.Context, tenantID pgtype.UUID, name, email, password string, locale *string) (User, error) {
 	if strings.TrimSpace(name) == "" {
 		return User{}, common.NewAppError("VALIDATION_ERROR", "name is required", httpStatusBadRequest, nil)
 	}
@@ -224,9 +220,9 @@ func (s *Service) Register(ctx context.Context, name, email, password string, lo
 		return User{}, err
 	}
 
-	hash, err := argon2id.CreateHash(password, argon2id.DefaultParams)
+	hash, err := hashPassword(ctx, password)
 	if err != nil {
-		return User{}, fmt.Errorf("hash password: %w", err)
+		return User{}, err
 	}
 
 	created, err := s.queries.CreateUser(ctx, db.CreateUserParams{
@@ -234,11 +230,15 @@ func (s *Service) Register(ctx context.Context, name, email, password string, lo
 		Email:        normalizedEmail,
 		PasswordHash: hash,
 		Locale:       mailLocale,
+		TenantID:     tenantID,
 	})
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			return User{}, common.NewAppError("EMAIL_ALREADY_USED", "email is already registered", httpStatusConflict, err)
+		}
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			return User{}, common.ErrBadRequest("unknown store")
 		}
 		return User{}, fmt.Errorf("create user: %w", err)
 	}
@@ -254,12 +254,19 @@ func (s *Service) Login(ctx context.Context, email, password, userAgent, ip stri
 	}
 
 	dbUser, err := s.queries.GetUserByEmail(ctx, normalizedEmail)
-	if err != nil {
-		// Do the same work as for a known account.
-		_, _ = argon2id.ComparePasswordAndHash(password, placeholderHash())
-		return LoginResult{}, errInvalidCredentials()
+	known := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return LoginResult{}, fmt.Errorf("load user: %w", err)
 	}
-	if ok, err := argon2id.ComparePasswordAndHash(password, dbUser.PasswordHash); err != nil || !ok {
+	hash := dbUser.PasswordHash
+	if !known {
+		hash = placeholderHash() // the same work as for a known account
+	}
+	matches, err := checkPassword(ctx, password, hash)
+	if err != nil {
+		return LoginResult{}, err
+	}
+	if !known || !matches {
 		return LoginResult{}, errInvalidCredentials()
 	}
 	if err := s.challengeTwoFactor(ctx, dbUser.ID); err != nil {
@@ -268,19 +275,21 @@ func (s *Service) Login(ctx context.Context, email, password, userAgent, ip stri
 	return s.startSession(ctx, dbUser.ID, convertUserModel(dbUser), userAgent, ip)
 }
 
-func errInvalidCredentials() error {
-	return common.NewAppError("INVALID_CREDENTIALS", "invalid email or password", httpStatusUnauthorized, nil)
+// SignedInFrom reports whether the account has a session that began at this address.
+func (s *Service) SignedInFrom(ctx context.Context, email, ip string) bool {
+	if ip == "" {
+		return false
+	}
+	known, err := s.queries.HasSessionFrom(ctx, db.HasSessionFromParams{Email: strings.TrimSpace(strings.ToLower(email)), Ip: ip, Now: pgTimestamp(s.now())})
+	return err == nil && known
 }
 
-// placeholderHash is a hash no password is known for.
-var placeholderHash = sync.OnceValue(func() string {
-	secret, err := generateToken(32)
-	if err != nil {
-		return ""
-	}
-	hash, _ := argon2id.CreateHash(secret, argon2id.DefaultParams)
-	return hash
-})
+func errInvalidCredentials() error {
+	return common.NewAppError(CodeInvalidCredentials, "invalid email or password", httpStatusUnauthorized, nil)
+}
+
+// CodeInvalidCredentials answers a sign-in with a wrong address or password.
+const CodeInvalidCredentials = "INVALID_CREDENTIALS"
 
 // startSession issues the tokens of a user who has passed every sign-in step.
 func (s *Service) startSession(ctx context.Context, id pgtype.UUID, user User, userAgent, ip string) (LoginResult, error) {
@@ -435,17 +444,12 @@ func (s *Service) VerifyEmail(ctx context.Context, token string) (User, error) {
 	}
 
 	hash, raw := storedToken(trimmed)
-	userID, err := s.queries.ClaimEmailVerification(ctx, db.ClaimEmailVerificationParams{Now: pgTimestamp(s.now()), TokenHash: hash, RawToken: raw})
+	updated, err := s.queries.VerifyUserEmail(ctx, db.VerifyUserEmailParams{Now: pgTimestamp(s.now()), TokenHash: hash, RawToken: raw})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, common.NewAppError("INVALID_TOKEN", "invalid or expired token", httpStatusBadRequest, nil)
 	}
 	if err != nil {
-		return User{}, fmt.Errorf("claim email verification: %w", err)
-	}
-
-	updated, err := s.queries.MarkUserEmailVerified(ctx, userID)
-	if err != nil {
-		return User{}, fmt.Errorf("mark email verified: %w", err)
+		return User{}, fmt.Errorf("verify email: %w", err)
 	}
 	return convertMarkVerifiedRow(updated), nil
 }
@@ -502,31 +506,20 @@ func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 	if len(newPassword) < minPasswordLen || len(newPassword) > maxPasswordLen {
 		return common.NewAppError("WEAK_PASSWORD", passwordLengthMessage, httpStatusBadRequest, nil)
 	}
-	hash, err := argon2id.CreateHash(newPassword, argon2id.DefaultParams)
+	hash, err := hashPassword(ctx, newPassword)
 	if err != nil {
-		return fmt.Errorf("hash password: %w", err)
+		return err
 	}
 
 	tokenHash, raw := storedToken(trimmedToken)
-	userID, err := s.queries.ClaimPasswordReset(ctx, db.ClaimPasswordResetParams{Now: pgTimestamp(s.now()), TokenHash: tokenHash, RawToken: raw})
+	user, err := s.queries.ResetPassword(ctx, db.ResetPasswordParams{Now: pgTimestamp(s.now()), TokenHash: tokenHash, RawToken: raw, PasswordHash: hash})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return common.NewAppError("INVALID_TOKEN", "invalid or expired token", httpStatusBadRequest, nil)
 	}
 	if err != nil {
-		return fmt.Errorf("claim password reset: %w", err)
-	}
-
-	user, err := s.queries.UpdateUserPassword(ctx, db.UpdateUserPasswordParams{ID: userID, PasswordHash: hash})
-	if err != nil {
-		return fmt.Errorf("update password: %w", err)
+		return fmt.Errorf("reset password: %w", err)
 	}
 	s.securityNotice(ctx, user.Name, user.Email, user.Locale, mail.PasswordChanged)
-	if err := s.queries.DeleteSessionsByUser(ctx, userID); err != nil {
-		return fmt.Errorf("delete sessions: %w", err)
-	}
-	if err := s.queries.DeletePasswordResetsByUser(ctx, userID); err != nil {
-		return fmt.Errorf("delete password resets: %w", err)
-	}
 	return nil
 }
 
@@ -701,7 +694,7 @@ func convertUpdateProfileRow(u db.UpdateUserProfileRow) User {
 	return newUser(u.ID, u.Name, u.Email, u.Phone, u.Roles, u.Locale, u.EmailVerifiedAt, u.CreatedAt, u.UpdatedAt)
 }
 
-func convertMarkVerifiedRow(u db.MarkUserEmailVerifiedRow) User {
+func convertMarkVerifiedRow(u db.VerifyUserEmailRow) User {
 	return newUser(u.ID, u.Name, u.Email, u.Phone, u.Roles, u.Locale, u.EmailVerifiedAt, u.CreatedAt, u.UpdatedAt)
 }
 

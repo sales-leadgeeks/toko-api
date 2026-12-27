@@ -194,11 +194,8 @@ type Querier interface {
 	// moment cannot pass the limit. No row means too many failures in the window.
 	BeginTwoFactorAttempt(ctx context.Context, arg BeginTwoFactorAttemptParams) (UserTwoFactor, error)
 	CheckFavorite(ctx context.Context, arg CheckFavoriteParams) (int32, error)
-	ClaimEmailVerification(ctx context.Context, arg ClaimEmailVerificationParams) (pgtype.UUID, error)
 	// Remembers the published variants that are low and were not reported yet.
 	ClaimLowStockVariants(ctx context.Context, arg ClaimLowStockVariantsParams) ([]ClaimLowStockVariantsRow, error)
-	// Uses a token up. Only the first of several requests gets a row.
-	ClaimPasswordReset(ctx context.Context, arg ClaimPasswordResetParams) (pgtype.UUID, error)
 	ClearCartBundles(ctx context.Context, cartID pgtype.UUID) error
 	// After checkout: the voucher now belongs to the order.
 	ClearCartVoucher(ctx context.Context, id pgtype.UUID) error
@@ -261,8 +258,9 @@ type Querier interface {
 	CreateOrder(ctx context.Context, arg CreateOrderParams) (Order, error)
 	CreateOrderBundle(ctx context.Context, arg CreateOrderBundleParams) error
 	CreateOrderItem(ctx context.Context, arg CreateOrderItemParams) error
-	// token holds a hash. raw_token matches a token that was stored before hashing
-	// was introduced; it is empty for anything that looks like a hash.
+	// token holds a hash. raw_token (ResetPassword, VerifyUserEmail in users.sql) matches a
+	// token that was stored before hashing was introduced; it is empty for anything that
+	// looks like a hash.
 	CreatePasswordReset(ctx context.Context, arg CreatePasswordResetParams) (PasswordReset, error)
 	CreatePayment(ctx context.Context, arg CreatePaymentParams) (Payment, error)
 	CreatePaymentProof(ctx context.Context, arg CreatePaymentProofParams) (pgtype.UUID, error)
@@ -284,6 +282,7 @@ type Querier interface {
 	// Support tickets. is_staff callers see every ticket of the store, customers their
 	// own.
 	CreateSupportTicket(ctx context.Context, arg CreateSupportTicketParams) (pgtype.UUID, error)
+	// The account and its membership of the store it registers at.
 	CreateUser(ctx context.Context, arg CreateUserParams) (CreateUserRow, error)
 	// Tenant-scoped voucher writes for the admin API (moved from voucher_rules.sql).
 	CreateVoucher(ctx context.Context, arg CreateVoucherParams) (Voucher, error)
@@ -302,7 +301,6 @@ type Querier interface {
 	DeleteOldExposures(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	DeleteOldGuestViews(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	DeleteOrderedCartItems(ctx context.Context, arg DeleteOrderedCartItemsParams) error
-	DeletePasswordResetsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeletePriceTiers(ctx context.Context, arg DeletePriceTiersParams) error
 	DeleteProductImage(ctx context.Context, arg DeleteProductImageParams) error
 	DeletePushSubscription(ctx context.Context, arg DeletePushSubscriptionParams) error
@@ -467,7 +465,7 @@ type Querier interface {
 	GetSupportTicket(ctx context.Context, arg GetSupportTicketParams) (GetSupportTicketRow, error)
 	// Resolves an email to a user only when that user already has a membership in
 	// the tenant, so staff assignment cannot probe or enrol accounts platform-wide.
-	GetTenantMemberUserIDByEmail(ctx context.Context, arg GetTenantMemberUserIDByEmailParams) (pgtype.UUID, error)
+	GetTenantMemberByEmail(ctx context.Context, arg GetTenantMemberByEmailParams) (GetTenantMemberByEmailRow, error)
 	GetTenantMembershipForUpdate(ctx context.Context, arg GetTenantMembershipForUpdateParams) (TenantMembership, error)
 	// Staff RBAC queries. Every statement is scoped by tenant_id; this file is
 	// scanned by cmd/tools/tenant_guard (admin_ prefix).
@@ -495,6 +493,8 @@ type Querier interface {
 	GetVoucherByTenant(ctx context.Context, arg GetVoucherByTenantParams) (GetVoucherByTenantRow, error)
 	GetVoucherUsageByOrder(ctx context.Context, arg GetVoucherUsageByOrderParams) (VoucherUsage, error)
 	GetWebhookEndpoint(ctx context.Context, id pgtype.UUID) (WebhookEndpoint, error)
+	// Whether the account is signed in from this address.
+	HasSessionFrom(ctx context.Context, arg HasSessionFromParams) (bool, error)
 	// Records a use that has already happened (the order is paid), so it is not
 	// bounded by usage_limit: used_count always equals the uses on record.
 	IncreaseVoucherUsedCount(ctx context.Context, id pgtype.UUID) error
@@ -754,7 +754,6 @@ type Querier interface {
 	MarkNotificationRead(ctx context.Context, arg MarkNotificationReadParams) (pgtype.UUID, error)
 	MarkSavedSearchChecked(ctx context.Context, arg MarkSavedSearchCheckedParams) error
 	MarkSupportTicketRead(ctx context.Context, arg MarkSupportTicketReadParams) (int64, error)
-	MarkUserEmailVerified(ctx context.Context, id pgtype.UUID) (MarkUserEmailVerifiedRow, error)
 	// Turns the order's reservation into a use when the order is paid.
 	MarkVoucherUsageUsed(ctx context.Context, arg MarkVoucherUsageUsedParams) (int64, error)
 	// Products that became visible in (since, until] and match a saved search. total
@@ -853,6 +852,9 @@ type Querier interface {
 	// row lock and has checked the limits; IncreaseVoucherUsedCount counts the use.
 	ReserveVoucherUsage(ctx context.Context, arg ReserveVoucherUsageParams) error
 	ResetDeliveryForReplay(ctx context.Context, id pgtype.UUID) (WebhookDelivery, error)
+	// Uses a reset token up, sets the password, and ends every session and other reset of
+	// the user. Only the first of several requests with one token gets a row.
+	ResetPassword(ctx context.Context, arg ResetPasswordParams) (ResetPasswordRow, error)
 	ResetTwoFactorFailures(ctx context.Context, userID pgtype.UUID) error
 	// Exchanges a refresh token for the next one. It is one statement, so of two
 	// requests with the same token only one gets a row. The old token is remembered.
@@ -930,7 +932,6 @@ type Querier interface {
 	UpdateShipmentStatus(ctx context.Context, arg UpdateShipmentStatusParams) (pgtype.UUID, error)
 	UpdateShipmentTrackingPoll(ctx context.Context, arg UpdateShipmentTrackingPollParams) error
 	UpdateTenantMembershipRole(ctx context.Context, arg UpdateTenantMembershipRoleParams) (TenantMembership, error)
-	UpdateUserPassword(ctx context.Context, arg UpdateUserPasswordParams) (UpdateUserPasswordRow, error)
 	UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (UpdateUserProfileRow, error)
 	UpdateVoucher(ctx context.Context, arg UpdateVoucherParams) (Voucher, error)
 	UpdateWebhookEndpoint(ctx context.Context, arg UpdateWebhookEndpointParams) (WebhookEndpoint, error)
@@ -944,6 +945,8 @@ type Querier interface {
 	UpsertProductSalesForTenant(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	UpsertPushPreferences(ctx context.Context, arg UpsertPushPreferencesParams) (PushPreference, error)
 	UseRecoveryCode(ctx context.Context, arg UseRecoveryCodeParams) (int64, error)
+	// Uses a verification token up and marks the address as the user's.
+	VerifyUserEmail(ctx context.Context, arg VerifyUserEmailParams) (VerifyUserEmailRow, error)
 	VoteQuestion(ctx context.Context, arg VoteQuestionParams) error
 	VoteReview(ctx context.Context, arg VoteReviewParams) error
 }

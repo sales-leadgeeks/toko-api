@@ -3,7 +3,6 @@ package app
 import (
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	redis "github.com/redis/go-redis/v9"
@@ -23,14 +22,18 @@ type limits struct {
 	global, ip, user middleware // every request passes these three
 
 	login       middleware
+	register    middleware
 	newsletter  middleware
 	pushTest    middleware // one request sends a push to every device of the user
 	vote        middleware // helpful votes on reviews and questions
 	productView middleware
 	exposure    middleware
 
-	// Guessing one account's password from many addresses.
-	loginAccount ratelimit.Handler
+	// Guessing one account's password from many addresses. More than one address may
+	// try, so that nobody can lock an account from a single one.
+	loginFailures ratelimit.Handler
+	// Links to reset a password or confirm an address, per address.
+	accountMail ratelimit.Handler
 	// Filling one person's inbox from many addresses.
 	newsletterAddress ratelimit.Handler
 }
@@ -65,6 +68,7 @@ func newLimits(client *redis.Client, caller auth.Middleware, logger zerolog.Logg
 		}).Middleware,
 
 		login:      limit("RATE_LIMIT_LOGIN", 10, 300, func(r *http.Request) string { return "login:" + address(r) }).Middleware,
+		register:   limit("RATE_LIMIT_REGISTER", 60, 300, func(r *http.Request) string { return "register:" + address(r) }).Middleware,
 		newsletter: limit("RATE_LIMIT_NEWSLETTER", 30, 300, func(r *http.Request) string { return "newsletter:" + address(r) }).Middleware,
 		pushTest: limit("RATE_LIMIT_PUSH_TEST", 5, 60, func(r *http.Request) string {
 			return "push-test:" + customerOrAddress(r)
@@ -76,25 +80,13 @@ func newLimits(client *redis.Client, caller auth.Middleware, logger zerolog.Logg
 		productView: limit("RATE_LIMIT_PRODUCT_VIEW", 60, 60, func(r *http.Request) string { return "product-view:" + customerOrAddress(r) }).Middleware,
 		exposure:    limit("RATE_LIMIT_EXPOSURE", 60, 60, func(r *http.Request) string { return "exposure:" + customerOrAddress(r) }).Middleware,
 
-		loginAccount:      limit("RATE_LIMIT_LOGIN_ACCOUNT", 20, 900, nil),
+		loginFailures:     limit("RATE_LIMIT_LOGIN_ACCOUNT", 50, 900, nil),
+		accountMail:       limit("RATE_LIMIT_ACCOUNT_MAIL", 5, 3600, nil),
 		newsletterAddress: limit("RATE_LIMIT_NEWSLETTER_ADDRESS", 5, 3600, nil),
 	}
 }
 
-// byEmail limits what one request may do to an email address. The address is stored
-// as a fingerprint.
-func byEmail(limit ratelimit.Handler, prefix string) func(http.ResponseWriter, *http.Request, string) bool {
-	return func(w http.ResponseWriter, r *http.Request, email string) bool {
-		return limit.Allow(w, r, prefix+common.Fingerprint(strings.ToLower(strings.TrimSpace(email))))
-	}
-}
-
-func address(r *http.Request) string {
-	if ip := common.ClientIP(r); ip != "" {
-		return ip
-	}
-	return "unknown"
-}
+func address(r *http.Request) string { return ratelimit.AddressKey(common.ClientIP(r)) }
 
 // customerOrAddress names who sends a request, behind Authenticate.
 func customerOrAddress(r *http.Request) string {

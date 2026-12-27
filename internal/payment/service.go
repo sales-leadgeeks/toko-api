@@ -106,7 +106,7 @@ func (s *Service) CreateIntent(ctx context.Context, orderID string, amount int64
 	defer span.End()
 
 	start := time.Now()
-	channelLabel := normaliseLabel(channel)
+	channelLabel := channelLabel(channel)
 	m := intentMetrics{provider: inferProviderName(s.Provider), result: "error"}
 	defer func() {
 		span.SetAttributes(
@@ -465,6 +465,16 @@ func inferProviderName(p Provider) string {
 	default:
 		return ""
 	}
+}
+
+// channelLabel is the channel for metrics. The client names it freely, so only the known
+// ones have a metric of their own.
+func channelLabel(channel string) string {
+	switch channel = normaliseLabel(channel); channel {
+	case "unknown", "snap", "bank_transfer", "virtual_account", "ewallet", "qris", "credit_card", "card", "invoice", "manual":
+		return channel
+	}
+	return "other"
 }
 
 func normaliseLabel(value string) string {

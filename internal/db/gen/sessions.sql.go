@@ -111,6 +111,27 @@ func (q *Queries) GetUsedSessionToken(ctx context.Context, arg GetUsedSessionTok
 	return i, err
 }
 
+const hasSessionFrom = `-- name: HasSessionFrom :one
+SELECT EXISTS (
+  SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
+  WHERE u.email = $1 AND s.ip = $2::text AND s.expires_at > $3
+)
+`
+
+type HasSessionFromParams struct {
+	Email string             `json:"email"`
+	Ip    string             `json:"ip"`
+	Now   pgtype.Timestamptz `json:"now"`
+}
+
+// Whether the account is signed in from this address.
+func (q *Queries) HasSessionFrom(ctx context.Context, arg HasSessionFromParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasSessionFrom, arg.Email, arg.Ip, arg.Now)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listSessions = `-- name: ListSessions :many
 SELECT id, user_id, refresh_token, user_agent, ip, expires_at, created_at, last_used_at
 FROM sessions

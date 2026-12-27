@@ -109,8 +109,10 @@ func TestForgotResetFlow(t *testing.T) {
 	}
 	_ = resetRes.Body.Close()
 
-	if len(queries.resetsByToken) != 0 {
-		t.Fatalf("expected password reset entries cleared")
+	again := httptest.NewRecorder()
+	handler.Reset(again, httptest.NewRequest(http.MethodPost, "/api/v1/auth/password/reset", bytes.NewReader(buf)))
+	if again.Code != http.StatusBadRequest {
+		t.Fatalf("a token works once, got %d", again.Code)
 	}
 	if len(queries.sessionsByToken) != 0 {
 		t.Fatalf("expected sessions revoked after reset")

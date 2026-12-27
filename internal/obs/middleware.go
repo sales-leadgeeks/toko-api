@@ -73,13 +73,22 @@ func (o HTTPObs) Middleware(next http.Handler) http.Handler {
 		if route == "" {
 			route = "unknown"
 		}
-		status := strconv.Itoa(recorder.Status())
-		o.Metrics.ReqTotal.WithLabelValues(r.Method, route, status).Inc()
+		status, method := strconv.Itoa(recorder.Status()), methodLabel(r.Method)
+		o.Metrics.ReqTotal.WithLabelValues(method, route, status).Inc()
 		// How long an event stream was open says nothing about latency.
 		if recorder.Header().Get("Content-Type") != "text/event-stream" {
-			o.Metrics.ReqDur.WithLabelValues(r.Method, route).Observe(DurationMillis(time.Since(start)))
+			o.Metrics.ReqDur.WithLabelValues(method, route).Observe(DurationMillis(time.Since(start)))
 		}
 	})
+}
+
+// methodLabel keeps the methods a client invents from making a metric each.
+func methodLabel(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions:
+		return method
+	}
+	return "other"
 }
 
 // RoutePatternMiddleware injects the matched route pattern into request context.

@@ -131,7 +131,12 @@ func (s *Service) Delete(ctx context.Context, user pgtype.UUID) error {
 			func() error { return q.ForgetAuthorOfAnswers(ctx, user) },
 			func() error { return q.DeleteUserCarts(ctx, user) },
 			func() error { return q.DeleteUserRecommendations(ctx, user) },
-			func() error { return q.DeleteNewsletterSubscriptions(ctx, account.Email) },
+			func() error {
+				if !account.EmailVerifiedAt.Valid {
+					return nil // the address may be somebody else's
+				}
+				return q.DeleteNewsletterSubscriptions(ctx, account.Email)
+			},
 			func() error { return q.DeleteUser(ctx, user) },
 			// Last: the preferences, deleted with the user, wait for a view that is being stored.
 			func() error { return q.DeleteUserProductViews(ctx, user) },

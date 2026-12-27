@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alexedwards/argon2id"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/lestrrat-go/jwx/v2/jwt"
@@ -268,8 +267,11 @@ func (s *Service) VerifyTwoFactor(ctx context.Context, challenge, code, userAgen
 		return LoginResult{}, err
 	}
 	user, err := s.queries.GetUserByID(ctx, id)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return LoginResult{}, expired
+	}
+	if err != nil {
+		return LoginResult{}, fmt.Errorf("load user: %w", err)
 	}
 	return s.startSession(ctx, id, convertUserFromGet(user), userAgent, ip)
 }
@@ -349,7 +351,11 @@ func (s *Service) confirmPassword(ctx context.Context, userID, password string) 
 		return db.GetUserByEmailRow{}, fmt.Errorf("load user: %w", err)
 	}
 	if len(password) <= maxPasswordLen {
-		if ok, err := argon2id.ComparePasswordAndHash(password, user.PasswordHash); err == nil && ok {
+		matches, err := checkPassword(ctx, password, user.PasswordHash)
+		if err != nil {
+			return db.GetUserByEmailRow{}, err
+		}
+		if matches {
 			return user, nil
 		}
 	}

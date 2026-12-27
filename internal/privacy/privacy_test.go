@@ -35,13 +35,14 @@ type env struct {
 func newEnv(t *testing.T) env {
 	d := fx.Open(t)
 	outbox := &common.InMemoryEmail{}
-	svc := &Service{Pool: d.Pool, Q: d.Q, Mail: &mail.Mailer{Sender: outbox, Stores: d.Q}}
+	store := d.Tenant()
+	svc := &Service{Pool: d.Pool, Q: d.Q, Mail: &mail.Mailer{Sender: outbox, Stores: d.Q, Home: store}}
 	h, r := &Handler{Svc: svc}, chi.NewRouter()
 	r.Get("/privacy", h.Get)
 	r.Put("/privacy", h.Update)
 	r.Get("/export", h.Export)
 	r.Delete("/me", h.Delete)
-	return env{T: t, d: d, svc: svc, h: r, tenant: d.Tenant(), mail: outbox}
+	return env{T: t, d: d, svc: svc, h: r, tenant: store, mail: outbox}
 }
 
 func (e env) exec(sql string, args ...any) {
@@ -103,6 +104,7 @@ func TestPreferences(t *testing.T) {
 // fill gives a customer data in every part of the shop.
 func (e env) fill(user pgtype.UUID) (order fx.Order, returnID string) {
 	e.Helper()
+	e.exec(`UPDATE users SET email_verified_at = now() WHERE id = $1`, user)
 	product, variant := e.d.Variant(e.tenant, 5)
 	order = e.d.Order(fx.OrderOpts{
 		TenantID: e.tenant, UserID: user, Status: dbgen.OrderStatusDELIVERED,
@@ -268,6 +270,20 @@ func TestDelete(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, e.do(user, http.MethodDelete, "/me", "").Status)
 	require.Len(t, e.mail.Outbox, 1, "no second mail")
 	require.Equal(t, http.StatusNotFound, e.do(user, http.MethodGet, "/export", "").Status)
+}
+
+// Anybody can register an address. Until its owner confirms it, what the address did
+// without an account is not the account's.
+func TestUnconfirmedAddressKeepsItsNewsletter(t *testing.T) {
+	e := newEnv(t)
+	user := e.member("CUSTOMER")
+	e.exec(`UPDATE users SET email_verified_at = NULL WHERE id = $1`, user)
+	email := e.d.Str(`SELECT email::text FROM users WHERE id = $1`, user)
+	e.exec(`INSERT INTO newsletter_subscribers(tenant_id, email) VALUES ($1, $2)`, e.tenant, email)
+	require.Equal(t, []any{}, e.do(user, http.MethodGet, "/export", "").Get(t, "data", "newsletter"))
+	require.Equal(t, http.StatusNoContent, e.do(user, http.MethodDelete, "/me", "").Status)
+	require.Equal(t, 1, e.d.Int(`SELECT count(*) FROM newsletter_subscribers WHERE email = $1`, email))
+	e.exec(`DELETE FROM newsletter_subscribers WHERE email = $1`, email)
 }
 
 func TestDeleteWaitsForOpenOrders(t *testing.T) {

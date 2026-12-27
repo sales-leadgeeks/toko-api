@@ -15,10 +15,10 @@ WHERE tenant_id = sqlc.arg(tenant_id)
   AND user_id = sqlc.arg(user_id)
 FOR UPDATE;
 
--- name: GetTenantMemberUserIDByEmail :one
+-- name: GetTenantMemberByEmail :one
 -- Resolves an email to a user only when that user already has a membership in
 -- the tenant, so staff assignment cannot probe or enrol accounts platform-wide.
-SELECT tm.user_id
+SELECT tm.user_id, (u.email_verified_at IS NOT NULL)::boolean AS verified
 FROM tenant_memberships tm
 JOIN users u ON u.id = tm.user_id
 WHERE tm.tenant_id = sqlc.arg(tenant_id)

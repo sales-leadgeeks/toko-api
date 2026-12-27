@@ -32,6 +32,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/push"
 	"github.com/noah-isme/backend-toko/internal/qa"
 	"github.com/noah-isme/backend-toko/internal/queue"
+	"github.com/noah-isme/backend-toko/internal/ratelimit"
 	"github.com/noah-isme/backend-toko/internal/rbac"
 	"github.com/noah-isme/backend-toko/internal/recommendations"
 	"github.com/noah-isme/backend-toko/internal/resilience"
@@ -125,12 +126,12 @@ func (w *wiring) account(h *handlers) {
 	h.Loyalty = &loyalty.Handler{Svc: points}
 	h.Auth = &auth.Handler{
 		Service:               w.authn.Service,
-		MembershipPool:        w.Pool,
 		RefreshCookieName:     cfg.RefreshCookieName,
 		RefreshCookieDomain:   cfg.RefreshCookieDomain,
 		RefreshCookieSecure:   cfg.RefreshCookieSecure,
 		RefreshCookieSameSite: cfg.RefreshCookieSameSite,
-		LoginAttempts:         byEmail(w.limits.loginAccount, "login-account:"),
+		LoginFailures:         &w.limits.loginFailures,
+		AccountMail:           &w.limits.accountMail,
 	}
 	if cfg.Features.Referrals {
 		h.Auth.RecordReferral = points.RecordReferral
@@ -148,7 +149,9 @@ func (w *wiring) account(h *handlers) {
 			Key:         newsletter.UnsubscribeKey(cfg.JWTSecret),
 			APIBaseURL:  cfg.APIPublicBaseURL,
 		},
-		AddressAttempts: byEmail(w.limits.newsletterAddress, "newsletter-address:"),
+		AddressAttempts: func(rw http.ResponseWriter, r *http.Request, email string) bool {
+			return w.limits.newsletterAddress.Allow(rw, r, "newsletter-address:"+ratelimit.EmailKey(email))
+		},
 	}
 
 	// Open streams use the server's request slots, so they may take a quarter.
@@ -364,7 +367,7 @@ func (w *wiring) administration(h *handlers, images *media.Service) {
 	h.AdminAnalytics = &admin.AnalyticsHandler{Q: w.queries, Cache: w.cache}
 	h.AdminReports = &admin.ReportsHandler{Q: w.queries}
 	h.ListExports = &admin.ListExporter{Pool: w.Pool, Q: w.queries}
-	h.Staff = &rbac.StaffHandler{Pool: w.Pool, Q: w.queries}
+	h.Staff = &rbac.StaffHandler{Pool: w.Pool, Q: w.queries, VerifiedOnly: strings.TrimSpace(cfg.SMTPHost) != ""}
 	h.Notify = &notify.AdminHandler{Store: w.delivery.NotifyStore, Disp: w.delivery.Webhooks}
 	h.Queue = &queue.AdminHandler{
 		Store:             queue.NewStore(w.Pool),

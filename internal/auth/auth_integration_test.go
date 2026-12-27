@@ -50,7 +50,7 @@ func newAuthFixture(t *testing.T) *authFixture {
 	f := &authFixture{T: t, db: db, svc: svc, mail: outbox, now: time.Now().UTC().Truncate(time.Second)}
 	svc.WithNow(func() time.Time { return f.now })
 	f.email = "auth-" + pgfixture.RandSuffix() + "@example.test"
-	user, err := svc.Register(context.Background(), "Auth", f.email, testPassword, nil)
+	user, err := svc.Register(context.Background(), db.Tenant(), "Auth", f.email, testPassword, nil)
 	require.NoError(t, err)
 	f.id = user.ID
 	f.user, err = pgUUIDFromString(user.ID)
@@ -227,9 +227,9 @@ func TestMailLanguageIntegration(t *testing.T) {
 	_, err = f.svc.UpdateProfile(ctx, f.id, nil, nil, &unknown)
 	requireCode(t, err, "VALIDATION_ERROR")
 	email := "auth-" + pgfixture.RandSuffix() + "@example.test"
-	_, err = f.svc.Register(ctx, "Auth", email, testPassword, &unknown)
+	_, err = f.svc.Register(ctx, f.db.Tenant(), "Auth", email, testPassword, &unknown)
 	requireCode(t, err, "VALIDATION_ERROR")
-	second, err := f.svc.Register(ctx, "Auth", email, testPassword, &english)
+	second, err := f.svc.Register(ctx, f.db.Tenant(), "Auth", email, testPassword, &english)
 	require.NoError(t, err)
 	t.Cleanup(func() { _, _ = f.db.Pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, second.ID) })
 	require.Equal(t, "en", second.Locale)
@@ -473,7 +473,7 @@ func TestRegisterWithReferralCode(t *testing.T) {
 		code         string
 	}
 	var got []call
-	h := &Handler{Service: f.svc, MembershipPool: f.db.Pool, RecordReferral: func(_ context.Context, tenantID, userID pgtype.UUID, code string) {
+	h := &Handler{Service: f.svc, RecordReferral: func(_ context.Context, tenantID, userID pgtype.UUID, code string) {
 		got = append(got, call{tenantID, userID, code})
 	}}
 	register := func(field string) web.Response {

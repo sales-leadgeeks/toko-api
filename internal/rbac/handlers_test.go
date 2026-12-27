@@ -24,6 +24,7 @@ import (
 
 type fakeUser struct {
 	name, email string
+	unverified  bool
 }
 
 // fakeStaffStore is an in-memory, single-tenant StaffStore. Any query for a
@@ -111,19 +112,19 @@ func (f *fakeStaffStore) GetTenantStaffMember(_ context.Context, arg dbgen.GetTe
 	return dbgen.GetTenantStaffMemberRow{UserID: m.UserID, Name: u.name, Email: u.email, Role: m.Role, Status: m.Status}, nil
 }
 
-func (f *fakeStaffStore) GetTenantMemberUserIDByEmail(_ context.Context, arg dbgen.GetTenantMemberUserIDByEmailParams) (pgtype.UUID, error) {
-	f.calls = append(f.calls, "GetTenantMemberUserIDByEmail")
+func (f *fakeStaffStore) GetTenantMemberByEmail(_ context.Context, arg dbgen.GetTenantMemberByEmailParams) (dbgen.GetTenantMemberByEmailRow, error) {
+	f.calls = append(f.calls, "GetTenantMemberByEmail")
 	if arg.TenantID != f.tenantID {
-		return pgtype.UUID{}, pgx.ErrNoRows
+		return dbgen.GetTenantMemberByEmailRow{}, pgx.ErrNoRows
 	}
 	for id, u := range f.users {
 		if strings.EqualFold(u.email, arg.Email) {
 			if _, member := f.memberships[id]; member {
-				return id, nil
+				return dbgen.GetTenantMemberByEmailRow{UserID: id, Verified: !u.unverified}, nil
 			}
 		}
 	}
-	return pgtype.UUID{}, pgx.ErrNoRows
+	return dbgen.GetTenantMemberByEmailRow{}, pgx.ErrNoRows
 }
 
 func (f *fakeStaffStore) GetTenantMembershipForUpdate(_ context.Context, arg dbgen.GetTenantMembershipForUpdateParams) (dbgen.TenantMembership, error) {
@@ -186,13 +187,14 @@ type staffFixture struct {
 	tenantID pgtype.UUID
 	router   http.Handler
 	txCalls  int
+	handler  *StaffHandler
 }
 
 func newStaffFixture(t *testing.T) *staffFixture {
 	t.Helper()
 	tenantID := pgtype.UUID{Bytes: uuid.New(), Valid: true}
 	f := &staffFixture{t: t, store: newFakeStaffStore(tenantID), tenantID: tenantID}
-	h := &StaffHandler{
+	f.handler = &StaffHandler{
 		Q: f.store,
 		RunInTx: func(_ context.Context, fn func(StaffStore) error) error {
 			f.txCalls++
@@ -200,6 +202,7 @@ func newStaffFixture(t *testing.T) *staffFixture {
 			return fn(f.store)
 		},
 	}
+	h := f.handler
 	r := chi.NewRouter()
 	r.Get("/admin/roles", h.Roles)
 	r.Get("/admin/staff", h.List)
@@ -286,6 +289,26 @@ func TestAssignExistingStaff409(t *testing.T) {
 	rec := f.do(http.MethodPost, "/admin/staff", owner, RoleOwner, `{"email":"sup@a.test","role":"manager"}`)
 	require.Equal(t, http.StatusConflict, rec.Code)
 	assert.Equal(t, "STAFF_EXISTS", errCode(t, rec))
+}
+
+func TestAssignNeedsAConfirmedAddress(t *testing.T) {
+	f := newStaffFixture(t)
+	f.handler.VerifiedOnly = true
+	owner := f.store.add("OWNER", "ACTIVE", "owner@a.test")
+	person := f.store.add("CUSTOMER", "ACTIVE", "budi@a.test")
+	user := f.store.users[person]
+	user.unverified = true
+	f.store.users[person] = user
+	assign := func() *httptest.ResponseRecorder {
+		return f.do(http.MethodPost, "/admin/staff", owner, RoleOwner, `{"email":"budi@a.test","role":"admin"}`)
+	}
+	rec := assign()
+	require.Equal(t, http.StatusConflict, rec.Code)
+	require.Equal(t, "EMAIL_NOT_VERIFIED", errCode(t, rec))
+	require.Empty(t, f.store.activates)
+	user.unverified = false
+	f.store.users[person] = user
+	require.Equal(t, http.StatusCreated, assign().Code)
 }
 
 func TestAssignOwnerByAdmin403(t *testing.T) {
