@@ -211,7 +211,8 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   does not offer it, and an owner can start work that all stores feel. Large catalog changes also wait
   for each other, so that they never take more than two database connections.
 - 2026-12-27: A request gives its slot back before its answer is sent. A client that does not read
-  keeps only its own connection.
+  keeps only its own connection. Uploads and answers of more than 256 KB share slots of their own, of
+  which one address gets eight.
 - 2026-12-27: Mail to new addresses has one limit for all (500 an hour), so that a flood of
   registrations does not use up the mail account for orders. The registration works without the mail.
 - 2026-12-27: Points taken for a refund that failed later are not given back by themselves. It needs a

@@ -719,7 +719,7 @@ type Querier interface {
 	// Low-stock alerts for staff. A store switches them on with its setting
 	// inventory.lowStockAlerts; the threshold is that of catalog.EffectiveThreshold.
 	ListStoresWithLowStockAlerts(ctx context.Context) ([]ListStoresWithLowStockAlertsRow, error)
-	// after is the message the reader already has; NULL lists all.
+	// The last 200. after is the message the reader already has.
 	ListSupportMessages(ctx context.Context, arg ListSupportMessagesParams) ([]ListSupportMessagesRow, error)
 	// unread counts the messages of the other side after the last sign that this side
 	// read the ticket: it said so, or it wrote.

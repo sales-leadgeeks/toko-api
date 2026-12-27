@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,6 +54,48 @@ func TestClientsThatDoNotReadHoldNoSlot(t *testing.T) {
 	}
 	close(client.release)
 	<-done
+}
+
+// Large answers take a slot for transfers, and one address gets a few of them only.
+func TestLargeAnswersHoldNoSlotOfTheShop(t *testing.T) {
+	shop := inFlight(40, func(*http.Request) bool { return false })(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		size := 10
+		if r.URL.Path == "/large" {
+			size = maxHeld + 1
+		}
+		_, _ = w.Write(make([]byte, size))
+	}))
+	get := func(path, from string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.RemoteAddr = from + ":1234"
+		return r
+	}
+	var clients sync.WaitGroup
+	release := make(chan struct{})
+	refused := func(from string) int {
+		n := 0
+		for range maxTransfersPerAddress + 2 {
+			client := &stuck{ResponseRecorder: httptest.NewRecorder(), reached: make(chan struct{}), release: release}
+			clients.Go(func() { shop.ServeHTTP(client, get("/large", from)) })
+			<-client.reached
+			if client.Code == http.StatusTooManyRequests {
+				n++
+			}
+		}
+		return n
+	}
+	require.Equal(t, 2, refused("198.51.100.1"))
+	require.Equal(t, maxTransfersPerAddress, refused("198.51.100.2"), "all ten slots for transfers are taken")
+	for range 40 {
+		rec := httptest.NewRecorder()
+		shop.ServeHTTP(rec, get("/small", "198.51.100.3"))
+		require.Equal(t, 10, rec.Body.Len())
+	}
+	close(release)
+	clients.Wait()
+	rec := httptest.NewRecorder()
+	shop.ServeHTTP(rec, get("/large", "198.51.100.1"))
+	require.Equal(t, maxHeld+1, rec.Body.Len(), "every slot was given back")
 }
 
 // deadlines records what is written, and until when.
@@ -104,7 +147,7 @@ func TestAnswers(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			out := &deadlines{ResponseRecorder: httptest.NewRecorder()}
-			held := &heldAnswer{ResponseWriter: out}
+			held := &heldAnswer{ResponseWriter: out, large: func() bool { return true }}
 			tc.handler(held)
 			require.NoError(t, held.send())
 			require.Equal(t, tc.status, out.Code)

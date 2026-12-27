@@ -58,14 +58,19 @@ SET staff_read_at = CASE WHEN sqlc.arg(is_staff)::boolean THEN clock_timestamp()
 WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id) AND (sqlc.arg(is_staff)::boolean OR user_id = sqlc.arg(user_id));
 
 -- name: ListSupportMessages :many
--- after is the message the reader already has; NULL lists all.
-SELECT m.id, m.ticket_id, m.author_id, m.body, m.created_at, (m.author_id = t.user_id)::boolean AS by_customer
-FROM support_messages m
-JOIN support_tickets t ON t.id = m.ticket_id
-WHERE m.ticket_id = sqlc.arg(ticket_id) AND t.tenant_id = sqlc.arg(tenant_id)
-  AND (sqlc.narg(after)::uuid IS NULL
-       OR (m.created_at, m.id) > (SELECT a.created_at, a.id FROM support_messages a WHERE a.id = sqlc.narg(after)::uuid AND a.ticket_id = m.ticket_id))
-ORDER BY m.created_at, m.id;
+-- The last 200. after is the message the reader already has.
+SELECT latest.id, latest.ticket_id, latest.author_id, latest.body, latest.created_at, latest.by_customer
+FROM (
+  SELECT m.id, m.ticket_id, m.author_id, m.body, m.created_at, (m.author_id = t.user_id)::boolean AS by_customer
+  FROM support_messages m
+  JOIN support_tickets t ON t.id = m.ticket_id
+  WHERE m.ticket_id = sqlc.arg(ticket_id) AND t.tenant_id = sqlc.arg(tenant_id)
+    AND (sqlc.narg(after)::uuid IS NULL
+         OR (m.created_at, m.id) > (SELECT a.created_at, a.id FROM support_messages a WHERE a.id = sqlc.narg(after)::uuid AND a.ticket_id = m.ticket_id))
+  ORDER BY m.created_at DESC, m.id DESC
+  LIMIT 200
+) latest
+ORDER BY latest.created_at, latest.id;
 
 -- name: SupportTicketStates :many
 -- What the event streams watch. The streams checked who may read these tickets.

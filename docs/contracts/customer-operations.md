@@ -28,7 +28,7 @@ Requesting a return and refunding one accept an optional [`Idempotency-Key`](REA
   opens a `RESOLVED` or `CLOSED` ticket again.
 - `PATCH` takes `{"status"}` with any of `OPEN`, `PENDING_CUSTOMER`, `PENDING_AGENT`, `RESOLVED`, `CLOSED`.
 - The lists have the latest activity first and take `status`, `page` and `limit` ([paging](README.md#pagination)).
-  Messages come in the order they were written.
+  Messages come in the order they were written, the last 200 of a ticket.
 
 ## Returns
 

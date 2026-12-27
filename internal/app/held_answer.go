@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
@@ -11,9 +12,10 @@ const (
 	// maxHeld is how much of an answer waits until the request has given its slot back.
 	maxHeld = 256 << 10
 	// sendWithin is how long a client may take for the beginning of an answer, and
-	// sendRate how fast it has to read the rest.
+	// sendRate how fast it has to read the rest, but it has at most sendMax.
 	sendWithin = 10 * time.Second
 	sendRate   = 64 << 10 // bytes per second
+	sendMax    = time.Minute
 )
 
 // heldAnswer keeps what a handler writes back until the work for it is done. A client that does not read
@@ -24,6 +26,10 @@ type heldAnswer struct {
 	status int
 	body   []byte
 	direct bool
+	// large is asked before an answer of more than maxHeld bytes is sent: it moves the
+	// request to the slots for transfers, or refuses.
+	large   func() bool
+	refused bool
 	// deadline: the handler chose how long the client may take (httpserver.KeepOpen).
 	deadline bool
 }
@@ -33,6 +39,7 @@ func (a *heldAnswer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
 
 func (a *heldAnswer) WriteHeader(status int) {
 	switch {
+	case a.refused:
 	case a.direct || status < http.StatusOK:
 		a.ResponseWriter.WriteHeader(status)
 	case a.status == 0:
@@ -48,10 +55,28 @@ func (a *heldAnswer) Write(p []byte) (int, error) {
 		a.body = append(a.body, p...)
 		return len(p), nil
 	}
+	if a.refused {
+		return 0, errTooManyTransfers
+	}
+	if !a.direct && !a.large() {
+		a.refuse()
+		return 0, errTooManyTransfers
+	}
 	if err := a.send(); err != nil {
 		return 0, err
 	}
 	return a.write(p)
+}
+
+var errTooManyTransfers = errors.New("too many transfers of one client")
+
+func (a *heldAnswer) refuse() {
+	a.refused, a.direct, a.body = true, true, nil
+	for _, name := range []string{"Content-Disposition", "Content-Length", "ETag", "Last-Modified"} {
+		a.Header().Del(name)
+	}
+	a.Header().Set("Cache-Control", "no-store")
+	tooManyTransfers(a.ResponseWriter)
 }
 
 // FlushError sends what there is, and everything that follows at once.
@@ -89,7 +114,7 @@ func (a *heldAnswer) send() error {
 
 func (a *heldAnswer) write(p []byte) (int, error) {
 	if !a.deadline {
-		if err := httpserver.KeepOpen(a.ResponseWriter, sendWithin+time.Duration(len(p)/sendRate)*time.Second); err != nil {
+		if err := httpserver.KeepOpen(a.ResponseWriter, min(sendWithin+time.Duration(len(p)/sendRate)*time.Second, sendMax)); err != nil {
 			return 0, err
 		}
 	}

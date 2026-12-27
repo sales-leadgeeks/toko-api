@@ -101,18 +101,18 @@ func (w *wiring) edge(r chi.Router, bodyLimits []security.BodyLimitOverride) {
 	}
 }
 
-// maxUploadsPerAddress keeps one client from taking all slots for uploads.
-const maxUploadsPerAddress = 8
+// maxTransfersPerAddress keeps one client from taking all slots for transfers.
+const maxTransfersPerAddress = 8
 
-// inFlight lets at most limit requests run at once. The others wait. Uploads are read
-// while they run and last as long as the client likes, so they have slots of their own,
-// a quarter of the others, and never hold up the shop. Health checks need no slot. An
-// answer is sent after the slot was given back.
+// inFlight lets at most limit requests run at once. The others wait. How long uploads and
+// large answers take is up to the client, so they have slots of their own, a quarter of the
+// others, and never hold up the shop. Health checks need no slot. Other answers are sent
+// after the slot was given back.
 func inFlight(limit int, upload func(*http.Request) bool) middleware {
 	if limit <= 0 {
 		limit = 400
 	}
-	slots, uploads := make(chan struct{}, limit), make(chan struct{}, max(limit/4, 1))
+	slots, transfers := make(chan struct{}, limit), make(chan struct{}, max(limit/4, 1))
 	perAddress := counter{open: map[string]int{}}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -120,20 +120,38 @@ func inFlight(limit int, upload func(*http.Request) bool) middleware {
 				next.ServeHTTP(w, r)
 				return
 			}
-			slots := slots
-			if upload(r) {
-				from := address(r)
-				if !perAddress.add(from, maxUploadsPerAddress) {
-					w.Header().Set("Retry-After", "5")
-					common.JSONError(w, http.StatusTooManyRequests, "RATE_LIMIT_EXCEEDED", "too many uploads at once, please try again later", map[string]any{"retryAfter": 5})
+			slots, from, transfer := slots, address(r), upload(r)
+			if transfer {
+				if !perAddress.add(from, maxTransfersPerAddress) {
+					tooManyTransfers(w)
 					return
 				}
-				defer perAddress.done(from)
-				slots = uploads
+				slots = transfers
 			}
+			defer func() {
+				if transfer {
+					perAddress.done(from)
+				}
+			}()
 			select {
 			case slots <- struct{}{}:
-				held := &heldAnswer{ResponseWriter: w}
+				held := &heldAnswer{ResponseWriter: w, large: func() bool {
+					if transfer {
+						return true
+					}
+					if !perAddress.add(from, maxTransfersPerAddress) {
+						return false
+					}
+					select {
+					case transfers <- struct{}{}:
+						<-slots
+						slots, transfer = transfers, true
+						return true
+					default:
+						perAddress.done(from)
+						return false
+					}
+				}}
 				func() {
 					defer func() { <-slots }()
 					next.ServeHTTP(held, r)
@@ -144,6 +162,11 @@ func inFlight(limit int, upload func(*http.Request) bool) middleware {
 			}
 		})
 	}
+}
+
+func tooManyTransfers(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	common.JSONError(w, http.StatusTooManyRequests, "RATE_LIMIT_EXCEEDED", "too many uploads or downloads at once, please try again later", map[string]any{"retryAfter": 5})
 }
 
 // counter counts what is open per key.

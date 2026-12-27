@@ -1391,7 +1391,8 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
   LIMIT_REACHED` for an account that owns ten stores.
 - `POST /carts/{id}/quote/shipping`, `POST /checkout/draft` and `POST /checkout` together answer
   `429` after 30 requests of one customer in a minute, and an upload
-  `429` while eight others from the same address are under way.
+  `429` while eight others from the same address are under way. Answers of more than 256 KB count, too.
+- The messages of a support ticket are its last 200.
 - `DELETE /users/me` answers `409 ACCOUNT_HAS_OPEN_ORDERS` also while the money of a cancelled
   order was not returned.
 - `POST /auth/logout/all` and a password reset delete the push subscriptions of the account, while

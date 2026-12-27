@@ -114,13 +114,18 @@ func (q *Queries) GetSupportTicket(ctx context.Context, arg GetSupportTicketPara
 }
 
 const listSupportMessages = `-- name: ListSupportMessages :many
-SELECT m.id, m.ticket_id, m.author_id, m.body, m.created_at, (m.author_id = t.user_id)::boolean AS by_customer
-FROM support_messages m
-JOIN support_tickets t ON t.id = m.ticket_id
-WHERE m.ticket_id = $1 AND t.tenant_id = $2
-  AND ($3::uuid IS NULL
-       OR (m.created_at, m.id) > (SELECT a.created_at, a.id FROM support_messages a WHERE a.id = $3::uuid AND a.ticket_id = m.ticket_id))
-ORDER BY m.created_at, m.id
+SELECT latest.id, latest.ticket_id, latest.author_id, latest.body, latest.created_at, latest.by_customer
+FROM (
+  SELECT m.id, m.ticket_id, m.author_id, m.body, m.created_at, (m.author_id = t.user_id)::boolean AS by_customer
+  FROM support_messages m
+  JOIN support_tickets t ON t.id = m.ticket_id
+  WHERE m.ticket_id = $1 AND t.tenant_id = $2
+    AND ($3::uuid IS NULL
+         OR (m.created_at, m.id) > (SELECT a.created_at, a.id FROM support_messages a WHERE a.id = $3::uuid AND a.ticket_id = m.ticket_id))
+  ORDER BY m.created_at DESC, m.id DESC
+  LIMIT 200
+) latest
+ORDER BY latest.created_at, latest.id
 `
 
 type ListSupportMessagesParams struct {
@@ -138,7 +143,7 @@ type ListSupportMessagesRow struct {
 	ByCustomer bool               `json:"by_customer"`
 }
 
-// after is the message the reader already has; NULL lists all.
+// The last 200. after is the message the reader already has.
 func (q *Queries) ListSupportMessages(ctx context.Context, arg ListSupportMessagesParams) ([]ListSupportMessagesRow, error) {
 	rows, err := q.db.Query(ctx, listSupportMessages, arg.TicketID, arg.TenantID, arg.After)
 	if err != nil {

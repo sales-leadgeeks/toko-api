@@ -208,7 +208,8 @@ The lists of support tickets and the staff lists of customers and inventory answ
 
 These are the defaults. `<setting>_MAX` and `<setting>_WINDOW_SEC` change them. Every request except the callbacks counts
 towards the address, then the user, then all guests (only without a token). A refused one does not count towards the limit
-that refused it, nor the ones after. One address can have 8 uploads under way. Admin endpoints have no limit of their own. Without Redis nothing is limited.
+that refused it, nor the ones after. One address can have 8 uploads and downloads of more than 256 KB under way; more
+answer `429`, too. Admin endpoints have no limit of their own. Without Redis nothing is limited.
 
 The headers `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (Unix seconds) describe the
 last limit that was checked. A browser on another origin can read them and `Retry-After`.
