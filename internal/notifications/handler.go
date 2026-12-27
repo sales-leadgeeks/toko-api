@@ -45,7 +45,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	page, perPage := common.ParsePagination(r, 20)
 	items, total, err := h.Svc.List(ctx, userID, tenantID, int32(page), int32(perPage))
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "LIST_FAILED", "failed to list notifications", err.Error())
+		common.WriteCodedError(w, r, err, "LIST_FAILED", "list notifications")
 		return
 	}
 	data := make([]dto, 0, len(items))
@@ -71,7 +71,7 @@ func (h *Handler) UnreadCount(w http.ResponseWriter, r *http.Request) {
 	}
 	count, err := h.Svc.UnreadCount(ctx, userID, tenantID)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "COUNT_FAILED", "failed to count notifications", err.Error())
+		common.WriteCodedError(w, r, err, "COUNT_FAILED", "count notifications")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"unread": count})
@@ -86,12 +86,12 @@ func (h *Handler) MarkRead(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := toUUID(chi.URLParam(r, "id"))
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "INVALID_ID", "invalid notification id", err.Error())
+		common.JSONError(w, http.StatusBadRequest, "INVALID_ID", "invalid notification id", nil)
 		return
 	}
 	updated, err := h.Svc.MarkRead(ctx, id, userID, tenantID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		common.JSONError(w, http.StatusInternalServerError, "MARK_FAILED", "failed to mark notification", err.Error())
+		common.WriteCodedError(w, r, err, "MARK_FAILED", "mark notification")
 		return
 	}
 	// A missing row (not found for this user, or already read) is an idempotent
@@ -108,7 +108,7 @@ func (h *Handler) MarkAllRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.Svc.MarkAllRead(ctx, userID, tenantID); err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "MARK_FAILED", "failed to mark notifications", err.Error())
+		common.WriteCodedError(w, r, err, "MARK_FAILED", "mark notifications")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -126,7 +126,7 @@ func identity(w http.ResponseWriter, r *http.Request) (userID, tenantID pgtype.U
 	var err error
 	userID, err = toUUID(userIDStr)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INVALID_USER_ID", "invalid user id", err.Error())
+		common.JSONError(w, http.StatusInternalServerError, "INVALID_USER_ID", "invalid user id", nil)
 		return userID, tenantID, false
 	}
 	tenantIDStr, has := tenant.FromContext(ctx)
@@ -136,7 +136,7 @@ func identity(w http.ResponseWriter, r *http.Request) (userID, tenantID pgtype.U
 	}
 	tenantID, err = toUUID(tenantIDStr)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INVALID_TENANT_ID", "invalid tenant id", err.Error())
+		common.JSONError(w, http.StatusInternalServerError, "INVALID_TENANT_ID", "invalid tenant id", nil)
 		return userID, tenantID, false
 	}
 	return userID, tenantID, true

@@ -57,6 +57,7 @@ release, so its state stays `planned`.
 | [WEB-22](#web-22-signed-in-devices) | Signed-in devices | planned | 3 |
 | [WEB-23](#web-23-payment-proofs-for-staff) | Payment proofs (admin) | planned | 3 |
 | [WEB-24](#web-24-account-data-and-deletion) | Account data and deletion | planned | 3 |
+| [WEB-25](#web-25-cart-and-checkout-answers) | Cart and checkout answers | planned | 3 |
 | [WEB-30](#web-30-product-images) | Product images (admin) | planned | 4 |
 | [WEB-31](#web-31-search-facets-and-corrections) | Search facets and corrections | planned | 4 |
 | [WEB-32](#web-32-low-stock-alerts) | Low-stock alerts (admin) | planned | 4 |
@@ -576,14 +577,38 @@ have no preview in most browsers: offer the download.
 orders and returns are finished, with a link to the orders. Show the consent switches as
 off for customers who have not chosen.
 
+### WEB-25 Cart and checkout answers
+
+- **State:** planned. **Built**, waits for its release.
+- **Endpoints:** `/carts/{id}` and everything below it, `POST /checkout`, `POST /favorites`
+- **Role:** as today
+- **Flag:** none
+
+A guest cart is used by its id, as before. A signed-in shopper's cart belongs to the
+shopper:
+
+| Status | Code | When |
+|---|---|---|
+| 401 | `UNAUTHORIZED` | items or quotes of a shopper's cart without a valid token: refresh and repeat |
+| 404 | `NOT_FOUND` | the cart belongs to somebody else: forget the stored cart id |
+| 404 | `NOT_FOUND` | unknown product or variant (was `400`) |
+
+`POST /checkout` answers `400 OUT_OF_STOCK` with `details` `{"productId", "slug"}` when
+stock is missing, and `500` for a failure of the server (was `400`). `POST /favorites`
+answers `404` for a product that is not in the store.
+
+**UI:** send the token with `GET /carts/{id}`, `apply-voucher` and `DELETE voucher` as
+well when the shopper is signed in (`requiresAuth: true`).
+
 ### WEB-21 Error messages
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoints:** all
 - **Flag:** none
 
 `5xx` answers carry a general `message` and `details.requestId`. The same id is in
-the `X-Request-Id` response header. Codes and statuses do not change.
+the `X-Request-Id` header of every response, which scripts of the storefront may read.
+Every refusal is JSON now, also `403 CSRF_FAILED` (its text still contains "csrf").
 
 **UI:** show a general translated message for `5xx` with the request id in small
 print, so that support can look it up.

@@ -268,13 +268,13 @@ func (h *CatalogHandler) ImportProductsCSV(w http.ResponseWriter, r *http.Reques
 	}
 	header, records, _, err := parseCSVUpload(data, importMaxRows)
 	if err != nil {
-		writeCSVUploadError(w, err)
+		writeCSVUploadError(w, r, err)
 		return
 	}
 	required, optional, ignored := importHeaders(typ)
 	columns, err := validateHeaders(header, required, optional, ignored)
 	if err != nil {
-		writeCSVUploadError(w, err)
+		writeCSVUploadError(w, r, err)
 		return
 	}
 	if h == nil || h.Pool == nil {
@@ -286,7 +286,7 @@ func (h *CatalogHandler) ImportProductsCSV(w http.ResponseWriter, r *http.Reques
 	tenantID := tenantIDFromContext(ctx)
 	tx, err := beginCatalogTx(ctx, h.Pool)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to start import", nil)
+		common.WriteError(w, r, err, "start import")
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
@@ -294,7 +294,7 @@ func (h *CatalogHandler) ImportProductsCSV(w http.ResponseWriter, r *http.Reques
 
 	plan, err := planImport(ctx, q, tenantID, typ, columns, records)
 	if err != nil {
-		writeTxError(w, err, "failed to plan import")
+		writeTxError(w, r, err, "plan import")
 		return
 	}
 	result := plan.result(dryRun)
@@ -321,7 +321,7 @@ func (h *CatalogHandler) ImportProductsCSV(w http.ResponseWriter, r *http.Reques
 	}
 	events, slugs, err := plan.apply(ctx, q)
 	if err != nil {
-		writeTxError(w, err, "failed to apply import")
+		writeTxError(w, r, err, "apply import")
 		return
 	}
 	applied := make([]importRowResult, 0, len(result.Rows))
@@ -332,11 +332,11 @@ func (h *CatalogHandler) ImportProductsCSV(w http.ResponseWriter, r *http.Reques
 	}
 	metadata := map[string]any{"type": typ, "summary": result.Summary, "rows": applied}
 	if err := h.recordCatalogAudit(ctx, q, r, "catalog.import.commit", "catalog_import", http.StatusOK, metadata); err != nil {
-		writeTxError(w, err, "failed to write audit log")
+		writeTxError(w, r, err, "write audit log")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeTxError(w, err, "failed to commit import")
+		writeTxError(w, r, err, "commit import")
 		return
 	}
 	h.afterProductChanges(ctx, catalog.ChangeSourceImport, events, slugs...)
@@ -389,7 +389,7 @@ func readImportFile(w http.ResponseWriter, r *http.Request) ([]byte, int, string
 	}
 }
 
-func writeCSVUploadError(w http.ResponseWriter, err error) {
+func writeCSVUploadError(w http.ResponseWriter, r *http.Request, err error) {
 	var upErr *csvUploadError
 	if errors.As(err, &upErr) {
 		details := map[string]any{}
@@ -402,7 +402,7 @@ func writeCSVUploadError(w http.ResponseWriter, err error) {
 		common.JSONError(w, http.StatusBadRequest, upErr.Code, upErr.Message, details)
 		return
 	}
-	common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+	common.WriteError(w, r, err, "read import file")
 }
 
 // ---------------------------------------------------------------------------

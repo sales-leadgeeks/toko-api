@@ -396,19 +396,19 @@ func (d *Dispatcher) httpClient() *resilience.HTTPClient {
 func validateURL(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("invalid endpoint url: %w", err)
+		return common.ErrBadRequest("webhook url is not a valid URL")
 	}
 	if parsed.Scheme != "https" && parsed.Scheme != "http" {
-		return errors.New("webhook url must be http or https")
+		return common.ErrBadRequest("webhook url must be http or https")
 	}
 	if parsed.Scheme == "http" {
 		host := parsed.Hostname()
 		if host != "localhost" && host != "127.0.0.1" {
-			return errors.New("http webhook only allowed for localhost")
+			return common.ErrBadRequest("http webhook only allowed for localhost")
 		}
 	}
 	if parsed.Host == "" {
-		return errors.New("webhook url must include host")
+		return common.ErrBadRequest("webhook url must include host")
 	}
 	return nil
 }

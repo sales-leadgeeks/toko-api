@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/noah-isme/backend-toko/internal/common"
 )
 
 const maxWeightGram = 100_000
@@ -30,7 +32,9 @@ func (f *weightField) UnmarshalJSON(data []byte) error {
 
 func (f weightField) validate() error {
 	if f.value.Valid && (f.value.Int32 < 1 || f.value.Int32 > maxWeightGram) {
-		return fmt.Errorf("weightGram must be between 1 and %d, or null", maxWeightGram)
+		err := common.ErrBadRequest(fmt.Sprintf("weightGram must be between 1 and %d, or null", maxWeightGram))
+		err.Details = map[string]any{"field": "weightGram"}
+		return err
 	}
 	return nil
 }

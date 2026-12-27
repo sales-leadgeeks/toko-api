@@ -32,7 +32,14 @@
 - Prefer table-driven tests for handlers/services; keep mocks in `_test.go`.
 - Postgres-backed integration tests (for example `internal/campaign/handlers_integration_test.go`) are opt-in: set `TEST_DATABASE_URL` to a migrated database (`make migrate-up` first) and run `go test ./internal/campaign/ -run Integration`; they skip when it is unset.
 - `openapi.yaml` is checked against the running router (`cmd/api/contract_*_test.go`). Without a database, `go test ./cmd/api -run TestOpenAPI` compares paths and lints the document. With `TEST_DATABASE_URL` (migrated) and `REDIS_URL` set, it also calls the API and validates every response against its schema. A new endpoint must be called in a `contract_scenarios_*_test.go` scenario (`c.call(request{op: "GET /api/v1/...", as: c.customer, want: 200})`) or be listed in `notExercised` with a reason.
+- Every route has an entry in the access matrix (`cmd/api/access_routes_test.go`): who may call it and which ids it takes. The test sends it as every role, another store and another customer. A new table goes into one of the lists in `cmd/api/access_matrix_test.go` unless it has a `tenant_id`.
 - Run `make test` before PRs; use `./verify_all.sh` for end-to-end sanity checks.
+
+- Every route needs an entry in `cmd/api/access_routes_test.go`: who may call it, and which resource it names. `TestAccessMatrix` then checks it for guests, customers, every staff role and other stores.
+
+## Handlers
+- Scope every query to the tenant, and to the user where the row belongs to one. Answer `404` for a row of somebody else, never `403`.
+- Answer errors with `common.WriteError(w, r, err, "do something")`. A mistake of the client is a `common.ErrBadRequest("...")` (or another `*common.AppError`) with a message written for the client; anything else is logged and answered with a general `500`. A test fails when an answer is built from `err.Error()`.
 
 ## Commit & Pull Request Guidelines
 - Commit history follows Conventional Commits (for example, `feat: ...`, `refactor: ...`).

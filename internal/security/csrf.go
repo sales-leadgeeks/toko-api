@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"net/http"
 	"strings"
+
+	"github.com/noah-isme/backend-toko/internal/common"
 )
 
 // CSRF protects cookie-based flows using the double-submit technique.
@@ -48,7 +50,7 @@ func (c CSRF) Middleware(next http.Handler) http.Handler {
 			if _, err := r.Cookie(headerName); err != nil {
 				token, err := newCSRFToken()
 				if err != nil {
-					http.Error(w, "unable to initialize csrf token", http.StatusInternalServerError)
+					common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "unable to initialize csrf token", nil)
 					return
 				}
 				http.SetCookie(w, &http.Cookie{
@@ -74,23 +76,29 @@ func (c CSRF) Middleware(next http.Handler) http.Handler {
 
 		token := strings.TrimSpace(r.Header.Get(headerName))
 		if token == "" {
-			http.Error(w, "missing csrf token", http.StatusForbidden)
+			csrfError(w, "missing csrf token")
 			return
 		}
 
 		cookie, err := r.Cookie(headerName)
 		if err != nil || strings.TrimSpace(cookie.Value) == "" {
-			http.Error(w, "missing csrf cookie", http.StatusForbidden)
+			csrfError(w, "missing csrf cookie")
 			return
 		}
 
 		if subtleConstantTimeCompare(token, cookie.Value) != 1 {
-			http.Error(w, "invalid csrf token", http.StatusForbidden)
+			csrfError(w, "invalid csrf token")
 			return
 		}
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+// csrfError answers 403. Clients recognise the refusal by the word "csrf" in the
+// answer and fetch a new token, so the messages keep it.
+func csrfError(w http.ResponseWriter, message string) {
+	common.JSONError(w, http.StatusForbidden, "CSRF_FAILED", message, nil)
 }
 
 func isInboundWebhook(path string) bool {

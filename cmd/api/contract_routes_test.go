@@ -45,25 +45,9 @@ func TestOpenAPIDocumentIsWellFormed(t *testing.T) {
 }
 
 func TestOpenAPIPathsMatchRouter(t *testing.T) {
-	// Building the router opens no connection: the pool and the Redis client
-	// are lazy, and a configured default tenant needs no lookup.
-	t.Setenv("TENANT_DEFAULT_ID", "00000000-0000-4000-8000-000000000001")
-	cfg, err := config.LoadForTests(map[string]string{"JWT_SECRET": "contract", "DATABASE_URL": "postgres://unused@127.0.0.1:1/unused", "REDIS_URL": "redis://127.0.0.1:1"})
-	require.NoError(t, err)
-	pool, err := pgxpool.New(context.Background(), cfg.DatabaseURL)
-	require.NoError(t, err)
-	t.Cleanup(pool.Close)
-	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
-	t.Cleanup(func() { _ = rdb.Close() })
-	app, err := newAPI(context.Background(), apiDeps{
-		Config: cfg, Logger: zerolog.Nop(), Pool: pool, Redis: rdb, Mailer: common.NopEmailSender{},
-		MetricsNamespace: "toko", MetricsEnabled: true,
-	})
-	require.NoError(t, err)
-
 	spec := loadSpec(t)
 	served := map[string]bool{}
-	for _, op := range routerOperations(t, app.Router) {
+	for _, op := range routerOperations(t, offlineRouter(t)) {
 		served[op] = true
 		if !spec.Has(op) {
 			t.Errorf("%s is served but missing from openapi.yaml", op)
@@ -74,6 +58,26 @@ func TestOpenAPIPathsMatchRouter(t *testing.T) {
 			t.Errorf("%s is in openapi.yaml but not served", op)
 		}
 	}
+}
+
+// offlineRouter builds the router of the API without a connection: the pool and
+// the Redis client are lazy, and a configured default tenant needs no lookup.
+func offlineRouter(t *testing.T) chi.Router {
+	t.Helper()
+	t.Setenv("TENANT_DEFAULT_ID", "00000000-0000-4000-8000-000000000001")
+	cfg, err := config.LoadForTests(map[string]string{"JWT_SECRET": "contract", "DATABASE_URL": "postgres://unused@127.0.0.1:1/unused", "REDIS_URL": "redis://127.0.0.1:1"})
+	require.NoError(t, err)
+	pool, err := pgxpool.New(context.Background(), cfg.DatabaseURL)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialerRetries: 1})
+	t.Cleanup(func() { _ = rdb.Close() })
+	app, err := newAPI(context.Background(), apiDeps{
+		Config: cfg, Logger: zerolog.Nop(), Pool: pool, Redis: rdb, Mailer: common.NopEmailSender{},
+		MetricsNamespace: "toko", MetricsEnabled: true,
+	})
+	require.NoError(t, err)
+	return app.Router
 }
 
 // routerOperations lists the routes of r as "METHOD /path", sorted.

@@ -1,6 +1,6 @@
 # Returns & Support
 
-> **Last Updated:** 2026-10-25
+> **Last Updated:** 2026-12-27
 
 Customer endpoints require authentication and tenant membership:
 
@@ -10,7 +10,7 @@ Customer endpoints require authentication and tenant membership:
 - `GET /api/v1/support/tickets/{ticketId}/messages`
 - `POST /api/v1/support/tickets/{ticketId}/messages`
 
-Admin workflows are available under `/api/v1/admin/returns` and `/api/v1/admin/support/tickets`, including status updates, refunds, message history, and agent messages. Both customer and admin ticket message endpoints return chronological transcripts.
+Admin workflows are available under `/api/v1/admin/returns` and `/api/v1/admin/support/tickets`, including status updates, refunds, message history, and agent messages. Both customer and admin ticket message endpoints return chronological transcripts. A ticket that does not exist, or belongs to another store or (for customers) another customer, is `404 NOT_FOUND` for its messages and its status.
 
 ## Idempotency-Key
 
@@ -24,8 +24,8 @@ Admin workflows are available under `/api/v1/admin/returns` and `/api/v1/admin/s
 - **Exception:** a 5xx response releases the key immediately, so the same key can be reused to
   retry a failed request (this applies to every route using the middleware). A handler panic,
   which ends as a 500, releases it too.
-- Keys are global, not scoped per user or route: generate a fresh key (e.g. a UUID) per logical
-  operation and reuse it only to retry that operation.
+- A key is scoped to the store, the user, the method and the path. Generate a fresh key (e.g. a
+  UUID) per logical operation and reuse it only to retry that operation.
 
 ## Returns
 
@@ -126,7 +126,7 @@ Errors (`{"error": {"code", "message", "details"}}`):
 | 409 | `REFUND_IN_PROGRESS` | another request for this return is calling the gateway (retry in about 60 s); or the previous attempt has an unknown outcome and the body `amount` differs from it (details `{refundId, pendingAmount}`: retry with that amount or without a body); or message "refund state requires reconciliation by an operator" (details `{refundId}`): the refunds row cannot be resolved by the API (payment provider changed since the unknown-outcome attempt, or no payment for an accepted refund); retrying does not help, an operator must reconcile it with the gateway |
 | 409 | `REFUND_UNSUPPORTED` | the payment provider has no refund support |
 | 409 | `IDEMPOTENT_REPLAY` | same `Idempotency-Key` within the TTL after a 2xx/4xx response |
-| 502 | `REFUND_FAILED` | gateway rejected or did not answer; `message` carries the gateway error. Details `{refundId, retryable}` (see below) |
+| 502 | `REFUND_FAILED` | gateway rejected or did not answer; `message` says which, with the gateway's error code (e.g. `INSUFFICIENT_BALANCE`). The gateway's own text is in the server log and in `refunds.failure_reason`. Details `{refundId, retryable}` (see below) |
 | 500 | `REFUND_RECORD_FAILED` | gateway accepted but local records were not finalised. Details `{refundId, providerRef}`. Retry the same request to complete it |
 | 500 | `INTERNAL` | database error before the gateway was called |
 

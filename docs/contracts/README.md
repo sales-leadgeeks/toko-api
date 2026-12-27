@@ -2,7 +2,7 @@
 
 **Version:** 0.3.0  
 **Base URL:** `https://api.toko.com/api/v1` (production) | `http://localhost:8080/api/v1` (development)  
-**Last Updated:** 2026-10-09
+**Last Updated:** 2026-12-27
 
 `openapi.yaml` is the source of truth; where a contract document and the spec disagree, the spec wins.
 
@@ -61,7 +61,7 @@ urutan error: [auth.md 1.12](auth.md#112-roles--permissions). Izin per endpoint:
 
 ## Error Handling
 
-Semua error response menggunakan format standar:
+Semua error response menggunakan format standar, termasuk endpoint yang tidak ada (`404`), method yang salah (`405`), CSRF (`403`), dan panic (`500`):
 
 ```json
 {
@@ -72,6 +72,26 @@ Semua error response menggunakan format standar:
   }
 }
 ```
+
+### Request ID
+
+Every response has an `X-Request-Id` header (readable cross-origin). The API takes
+over the id the request sent in the same header when it is at most 128 letters,
+digits or `._:/+=-`, and generates one otherwise. A `5xx` answer repeats it as
+`details.requestId`; the access log has the same id, so quote it when you report
+an error.
+
+`message` of a `5xx` is general. The cause is only in the server log.
+
+### Resources of others
+
+A resource of another customer or another store is answered exactly like one that
+does not exist: `404`, or the `400` of an unknown id when the id is in the body.
+Routes that need a signed-in user answer `403 TENANT_FORBIDDEN` when the user is
+not a member of the store in `X-Tenant-ID`. Orders, favorites, notifications,
+alerts, returns, tickets and the data export hold only the data of that store.
+Addresses, the profile, sessions, privacy and push settings belong to the
+account and are the same in every store.
 
 ### Common Error Codes
 
@@ -85,7 +105,10 @@ Semua error response menggunakan format standar:
 | `INTERNAL` | 500 | Server error |
 | `UNAVAILABLE` | 503 | Service sementara tidak tersedia |
 | `CART_EXPIRED` | 404 | Cart sudah expired |
-| `OUT_OF_STOCK` | 400 | Produk tidak tersedia |
+| `OUT_OF_STOCK` | 400 | Stok tidak cukup saat checkout (`details: {productId, slug}`) |
+| `METHOD_NOT_ALLOWED` | 405 | Method tidak didukung; lihat header `Allow` |
+| `CSRF_FAILED` | 403 | Token CSRF tidak ada atau tidak cocok; ambil cookie baru lalu ulangi |
+| `REQUEST_TIMEOUT` | 408 | Request dibatalkan sebelum dilayani |
 | `VOUCHER_INVALID` | 400 | Voucher tidak valid atau expired |
 | `VOUCHER_MIN_SPEND` | 400 | Tidak memenuhi minimum belanja |
 
@@ -126,12 +149,7 @@ Response:
 GET /health/live
 ```
 
-**Response:** `200 OK`
-```json
-{
-  "status": "ok"
-}
-```
+**Response:** `200 OK`, teks `ok`.
 
 ### 7.2 Readiness Probe
 
@@ -139,16 +157,12 @@ GET /health/live
 GET /health/ready
 ```
 
-**Response:** `200 OK` (service ready) atau `503 Service Unavailable`
+**Response:** `200 OK` (service ready) atau `503 Service Unavailable` bila salah satunya `unavailable`
 ```json
-{
-  "status": "ready",
-  "checks": {
-    "database": "ok",
-    "redis": "ok"
-  }
-}
+{ "db": "ok", "redis": "ok" }
 ```
+
+While the process starts or stops the answer is `503` with the error code `UNAVAILABLE`.
 
 ---
 

@@ -385,7 +385,7 @@ func (h *Handler) AdminCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateInput(input); err != nil {
-		common.JSONError(w, 400, "BAD_REQUEST", err.Error(), nil)
+		writeCampaignError(r.Context(), w, err, "failed to check campaign")
 		return
 	}
 	ctx := r.Context()
@@ -987,26 +987,26 @@ func checkItemPrices(items []productPrice, prices map[[16]byte]int64) error {
 
 func validateInput(input campaignInput) error {
 	if strings.TrimSpace(input.Name) == "" || strings.TrimSpace(input.Slug) == "" {
-		return errors.New("name and slug are required")
+		return &validationError{Message: "name and slug are required"}
 	}
 	if input.StartsAt.IsZero() || input.EndsAt.IsZero() || !input.EndsAt.After(input.StartsAt) {
-		return errors.New("startsAt and endsAt must define a valid range")
+		return &validationError{Message: "startsAt and endsAt must define a valid range"}
 	}
 	if len(input.Items) == 0 {
-		return errors.New("at least one item is required")
+		return &validationError{Message: "at least one item is required"}
 	}
 	seen := make(map[[16]byte]bool, len(input.Items))
 	for _, item := range input.Items {
 		productID, err := cart.ToUUID(item.ProductID)
 		if err != nil {
-			return errors.New("item productId is invalid")
+			return &validationError{Message: "item productId is invalid"}
 		}
 		if seen[productID.Bytes] {
-			return errors.New("duplicate productId in items")
+			return &validationError{Message: "duplicate productId in items"}
 		}
 		seen[productID.Bytes] = true
 		if item.SalePrice < 0 {
-			return errors.New("salePrice cannot be negative")
+			return &validationError{Message: "salePrice cannot be negative"}
 		}
 	}
 	return nil

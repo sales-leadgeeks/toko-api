@@ -1,6 +1,6 @@
 # Web Push Notification Endpoints
 
-> **Last Updated:** 2026-10-25
+> **Last Updated:** 2026-12-27
 
 Web push routes require authentication (`Authorization: Bearer <token>`). These endpoints manage browser push subscriptions and user notification preferences, and send real VAPID web push messages (RFC 8030/8291/8292, `aes128gcm`).
 
@@ -75,7 +75,7 @@ Registers a browser push subscription for the authenticated user.
 
 - `400 MISSING_FIELDS` — `endpoint` or a key is empty.
 - `400 INVALID_BODY` — malformed JSON, `endpoint` longer than 2048 bytes or a key longer than 512 bytes.
-- `400 INVALID_ENDPOINT` — the endpoint breaks the rules above. `details` is the reason only (for example `push: invalid subscription endpoint: scheme must be https`), never the endpoint itself.
+- `400 INVALID_ENDPOINT` — the endpoint breaks the rules above. `details` is `{ "field": "endpoint", "reason": "scheme must be https" }`: the reason only, never the endpoint itself.
 - `500 SUBSCRIBE_FAILED` — the subscription could not be stored.
 
 ---

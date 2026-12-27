@@ -84,17 +84,17 @@ func (h *AnalyticsHandler) Overview(w http.ResponseWriter, r *http.Request) {
 	tenantID := tenantIDFromContext(ctx)
 	stats, err := h.Q.AdminOrderStats(ctx, dbgen.AdminOrderStatsParams{TenantID: tenantID, StartAt: startAt, EndAt: endAt})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load order stats", nil)
+		common.WriteError(w, r, err, "load order stats")
 		return
 	}
 	customers, err := h.Q.AdminCountCustomers(ctx, tenantID)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to count customers", nil)
+		common.WriteError(w, r, err, "count customers")
 		return
 	}
 	products, err := h.Q.AdminCountProductsTotal(ctx, tenantID)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to count products", nil)
+		common.WriteError(w, r, err, "count products")
 		return
 	}
 	topRows, err := h.Q.AdminTopProductsByRevenue(ctx, dbgen.AdminTopProductsByRevenueParams{
@@ -104,12 +104,12 @@ func (h *AnalyticsHandler) Overview(w http.ResponseWriter, r *http.Request) {
 		LimitValue: 5,
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load top products", nil)
+		common.WriteError(w, r, err, "load top products")
 		return
 	}
 	stockCounts, err := h.stockStatusCounts(r)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to count low-stock products", nil)
+		common.WriteError(w, r, err, "count low-stock products")
 		return
 	}
 	top := make([]analyticsTopProductDTO, 0, len(topRows))

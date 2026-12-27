@@ -1,6 +1,6 @@
 # Favorites Endpoints
 
-> **Last Updated:** 2026-08-07
+> **Last Updated:** 2026-12-27
 
 All favorites endpoints require authentication.
 
@@ -60,6 +60,8 @@ Adds the product to favorites if it is not already favorited; otherwise removes 
 
 - `favorited: true` — the product was added (or is now favorited)
 - `favorited: false` — the product was removed (or is now not favorited)
+
+**Errors:** `400 INVALID_BODY`, `400 INVALID_PRODUCT_ID`, `404 NOT_FOUND` when no published product of the store has the id. A favorite whose product was unpublished since can still be removed.
 
 ---
 

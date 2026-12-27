@@ -115,13 +115,13 @@ func beginCatalogTx(ctx context.Context, pool TxBeginner) (pgx.Tx, error) {
 }
 
 // writeTxError maps a transaction failure to the bulk/import error contract.
-func writeTxError(w http.ResponseWriter, err error, what string) {
+func writeTxError(w http.ResponseWriter, r *http.Request, err error, action string) {
 	switch {
 	case isLockConflict(err):
 		common.JSONError(w, http.StatusConflict, "CONFLICT", "concurrent catalog change, retry", nil)
 	case isUniqueViolation(err):
 		common.JSONError(w, http.StatusConflict, "CONFLICT", "concurrent catalog change (unique value taken), retry", nil)
 	default:
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", what, nil)
+		common.WriteError(w, r, err, action)
 	}
 }

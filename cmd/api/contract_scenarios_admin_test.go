@@ -36,11 +36,11 @@ func (c *contract) staffOrders(order string) {
 // productImages covers the upload of product images and how the shop shows them.
 func (c *contract) productImages(item catalogItem) {
 	list, one := "/api/v1/admin/products/{id}/images", "/api/v1/admin/products/{id}/images/{imageId}"
-	file, fileType := multipartFile(c, "file", "a.jpg", "image/jpeg", mediafixture.JPEG(900, 600), "altText", "Tampak depan", "position", "0")
+	file, fileType := multipartBody("file", "a.jpg", "image/jpeg", mediafixture.JPEG(900, 600), "altText", "Tampak depan", "position", "0")
 	image := c.call(request{op: "POST " + list, path: []string{item.id}, as: c.owner, raw: file, contentType: fileType, want: 201}).str("data.id")
 	c.call(request{op: "POST " + list, path: []string{unknownID}, as: c.owner, raw: file, contentType: fileType, want: 404})
 	c.call(request{op: "POST " + list, path: []string{item.id}, as: c.owner, want: 400})
-	file, fileType = multipartFile(c, "file", "a.svg", "image/svg+xml", []byte("<svg/>"))
+	file, fileType = multipartBody("file", "a.svg", "image/svg+xml", []byte("<svg/>"))
 	c.call(request{op: "POST " + list, path: []string{item.id}, as: c.owner, raw: file, contentType: fileType, want: 415})
 	c.call(request{op: "GET " + list, path: []string{item.id}, as: c.owner, want: 200})
 	c.call(request{op: "PATCH " + one, path: []string{item.id, image}, as: c.owner, want: 200, body: obj{"altText": "Tampak samping", "position": 0}})
@@ -71,14 +71,14 @@ func (c *contract) staffCatalog() {
 	c.call(request{op: "POST /api/v1/admin/products/bulk/status", as: c.owner, want: 200, body: obj{"items": list{obj{"productId": item.id, "status": "draft"}}}})
 
 	export := c.call(request{op: "GET /api/v1/admin/products/export", as: c.owner, want: 200})
-	upload, uploadType := multipartFile(c, "file", "products.csv", "text/csv", export.raw)
+	upload, uploadType := multipartBody("file", "products.csv", "text/csv", export.raw)
 	c.call(request{op: "POST /api/v1/admin/products/import", query: "type=products&dryRun=true", as: c.owner, raw: upload, contentType: uploadType, want: 200})
 	for csv, want := range map[string]int{
 		"sku,stock\r\nSKU-" + item.slug + ",12\r\n": 200, // changes a row
 		"sku,stock\r\nunknown,12\r\n":               422,
 		"sku\r\n":                                   400,
 	} {
-		upload, uploadType = multipartFile(c, "file", "stock.csv", "text/csv", []byte(csv))
+		upload, uploadType = multipartBody("file", "stock.csv", "text/csv", []byte(csv))
 		c.call(request{op: "POST /api/v1/admin/products/import", query: "type=stock&dryRun=false", as: c.owner, raw: upload, contentType: uploadType, want: want})
 	}
 

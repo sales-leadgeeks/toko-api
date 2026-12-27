@@ -68,11 +68,11 @@ func (c *contract) storefront() {
 	c.call(request{op: "GET /api/v1/products/{id}/reviews/stats", path: []string{item.id}, want: 200})
 	c.call(request{op: "GET /api/v1/products/{id}/reviews/stats", path: []string{"unknown"}, want: 404})
 	review := c.db.Str(`SELECT id::text FROM reviews WHERE product_id = $1`, item.id)
-	photo, photoType := multipartFile(c, "photos", "foto.jpg", "image/jpeg", mediafixture.JPEG(40, 30))
+	photo, photoType := multipartBody("photos", "foto.jpg", "image/jpeg", mediafixture.JPEG(40, 30))
 	c.call(request{op: "POST /api/v1/products/{id}/reviews", path: []string{item.id}, as: c.owner, raw: photo, contentType: photoType, want: 400}) // no rating
-	photo, photoType = multipartFile(c, "photos", "foto.jpg", "image/jpeg", []byte("<html>"), "rating", "5")
+	photo, photoType = multipartBody("photos", "foto.jpg", "image/jpeg", []byte("<html>"), "rating", "5")
 	c.call(request{op: "POST /api/v1/products/{id}/reviews", path: []string{item.id}, as: c.owner, raw: photo, contentType: photoType, want: 415})
-	photo, photoType = multipartFile(c, "photos", "foto.jpg", "image/jpeg", mediafixture.JPEG(40, 30), "rating", "4", "comment", "Sesuai foto")
+	photo, photoType = multipartBody("photos", "foto.jpg", "image/jpeg", mediafixture.JPEG(40, 30), "rating", "4", "comment", "Sesuai foto")
 	c.call(request{op: "POST /api/v1/products/{id}/reviews", path: []string{item.id}, as: c.owner, raw: photo, contentType: photoType, want: 201})
 	c.call(request{op: "GET /api/v1/products/{id}/reviews", path: []string{item.id}, want: 200})
 	c.call(request{op: "POST /api/v1/reviews/{id}/vote", path: []string{review}, as: c.owner, want: 200, body: obj{"dir": "up"}})
@@ -207,8 +207,8 @@ func (c *contract) shopping() {
 	c.call(request{op: "GET /api/v1/payments/{orderId}/status", path: []string{manual}, as: c.customer, want: 200})
 	c.call(request{op: "GET /api/v1/payments/{orderId}/instructions", path: []string{manual}, as: c.customer, want: 200})
 	// The content decides what a file is, so this has to be a real PNG header.
-	proof, proofType := multipartFile(c, "proof", "proof.png", "image/png", append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 2<<20)...))
-	page, pageType := multipartFile(c, "proof", "proof.png", "image/png", []byte("<html><script>alert(1)</script>"))
+	proof, proofType := multipartBody("proof", "proof.png", "image/png", append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 2<<20)...))
+	page, pageType := multipartBody("proof", "proof.png", "image/png", []byte("<html><script>alert(1)</script>"))
 	c.call(request{op: "POST /api/v1/payments/{orderId}/proof", path: []string{manual}, as: c.customer, raw: page, contentType: pageType, want: 415})
 	c.call(request{op: "POST /api/v1/payments/{orderId}/proof", path: []string{unknownID}, as: c.customer, raw: proof, contentType: proofType, want: 404})
 	c.call(request{op: "POST /api/v1/payments/{orderId}/proof", path: []string{manual}, as: c.customer, raw: proof, contentType: proofType, want: 201})
@@ -288,21 +288,19 @@ func (c *contract) midtransCallback(order, status string) obj {
 	return obj{"order_id": order, "status_code": "200", "gross_amount": amount, "transaction_status": status, "signature_key": hex.EncodeToString(sum[:])}
 }
 
-func multipartFile(c *contract, field, name, contentType string, content []byte, fields ...string) ([]byte, string) {
-	c.t.Helper()
+// multipartBody is a form with one file. Writing to memory cannot fail.
+func multipartBody(field, name, contentType string, content []byte, fields ...string) ([]byte, string) {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
-	part, err := w.CreatePart(textproto.MIMEHeader{
+	part, _ := w.CreatePart(textproto.MIMEHeader{
 		"Content-Disposition": {fmt.Sprintf(`form-data; name="%s"; filename="%s"`, field, name)},
 		"Content-Type":        {contentType},
 	})
-	require.NoError(c.t, err)
-	_, err = part.Write(content)
-	require.NoError(c.t, err)
+	_, _ = part.Write(content)
 	for i := 0; i < len(fields); i += 2 {
-		require.NoError(c.t, w.WriteField(fields[i], fields[i+1]))
+		_ = w.WriteField(fields[i], fields[i+1])
 	}
-	require.NoError(c.t, w.Close())
+	_ = w.Close()
 	return buf.Bytes(), w.FormDataContentType()
 }
 

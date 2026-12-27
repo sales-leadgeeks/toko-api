@@ -2,16 +2,25 @@ package favorites
 
 import (
 	"context"
+	"errors"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/noah-isme/backend-toko/internal/db/gen"
+
+	"github.com/noah-isme/backend-toko/internal/catalog"
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 )
 
 type Service struct {
 	Q *dbgen.Queries
 }
 
+// Add marks a published product of the store as a favorite. Any other product is
+// a 404.
 func (s *Service) Add(ctx context.Context, userID, productID, tenantID pgtype.UUID) error {
+	if _, err := catalog.PublishedProductID(ctx, s.Q, tenantID, productID.String()); err != nil {
+		return err
+	}
 	return s.Q.AddFavorite(ctx, dbgen.AddFavoriteParams{
 		UserID:    userID,
 		ProductID: productID,
@@ -45,8 +54,8 @@ func (s *Service) Check(ctx context.Context, userID, productID, tenantID pgtype.
 		ProductID: productID,
 		TenantID:  tenantID,
 	})
-	if err != nil {
-		return false, nil // Assume no rows means false, but need to check pgx.ErrNoRows if CheckFavorite returns error on no rows
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
 	}
-	return true, nil
+	return err == nil, err
 }

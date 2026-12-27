@@ -26,7 +26,7 @@ func (h *Handler) Subscribe(w http.ResponseWriter, r *http.Request) {
 
 	var req subscribeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		common.JSONError(w, http.StatusBadRequest, "INVALID_BODY", "invalid request body", err.Error())
+		common.JSONError(w, http.StatusBadRequest, "INVALID_BODY", "invalid request body", nil)
 		return
 	}
 
@@ -38,7 +38,7 @@ func (h *Handler) Subscribe(w http.ResponseWriter, r *http.Request) {
 
 	sub, err := h.Svc.Subscribe(ctx, tenantID, req.Email)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+		common.WriteError(w, r, err, "subscribe to the newsletter")
 		return
 	}
 
@@ -75,7 +75,7 @@ func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) {
 
 	items, total, err := h.Svc.List(ctx, tenantID, limit, offset)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list newsletter subscribers", err.Error())
+		common.WriteCodedError(w, r, err, "INTERNAL_ERROR", "list newsletter subscribers")
 		return
 	}
 

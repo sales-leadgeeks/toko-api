@@ -169,7 +169,7 @@ sequenceDiagram
     Handler-->>Client: JSON response
 ```
 
-The API middleware stack is ordered as request ID, client IP, recovery, route pattern, in-flight limit, optional tracing and metrics, request logging, security headers, CORS, body limit, and CSRF. The `/api/v1` router then applies rate limits and tenant resolution; authentication and active-membership checks are route-specific, so public catalog and webhook routes remain unauthenticated.
+The API middleware stack is ordered as request ID, recovery, route pattern, in-flight limit, optional tracing and metrics, request logging, recovery again (so that logs and metrics see the 500 of a panic), security headers, CORS, body limit, and CSRF. The `/api/v1` router then applies rate limits and tenant resolution; authentication and active-membership checks are route-specific, so public catalog and webhook routes remain unauthenticated.
 
 ## Deployment Architecture
 

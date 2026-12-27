@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/rs/zerolog"
 
 	"github.com/noah-isme/backend-toko/internal/common"
 )
@@ -37,7 +36,7 @@ func (h *Handler) GetProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, r, err, "GET_FAILED", "failed to get loyalty profile")
+		common.WriteCodedError(w, r, err, "GET_FAILED", "get loyalty profile")
 		return
 	}
 	common.JSON(w, http.StatusOK, profile)
@@ -59,7 +58,7 @@ func (h *Handler) GetTransactions(w http.ResponseWriter, r *http.Request) {
 
 	rows, total, err := h.Svc.GetTransactions(r.Context(), userID, kind, int32(page), int32(limit))
 	if err != nil {
-		writeError(w, r, err, "LIST_FAILED", "failed to list transactions")
+		common.WriteCodedError(w, r, err, "LIST_FAILED", "list transactions")
 		return
 	}
 	if rows == nil {
@@ -95,7 +94,7 @@ func (h *Handler) RedeemReward(w http.ResponseWriter, r *http.Request) {
 	}
 	redemption, err := h.Svc.Redeem(r.Context(), userID, req.RewardID, strings.TrimSpace(r.Header.Get("Idempotency-Key")))
 	if err != nil {
-		writeError(w, r, err, "REDEEM_FAILED", "failed to redeem reward")
+		common.WriteCodedError(w, r, err, "REDEEM_FAILED", "redeem reward")
 		return
 	}
 	if redemption.Replayed {
@@ -117,16 +116,4 @@ func requestUser(w http.ResponseWriter, r *http.Request) (pgtype.UUID, bool) {
 		return pgtype.UUID{}, false
 	}
 	return pgtype.UUID{Bytes: parsed, Valid: true}, true
-}
-
-// writeError answers an AppError as it is. Any other error is logged and answered
-// with a general 500.
-func writeError(w http.ResponseWriter, r *http.Request, err error, code, message string) {
-	var appErr *common.AppError
-	if errors.As(err, &appErr) {
-		common.JSONError(w, appErr.HTTPStatus, appErr.Code, appErr.Message, appErr.Details)
-		return
-	}
-	zerolog.Ctx(r.Context()).Error().Err(err).Msg(message)
-	common.JSONError(w, http.StatusInternalServerError, code, message, nil)
 }

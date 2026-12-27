@@ -1,13 +1,24 @@
 # Cart Endpoints
 
-> **Last Updated:** 2026-08-07
+> **Last Updated:** 2026-12-27
 
 **Idempotency-Key.** The cart write routes (`POST /carts`, `POST /carts/{cartId}/items`, `PATCH`/`DELETE /carts/{cartId}/items/{itemId}`, `POST /carts/{cartId}/apply-voucher`, `DELETE /carts/{cartId}/voucher`, `POST /carts/{cartId}/quote/shipping`, `POST /carts/{cartId}/quote/tax`, `POST /carts/merge`) accept an optional `Idempotency-Key` header:
 
 - Same key while the first request is still in flight, or after it succeeded (status < 400): `409 IDEMPOTENT_REPLAY` (`{"error":{"code":"IDEMPOTENT_REPLAY","message":"duplicate request"}}`); the handler does not run again. The key is kept for `IDEMPOTENCY_TTL_SEC` (default 600 s).
 - A non-2xx response (or a server panic) releases the key, so a retry with the same key reaches the handler again.
 - If the idempotency store (Redis) is unavailable the request is served **without** idempotency rather than failing (fail open; logged and counted in `toko_idempotency_fail_open_total`).
-- The server key is the hash of the header value only (not scoped to user, tenant or path), so clients must make keys unique, e.g. `<purpose>:<resourceId>:<uuid>`.
+- A key is scoped to the store, the signed-in user, the method and the path.
+
+**Who may use a cart.** A guest cart belongs to nobody: whoever has its id may use it. Merging it (3.10) or signing in gives a cart that belongs to a customer. Send the bearer token on every cart request of a signed-in customer.
+
+| Request on a customer's cart | Answer |
+|---|---|
+| Token of that customer | served |
+| Token of somebody else | `404 NOT_FOUND`, like a cart that does not exist |
+| No token, or one that is not valid: `GET /carts/{cartId}`, `POST .../apply-voucher`, `DELETE .../voucher` | served |
+| No token, or one that is not valid: every other cart request | `401 UNAUTHORIZED`: refresh the token and send the request again |
+
+A cart of another store is `404 NOT_FOUND`. An id that is not a UUID is `400 BAD_REQUEST`.
 
 ## 3.1 Create Cart (Guest)
 
@@ -101,9 +112,9 @@ Authorization: Bearer <token> (optional untuk guest)
 Returns updated cart (sama dengan Get Cart response)
 
 **Error Cases:**
-- `OUT_OF_STOCK`: Qty melebihi stock available
-- `CART_EXPIRED`: Cart sudah expired
-- `NOT_FOUND`: Product/variant tidak ditemukan
+- `400 BAD_REQUEST`: id tidak valid, `qty` tidak positif, qty melebihi stock (`"variant out of stock"`, `"requested quantity exceeds available stock"`), atau produk tidak dijual (`"product is not available"`)
+- `404 NOT_FOUND`: cart, product atau variant tidak ditemukan
+- `401 UNAUTHORIZED`: cart milik customer dan request tanpa token yang valid
 
 ---
 
@@ -124,6 +135,8 @@ Content-Type: application/json
 **Response:** `200 OK`
 Returns updated cart
 
+**Error Cases:** sama dengan 3.3; `404 NOT_FOUND` juga bila item tidak ada di cart ini.
+
 ---
 
 ## 3.5 Remove Cart Item
@@ -133,7 +146,7 @@ DELETE /api/v1/carts/{cartId}/items/{itemId}
 ```
 
 **Response:** `200 OK`
-Returns updated cart
+Returns updated cart, also when the item was already gone.
 
 ---
 
@@ -235,7 +248,7 @@ Rates come from the same server-side quoter (15-minute cache) that `POST /checko
 }
 ```
 
-**Errors:** `400 BAD_REQUEST` (missing destination, empty or unsupported courier, invalid cart id), `404 NOT_FOUND` (cart), `502 SHIPPING_ERROR` (provider failure), `503 UNAVAILABLE` (no shipping provider configured).
+**Errors:** `400 BAD_REQUEST` (missing destination, empty or unsupported courier, invalid cart id), `401 UNAUTHORIZED` and `404 NOT_FOUND` (cart, see above), `502 SHIPPING_ERROR` (provider failure), `503 UNAVAILABLE` (no shipping provider configured).
 
 **Supported Couriers:**
 - `jne` - JNE
@@ -291,5 +304,6 @@ Authorization: Bearer <token>
 
 **Notes:**
 - Gunakan endpoint ini setelah user login
-- Guest cart akan di-merge ke user cart
-- Duplicate items akan di-increment quantity-nya
+- Guest cart akan di-merge ke user cart, lalu menjadi milik customer dan expired
+- Item yang sama di kedua cart memakai quantity yang lebih besar
+- Merge cart aktif milik customer sendiri tidak mengubah apa pun

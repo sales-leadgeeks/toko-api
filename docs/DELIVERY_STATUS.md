@@ -42,10 +42,10 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | C2 | Review helpful vote | done | migration 000078; `internal/reviews/reviews_test.go` |
 | C3 | Search: saved, suggestions, trending | done | migration 000081; `internal/search/search_test.go`; worker job `search_alerts` |
 | C4 | Storefront schemas compared with real responses | done | contract check without known mismatch; storefront real-API E2E 13 of 13 at `f336d39` |
-| S1 | Authorization and tenancy tests on every route | todo | |
+| S1 | Authorization and tenancy tests on every route | done | `cmd/api/access_matrix_test.go` with one entry per route in `access_routes_test.go`, `TestCartOwnership`; `tenant_guard` checks customer queries too |
 | S2 | Session, reset, CSRF, CORS, limits, uploads, webhooks | done | `internal/auth/auth_integration_test.go`, `internal/security/*_test.go`, `internal/payment/proof_test.go`, `TestUploadProofIntegration`, `TestHttpClientTargets`; OP-10, OP-11, OP-12 |
 | S3 | Two-factor sign-in for staff | done | `STAFF_2FA_ENABLED` (off); migration 000082; `TestTwoFactorIntegration`, RFC 6238 vectors, contract scenario; OP-09 |
-| S4 | Error responses | todo | |
+| S4 | Error responses | done | `TestErrorAnswers`, `TestErrorAnswersHoldNoErrorText` |
 | S5 | Data protection checklist | done | `docs/ops/DATA_PROTECTION.md`; migrations 000083-000084; `internal/privacy/privacy_test.go`, `TestExportCoversEveryTable`; OP-13 |
 | S6 | `govulncheck` and secret scanning in CI | todo | |
 | S7 | Shutdown, timeouts, retries, Redis loss, job metrics | todo | |
@@ -123,3 +123,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 - 2026-12-27: The search stays in Postgres behind the `catalog.QueryProvider`
   interface. Brand and category names are part of the stored search text; the worker
   writes it for older products, so the migration does not rewrite the table.
+- 2026-12-27: A new route needs an entry in the access matrix, which sends it as every
+  role, as another store and as another customer. The test fails without one.
+- 2026-12-27: The data export covers the account in all stores, since the account is one
+  person. Every other customer query names the store.

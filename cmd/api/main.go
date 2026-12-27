@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/redis/go-redis/extra/redisotel/v9"
@@ -418,7 +417,6 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		CacheTTL:          cfg.ShippingQuoteCacheTTL,
 	}
 	cartHandler := &cart.Handler{
-		Q:        queries,
 		Svc:      cartSvc,
 		Quoter:   shippingQuoter,
 		TaxBps:   cfg.PricingTaxRateBPS,
@@ -886,8 +884,11 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	inflightSem := make(chan struct{}, maxInFlight)
 
 	r := chi.NewRouter()
-	r.Use(middleware.RequestID)
-	r.Use(middleware.Recoverer)
+	// Set before any route is mounted, so subrouters answer the same way.
+	r.NotFound(routeNotFound)
+	r.MethodNotAllowed(methodNotAllowed)
+	r.Use(obs.RequestID)
+	r.Use(obs.Recoverer(logger))
 	r.Use(security.TrustedProxies(cfg.TrustedProxies))
 	r.Use(obs.RoutePatternMiddleware)
 	r.Use(func(next http.Handler) http.Handler {
@@ -897,7 +898,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 				defer func() { <-inflightSem }()
 				next.ServeHTTP(w, req)
 			case <-req.Context().Done():
-				http.Error(w, "request cancelled", http.StatusRequestTimeout)
+				common.JSONError(w, http.StatusRequestTimeout, "REQUEST_TIMEOUT", "the request was cancelled before it was served", nil)
 			}
 		})
 	})
@@ -908,6 +909,8 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		r.Use(obs.HTTPObs{Metrics: httpMetrics}.Middleware)
 	}
 	r.Use(obs.RequestLogger{Logger: logger}.Middleware)
+	// A second time, inside the metrics and the access log, so they see the 500.
+	r.Use(obs.Recoverer(logger))
 	r.Use(securityHeaders.Middleware)
 	if strings.TrimSpace(corsOrigins) != "" {
 		r.Use(security.AllowCORS(corsOrigins))
@@ -1063,7 +1066,10 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		})
 
 		v.Route("/carts", func(c chi.Router) {
-			c.With(authMiddleware.Authenticate).Get("/", cartHandler.GetActive)
+			// Guests use carts too, so a token is read when there is one: it
+			// decides which customer's cart the request may use.
+			c.Use(authMiddleware.Authenticate)
+			c.Get("/", cartHandler.GetActive)
 			c.Get("/{id}", cartHandler.Get)
 			c.Group(func(g chi.Router) {
 				g.Use(idem.Middleware)
@@ -1175,6 +1181,21 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	}
 
 	return &api{Router: r, Alerts: alertsRunner, AlertsMail: alertsMailRunner, Background: background}, nil
+}
+
+func routeNotFound(w http.ResponseWriter, _ *http.Request) {
+	common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "no such endpoint", nil)
+}
+
+func methodNotAllowed(w http.ResponseWriter, r *http.Request) {
+	if rctx := chi.RouteContext(r.Context()); rctx != nil && rctx.Routes != nil {
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+			if rctx.Routes.Match(chi.NewRouteContext(), method, r.URL.Path) {
+				w.Header().Add("Allow", method)
+			}
+		}
+	}
+	common.JSONError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "the endpoint does not support this method", nil)
 }
 
 type readinessChecker struct {
@@ -1298,7 +1319,7 @@ func protectPprof(handler http.Handler, user, pass string) http.Handler {
 		u, p, ok := r.BasicAuth()
 		if !ok || subtle.ConstantTimeCompare([]byte(u), []byte(user)) != 1 || subtle.ConstantTimeCompare([]byte(p), []byte(pass)) != 1 {
 			w.Header().Set("WWW-Authenticate", "Basic realm=restricted")
-			http.Error(w, "unauthorised", http.StatusUnauthorized)
+			common.JSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required", nil)
 			return
 		}
 		handler.ServeHTTP(w, r)

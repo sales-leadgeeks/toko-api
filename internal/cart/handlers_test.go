@@ -99,7 +99,7 @@ func (fakeVoucherDB) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
 }
 
 func TestApplyVoucherUnknownCodeIs400VoucherInvalid(t *testing.T) {
-	svc := &Service{Q: dbgen.New(fakeVoucherDB{})}
+	svc := &Service{Q: dbgen.New(fakeVoucherDB{}), DefaultTenantID: pgtype.UUID{Bytes: uuid.New(), Valid: true}}
 	h := &Handler{Svc: svc}
 	r := chi.NewRouter()
 	r.Post("/carts/{id}/apply-voucher", h.ApplyVoucher)

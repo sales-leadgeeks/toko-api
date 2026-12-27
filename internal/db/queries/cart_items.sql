@@ -20,9 +20,10 @@ RETURNING id, cart_id, product_id, variant_id, title, slug, qty, unit_price, sub
 
 -- name: UpdateCartItemQty :one
 UPDATE cart_items
-SET qty = $2,
-    subtotal = $3
-WHERE id = $1
+SET qty = sqlc.arg(qty),
+    subtotal = sqlc.arg(subtotal)
+WHERE id = sqlc.arg(id)
+  AND cart_id = sqlc.arg(cart_id)
 RETURNING id, cart_id, product_id, variant_id, title, slug, qty, unit_price, subtotal, campaign_id;
 
 -- name: DeleteCartItem :exec
@@ -39,11 +40,11 @@ WHERE cart_id = $1
   AND (campaign_id IS NOT DISTINCT FROM $4)
 LIMIT 1;
 
--- name: GetCartItemByID :one
+-- name: GetCartItem :one
 SELECT id, cart_id, product_id, variant_id, title, slug, qty, unit_price, subtotal, campaign_id
 FROM cart_items
-WHERE id = $1
-LIMIT 1;
+WHERE id = sqlc.arg(id)
+  AND cart_id = sqlc.arg(cart_id);
 
 -- name: LockCartItems :many
 -- Freezes the lines while checkout prices and orders them. A quantity change that

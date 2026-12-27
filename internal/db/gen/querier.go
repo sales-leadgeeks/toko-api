@@ -184,7 +184,7 @@ type Querier interface {
 	CountNewsletterSubscribers(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountNotifications(ctx context.Context, arg CountNotificationsParams) (int64, error)
 	CountOrderItems(ctx context.Context, orderID pgtype.UUID) (int64, error)
-	CountOrdersForUser(ctx context.Context, userID pgtype.UUID) (int64, error)
+	CountOrdersForUser(ctx context.Context, arg CountOrdersForUserParams) (int64, error)
 	// Run it after LockOrderForProof, as a statement of its own: only then does it
 	// see the proofs of the request the lock waited for.
 	CountPaymentProofs(ctx context.Context, orderID pgtype.UUID) (int64, error)
@@ -310,7 +310,7 @@ type Querier interface {
 	// Checkout locks the cart first, so two checkouts of one cart run one after the
 	// other. Carts come before orders in the lock order of internal/reservation.
 	GetCartByIDForUpdate(ctx context.Context, arg GetCartByIDForUpdateParams) (Cart, error)
-	GetCartItemByID(ctx context.Context, id pgtype.UUID) (CartItem, error)
+	GetCartItem(ctx context.Context, arg GetCartItemParams) (CartItem, error)
 	GetCategoryByID(ctx context.Context, arg GetCategoryByIDParams) (GetCategoryByIDRow, error)
 	GetCategoryBySlug(ctx context.Context, arg GetCategoryBySlugParams) (GetCategoryBySlugRow, error)
 	// The payment that describes the order to people: a captured payment (PAID or
@@ -688,6 +688,7 @@ type Querier interface {
 	// Titles that start with the text first, then by units sold.
 	SuggestProducts(ctx context.Context, arg SuggestProductsParams) ([]SuggestProductsRow, error)
 	TouchCart(ctx context.Context, arg TouchCartParams) error
+	// Gives a guest cart to the customer it was merged for.
 	TransferCartToUser(ctx context.Context, arg TransferCartToUserParams) error
 	TransitionInventoryReservation(ctx context.Context, arg TransitionInventoryReservationParams) (InventoryReservation, error)
 	// Keeps the $2 most recently (re)subscribed subscriptions of a user and

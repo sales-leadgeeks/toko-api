@@ -89,7 +89,7 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 	ok, err := h.Replay.SetNX(r.Context(), key, "1", h.ReplayTTL).Result()
 	if err != nil {
 		span.RecordError(err)
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "replay protection failed", nil)
+		common.WriteError(w, r, err, "check callback replay")
 		return
 	}
 	if !ok {
@@ -100,7 +100,7 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 	payload, err := decodeWebhookPayload(body, r)
 	if err != nil {
 		span.RecordError(err)
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read courier callback")
 		return
 	}
 	orderID, err := parseUUID(payload.OrderID)
@@ -121,7 +121,7 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, ErrInvalidShipmentTransition):
 			span.RecordError(err)
-			common.JSONError(w, http.StatusConflict, "INVALID_STATE", err.Error(), nil)
+			common.JSONError(w, http.StatusConflict, "INVALID_STATE", "invalid shipment status transition", nil)
 			return
 		case errors.Is(err, pgx.ErrNoRows):
 			span.RecordError(err)
@@ -129,7 +129,7 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 			return
 		default:
 			span.RecordError(err)
-			common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to record shipment event", nil)
+			common.WriteError(w, r, err, "record shipment event")
 			return
 		}
 	}
@@ -192,10 +192,10 @@ func decodeWebhookPayload(body []byte, r *http.Request) (webhookPayload, error) 
 		}
 	}
 	if payload.OrderID == "" {
-		return webhookPayload{}, errors.New("orderId is required")
+		return webhookPayload{}, common.ErrBadRequest("orderId is required")
 	}
 	if payload.ExternalStatus == "" {
-		return webhookPayload{}, errors.New("status is required")
+		return webhookPayload{}, common.ErrBadRequest("status is required")
 	}
 	return payload, nil
 }
