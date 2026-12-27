@@ -264,7 +264,6 @@ Returns products from the same category as the specified product (excluding the 
 
 ```http
 GET /api/v1/recommendations/personalized?limit=10
-Authorization: Bearer <access_token>
 ```
 
 **Query Parameters:**
@@ -289,9 +288,7 @@ Authorization: Bearer <access_token>
 }
 ```
 
-**Response:** `401 Unauthorized` — Missing or invalid access token.
-
-Returns personalized product recommendations for the authenticated user based on their browsing history (viewed categories and brands). Falls back to trending products for anonymous users.
+Public. A token is accepted but not read yet, so every caller currently gets the trending products of 2.7.
 
 ---
 
