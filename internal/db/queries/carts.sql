@@ -11,11 +11,13 @@ WHERE id = sqlc.arg(id)
 LIMIT 1;
 
 -- name: GetActiveCartByUser :one
+-- now() is the start of the transaction: a cart that another one has ended since would
+-- still count as active.
 SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 FROM carts
 WHERE user_id = sqlc.arg(user_id)
   AND tenant_id = sqlc.arg(tenant_id)
-  AND (expires_at IS NULL OR expires_at > now())
+  AND (expires_at IS NULL OR expires_at > clock_timestamp())
 ORDER BY updated_at DESC
 LIMIT 1;
 
@@ -24,7 +26,7 @@ SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expir
 FROM carts
 WHERE anon_id = sqlc.arg(anon_id)
   AND tenant_id = sqlc.arg(tenant_id)
-  AND (expires_at IS NULL OR expires_at > now())
+  AND (expires_at IS NULL OR expires_at > clock_timestamp())
 ORDER BY updated_at DESC
 LIMIT 1;
 
@@ -54,7 +56,7 @@ WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id);
 -- customer and no longer holds a voucher.
 UPDATE carts
 SET user_id = sqlc.arg(user_id), anon_id = NULL, applied_voucher_code = NULL,
-    expires_at = sqlc.arg(ended_at), updated_at = now()
+    expires_at = clock_timestamp(), updated_at = now()
 WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id)
   AND (user_id IS NULL OR user_id = sqlc.arg(user_id));
 

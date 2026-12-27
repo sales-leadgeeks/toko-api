@@ -388,6 +388,8 @@ type Querier interface {
 	ForgetUserInReturns(ctx context.Context, userID pgtype.UUID) error
 	ForgetUserInVoucherUsages(ctx context.Context, userID pgtype.UUID) error
 	GetActiveCartByAnon(ctx context.Context, arg GetActiveCartByAnonParams) (Cart, error)
+	// now() is the start of the transaction: a cart that another one has ended since would
+	// still count as active.
 	GetActiveCartByUser(ctx context.Context, arg GetActiveCartByUserParams) (Cart, error)
 	GetActiveRewards(ctx context.Context) ([]LoyaltyReward, error)
 	GetAddressByID(ctx context.Context, arg GetAddressByIDParams) (Address, error)

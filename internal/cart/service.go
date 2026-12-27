@@ -552,7 +552,7 @@ func (s *Service) merge(ctx context.Context, guestCart, userCart dbgen.Cart, use
 		return fmt.Errorf("touch cart: %w", err)
 	}
 	if err := s.Q.EndMergedCart(ctx, dbgen.EndMergedCartParams{
-		ID: guestCart.ID, TenantID: guestCart.TenantID, UserID: userID, EndedAt: pgtype.Timestamptz{Time: s.now(), Valid: true},
+		ID: guestCart.ID, TenantID: guestCart.TenantID, UserID: userID,
 	}); err != nil {
 		return fmt.Errorf("end guest cart: %w", err)
 	}

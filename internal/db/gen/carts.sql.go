@@ -81,27 +81,21 @@ func (q *Queries) DeleteOldGuestCartLines(ctx context.Context, before pgtype.Tim
 const endMergedCart = `-- name: EndMergedCart :exec
 UPDATE carts
 SET user_id = $1, anon_id = NULL, applied_voucher_code = NULL,
-    expires_at = $2, updated_at = now()
-WHERE id = $3 AND tenant_id = $4
+    expires_at = clock_timestamp(), updated_at = now()
+WHERE id = $2 AND tenant_id = $3
   AND (user_id IS NULL OR user_id = $1)
 `
 
 type EndMergedCartParams struct {
-	UserID   pgtype.UUID        `json:"user_id"`
-	EndedAt  pgtype.Timestamptz `json:"ended_at"`
-	ID       pgtype.UUID        `json:"id"`
-	TenantID pgtype.UUID        `json:"tenant_id"`
+	UserID   pgtype.UUID `json:"user_id"`
+	ID       pgtype.UUID `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
 }
 
 // A guest cart whose lines moved to the customer's cart: it ends now, belongs to the
 // customer and no longer holds a voucher.
 func (q *Queries) EndMergedCart(ctx context.Context, arg EndMergedCartParams) error {
-	_, err := q.db.Exec(ctx, endMergedCart,
-		arg.UserID,
-		arg.EndedAt,
-		arg.ID,
-		arg.TenantID,
-	)
+	_, err := q.db.Exec(ctx, endMergedCart, arg.UserID, arg.ID, arg.TenantID)
 	return err
 }
 
@@ -128,7 +122,7 @@ SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expir
 FROM carts
 WHERE anon_id = $1
   AND tenant_id = $2
-  AND (expires_at IS NULL OR expires_at > now())
+  AND (expires_at IS NULL OR expires_at > clock_timestamp())
 ORDER BY updated_at DESC
 LIMIT 1
 `
@@ -160,7 +154,7 @@ SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expir
 FROM carts
 WHERE user_id = $1
   AND tenant_id = $2
-  AND (expires_at IS NULL OR expires_at > now())
+  AND (expires_at IS NULL OR expires_at > clock_timestamp())
 ORDER BY updated_at DESC
 LIMIT 1
 `
@@ -170,6 +164,8 @@ type GetActiveCartByUserParams struct {
 	TenantID pgtype.UUID `json:"tenant_id"`
 }
 
+// now() is the start of the transaction: a cart that another one has ended since would
+// still count as active.
 func (q *Queries) GetActiveCartByUser(ctx context.Context, arg GetActiveCartByUserParams) (Cart, error) {
 	row := q.db.QueryRow(ctx, getActiveCartByUser, arg.UserID, arg.TenantID)
 	var i Cart

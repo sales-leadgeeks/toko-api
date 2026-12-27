@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/noah-isme/backend-toko/internal/common"
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 	"github.com/noah-isme/backend-toko/internal/testutil/pgfixture"
 )
@@ -76,6 +77,29 @@ func TestMergingAtOnceMovesTheLinesOnce(t *testing.T) {
 	})
 	require.Equal(t, "1 3", e.d.Str(`SELECT count(*) || ' ' || sum(qty) FROM cart_items WHERE cart_id = $1`, own.ID))
 	require.Equal(t, 1, e.d.Int(`SELECT count(*) FROM carts WHERE id = $1 AND user_id::text = $2 AND expires_at <= now()`, guest.ID, e.user))
+}
+
+// A request that began before a merge must not take the ended guest cart for the customer's.
+func TestAMergedCartIsNotActiveForAnOlderTransaction(t *testing.T) {
+	e := newCartEnv(t)
+	own, err := e.svc.EnsureCart(e.ctx, &e.user, nil)
+	require.NoError(t, err)
+	anon := "guest-2"
+	guest, err := e.svc.EnsureCart(e.ctx, nil, &anon)
+	require.NoError(t, err)
+	tx, err := e.d.Pool.Begin(e.ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(e.ctx) }()
+	_, err = tx.Exec(e.ctx, `SELECT 1`)
+	require.NoError(t, err)
+	_, err = e.svc.Merge(e.ctx, guest.ID.String(), e.user)
+	require.NoError(t, err)
+	e.d.Str(`UPDATE carts SET updated_at = updated_at - interval '1 minute' WHERE id = $1 RETURNING 'ok'`, own.ID) // both have the time of the merge
+	user, ok := common.ParseUUID(e.user)
+	require.True(t, ok)
+	found, err := e.d.Q.WithTx(tx).GetActiveCartByUser(e.ctx, dbgen.GetActiveCartByUserParams{UserID: user, TenantID: own.TenantID})
+	require.NoError(t, err)
+	require.Equal(t, own.ID, found.ID)
 }
 
 // A reminder counts from the last change. Opening the shop must not look like one.
