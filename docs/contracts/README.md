@@ -21,6 +21,7 @@
 - [User Addresses](user.md)
 - [Privacy & Account](privacy.md)
 - [Returns & Support](customer-operations.md)
+- [Live Updates](realtime.md) (order status and support chat)
 - [Tenant Operations](operations.md)
 - [Reviews](reviews.md)
 - [Product Q&A](qa.md)

@@ -160,6 +160,9 @@ func accessRoutes() []route {
 		{op: "POST /api/v1/support/tickets", access: member, body: obj{"subject": "Help", "message": "Hello", "orderId": "$order"}, want: 201, owned: true},
 		{op: "GET /api/v1/support/tickets/{ticketId}/messages", access: member, path: id("$ticket"), want: 200, owned: true},
 		{op: "POST /api/v1/support/tickets/{ticketId}/messages", access: member, path: id("$ticket"), body: obj{"message": "Hello?"}, want: 201, owned: true},
+		{op: "GET /api/v1/support/tickets/{ticketId}/events", access: member, path: id("$ticket"), want: 200, owned: true},
+		{op: "POST /api/v1/support/tickets/{ticketId}/read", access: member, path: id("$ticket"), want: 204, owned: true},
+		{op: "GET /api/v1/orders/{orderId}/events", access: member, path: id("$order"), want: 200, owned: true},
 		{op: "GET /api/v1/tenant", access: member, want: 200},
 		{op: "POST /api/v1/onboarding", access: member, body: obj{"name": "New store", "slug": "$new"}, want: 201},
 
@@ -224,6 +227,8 @@ func staffRoutes() []route {
 		{op: "GET /api/v1/admin/support/tickets/{ticketId}/messages", path: id("$ticket"), want: 200},
 		{op: "POST /api/v1/admin/support/tickets/{ticketId}/messages", path: id("$ticket"), body: obj{"message": "Hello"}, want: 201},
 		{op: "PATCH /api/v1/admin/support/tickets/{ticketId}", path: id("$ticket"), body: obj{"status": "CLOSED"}, want: 200},
+		{op: "GET /api/v1/admin/support/tickets/{ticketId}/events", path: id("$ticket"), want: 200},
+		{op: "POST /api/v1/admin/support/tickets/{ticketId}/read", path: id("$ticket"), want: 204},
 
 		// Settings and staff.
 		{op: "GET /api/v1/admin/settings", want: 200},

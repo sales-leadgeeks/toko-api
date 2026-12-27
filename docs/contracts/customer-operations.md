@@ -9,6 +9,7 @@ Customer endpoints require authentication and tenant membership:
 - `GET/POST /api/v1/support/tickets`
 - `GET /api/v1/support/tickets/{ticketId}/messages`
 - `POST /api/v1/support/tickets/{ticketId}/messages`
+- `GET /api/v1/support/tickets/{ticketId}/events`, `POST /api/v1/support/tickets/{ticketId}/read`: see [Live Updates](realtime.md)
 
 Admin workflows are available under `/api/v1/admin/returns` and `/api/v1/admin/support/tickets`, including status updates, refunds, message history, and agent messages. Both customer and admin ticket message endpoints return chronological transcripts. A ticket that does not exist, or belongs to another store or (for customers) another customer, is `404 NOT_FOUND` for its messages and its status.
 

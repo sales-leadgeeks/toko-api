@@ -9,6 +9,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/analytics"
 	"github.com/noah-isme/backend-toko/internal/audit"
 	"github.com/noah-isme/backend-toko/internal/campaign"
+	"github.com/noah-isme/backend-toko/internal/features"
 	"github.com/noah-isme/backend-toko/internal/invoice"
 	"github.com/noah-isme/backend-toko/internal/newsletter"
 	"github.com/noah-isme/backend-toko/internal/notify"
@@ -19,6 +20,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/rbac"
 	"github.com/noah-isme/backend-toko/internal/reviews"
 	"github.com/noah-isme/backend-toko/internal/shipping"
+	"github.com/noah-isme/backend-toko/internal/support"
 	"github.com/noah-isme/backend-toko/internal/voucher"
 )
 
@@ -47,6 +49,8 @@ type adminDeps struct {
 	Queue          *queue.AdminHandler
 	AuditLogs      audit.Handler
 	Platform       *platform.Handler
+	Support        *support.Handler
+	Features       features.Set
 	Catalog        *admin.CatalogHandler
 	AdminOrders    *admin.OrdersHandler
 	AdminAnalytics *admin.AnalyticsHandler
@@ -150,10 +154,12 @@ func registerAdminRoutes(a chi.Router, d adminDeps) {
 		refunds = a.With(d.Idempotency)
 	}
 	refunds.Method(post, "/returns/{returnId}/refund", rbac.Require(rbac.PermRefundsWrite, d.Platform.AdminRefund))
-	a.Method(get, "/support/tickets", rbac.Require(rbac.PermSupportRead, d.Platform.AdminTicketList))
-	a.Method(get, "/support/tickets/{ticketId}/messages", rbac.Require(rbac.PermSupportRead, d.Platform.AdminTicketMessages))
-	a.Method(patch, "/support/tickets/{ticketId}", rbac.Require(rbac.PermSupportWrite, d.Platform.AdminTicketStatus))
-	a.Method(post, "/support/tickets/{ticketId}/messages", rbac.Require(rbac.PermSupportWrite, d.Platform.AdminTicketMessage))
+	a.Method(get, "/support/tickets", rbac.Require(rbac.PermSupportRead, d.Support.AdminList))
+	a.Method(get, "/support/tickets/{ticketId}/messages", rbac.Require(rbac.PermSupportRead, d.Support.AdminMessages))
+	a.Method(patch, "/support/tickets/{ticketId}", rbac.Require(rbac.PermSupportWrite, d.Support.AdminSetStatus))
+	a.Method(post, "/support/tickets/{ticketId}/messages", rbac.Require(rbac.PermSupportWrite, d.Support.AdminWrite))
+	a.Method(get, "/support/tickets/{ticketId}/events", rbac.Require(rbac.PermSupportRead, features.Only(d.Features.SupportChat, d.Support.AdminEvents)))
+	a.Method(post, "/support/tickets/{ticketId}/read", rbac.Require(rbac.PermSupportWrite, features.Only(d.Features.SupportChat, d.Support.AdminRead)))
 
 	// Settings.
 	a.Method(get, "/settings", rbac.Require(rbac.PermSettingsRead, d.Platform.SettingsGet))

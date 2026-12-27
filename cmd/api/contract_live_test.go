@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/SherClockHolmes/webpush-go"
 	"github.com/go-chi/chi/v5"
@@ -151,6 +152,8 @@ func newContract(t *testing.T) *contract {
 		"NEWSLETTER_DOUBLE_OPT_IN":    "true",
 		"API_PUBLIC_BASE_URL":         "https://api.example.test",
 		"STAFF_2FA_ENABLED":           "true",
+		"ORDER_EVENTS_ENABLED":        "true",
+		"SUPPORT_CHAT_ENABLED":        "true",
 		"MEDIA_STORAGE_ENABLED":       "true",
 		"MEDIA_S3_ENDPOINT":           bucket.URL,
 		"MEDIA_S3_BUCKET":             "media",
@@ -322,6 +325,11 @@ func (c *contract) call(r request) response {
 		contentType = "application/json"
 	}
 	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	if strings.HasSuffix(path, "/events") { // a stream lasts until the client leaves
+		ctx, leave := context.WithTimeout(req.Context(), 100*time.Millisecond)
+		defer leave()
+		req = req.WithContext(ctx)
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}

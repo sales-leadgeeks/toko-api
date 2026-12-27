@@ -888,7 +888,7 @@ with `meta.serverTime`, and refetch when it reaches zero.
 
 ### WEB-40 Live order status
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoint:** `GET /orders/{orderId}/events`
 - **Role:** signed in, own order
 - **Flag:** `ORDER_EVENTS_ENABLED`
@@ -912,18 +912,20 @@ data: {"orderId":"0d1a...","status":"SHIPPED","paymentStatus":"PAID","updatedAt"
 
 `order.snapshot` is always the first event, so nothing is lost on reconnect. A
 comment line arrives at least every 25 seconds. The server ends the stream when
-the order reaches a final state, and after 15 minutes at most.
+the order reaches a final state (`DELIVERED`, `CANCELLED`, `EXPIRED`), and after 15
+minutes at most. `status` is in capitals here, and `paymentStatus` is `null` before the
+first payment. Details: [realtime.md](contracts/realtime.md).
 
 Errors: `401`, `404 NOT_FOUND`, `404 FEATURE_DISABLED`, `429 TOO_MANY_STREAMS`
 (more than 5 per customer).
 
 **UI:** use it on the order detail, tracking and payment pages. Reconnect after
-`retry` milliseconds with a fresh token. On any error fall back to today's
+`retry` milliseconds with a fresh token, unless the last status was final. On any error fall back to today's
 polling.
 
 ### WEB-41 Live support chat
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** the ticket's customer, or staff with `support:read` and
   `support:write`
 - **Flag:** `SUPPORT_CHAT_ENABLED`
@@ -943,9 +945,11 @@ works like WEB-40 and sends:
 - `ticket.updated` with `{ticketId, status, updatedAt}`
 - `ticket.read` with `{ticketId, readerType, readAt}`
 
-`Last-Event-ID` resumes after the given message. Without it the stream starts
-with new messages only, so load the history first. Ticket lists gain
-`unreadCount` and `lastMessageAt`.
+Load the history first. Then open the stream with the header `Last-Event-ID` set to the
+id of the last message you have, also on the first connection: the stream starts after
+it, so no message is lost in between. Without the header it starts with new messages
+only. Ticket lists have `unreadCount` and `lastMessageAt`, with the flag on or off.
+Details: [realtime.md](contracts/realtime.md).
 
 **UI:** append messages by `id` and ignore duplicates. Show unread badges. Without
 the feature, keep the current refresh.

@@ -441,6 +441,52 @@ func (q *Queries) NextOrderNumber(ctx context.Context, day pgtype.Date) (int64, 
 	return last_value, err
 }
 
+const orderStates = `-- name: OrderStates :many
+SELECT o.id, o.status, COALESCE(p.status::text, '')::text AS payment_status, GREATEST(o.updated_at, p.updated_at)::timestamptz AS changed_at
+FROM orders o
+LEFT JOIN LATERAL (
+  -- The current payment, as in GetCurrentPaymentByOrder.
+  SELECT status, updated_at FROM payments
+  WHERE order_id = o.id
+  ORDER BY CASE status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END, created_at DESC, id DESC
+  LIMIT 1
+) p ON true
+WHERE o.id = ANY($1::uuid[])
+`
+
+type OrderStatesRow struct {
+	ID            pgtype.UUID        `json:"id"`
+	Status        OrderStatus        `json:"status"`
+	PaymentStatus string             `json:"payment_status"`
+	ChangedAt     pgtype.Timestamptz `json:"changed_at"`
+}
+
+// What the event streams watch. The streams checked whose orders these are.
+func (q *Queries) OrderStates(ctx context.Context, ids []pgtype.UUID) ([]OrderStatesRow, error) {
+	rows, err := q.db.Query(ctx, orderStates, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OrderStatesRow
+	for rows.Next() {
+		var i OrderStatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.PaymentStatus,
+			&i.ChangedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const startOrderNumbers = `-- name: StartOrderNumbers :one
 INSERT INTO order_number_counters AS c (day, last_value)
 VALUES (

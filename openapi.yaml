@@ -2908,6 +2908,25 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '500': { description: Server error }
+  /api/v1/orders/{orderId}/events:
+    get:
+      summary: Live status of an order
+      description: |
+        Server-sent events, see `docs/contracts/realtime.md`: `order.snapshot` first,
+        then `order.updated`, both `{orderId, status, paymentStatus, updatedAt}`.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The stream
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+        '404': { description: '`NOT_FOUND`, or `FEATURE_DISABLED` while the feature is off' }
+        '429': { description: '`TOO_MANY_STREAMS`: more than 5 streams of one account, or the server has no room for more' }
   /api/v1/orders/{orderId}/shipment:
     get:
       summary: Get shipment detail for order
@@ -6177,6 +6196,39 @@ paths:
         '401': { description: Unauthorized }
         '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Ticket not found }
+  /api/v1/support/tickets/{ticketId}/events:
+    get:
+      summary: Live messages of a support ticket
+      description: |
+        Server-sent events, see `docs/contracts/realtime.md`: `ticket.message`
+        (`SupportMessage`), `ticket.updated` (`{ticketId, status, updatedAt}`) and
+        `ticket.read` (`{ticketId, readerType, readAt}`).
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: ticketId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Last-Event-ID, in: header, schema: { type: string, format: uuid }, description: The last message the client has. The stream starts after it. }
+      responses:
+        '200':
+          description: The stream
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+        '404': { description: '`NOT_FOUND`, or `FEATURE_DISABLED` while the feature is off' }
+        '429': { description: '`TOO_MANY_STREAMS`: more than 5 streams of one account, or the server has no room for more' }
+  /api/v1/support/tickets/{ticketId}/read:
+    post:
+      summary: Mark the messages of staff as read
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: ticketId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Marked as read }
+        '400': { description: Invalid ticket id }
+        '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+        '404': { description: '`NOT_FOUND`, or `FEATURE_DISABLED` while the feature is off' }
   /api/v1/admin/customers:
     get:
       x-permission: customers:read
@@ -6609,6 +6661,41 @@ paths:
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
         '404': { description: Ticket not found }
+  /api/v1/admin/support/tickets/{ticketId}/events:
+    get:
+      x-permission: support:read
+      summary: Live messages of a support ticket
+      description: |
+        Server-sent events, see `docs/contracts/realtime.md`: `ticket.message`
+        (`SupportMessage`), `ticket.updated` (`{ticketId, status, updatedAt}`) and
+        `ticket.read` (`{ticketId, readerType, readAt}`).
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: ticketId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Last-Event-ID, in: header, schema: { type: string, format: uuid }, description: The last message the client has. The stream starts after it. }
+      responses:
+        '200':
+          description: The stream
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+        '404': { description: '`NOT_FOUND`, or `FEATURE_DISABLED` while the feature is off' }
+        '429': { description: '`TOO_MANY_STREAMS`: more than 5 streams of one account, or the server has no room for more' }
+  /api/v1/admin/support/tickets/{ticketId}/read:
+    post:
+      x-permission: support:write
+      summary: Mark the messages of the customer as read
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: ticketId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Marked as read }
+        '400': { description: Invalid ticket id }
+        '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+        '404': { description: '`NOT_FOUND`, or `FEATURE_DISABLED` while the feature is off' }
   /api/v1/admin/support/tickets/{ticketId}/messages:
     get:
       x-permission: support:read
@@ -7472,13 +7559,15 @@ components:
         orderId: { type: string, format: uuid }
     SupportTicket:
       type: object
-      required: [id, subject, status, priority, createdAt, updatedAt]
+      required: [id, subject, status, priority, createdAt, updatedAt, lastMessageAt, unreadCount]
       properties:
         id: { type: string, format: uuid }
         subject: { type: string }
         status: { $ref: '#/components/schemas/SupportTicketStatus' }
         priority: { type: string, enum: [LOW, NORMAL, HIGH, URGENT] }
         orderId: { type: string, format: uuid, description: Absent when the ticket is not about an order }
+        lastMessageAt: { type: [string, 'null'], format: date-time }
+        unreadCount: { type: integer, description: Messages of the other side since the reader's side last wrote or marked the ticket as read }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     SupportTicketStatus:

@@ -56,8 +56,8 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | P4 | Transactional email templates | done | `internal/mail` (golden files), `internal/notify/email_content_integration_test.go`, `internal/platform/return_events_integration_test.go`; WEB-37 |
 | P5 | Scheduled promotions, current cart prices | done | `TestIntegrationSalesFollowTheirSchedule`, `internal/checkout/price_test.go` |
 | P6 | Newsletter confirmation | done | `NEWSLETTER_DOUBLE_OPT_IN` (off); `internal/newsletter/newsletter_test.go`; WEB-36, OP-21 |
-| A1 | Live order status | todo | |
-| A2 | Live support chat | todo | |
+| A1 | Live order status | done | `ORDER_EVENTS_ENABLED` (off); `internal/stream`, `TestOrderEvents`; WEB-40, OP-22 |
+| A2 | Live support chat | done | `SUPPORT_CHAT_ENABLED` (off); `internal/support`, `TestEventsMissNothing`; WEB-41, OP-22 |
 | A3 | Recommendations | todo | |
 | A4 | Feature flags and experiments | todo | |
 | A5 | Cart, stock and price notifications | todo | |
@@ -146,3 +146,6 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   sale and is always sent.
 - 2026-12-27: Newsletter mail links to the storefront's pages only while
   `NEWSLETTER_DOUBLE_OPT_IN` is on, so that no mail links to a page that is not live.
+- 2026-12-27: Event streams read the database every second or two with one query for all
+  open streams of a process. Every change is noticed whoever makes it, and nothing depends
+  on Redis.

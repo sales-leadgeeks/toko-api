@@ -71,6 +71,7 @@ func MustRegisterDomainMetrics(namespace string, reg prometheus.Registerer) {
 		}
 		registerCheckoutMetrics(namespace, reg)
 		registerAuthMetrics(namespace, reg)
+		registerStreamMetrics(namespace, reg)
 		PaymentIntentTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "payment_intent_total",

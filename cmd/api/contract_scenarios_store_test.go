@@ -170,6 +170,12 @@ func (c *contract) engagement() {
 	c.call(request{op: "GET /api/v1/admin/support/tickets", as: c.owner, want: 200})
 	c.call(request{op: "GET /api/v1/admin/support/tickets/{ticketId}/messages", path: []string{ticket}, as: c.owner, want: 200})
 	c.call(request{op: "POST /api/v1/admin/support/tickets/{ticketId}/messages", path: []string{ticket}, as: c.owner, want: 201, body: obj{"message": "Besok"}})
+	for prefix, reader := range map[string]account{"/api/v1/support/tickets/{ticketId}": c.customer, "/api/v1/admin/support/tickets/{ticketId}": c.owner} {
+		c.call(request{op: "GET " + prefix + "/events", path: []string{ticket}, as: reader, want: 200})
+		c.call(request{op: "GET " + prefix + "/events", path: []string{unknownID}, as: reader, want: 404})
+		c.call(request{op: "POST " + prefix + "/read", path: []string{ticket}, as: reader, want: 204})
+		c.call(request{op: "POST " + prefix + "/read", path: []string{unknownID}, as: reader, want: 404})
+	}
 	c.call(request{op: "PATCH /api/v1/admin/support/tickets/{ticketId}", path: []string{ticket}, as: c.owner, want: 200, body: obj{"status": "RESOLVED"}})
 	c.call(request{op: "PATCH /api/v1/admin/support/tickets/{ticketId}", path: []string{ticket}, as: c.owner, want: 400, body: obj{"status": "x"}})
 }
@@ -235,6 +241,8 @@ func (c *contract) shopping() {
 	c.call(request{op: "GET /api/v1/orders", as: c.customer, want: 200})
 	c.call(request{op: "GET /api/v1/orders/{orderId}", path: []string{manual}, as: c.customer, want: 200})
 	c.call(request{op: "GET /api/v1/orders/{orderId}", path: []string{unknownID}, as: c.customer, want: 404})
+	c.call(request{op: "GET /api/v1/orders/{orderId}/events", path: []string{manual}, as: c.customer, want: 200})
+	c.call(request{op: "GET /api/v1/orders/{orderId}/events", path: []string{unknownID}, as: c.customer, want: 404})
 	c.call(request{op: "POST /api/v1/payments/intent", as: c.customer, want: 200, body: obj{"orderId": manual, "channel": "snap"}})
 	c.call(request{op: "POST /api/v1/payments/intent", as: c.customer, want: 404, body: obj{"orderId": unknownID, "channel": "snap"}})
 	c.call(request{op: "GET /api/v1/payments/{orderId}/status", path: []string{manual}, as: c.customer, want: 200})

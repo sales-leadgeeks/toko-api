@@ -75,7 +75,10 @@ func (o HTTPObs) Middleware(next http.Handler) http.Handler {
 		}
 		status := strconv.Itoa(recorder.Status())
 		o.Metrics.ReqTotal.WithLabelValues(r.Method, route, status).Inc()
-		o.Metrics.ReqDur.WithLabelValues(r.Method, route).Observe(DurationMillis(time.Since(start)))
+		// How long an event stream was open says nothing about latency.
+		if recorder.Header().Get("Content-Type") != "text/event-stream" {
+			o.Metrics.ReqDur.WithLabelValues(r.Method, route).Observe(DurationMillis(time.Since(start)))
+		}
 	})
 }
 

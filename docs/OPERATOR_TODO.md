@@ -304,3 +304,24 @@ to verify and how to roll back.
   of the welcome mail has a `List-Unsubscribe-Post` header.
 - **Roll back:** set the flag to `false` and restart. Links that were already sent keep
   working, and addresses waiting for their confirmation can still confirm.
+
+## OP-22 Switch on live order status and support chat
+
+- **What:** `ORDER_EVENTS_ENABLED=true` and `SUPPORT_CHAT_ENABLED=true` in the environment
+  of `toko-api`.
+- **Why:** order pages and tickets then update without reloading. Until then the storefront
+  asks again from time to time.
+- **When:** after the storefront has released WEB-40 and WEB-41.
+- **How:**
+  1. The reverse proxy must not buffer these answers and must keep them open for more than
+     20 seconds without data. For nginx: `proxy_read_timeout 60s` for the API; buffering is
+     switched off by the API's `X-Accel-Buffering` header.
+  2. Set the variables and run `sudo systemctl restart toko-api`.
+  3. Every open page uses one connection. The API allows a quarter of `HTTP_MAX_INFLIGHT`
+     (400) per process, so 100 streams, and 5 per account. The storefront falls back when
+     there is no room.
+- **Verify:** `curl -N -H "Authorization: Bearer <token>" https://<api-host>/api/v1/orders/<id>/events`
+  prints `event: order.snapshot` at once and a comment every 20 seconds. In Prometheus,
+  `toko_event_streams_open` shows the streams and `toko_event_streams_refused_total` stays
+  at 0.
+- **Roll back:** set the variables to `false` and restart.

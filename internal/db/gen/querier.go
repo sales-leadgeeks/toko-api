@@ -19,6 +19,7 @@ type Querier interface {
 	AddProductImage(ctx context.Context, arg AddProductImageParams) (pgtype.UUID, error)
 	// The review was created in the same transaction.
 	AddReviewPhoto(ctx context.Context, arg AddReviewPhotoParams) error
+	AddSupportMessage(ctx context.Context, arg AddSupportMessageParams) (pgtype.UUID, error)
 	// Applies a delta against the live stock. No row means the variant is missing
 	// or the result would be negative (the caller has already locked the row, so
 	// it distinguishes the two).
@@ -246,6 +247,9 @@ type Querier interface {
 	// The shipment inherits the order's tenant (shipments.tenant_id is NOT NULL).
 	// pgx.ErrNoRows means the order does not exist.
 	CreateShipment(ctx context.Context, arg CreateShipmentParams) (CreateShipmentRow, error)
+	// Support tickets. is_staff callers see every ticket of the store, customers their
+	// own.
+	CreateSupportTicket(ctx context.Context, arg CreateSupportTicketParams) (pgtype.UUID, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (CreateUserRow, error)
 	// Tenant-scoped voucher writes for the admin API (moved from voucher_rules.sql).
 	CreateVoucher(ctx context.Context, arg CreateVoucherParams) (Voucher, error)
@@ -396,6 +400,7 @@ type Querier interface {
 	// The name and address staff saved in the settings, or those of the tenant.
 	GetStoreForMail(ctx context.Context, tenantID pgtype.UUID) (GetStoreForMailRow, error)
 	GetStorefrontTenant(ctx context.Context, id pgtype.UUID) (GetStorefrontTenantRow, error)
+	GetSupportTicket(ctx context.Context, arg GetSupportTicketParams) (GetSupportTicketRow, error)
 	// Resolves an email to a user only when that user already has a membership in
 	// the tenant, so staff assignment cannot probe or enrol accounts platform-wide.
 	GetTenantMemberUserIDByEmail(ctx context.Context, arg GetTenantMemberUserIDByEmailParams) (pgtype.UUID, error)
@@ -555,6 +560,11 @@ type Querier interface {
 	// Low-stock alerts for staff. A store switches them on with its setting
 	// inventory.lowStockAlerts; the threshold is that of catalog.EffectiveThreshold.
 	ListStoresWithLowStockAlerts(ctx context.Context) ([]ListStoresWithLowStockAlertsRow, error)
+	// after is the message the reader already has; NULL lists all.
+	ListSupportMessages(ctx context.Context, arg ListSupportMessagesParams) ([]ListSupportMessagesRow, error)
+	// unread counts the messages of the other side after the last sign that this side
+	// read the ticket: it said so, or it wrote.
+	ListSupportTickets(ctx context.Context, arg ListSupportTicketsParams) ([]ListSupportTicketsRow, error)
 	// product_sales is a derived counter maintained only by the worker refresh job
 	// (internal/catalog/popularity.go). Paid states must match the popularity rule:
 	// PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY, DELIVERED (CANCELLED and unpaid states excluded).
@@ -598,6 +608,9 @@ type Querier interface {
 	// The lock of LockTenantStaff for every store the user owns, always in the same
 	// order, so that no other owner leaves at the same moment.
 	LockStaffOfOwnedStores(ctx context.Context, userID pgtype.UUID) error
+	// Messages of a ticket are written one after the other, so their times are in the
+	// order they become visible.
+	LockSupportTicket(ctx context.Context, arg LockSupportTicketParams) (LockSupportTicketRow, error)
 	// Transaction-scoped advisory lock serializing staff mutations per tenant.
 	LockTenantStaff(ctx context.Context, tenantID pgtype.UUID) error
 	LockUserForDeletion(ctx context.Context, id pgtype.UUID) (LockUserForDeletionRow, error)
@@ -619,6 +632,7 @@ type Querier interface {
 	MarkFailedWithBackoff(ctx context.Context, arg MarkFailedWithBackoffParams) error
 	MarkNotificationRead(ctx context.Context, arg MarkNotificationReadParams) (pgtype.UUID, error)
 	MarkSavedSearchChecked(ctx context.Context, arg MarkSavedSearchCheckedParams) error
+	MarkSupportTicketRead(ctx context.Context, arg MarkSupportTicketReadParams) (int64, error)
 	MarkUserEmailVerified(ctx context.Context, id pgtype.UUID) (MarkUserEmailVerifiedRow, error)
 	// Turns the order's reservation into a use when the order is paid.
 	MarkVoucherUsageUsed(ctx context.Context, arg MarkVoucherUsageUsedParams) (int64, error)
@@ -631,6 +645,8 @@ type Querier interface {
 	NextOrderNumber(ctx context.Context, day pgtype.Date) (int64, error)
 	// One notification for every active member of the store with one of the roles.
 	NotifyStaff(ctx context.Context, arg NotifyStaffParams) (int64, error)
+	// What the event streams watch. The streams checked whose orders these are.
+	OrderStates(ctx context.Context, ids []pgtype.UUID) ([]OrderStatesRow, error)
 	// Deletes what can no longer be used: expired sessions, and reset and
 	// verification tokens a week after they expired.
 	PruneExpiredAuth(ctx context.Context, arg PruneExpiredAuthParams) (int64, error)
@@ -699,6 +715,7 @@ type Querier interface {
 	SetProductThumbnail(ctx context.Context, arg SetProductThumbnailParams) error
 	// Switching an alert on starts looking from now.
 	SetSavedSearchAlert(ctx context.Context, arg SetSavedSearchAlertParams) (SavedSearch, error)
+	SetSupportTicketStatus(ctx context.Context, arg SetSupportTicketStatusParams) (int64, error)
 	// Creates the day's counter after the highest number already used that day. When
 	// another checkout created it first, it takes the next number instead.
 	StartOrderNumbers(ctx context.Context, arg StartOrderNumbersParams) (int64, error)
@@ -720,6 +737,9 @@ type Querier interface {
 	SuggestProductTitles(ctx context.Context, arg SuggestProductTitlesParams) ([]SuggestProductTitlesRow, error)
 	// Titles that start with the text first, then by units sold.
 	SuggestProducts(ctx context.Context, arg SuggestProductsParams) ([]SuggestProductsRow, error)
+	SupportMessageExists(ctx context.Context, arg SupportMessageExistsParams) (bool, error)
+	// What the event streams watch. The streams checked who may read these tickets.
+	SupportTicketStates(ctx context.Context, ids []pgtype.UUID) ([]SupportTicketStatesRow, error)
 	TouchCart(ctx context.Context, arg TouchCartParams) error
 	// Gives a guest cart to the customer it was merged for.
 	TransferCartToUser(ctx context.Context, arg TransferCartToUserParams) error

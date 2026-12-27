@@ -38,6 +38,7 @@ import (
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/favorites"
+	"github.com/noah-isme/backend-toko/internal/features"
 	"github.com/noah-isme/backend-toko/internal/health"
 	"github.com/noah-isme/backend-toko/internal/httpserver"
 	"github.com/noah-isme/backend-toko/internal/invoice"
@@ -66,6 +67,8 @@ import (
 	"github.com/noah-isme/backend-toko/internal/security"
 	"github.com/noah-isme/backend-toko/internal/shipping"
 	"github.com/noah-isme/backend-toko/internal/storefront"
+	"github.com/noah-isme/backend-toko/internal/stream"
+	"github.com/noah-isme/backend-toko/internal/support"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 	"github.com/noah-isme/backend-toko/internal/user"
 	"github.com/noah-isme/backend-toko/internal/voucher"
@@ -644,6 +647,15 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	}
 	platformHandler := &platform.Handler{Pool: pool, Providers: providers, Alerts: alertsRunner}
 
+	// Open streams use the server's request slots, so they may take a quarter.
+	streams := &stream.Gate{PerUser: 5, Total: max(cfg.HTTPMaxInFlight/4, 1)}
+	orderEvents := &order.EventsHandler{Q: queries, Gate: streams, Orders: &stream.Watcher[order.State]{
+		Load: order.LoadStates(queries), Interval: 2 * time.Second, Logger: logger,
+	}}
+	supportHandler := &support.Handler{Q: queries, Pool: pool, Gate: streams, Tickets: &stream.Watcher[support.State]{
+		Load: support.LoadStates(queries), Interval: time.Second, Logger: logger,
+	}}
+
 	analyticsSvc := &analytics.Service{Q: queries, R: redisClient, TTL: cfg.AnalyticsCacheTTL, DefaultRange: cfg.AnalyticsDefaultRange, Prefix: cfg.RedisCachePrefix}
 	voucherHandler.Analytics = analyticsSvc
 	webhookHandler.Analytics = analyticsSvc
@@ -1116,16 +1128,20 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 			authR.Post("/onboarding", platformHandler.CreateTenant)
 			authR.Get("/orders", orderHandler.List)
 			authR.Get("/orders/{orderId}", orderHandler.Get)
+			authR.With(features.Require(cfg.Features.OrderEvents)).Get("/orders/{orderId}/events", orderEvents.Events)
 			authR.Get("/orders/{orderId}/shipment", shipHandler.GetByOrder)
 			authR.Get("/orders/{orderId}/invoice", invoiceHandler.UserInvoice)
 			authR.With(idem.Middleware).Post("/orders/{orderId}/cancel", orderHandler.Cancel)
 			authR.With(idem.Middleware).Post("/orders/{orderId}/returns", platformHandler.ReturnCreate)
 			authR.Get("/returns", platformHandler.ReturnList)
 			authR.Get("/returns/{returnId}", platformHandler.ReturnGet)
-			authR.Post("/support/tickets", platformHandler.TicketCreate)
-			authR.Get("/support/tickets", platformHandler.TicketList)
-			authR.Get("/support/tickets/{ticketId}/messages", platformHandler.TicketMessages)
-			authR.Post("/support/tickets/{ticketId}/messages", platformHandler.TicketMessage)
+			authR.Post("/support/tickets", supportHandler.Create)
+			authR.Get("/support/tickets", supportHandler.List)
+			authR.Get("/support/tickets/{ticketId}/messages", supportHandler.Messages)
+			authR.Post("/support/tickets/{ticketId}/messages", supportHandler.Write)
+			chat := authR.With(features.Require(cfg.Features.SupportChat))
+			chat.Get("/support/tickets/{ticketId}/events", supportHandler.Events)
+			chat.Post("/support/tickets/{ticketId}/read", supportHandler.Read)
 
 			authR.Get("/notifications", notificationsHandler.List)
 			authR.Get("/notifications/unread-count", notificationsHandler.UnreadCount)
@@ -1156,6 +1172,8 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 			Queue:          queueAdmin,
 			AuditLogs:      auditHandler,
 			Platform:       platformHandler,
+			Support:        supportHandler,
+			Features:       cfg.Features,
 			Catalog:        adminCatalog,
 			AdminOrders:    adminOrders,
 			AdminAnalytics: adminAnalytics,

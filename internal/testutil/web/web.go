@@ -67,17 +67,22 @@ func Upload(t testing.TB, h http.Handler, c Caller, path string, fields map[stri
 	return Send(t, h, c, req)
 }
 
-// Send sends one request with the caller on its context, as the tenant, auth and
-// membership middlewares would leave it.
-func Send(t testing.TB, h http.Handler, c Caller, req *http.Request) Response {
-	t.Helper()
+// As puts the caller on the request's context, as the tenant, auth and membership
+// middlewares would leave it.
+func As(req *http.Request, c Caller) *http.Request {
 	ctx := tenant.WithTenant(req.Context(), pgfixture.UUIDString(c.Tenant))
 	if c.User.Valid {
 		ctx = common.WithUserID(ctx, pgfixture.UUIDString(c.User))
 		ctx = rbac.WithRole(ctx, c.Role)
 	}
+	return req.WithContext(ctx)
+}
+
+// Send sends one request as the caller.
+func Send(t testing.TB, h http.Handler, c Caller, req *http.Request) Response {
+	t.Helper()
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req.WithContext(ctx))
+	h.ServeHTTP(rec, As(req, c))
 	out := Response{Status: rec.Code, Header: rec.Header(), Raw: rec.Body.String()}
 	if out.Raw != "" {
 		if err := json.Unmarshal(rec.Body.Bytes(), &out.Body); err != nil {

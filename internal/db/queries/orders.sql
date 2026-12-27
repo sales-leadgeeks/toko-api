@@ -103,3 +103,16 @@ JOIN product_images pi ON pi.product_id = oi.product_id
 WHERE oi.order_id = $1
 ORDER BY pi.sort_order ASC
 LIMIT 1;
+
+-- name: OrderStates :many
+-- What the event streams watch. The streams checked whose orders these are.
+SELECT o.id, o.status, COALESCE(p.status::text, '')::text AS payment_status, GREATEST(o.updated_at, p.updated_at)::timestamptz AS changed_at
+FROM orders o
+LEFT JOIN LATERAL (
+  -- The current payment, as in GetCurrentPaymentByOrder.
+  SELECT status, updated_at FROM payments
+  WHERE order_id = o.id
+  ORDER BY CASE status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END, created_at DESC, id DESC
+  LIMIT 1
+) p ON true
+WHERE o.id = ANY(sqlc.arg(ids)::uuid[]);
