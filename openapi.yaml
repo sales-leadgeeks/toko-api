@@ -1704,9 +1704,63 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/loyalty/program:
+    get:
+      summary: How the store gives points
+      description: |
+        Public and cached for 60 seconds. A store that has not saved a program answers
+        with the default rules and `enabled: false`, and so does a store the operator does
+        not let run one. The rewards are the ones
+        `POST /loyalty/redeem` accepts; they can be redeemed while the program is off.
+      responses:
+        '200':
+          description: The rules and the rewards
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/LoyaltyProgram' }
+        '400': { description: '`MISSING_TENANT`' }
+        '404':
+          description: '`FEATURE_DISABLED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/loyalty/referral:
+    get:
+      summary: The customer's referral code and rewards
+      description: |
+        The code is made on the first call and never changes. The rules are the ones of
+        today: the reward is worth what the program says when it is given.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The code, the reward and the referrals so far
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/LoyaltyReferral' }
+        '401': { description: Unauthorized }
+        '403': { $ref: '#/components/responses/TenantForbidden' }
+        '404':
+          description: '`FEATURE_DISABLED`: referrals are off on this server, or this store gives no rewards'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/loyalty/profile:
     get:
       summary: Get loyalty profile
+      description: |
+        While the store runs a loyalty program the tier follows from
+        `lifetime_points` and the program's thresholds, and every customer has a
+        profile. Otherwise it is the stored tier. Points and lifetime points are the
+        same in every store.
       security:
         - bearerAuth: []
       responses:
@@ -1720,7 +1774,7 @@ paths:
           description: Unauthorized
         '403': { $ref: '#/components/responses/TenantForbidden' }
         '404':
-          description: Profile not found
+          description: Profile not found; not while the store runs a loyalty program
   /api/v1/loyalty/transactions:
     get:
       summary: List loyalty transactions
@@ -6705,6 +6759,72 @@ paths:
         '400': { description: 'Body is not an object, or an invalid setting (`VALIDATION_ERROR`, `details: {field}`)' }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
+  /api/v1/admin/loyalty/program:
+    get:
+      x-permission: settings:read
+      summary: Read the loyalty program
+      description: 'The default rules with `enabled: false` and `updatedAt: null` until a program is saved.'
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: The loyalty program
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/AdminLoyaltyProgram' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404':
+          description: '`FEATURE_DISABLED`: the program is off on this server, or this store may not run one'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+    put:
+      x-permission: settings:write
+      summary: Save the loyalty program
+      description: |
+        Replaces the rules. They apply to points given from now on; points a customer
+        has stay. Switching the program on is the start: orders delivered before it earn
+        nothing, also when it was on earlier. `referral` can be left out to keep its
+        rules. The change is in the audit log.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled, earning, tiers]
+              properties:
+                enabled: { type: boolean }
+                earning: { $ref: '#/components/schemas/LoyaltyEarning' }
+                tiers: { $ref: '#/components/schemas/LoyaltyTiers' }
+                referral: { $ref: '#/components/schemas/LoyaltyReferralRules' }
+      responses:
+        '200':
+          description: The saved program
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/AdminLoyaltyProgram' }
+        '400':
+          description: '`VALIDATION_ERROR` (`details.field`, for example `tiers.1.name`) or `INVALID_BODY`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404':
+          description: '`FEATURE_DISABLED`: the program is off on this server, or this store may not run one'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/admin/onboarding:
     post:
       x-permission: settings:write
@@ -8404,6 +8524,76 @@ components:
           type: string
           enum: [bronze, silver, gold, platinum]
           description: Left out in the highest tier
+    LoyaltyEarning:
+      type: object
+      description: The customer gets `pointsPerAmount` for every full `amount` paid for goods.
+      required: [pointsPerAmount, amount]
+      properties:
+        pointsPerAmount: { type: integer, minimum: 1, maximum: 1000 }
+        amount: { type: integer, minimum: 1, maximum: 1000000000 }
+    LoyaltyTiers:
+      type: array
+      description: >-
+        Lowest first. The first tier starts at 0 and every other one above the tier before
+        it. A name is used once, in the order bronze, silver, gold, platinum.
+      minItems: 1
+      maxItems: 4
+      items:
+        type: object
+        required: [name, minLifetimePoints, multiplierBps]
+        properties:
+          name: { type: string, enum: [bronze, silver, gold, platinum] }
+          minLifetimePoints: { type: integer, minimum: 0, maximum: 1000000000 }
+          multiplierBps: { type: integer, minimum: 10000, maximum: 100000, description: '10000 is 1x, 12500 is 1.25x' }
+    LoyaltyRewards:
+      type: array
+      items:
+        type: object
+        required: [id, name, description, pointsCost]
+        properties:
+          id: { type: string, format: uuid, description: Send it as `reward_id` to redeem }
+          name: { type: string }
+          description: { type: [string, 'null'] }
+          pointsCost: { type: integer }
+    LoyaltyReferralRules:
+      type: object
+      required: [enabled, rewardPoints, minOrderAmount, holdDays, limit]
+      properties:
+        enabled: { type: boolean, description: Off until the store switches it on }
+        rewardPoints: { type: integer, minimum: 1, maximum: 1000000 }
+        minOrderAmount: { type: integer, minimum: 1, maximum: 1000000000, description: What the new customer has to spend on goods in one order }
+        holdDays: { type: integer, minimum: 1, maximum: 90, description: Days after the delivery of that order before the reward is given }
+        limit: { type: integer, minimum: 1, maximum: 1000, description: Rewards one customer can get }
+    LoyaltyProgram:
+      type: object
+      required: [enabled, earning, tiers, rewards]
+      properties:
+        enabled: { type: boolean }
+        earning: { $ref: '#/components/schemas/LoyaltyEarning' }
+        tiers: { $ref: '#/components/schemas/LoyaltyTiers' }
+        rewards: { $ref: '#/components/schemas/LoyaltyRewards' }
+    AdminLoyaltyProgram:
+      type: object
+      required: [enabled, earning, tiers, rewards, referral, updatedAt]
+      properties:
+        enabled: { type: boolean }
+        earning: { $ref: '#/components/schemas/LoyaltyEarning' }
+        tiers: { $ref: '#/components/schemas/LoyaltyTiers' }
+        rewards: { $ref: '#/components/schemas/LoyaltyRewards' }
+        referral: { $ref: '#/components/schemas/LoyaltyReferralRules' }
+        updatedAt: { type: [string, 'null'], format: date-time, description: Null until a program is saved }
+    LoyaltyReferral:
+      type: object
+      required: [code, url, rewardPoints, minOrderAmount, holdDays, pending, rewarded, limit]
+      properties:
+        code: { type: string, example: K7MPQ2XA }
+        url: { type: string, description: The registration page with the code }
+        rewardPoints: { type: integer }
+        minOrderAmount: { type: integer }
+        holdDays: { type: integer }
+        pending: { type: integer, description: New customers without an order that counts yet }
+        rewarded: { type: integer }
+        limit: { type: integer }
     LoyaltyTransaction:
       type: object
       required:
@@ -8616,6 +8806,11 @@ components:
           type: string
           minLength: 8
         locale: { $ref: '#/components/schemas/Locale' }
+        referralCode:
+          type: string
+          description: >-
+            The `ref` of the link a customer shared. A code that is unknown, malformed or
+            cannot be used is ignored; the answer is the same.
     LoginRequest:
       type: object
       required: [email, password]

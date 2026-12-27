@@ -10,6 +10,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/audit"
 	"github.com/noah-isme/backend-toko/internal/campaign"
 	"github.com/noah-isme/backend-toko/internal/invoice"
+	"github.com/noah-isme/backend-toko/internal/loyalty"
 	"github.com/noah-isme/backend-toko/internal/newsletter"
 	"github.com/noah-isme/backend-toko/internal/notify"
 	"github.com/noah-isme/backend-toko/internal/order"
@@ -58,6 +59,7 @@ type adminDeps struct {
 	ListExports    *admin.ListExporter
 	Reviews        *reviews.Handler
 	Newsletter     *newsletter.Handler
+	Loyalty        *loyalty.Handler
 	Analytics      *analytics.Handler
 	Staff          *rbac.StaffHandler
 }
@@ -159,6 +161,8 @@ func registerAdminRoutes(a chi.Router, d adminDeps) {
 	a.Method(get, "/settings", rbac.Require(rbac.PermSettingsRead, d.Platform.SettingsGet))
 	a.Method(patch, "/settings", rbac.Require(rbac.PermSettingsWrite, d.Platform.SettingsUpdate))
 	a.Method(post, "/onboarding", rbac.Require(rbac.PermSettingsWrite, d.Platform.Onboarding))
+	a.Method(get, "/loyalty/program", rbac.Require(rbac.PermSettingsRead, d.Loyalty.AdminGetProgram))
+	a.Method(put, "/loyalty/program", rbac.Require(rbac.PermSettingsWrite, d.Loyalty.AdminSaveProgram))
 
 	// Catalog management. The static catalog-ops paths are registered before
 	// "/products/{id}" so chi does not treat them as ids. The CSV import can
