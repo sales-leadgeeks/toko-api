@@ -298,7 +298,7 @@ GET /api/v1/recommendations/personalized?limit=10
 }
 ```
 
-Public. A token is accepted but not read yet, so every caller currently gets the trending products of 2.7.
+Public. A signed-in customer whose privacy preferences `analyticsTracking` and `dataProcessing` are on gets products like the ones they looked at. Everybody else gets the trending products of 2.7.
 
 ---
 

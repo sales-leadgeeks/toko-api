@@ -883,14 +883,12 @@ type Querier interface {
 	// Product alert subscriptions (back-in-stock / price-drop).
 	// Creates a subscription or re-arms an existing one for the same target.
 	UpsertAlertSubscription(ctx context.Context, arg UpsertAlertSubscriptionParams) (ProductAlertSubscription, error)
-	UpsertOrderProductPair(ctx context.Context, arg UpsertOrderProductPairParams) (OrderProductPair, error)
 	// No row lock on products: locking every sold product on every run would dirty and
 	// WAL-log hot products pages even when nothing changed. A product deleted after this
 	// statement's snapshot makes the FK check fail with 23503; RefreshTenant then skips the
 	// tenant until the next run.
 	UpsertProductSalesForTenant(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	UpsertPushPreferences(ctx context.Context, arg UpsertPushPreferencesParams) (PushPreference, error)
-	UpsertUserProductView(ctx context.Context, arg UpsertUserProductViewParams) (UserProductView, error)
 	UpsertUserRecommendationCache(ctx context.Context, arg UpsertUserRecommendationCacheParams) (UserRecommendationCache, error)
 	UseRecoveryCode(ctx context.Context, arg UseRecoveryCodeParams) (int64, error)
 	VoteQuestion(ctx context.Context, arg VoteQuestionParams) error

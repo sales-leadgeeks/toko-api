@@ -1066,7 +1066,9 @@ paths:
   /api/v1/recommendations/personalized:
     get:
       summary: Get personalized product recommendations
-      description: Popular products of the store. Public; a token is accepted but does not change the result yet.
+      description: >
+        Products like the ones a signed-in customer looked at, while the privacy preferences
+        `analyticsTracking` and `dataProcessing` are on. Everybody else gets popular products.
       parameters:
         - in: query
           name: limit

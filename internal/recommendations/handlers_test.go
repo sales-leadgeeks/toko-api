@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
 
+	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/recommendations"
 	"github.com/noah-isme/backend-toko/internal/tenant"
@@ -27,6 +28,7 @@ func TestRecommendationHandlers(t *testing.T) {
 	queries := newFakeRecommendationQueries(t)
 	svc, err := recommendations.NewService(recommendations.ServiceConfig{
 		Queries: queries,
+		Consent: func(context.Context, pgtype.UUID) (bool, error) { return true, nil },
 	})
 	require.NoError(t, err)
 
@@ -38,7 +40,7 @@ func TestRecommendationHandlers(t *testing.T) {
 
 	t.Run("personalized recommendations for authenticated user", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/recommendations/personalized?limit=5", nil)
-		req = req.WithContext(context.WithValue(req.Context(), recommendations.UserIDKey{}, userID.String()))
+		req = req.WithContext(common.WithUserID(req.Context(), userID.String()))
 		req = req.WithContext(tenant.With(req.Context(), tenantID.String()))
 		rec := httptest.NewRecorder()
 		handler.Personalized(rec, req)
@@ -386,14 +388,6 @@ func (f *fakeRecommendationQueries) GetPersonalizedRecommendations(ctx context.C
 
 func (f *fakeRecommendationQueries) GetTrendingProducts(ctx context.Context, arg dbgen.GetTrendingProductsParams) ([]dbgen.GetTrendingProductsRow, error) {
 	return append([]dbgen.GetTrendingProductsRow(nil), f.trending...), nil
-}
-
-func (f *fakeRecommendationQueries) UpsertUserProductView(ctx context.Context, arg dbgen.UpsertUserProductViewParams) (dbgen.UserProductView, error) {
-	return dbgen.UserProductView{}, nil
-}
-
-func (f *fakeRecommendationQueries) UpsertOrderProductPair(ctx context.Context, arg dbgen.UpsertOrderProductPairParams) (dbgen.OrderProductPair, error) {
-	return dbgen.OrderProductPair{}, nil
 }
 
 func mustUUID(t *testing.T, value string) pgtype.UUID {

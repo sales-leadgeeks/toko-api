@@ -305,6 +305,7 @@ brand_recs AS (
       AND p.status = 'published'
       AND p.id NOT IN (SELECT product_id FROM viewed_products)
       AND p.brand_id IN (SELECT brand_id FROM user_brands)
+      AND p.id NOT IN (SELECT id FROM category_recs)
     ORDER BY rating DESC, p.created_at DESC
     LIMIT $3
 ),
@@ -333,6 +334,7 @@ trending_recs AS (
       AND p.in_stock = true
       AND p.status = 'published'
       AND p.id NOT IN (SELECT product_id FROM viewed_products)
+      AND p.id NOT IN (SELECT id FROM category_recs UNION ALL SELECT id FROM brand_recs)
     ORDER BY rating DESC, p.created_at DESC
     LIMIT $3
 )
@@ -343,7 +345,7 @@ SELECT id, title, slug, price, compare_at, in_stock, thumbnail, badges, created_
     UNION ALL
     SELECT id, title, slug, price, compare_at, in_stock, thumbnail, badges, created_at, category_id, category_name, brand_id, brand_name, rating, review_count, total_stock, score FROM trending_recs
 ) combined
-ORDER BY score DESC, rating DESC
+ORDER BY score DESC, rating DESC, created_at DESC
 LIMIT $3
 `
 
@@ -600,76 +602,6 @@ func (q *Queries) GetUserRecommendationCache(ctx context.Context, arg GetUserRec
 		&i.RecommendationType,
 		&i.ProductIds,
 		&i.ExpiresAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const upsertOrderProductPair = `-- name: UpsertOrderProductPair :one
-INSERT INTO order_product_pairs (tenant_id, product_id_a, product_id_b, pair_count, updated_at)
-VALUES (
-    $1,
-    LEAST($2, $3),
-    GREATEST($2, $3),
-    1,
-    now()
-)
-ON CONFLICT (tenant_id, product_id_a, product_id_b)
-DO UPDATE SET
-    pair_count = order_product_pairs.pair_count + 1,
-    updated_at = now()
-RETURNING id, tenant_id, product_id_a, product_id_b, pair_count, created_at, updated_at
-`
-
-type UpsertOrderProductPairParams struct {
-	TenantID pgtype.UUID `json:"tenant_id"`
-	Column2  interface{} `json:"column_2"`
-	Column3  interface{} `json:"column_3"`
-}
-
-func (q *Queries) UpsertOrderProductPair(ctx context.Context, arg UpsertOrderProductPairParams) (OrderProductPair, error) {
-	row := q.db.QueryRow(ctx, upsertOrderProductPair, arg.TenantID, arg.Column2, arg.Column3)
-	var i OrderProductPair
-	err := row.Scan(
-		&i.ID,
-		&i.TenantID,
-		&i.ProductIDA,
-		&i.ProductIDB,
-		&i.PairCount,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const upsertUserProductView = `-- name: UpsertUserProductView :one
-INSERT INTO user_product_views (tenant_id, user_id, product_id, view_count, last_viewed_at, updated_at)
-VALUES ($1, $2, $3, 1, now(), now())
-ON CONFLICT (tenant_id, user_id, product_id)
-DO UPDATE SET
-    view_count = user_product_views.view_count + 1,
-    last_viewed_at = now(),
-    updated_at = now()
-RETURNING id, tenant_id, user_id, product_id, view_count, last_viewed_at, created_at, updated_at
-`
-
-type UpsertUserProductViewParams struct {
-	TenantID  pgtype.UUID `json:"tenant_id"`
-	UserID    pgtype.UUID `json:"user_id"`
-	ProductID pgtype.UUID `json:"product_id"`
-}
-
-func (q *Queries) UpsertUserProductView(ctx context.Context, arg UpsertUserProductViewParams) (UserProductView, error) {
-	row := q.db.QueryRow(ctx, upsertUserProductView, arg.TenantID, arg.UserID, arg.ProductID)
-	var i UserProductView
-	err := row.Scan(
-		&i.ID,
-		&i.TenantID,
-		&i.UserID,
-		&i.ProductID,
-		&i.ViewCount,
-		&i.LastViewedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)

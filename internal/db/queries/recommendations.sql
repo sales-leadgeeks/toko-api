@@ -1,13 +1,3 @@
--- name: UpsertUserProductView :one
-INSERT INTO user_product_views (tenant_id, user_id, product_id, view_count, last_viewed_at, updated_at)
-VALUES ($1, $2, $3, 1, now(), now())
-ON CONFLICT (tenant_id, user_id, product_id)
-DO UPDATE SET
-    view_count = user_product_views.view_count + 1,
-    last_viewed_at = now(),
-    updated_at = now()
-RETURNING id, tenant_id, user_id, product_id, view_count, last_viewed_at, created_at, updated_at;
-
 -- name: GetUserProductViews :many
 SELECT product_id, view_count, last_viewed_at
 FROM user_product_views
@@ -21,21 +11,6 @@ FROM user_product_views
 WHERE tenant_id = $1 AND user_id = $2
 ORDER BY view_count DESC, last_viewed_at DESC
 LIMIT $3;
-
--- name: UpsertOrderProductPair :one
-INSERT INTO order_product_pairs (tenant_id, product_id_a, product_id_b, pair_count, updated_at)
-VALUES (
-    $1,
-    LEAST($2, $3),
-    GREATEST($2, $3),
-    1,
-    now()
-)
-ON CONFLICT (tenant_id, product_id_a, product_id_b)
-DO UPDATE SET
-    pair_count = order_product_pairs.pair_count + 1,
-    updated_at = now()
-RETURNING id, tenant_id, product_id_a, product_id_b, pair_count, created_at, updated_at;
 
 -- name: GetFrequentlyBoughtTogether :many
 SELECT 
@@ -188,6 +163,7 @@ brand_recs AS (
       AND p.status = 'published'
       AND p.id NOT IN (SELECT product_id FROM viewed_products)
       AND p.brand_id IN (SELECT brand_id FROM user_brands)
+      AND p.id NOT IN (SELECT id FROM category_recs)
     ORDER BY rating DESC, p.created_at DESC
     LIMIT $3
 ),
@@ -216,6 +192,7 @@ trending_recs AS (
       AND p.in_stock = true
       AND p.status = 'published'
       AND p.id NOT IN (SELECT product_id FROM viewed_products)
+      AND p.id NOT IN (SELECT id FROM category_recs UNION ALL SELECT id FROM brand_recs)
     ORDER BY rating DESC, p.created_at DESC
     LIMIT $3
 )
@@ -226,7 +203,7 @@ SELECT * FROM (
     UNION ALL
     SELECT * FROM trending_recs
 ) combined
-ORDER BY score DESC, rating DESC
+ORDER BY score DESC, rating DESC, created_at DESC
 LIMIT $3;
 
 -- name: UpsertUserRecommendationCache :one

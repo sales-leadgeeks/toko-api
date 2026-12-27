@@ -8,13 +8,19 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
-// Service orchestrates recommendation queries.
+// Consent tells whether a customer agreed to recommendations made from what they
+// look at.
+type Consent func(ctx context.Context, user pgtype.UUID) (bool, error)
+
+// Service answers the recommendation lists.
 type Service struct {
 	queries queryProvider
+	consent Consent
 }
 
 // queryProvider interface defines the DB methods we need.
@@ -25,13 +31,13 @@ type queryProvider interface {
 	GetCustomersAlsoViewed(ctx context.Context, arg dbgen.GetCustomersAlsoViewedParams) ([]dbgen.GetCustomersAlsoViewedRow, error)
 	GetPersonalizedRecommendations(ctx context.Context, arg dbgen.GetPersonalizedRecommendationsParams) ([]dbgen.GetPersonalizedRecommendationsRow, error)
 	GetTrendingProducts(ctx context.Context, arg dbgen.GetTrendingProductsParams) ([]dbgen.GetTrendingProductsRow, error)
-	UpsertUserProductView(ctx context.Context, arg dbgen.UpsertUserProductViewParams) (dbgen.UserProductView, error)
-	UpsertOrderProductPair(ctx context.Context, arg dbgen.UpsertOrderProductPairParams) (dbgen.OrderProductPair, error)
 }
 
 // ServiceConfig groups Service dependencies.
 type ServiceConfig struct {
 	Queries queryProvider
+	// Consent is asked before the views of a customer are used; nil means no.
+	Consent Consent
 }
 
 // ProductListItem represents a product in recommendation responses.
@@ -50,16 +56,18 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if cfg.Queries == nil {
 		return nil, errors.New("recommendations: queries provider is required")
 	}
-	return &Service{queries: cfg.Queries}, nil
+	return &Service{queries: cfg.Queries, consent: cfg.Consent}, nil
 }
 
-// Personalized returns personalized product recommendations for the authenticated user.
+// Personalized returns products like the ones the customer looked at. Guests, and
+// customers who did not agree to it, get the trending products.
 func (s *Service) Personalized(ctx context.Context, limit int) ([]ProductListItem, error) {
 	tenantID := tenantIDFromContext(ctx)
-	userID := userIDFromContext(ctx)
-
-	if !userID.Valid {
-		// Fallback to trending for anonymous users
+	userID, allowed, err := consentingCustomer(ctx, s.consent)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
 		return s.Trending(ctx, limit)
 	}
 
@@ -136,46 +144,6 @@ func (s *Service) CustomersAlsoViewed(ctx context.Context, productID string) ([]
 	}
 
 	return mapCAVRows(rows), nil
-}
-
-// TrackProductView records a user's product view for recommendation tracking.
-func (s *Service) TrackProductView(ctx context.Context, userID pgtype.UUID, productID pgtype.UUID) error {
-	tenantID := tenantIDFromContext(ctx)
-	if !tenantID.Valid {
-		return nil // Skip tracking if no tenant
-	}
-	_, err := s.queries.UpsertUserProductView(ctx, dbgen.UpsertUserProductViewParams{
-		TenantID:  tenantID,
-		UserID:    userID,
-		ProductID: productID,
-	})
-	if err != nil {
-		return fmt.Errorf("upsert user product view: %w", err)
-	}
-	return nil
-}
-
-// TrackOrderProducts records product pairs from an order for FBT recommendations.
-func (s *Service) TrackOrderProducts(ctx context.Context, orderID pgtype.UUID, productIDs []pgtype.UUID) error {
-	tenantID := tenantIDFromContext(ctx)
-	if !tenantID.Valid {
-		return nil
-	}
-
-	// Create pairs from all products in the order
-	for i := 0; i < len(productIDs); i++ {
-		for j := i + 1; j < len(productIDs); j++ {
-			_, err := s.queries.UpsertOrderProductPair(ctx, dbgen.UpsertOrderProductPairParams{
-				TenantID: tenantID,
-				Column2:  productIDs[i],
-				Column3:  productIDs[j],
-			})
-			if err != nil {
-				return fmt.Errorf("upsert order product pair: %w", err)
-			}
-		}
-	}
-	return nil
 }
 
 // resolveProductRef resolves a product reference (UUID or slug) to a product UUID.
@@ -276,14 +244,16 @@ func tenantIDFromContext(ctx context.Context) pgtype.UUID {
 	return pgtype.UUID{Bytes: parsed, Valid: true}
 }
 
-// UserIDKey is the context key for user ID
-type UserIDKey struct{}
-
-func userIDFromContext(ctx context.Context) pgtype.UUID {
-	if id, ok := ctx.Value(UserIDKey{}).(string); ok {
-		if parsed, err := uuid.Parse(id); err == nil {
-			return pgtype.UUID{Bytes: parsed, Valid: true}
-		}
+// consentingCustomer returns the signed-in customer, and whether the lists may use
+// what they looked at.
+func consentingCustomer(ctx context.Context, consent Consent) (user pgtype.UUID, allowed bool, err error) {
+	id, _ := common.UserID(ctx)
+	user, signedIn := common.ParseUUID(id)
+	if !signedIn || consent == nil {
+		return user, false, nil
 	}
-	return pgtype.UUID{}
+	if allowed, err = consent(ctx, user); err != nil {
+		return user, false, fmt.Errorf("read consent: %w", err)
+	}
+	return user, allowed, nil
 }

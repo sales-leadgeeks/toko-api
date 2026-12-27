@@ -307,14 +307,6 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	}
 	catalogHandler := catalog.NewHandler(catalog.HandlerConfig{Service: catalogService})
 
-	recommendationsService, err := recommendations.NewService(recommendations.ServiceConfig{
-		Queries: queries,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("initialise recommendations service: %w", err)
-	}
-	recommendationsHandler := recommendations.NewHandler(recommendations.HandlerConfig{Service: recommendationsService})
-
 	background := &common.Background{Logger: logger}
 	requestMail := &mail.Mailer{Sender: mailer, Stores: queries, BaseURL: cfg.PublicBaseURL, Background: background.Go}
 	twoFactorKey, _ := cfg.TwoFactorKey() // ValidateAPI refuses a wrong key
@@ -688,6 +680,12 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	privacySvc := &privacy.Service{Pool: pool, Q: queries, Mail: requestMail}
 	privacyHandler := &privacy.Handler{Svc: privacySvc}
 	searchHandler := &search.Handler{Svc: &search.Service{Q: queries, VisitorKey: []byte("search-visitor:" + cfg.JWTSecret), Consent: privacySvc.AllowsAnalytics}}
+
+	recommendationsService, err := recommendations.NewService(recommendations.ServiceConfig{Queries: queries, Consent: privacySvc.AllowsAnalytics})
+	if err != nil {
+		return nil, fmt.Errorf("initialise recommendations service: %w", err)
+	}
+	recommendationsHandler := recommendations.NewHandler(recommendations.HandlerConfig{Service: recommendationsService})
 
 	loyaltySvc := &loyalty.Service{Q: queries, Pool: pool, Features: cfg.Features, Stores: cfg.LoyaltyStores, StorefrontURL: cfg.PublicBaseURL}
 	if cfg.Features.Referrals {
