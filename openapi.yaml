@@ -4795,7 +4795,10 @@ paths:
             `REFUND_NOT_ALLOWED` (return is not `APPROVED`/`RECEIVED`);
             `REFUND_ALREADY_ISSUED` (this return already has a recorded refund);
             `PAYMENT_NOT_REFUNDABLE` (no `PAID`/`PARTIALLY_REFUNDED` payment for the order);
-            `REFUND_EXCEEDS_REFUNDABLE` (`amount` larger than what is left, or nothing left; details `{requested, refundable}`);
+            `REFUND_EXCEEDS_REFUNDABLE` (`amount` larger than what is left, or nothing left; details
+            `{requested, refundable, refunded, reserved}`: `refunded` was already returned, `reserved` is the
+            total of other returns' refunds of the same payment that are still in progress, and `refundable`
+            is what is left after both);
             `REFUND_IN_PROGRESS` (another request for this return is calling the gateway, retry in about 60 s;
             or the previous attempt has an unknown outcome and the body `amount` differs from it: details
             `{refundId, pendingAmount}`, retry with that amount or without a body; or, with message

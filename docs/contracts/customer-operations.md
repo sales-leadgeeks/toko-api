@@ -78,7 +78,8 @@ Request body (optional, `Content-Type: application/json`):
 ```
 
 - `amount` (integer, IDR, optional): defaults to the remaining refundable amount of the order's
-  payment. Must be `> 0` and `<= refundableAmount`.
+  payment. Must be `> 0` and at most that amount. Refunds of other returns that are still in
+  progress are already deducted from it.
 - `reason` (string, optional, at most 500 characters): defaults to `customer return`. Sent to the
   gateway (Midtrans `reason`, Xendit `metadata.note`).
 - No body (or `{}`) keeps the old behaviour: refund everything that is left.
@@ -121,13 +122,20 @@ Errors (`{"error": {"code", "message", "details"}}`):
 | 409 | `REFUND_NOT_ALLOWED` | return status is not `APPROVED`/`RECEIVED` |
 | 409 | `REFUND_ALREADY_ISSUED` | this return already has a recorded refund |
 | 409 | `PAYMENT_NOT_REFUNDABLE` | no `PAID`/`PARTIALLY_REFUNDED` payment for the order |
-| 409 | `REFUND_EXCEEDS_REFUNDABLE` | `amount > refundableAmount`, or nothing left. Details `{requested, refundable}` |
+| 409 | `REFUND_EXCEEDS_REFUNDABLE` | `amount` is more than what is left, or nothing is left. Details `{requested, refundable, refunded, reserved}` (see below) |
 | 409 | `REFUND_IN_PROGRESS` | another request for this return is calling the gateway (retry in about 60 s); or the previous attempt has an unknown outcome and the body `amount` differs from it (details `{refundId, pendingAmount}`: retry with that amount or without a body); or message "refund state requires reconciliation by an operator" (details `{refundId}`): the refunds row cannot be resolved by the API (payment provider changed since the unknown-outcome attempt, or no payment for an accepted refund); retrying does not help, an operator must reconcile it with the gateway |
 | 409 | `REFUND_UNSUPPORTED` | the payment provider has no refund support |
 | 409 | `IDEMPOTENT_REPLAY` | same `Idempotency-Key` within the TTL after a 2xx/4xx response |
 | 502 | `REFUND_FAILED` | gateway rejected or did not answer; `message` carries the gateway error. Details `{refundId, retryable}` (see below) |
 | 500 | `REFUND_RECORD_FAILED` | gateway accepted but local records were not finalised. Details `{refundId, providerRef}`. Retry the same request to complete it |
 | 500 | `INTERNAL` | database error before the gateway was called |
+
+`REFUND_EXCEEDS_REFUNDABLE.details`: `refunded` is what the payment has already returned,
+`reserved` is the total of **other** returns' refunds of the same payment that can still move money
+(in flight, unknown outcome, or accepted by the gateway but not recorded), and
+`refundable = paid amount - refunded - reserved`. A rejected (`FAILED`) refund reserves nothing.
+When `reserved > 0`, finish or retry the other refund first; what it does not use becomes
+refundable again.
 
 `REFUND_FAILED.details.retryable`:
 
