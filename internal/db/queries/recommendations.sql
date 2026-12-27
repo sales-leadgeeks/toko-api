@@ -1,13 +1,3 @@
--- name: UpsertUserProductView :one
-INSERT INTO user_product_views (tenant_id, user_id, product_id, view_count, last_viewed_at, updated_at)
-VALUES ($1, $2, $3, 1, now(), now())
-ON CONFLICT (tenant_id, user_id, product_id)
-DO UPDATE SET
-    view_count = user_product_views.view_count + 1,
-    last_viewed_at = now(),
-    updated_at = now()
-RETURNING id, tenant_id, user_id, product_id, view_count, last_viewed_at, created_at, updated_at;
-
 -- name: GetUserProductViews :many
 SELECT product_id, view_count, last_viewed_at
 FROM user_product_views
@@ -21,21 +11,6 @@ FROM user_product_views
 WHERE tenant_id = $1 AND user_id = $2
 ORDER BY view_count DESC, last_viewed_at DESC
 LIMIT $3;
-
--- name: UpsertOrderProductPair :one
-INSERT INTO order_product_pairs (tenant_id, product_id_a, product_id_b, pair_count, updated_at)
-VALUES (
-    $1,
-    LEAST($2, $3),
-    GREATEST($2, $3),
-    1,
-    now()
-)
-ON CONFLICT (tenant_id, product_id_a, product_id_b)
-DO UPDATE SET
-    pair_count = order_product_pairs.pair_count + 1,
-    updated_at = now()
-RETURNING id, tenant_id, product_id_a, product_id_b, pair_count, created_at, updated_at;
 
 -- name: GetFrequentlyBoughtTogether :many
 SELECT 
@@ -188,6 +163,7 @@ brand_recs AS (
       AND p.status = 'published'
       AND p.id NOT IN (SELECT product_id FROM viewed_products)
       AND p.brand_id IN (SELECT brand_id FROM user_brands)
+      AND p.id NOT IN (SELECT id FROM category_recs)
     ORDER BY rating DESC, p.created_at DESC
     LIMIT $3
 ),
@@ -216,6 +192,7 @@ trending_recs AS (
       AND p.in_stock = true
       AND p.status = 'published'
       AND p.id NOT IN (SELECT product_id FROM viewed_products)
+      AND p.id NOT IN (SELECT id FROM category_recs UNION ALL SELECT id FROM brand_recs)
     ORDER BY rating DESC, p.created_at DESC
     LIMIT $3
 )
@@ -226,7 +203,7 @@ SELECT * FROM (
     UNION ALL
     SELECT * FROM trending_recs
 ) combined
-ORDER BY score DESC, rating DESC
+ORDER BY score DESC, rating DESC, created_at DESC
 LIMIT $3;
 
 -- name: UpsertUserRecommendationCache :one
@@ -248,27 +225,27 @@ WHERE tenant_id = $1 AND user_id = $2 AND recommendation_type = $3 AND expires_a
 DELETE FROM user_recommendation_cache WHERE expires_at <= now();
 
 -- name: GetTrendingProducts :many
-SELECT p.id,
-       p.title,
-       p.slug,
-       p.price,
-       p.compare_at,
-       p.in_stock,
-       p.thumbnail,
-       p.badges,
-       p.created_at,
-       c.id AS category_id,
-       c.name AS category_name,
-       b.id AS brand_id,
-       b.name AS brand_name,
-       COALESCE((SELECT AVG(rating) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::float8 AS rating,
-       COALESCE((SELECT COUNT(*) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::int AS review_count,
+-- Ratings are added up once for the store. Asking per product read them for every
+-- product of the store to sort it.
+WITH rated AS (
+  SELECT r.product_id, AVG(r.rating) AS rating, COUNT(*) AS reviews
+  FROM reviews r
+  WHERE r.tenant_id = sqlc.arg(tenant_id)
+  GROUP BY r.product_id
+), top AS (
+  SELECT p.id, COALESCE(rated.rating, 0)::float8 AS rating, COALESCE(rated.reviews, 0)::int AS review_count
+  FROM products p
+  LEFT JOIN rated ON rated.product_id = p.id
+  WHERE p.tenant_id = sqlc.arg(tenant_id) AND p.in_stock = true AND p.status = 'published'
+  ORDER BY rating DESC, p.created_at DESC
+  LIMIT sqlc.arg(limit_value)
+)
+SELECT p.id, p.title, p.slug, p.price, p.compare_at, p.in_stock, p.thumbnail, p.badges, p.created_at,
+       c.id AS category_id, c.name AS category_name, b.id AS brand_id, b.name AS brand_name,
+       top.rating, top.review_count,
        COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
-FROM products p
+FROM top
+JOIN products p ON p.id = top.id
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
-WHERE p.tenant_id = $1
-  AND p.in_stock = true
-  AND p.status = 'published'
-ORDER BY rating DESC, p.created_at DESC
-LIMIT $2;
+ORDER BY top.rating DESC, p.created_at DESC;

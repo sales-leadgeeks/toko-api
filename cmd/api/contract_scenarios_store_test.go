@@ -39,6 +39,42 @@ func (c *contract) seedCatalog(name string) catalogItem {
 	return item
 }
 
+// recommendations covers the lists, why a product is in them, and the product views
+// they are made from.
+func (c *contract) recommendations(item, other catalogItem) {
+	view := request{op: "POST /api/v1/events/product-view", want: 204, body: obj{"productId": item.id, "anonId": "visitor-" + c.run}}
+	c.call(view)
+	view.body = obj{"productId": unknownID, "anonId": "visitor-" + c.run}
+	c.call(view)
+	view.body, view.want = obj{"productId": "x"}, 400
+	c.call(view)
+
+	first, second := min(item.id, other.id), max(item.id, other.id)
+	c.exec(`INSERT INTO order_product_pairs(tenant_id, product_id_a, product_id_b, pair_count) VALUES ($1, $2, $3, 4)`, c.tenant, first, second)
+	c.exec(`INSERT INTO product_view_pairs(tenant_id, product_id_a, product_id_b, pair_count) VALUES ($1, $2, $3, 4)`, c.tenant, first, second)
+	reader := c.register("reader")
+	c.call(request{op: "PUT /api/v1/users/me/privacy", as: reader, want: 200, body: obj{
+		"marketingEmails": false, "orderUpdates": true, "securityAlerts": true, "profileVisibility": "private", "dataProcessing": true, "analyticsTracking": true,
+	}})
+	c.call(request{op: "POST /api/v1/events/product-view", as: reader, want: 204, body: obj{"productId": item.id}})
+	reason := func(r request) string {
+		r.want = 200
+		return c.call(r).str("data.0.reason")
+	}
+	require.Equal(c.t, "popular", reason(request{op: "GET /api/v1/recommendations/trending"}))
+	require.Equal(c.t, "popular", reason(request{op: "GET /api/v1/recommendations/personalized"}))
+	require.Equal(c.t, "co_purchase", reason(request{op: "GET /api/v1/recommendations/personalized", as: reader}))
+	require.Equal(c.t, "co_purchase", reason(request{op: "GET /api/v1/products/{id}/frequently-bought-together", path: []string{item.id}}))
+	require.Equal(c.t, "browsing", reason(request{op: "GET /api/v1/products/{id}/also-viewed", path: []string{item.slug}}))
+
+	flood := request{op: "POST /api/v1/events/product-view", as: reader, want: 204, body: obj{"productId": item.id}}
+	for range 59 { // one was sent above
+		c.call(flood)
+	}
+	flood.want = 429
+	c.call(flood)
+}
+
 // newsletter covers subscribing with a confirmation, and both ways to unsubscribe.
 func (c *contract) newsletter() {
 	reader := account{email: "news-" + c.run + "@example.test"}
@@ -83,10 +119,7 @@ func (c *contract) storefront() {
 	c.call(request{op: "GET /api/v1/products/{slug}", path: []string{item.slug}, want: 200})
 	c.call(request{op: "GET /api/v1/products/{slug}", path: []string{"unknown"}, want: 404})
 	c.call(request{op: "GET /api/v1/products/{slug}/related", path: []string{item.slug}, want: 200})
-	c.call(request{op: "GET /api/v1/recommendations/trending", want: 200})
-	c.call(request{op: "GET /api/v1/recommendations/personalized", want: 200})
-	c.call(request{op: "GET /api/v1/products/{id}/frequently-bought-together", path: []string{item.id}, want: 200})
-	c.call(request{op: "GET /api/v1/products/{id}/also-viewed", path: []string{item.id}, want: 200})
+	c.recommendations(item, other)
 
 	c.newsletter()
 

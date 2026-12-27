@@ -51,6 +51,7 @@ func TestOpenAPIContract(t *testing.T) {
 		{"shopping", (*contract).shopping},
 		{"staff catalog", (*contract).staffCatalog},
 		{"store", (*contract).store},
+		{"experiments", (*contract).experiments},
 		{"platform operations", (*contract).platformOperations},
 		{"empty store", (*contract).emptyStore},
 		{"access", (*contract).access},
@@ -124,7 +125,9 @@ func (m *mailbox) take(to string) string {
 	return body
 }
 
-func newContract(t *testing.T) *contract {
+// newContract runs the API with its optional features on. overrides are settings as
+// "KEY=value".
+func newContract(t *testing.T, overrides ...string) *contract {
 	t.Helper()
 	db := pgfixture.Open(t) // skips without TEST_DATABASE_URL
 	redisURL := os.Getenv("REDIS_URL")
@@ -177,7 +180,13 @@ func newContract(t *testing.T) *contract {
 		"PAYMENT_BANK_ACCOUNT_NUMBER": "1234567890",
 		"PUSH_VAPID_PUBLIC_KEY":       vapidPublic,
 		"PUSH_VAPID_PRIVATE_KEY":      vapidPrivate,
+		"RECOMMENDATIONS_V2_ENABLED":  "true",
+		"EXPERIMENTS_ENABLED":         "true",
 	} {
+		t.Setenv(k, v)
+	}
+	for _, override := range overrides {
+		k, v, _ := strings.Cut(override, "=")
 		t.Setenv(k, v)
 	}
 	cfg, err := config.Load()
@@ -271,6 +280,9 @@ func (c *contract) deleteStore(tenant string) {
 		`DELETE FROM categories WHERE tenant_id = $1`,
 		`DELETE FROM brands WHERE tenant_id = $1`,
 		`DELETE FROM webhook_endpoints WHERE tenant_id = $1`,
+		`DELETE FROM saved_searches WHERE tenant_id = $1`, // a customer may have 50
+		`DELETE FROM feature_flags WHERE tenant_id = $1`,
+		`DELETE FROM experiments WHERE tenant_id = $1`,
 	} {
 		c.exec(stmt, tenant)
 	}

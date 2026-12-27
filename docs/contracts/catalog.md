@@ -298,7 +298,7 @@ GET /api/v1/recommendations/personalized?limit=10
 }
 ```
 
-Public. A token is accepted but not read yet, so every caller currently gets the trending products of 2.7.
+Public. A signed-in customer whose privacy preferences `analyticsTracking` and `dataProcessing` are on gets products like the ones they looked at ([2.10](#210-product-views)). Everybody else gets the trending products of 2.7.
 
 ---
 
@@ -330,7 +330,7 @@ GET /api/v1/recommendations/trending?limit=10
 }
 ```
 
-Returns currently trending/popular products across the platform, sorted by rating and recency.
+Returns popular products of the store, sorted by rating and recency, or by units sold with `RECOMMENDATIONS_V2_ENABLED`.
 
 ---
 
@@ -362,9 +362,7 @@ GET /api/v1/products/{id}/frequently-bought-together
 }
 ```
 
-**Response:** `404 Not Found` — Product not found.
-
-Returns products frequently bought together with the specified product, based on order history analysis. Accepts both UUID and slug as product identifier.
+Returns products from the same orders as the specified product. Accepts both UUID and slug as product identifier. An unknown product has an empty list.
 
 ---
 
@@ -396,6 +394,40 @@ GET /api/v1/products/{id}/also-viewed
 }
 ```
 
-**Response:** `404 Not Found` — Product not found.
+Returns products that visitors of the specified product look at. Accepts both UUID and slug as product identifier. An unknown product has an empty list.
 
-Returns products other customers viewed after viewing the specified product, based on collaborative filtering of user view history. Accepts both UUID and slug as product identifier.
+---
+
+## 2.10 Product Views
+
+```http
+POST /api/v1/events/product-view
+```
+
+**Flag:** `RECOMMENDATIONS_V2_ENABLED`; `404 FEATURE_DISABLED` while it is off.
+
+**Request:** `{"productId": "uuid", "anonId": "visitor id of a guest"}` → `204 No Content`
+
+The storefront sends it once per visit to a product page. The answer does not tell whether the view was stored:
+
+| Sender | Stored when |
+|---|---|
+| customer (token) | the privacy preferences `analyticsTracking` and `dataProcessing` are on; `anonId` is ignored |
+| guest | there is an `anonId` (at most 128 characters); only its keyed hash is stored. The storefront asks for consent |
+| expired token | never: nobody knows whose choice counts |
+
+A product that is unknown or not published is ignored. Of one visitor the latest 50 products are kept. A guest view is deleted after 30 days and one of a customer after 180 days, or at once when the customer switches one of the two preferences off.
+
+**Errors:** `400 VALIDATION_ERROR` (`details.field`), `429 RATE_LIMIT_EXCEEDED` (`RATE_LIMIT_PRODUCT_VIEW_MAX`, 60 per `RATE_LIMIT_PRODUCT_VIEW_WINDOW_SEC`, 60, for a customer or for one address of guests).
+
+## 2.11 Why a product is recommended
+
+With `RECOMMENDATIONS_V2_ENABLED` every product of 2.6 to 2.9 has a `reason`, and short lists are filled up:
+
+| `reason` | Source |
+|---|---|
+| `co_purchase` | orders of the last 180 days that count as sales (paid or later, not cancelled) and hold both products. One order is enough: it costs money and names nobody. Orders with more than 50 lines are left out |
+| `browsing` | visitors who looked at both products in the last 30 days; at least 2, so one visitor cannot place a product in a list, and a list does not show what one person looked at |
+| `popular` | units sold, then the newest products |
+
+2.8 takes them in this order, 2.9 starts with `browsing`, 2.6 starts from the 10 products the customer looked at last, and 2.7 has only `popular`. Products in stock come first, whatever their reason. The lists of 2.8 and 2.9 hold up to 10 products, never the product itself. The worker job `recommendation_pairs` counts the first two again every `JOB_RECOMMENDATIONS_INTERVAL_SEC` (3600).

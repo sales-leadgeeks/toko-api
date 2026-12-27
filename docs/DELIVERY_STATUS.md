@@ -58,8 +58,8 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | P6 | Newsletter confirmation | done | `NEWSLETTER_DOUBLE_OPT_IN` (off); `internal/newsletter/newsletter_test.go`; WEB-36, OP-21 |
 | A1 | Live order status | done | `ORDER_EVENTS_ENABLED` (off); `internal/stream`, `TestOrderEvents`; WEB-40, OP-22 |
 | A2 | Live support chat | done | `SUPPORT_CHAT_ENABLED` (off); `internal/support`, `TestEventsMissNothing`; WEB-41, OP-22 |
-| A3 | Recommendations | todo | |
-| A4 | Feature flags and experiments | todo | |
+| A3 | Recommendations | done | `RECOMMENDATIONS_V2_ENABLED` (off); `internal/recommendations`, worker job `recommendation_pairs`; WEB-42, OP-26 |
+| A4 | Feature flags and experiments | done | `EXPERIMENTS_ENABLED` (off); `internal/experiments` (fixed vectors for the assignment); WEB-43, OP-27 |
 | A5 | Cart, stock and price notifications | done | `CART_REMINDERS_ENABLED` (off); `internal/marketing/reminders_test.go`; WEB-44, OP-23 |
 | A6 | Loyalty rules, tiers and referrals | done | `LOYALTY_PROGRAM_ENABLED`, `REFERRALS_ENABLED` (off), `LOYALTY_PROGRAM_STORES`; `internal/loyalty` (ledger and referral limit tested under concurrency), worker job `loyalty`; WEB-45, OP-25 |
 | A7 | Bundles and quantity pricing | done | `BUNDLES_ENABLED`, `QUANTITY_PRICING_ENABLED` (off); `internal/cart/pricer.go`, `internal/pricing/bundles_test.go`, `internal/checkout/bundles_test.go`; WEB-46, OP-24 |
@@ -161,3 +161,5 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   and catches up after a pause.
 - 2026-12-27: Only the stores in `LOYALTY_PROGRAM_STORES` (default: the default store) can
   run a loyalty program while the balance is shared by all stores (ADR-012, OP-08).
+- 2026-12-27: Customers count in experiments only with `analyticsTracking`. That makes the
+  numbers smaller, but nobody is measured who did not agree. Everybody gets a variant.

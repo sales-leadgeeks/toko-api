@@ -61,6 +61,9 @@ func accessRoutes() []route {
 		{op: "GET /api/v1/recommendations/trending", want: 200},
 		{op: "GET /api/v1/products/{id}/frequently-bought-together", path: id("$product"), want: 200, foreign: 200},
 		{op: "GET /api/v1/products/{id}/also-viewed", path: id("$product"), want: 200, foreign: 200},
+		{op: "POST /api/v1/events/product-view", body: obj{"productId": "$product", "anonId": "$new"}, want: 204, foreign: 204},
+		{op: "GET /api/v1/features", query: "anonId=$new", want: 200},
+		{op: "POST /api/v1/experiments/{key}/exposure", path: id("$experiment"), body: obj{"variant": "a"}, want: 204},
 
 		// Search.
 		{op: "GET /api/v1/search/suggestions", query: "q=item", want: 200},
@@ -243,6 +246,10 @@ func staffRoutes() []route {
 
 		// Settings and staff.
 		{op: "GET /api/v1/admin/settings", want: 200},
+		{op: "GET /api/v1/admin/features", want: 200},
+		{op: "PUT /api/v1/admin/features/{key}", path: id("new-card"), body: obj{"enabled": true, "rolloutBps": 10000}, want: 200},
+		{op: "GET /api/v1/admin/experiments", want: 200},
+		{op: "PUT /api/v1/admin/experiments/{key}", path: id("cta"), body: obj{"status": "draft", "variants": list{obj{"key": "a", "weight": 1}, obj{"key": "b", "weight": 1}}}, want: 200},
 		{op: "PATCH /api/v1/admin/settings", body: obj{"theme": "dark"}, want: 200},
 		{op: "POST /api/v1/admin/onboarding", body: obj{"step": "done"}, want: 200},
 		{op: "GET /api/v1/admin/loyalty/program", want: 200, foreign: 404},

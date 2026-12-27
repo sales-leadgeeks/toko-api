@@ -21,8 +21,9 @@ as `false`. Every saved choice is kept with its time.
 - `cartReminders`: a reminder of a cart the customer left, by notification, push and email. A `PUT`
   without this field leaves it as it is.
 - `analyticsTracking`: the customer's searches count towards the popular searches.
-  Without it they appear only in the customer's own recent searches.
-
+  Without it they appear only in the customer's own recent searches. The products the
+  customer looks at are stored and shape their recommendations ([catalog.md](catalog.md)
+  2.10). Switching it, or `dataProcessing`, off deletes the stored views at once.
 - `orderUpdates`: mail about the parcel (shipped, out for delivery, delivered). Mail
   about the order, its payment, a return and its refund is part of the sale and is
   always sent.

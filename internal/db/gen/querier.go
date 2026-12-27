@@ -214,6 +214,7 @@ type Querier interface {
 	CountAnomalousExpiredReservationsForTenant(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountAuditLogsFiltered(ctx context.Context, arg CountAuditLogsFilteredParams) (int64, error)
 	CountDeletionBlockers(ctx context.Context, userID pgtype.UUID) (CountDeletionBlockersRow, error)
+	CountExposures(ctx context.Context, arg CountExposuresParams) ([]CountExposuresRow, error)
 	CountNewsletterSubscribers(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountNotifications(ctx context.Context, arg CountNotificationsParams) (int64, error)
 	CountOrderItems(ctx context.Context, orderID pgtype.UUID) (int64, error)
@@ -251,6 +252,8 @@ type Querier interface {
 	CreateCartItem(ctx context.Context, arg CreateCartItemParams) (CartItem, error)
 	// token holds a hash; see password_resets.sql for raw_token.
 	CreateEmailVerification(ctx context.Context, arg CreateEmailVerificationParams) (EmailVerification, error)
+	// No row when the experiment exists.
+	CreateExperiment(ctx context.Context, arg CreateExperimentParams) (Experiment, error)
 	CreateInventoryReservation(ctx context.Context, arg CreateInventoryReservationParams) (InventoryReservation, error)
 	CreateLoyaltyTransaction(ctx context.Context, arg CreateLoyaltyTransactionParams) (CreateLoyaltyTransactionRow, error)
 	// A non-NULL event_id makes the insert idempotent per (event, user): re-running
@@ -300,6 +303,9 @@ type Querier interface {
 	DeleteExpiredRecommendationCache(ctx context.Context) error
 	DeleteNewsletterSubscriptions(ctx context.Context, email string) error
 	DeleteOldAuditLogs(ctx context.Context, arg DeleteOldAuditLogsParams) (int64, error)
+	DeleteOldCustomerViews(ctx context.Context, before pgtype.Timestamptz) (int64, error)
+	DeleteOldExposures(ctx context.Context, before pgtype.Timestamptz) (int64, error)
+	DeleteOldGuestViews(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	DeleteOrderedCartItems(ctx context.Context, arg DeleteOrderedCartItemsParams) error
 	DeletePasswordResetsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeletePriceTiers(ctx context.Context, arg DeletePriceTiersParams) error
@@ -312,6 +318,9 @@ type Querier interface {
 	DeleteSessionByToken(ctx context.Context, refreshToken string) error
 	DeleteSessionsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeleteStaleProductSalesForTenant(ctx context.Context, tenantID pgtype.UUID) (int64, error)
+	// Keeps the latest rows of a store. A guest id is whatever the client sends, so
+	// nothing else limits how many guests there are.
+	DeleteSurplusGuestViews(ctx context.Context, arg DeleteSurplusGuestViewsParams) (int64, error)
 	DeleteTwoFactor(ctx context.Context, userID pgtype.UUID) error
 	// Addresses nobody confirmed. Their link stopped working before this time.
 	DeleteUnconfirmedSubscribers(ctx context.Context, before pgtype.Timestamptz) (int64, error)
@@ -336,6 +345,10 @@ type Querier interface {
 	// bucket = number of edges <= price, i.e. 0 for price < edges[1], len(edges) for price >= last edge.
 	FacetPriceBucketsPublic(ctx context.Context, arg FacetPriceBucketsPublicParams) ([]FacetPriceBucketsPublicRow, error)
 	FindCartItemByProductVariant(ctx context.Context, arg FindCartItemByProductVariantParams) (CartItem, error)
+	// Recommendations from what customers bought and looked at
+	// (internal/recommendations, RECOMMENDATIONS_V2_ENABLED).
+	// ref is the id or the slug of a product.
+	FindPublishedProduct(ctx context.Context, arg FindPublishedProductParams) (pgtype.UUID, error)
 	ForgetAuthorOfAnswers(ctx context.Context, answeredBy pgtype.UUID) error
 	// Answers in the tickets of other people. The user's own tickets are deleted.
 	ForgetAuthorOfSupportMessages(ctx context.Context, authorID pgtype.UUID) error
@@ -381,6 +394,7 @@ type Querier interface {
 	GetDeliveryByEndpointEvent(ctx context.Context, arg GetDeliveryByEndpointEventParams) (WebhookDelivery, error)
 	GetDeliveryByID(ctx context.Context, id pgtype.UUID) (WebhookDelivery, error)
 	GetDomainEvent(ctx context.Context, id pgtype.UUID) (DomainEvent, error)
+	GetFeatureFlag(ctx context.Context, arg GetFeatureFlagParams) (FeatureFlag, error)
 	GetFrequentlyBoughtTogether(ctx context.Context, arg GetFrequentlyBoughtTogetherParams) ([]GetFrequentlyBoughtTogetherRow, error)
 	GetLatestPaymentByOrder(ctx context.Context, orderID pgtype.UUID) (Payment, error)
 	GetLoyaltyProfile(ctx context.Context, userID pgtype.UUID) (GetLoyaltyProfileRow, error)
@@ -440,6 +454,7 @@ type Querier interface {
 	GetReferralPerson(ctx context.Context, userID pgtype.UUID) (GetReferralPersonRow, error)
 	GetReturnForMail(ctx context.Context, arg GetReturnForMailParams) (GetReturnForMailRow, error)
 	GetReviewStats(ctx context.Context, arg GetReviewStatsParams) (GetReviewStatsRow, error)
+	GetRunningExperiment(ctx context.Context, arg GetRunningExperimentParams) ([]byte, error)
 	// Revenue rule (docs/contracts/analytics.md "Revenue rule"), shared by every
 	// analytics/admin revenue query:
 	//   refunded = non-FAILED refunds (PENDING and SUCCEEDED) summed per order;
@@ -468,6 +483,8 @@ type Querier interface {
 	// orders keep their full item value; fully refunded orders are excluded).
 	GetTopProducts(ctx context.Context, arg GetTopProductsParams) ([]GetTopProductsRow, error)
 	GetTopViewedProductsByUser(ctx context.Context, arg GetTopViewedProductsByUserParams) ([]GetTopViewedProductsByUserRow, error)
+	// Ratings are added up once for the store. Asking per product read them for every
+	// product of the store to sort it.
 	GetTrendingProducts(ctx context.Context, arg GetTrendingProductsParams) ([]GetTrendingProductsRow, error)
 	GetTwoFactor(ctx context.Context, userID pgtype.UUID) (UserTwoFactor, error)
 	GetUsedSessionToken(ctx context.Context, arg GetUsedSessionTokenParams) (GetUsedSessionTokenRow, error)
@@ -562,6 +579,7 @@ type Querier interface {
 	ListDueMediaDeletions(ctx context.Context, batch int32) ([]string, error)
 	// Orders that ended unpaid but still hold a voucher reservation.
 	ListEndedOrdersWithReservedVoucher(ctx context.Context, arg ListEndedOrdersWithReservedVoucherParams) ([]pgtype.UUID, error)
+	ListExperiments(ctx context.Context, tenantID pgtype.UUID) ([]Experiment, error)
 	// Phase B candidates (no locks; each order is re-checked under its row lock).
 	// Deadline = the latest provider deadline over the order's payments, else
 	// created_at + fallback TTL. A Midtrans intent created before the release
@@ -571,6 +589,8 @@ type Querier interface {
 	// younger than the proof hold are skipped.
 	ListExpiredUnpaidOrderCandidates(ctx context.Context, arg ListExpiredUnpaidOrderCandidatesParams) ([]pgtype.UUID, error)
 	ListFavorites(ctx context.Context, arg ListFavoritesParams) ([]ListFavoritesRow, error)
+	// Feature flags and experiments (internal/experiments).
+	ListFeatureFlags(ctx context.Context, tenantID pgtype.UUID) ([]FeatureFlag, error)
 	// Queries of an admin cancellation of a PAID order (reservation.ReleasePaidOrder).
 	// They cover both RESERVED and COMMITTED rows; the queries the unpaid paths use
 	// (orders_settlement.sql) cover only RESERVED ones.
@@ -623,17 +643,26 @@ type Querier interface {
 	// Returns ONLY actionable rows (current effective price below the price at
 	// subscribe time); see ListPendingBackInStockSubscriptions for why.
 	ListPendingPriceDropSubscriptions(ctx context.Context, arg ListPendingPriceDropSubscriptionsParams) ([]ListPendingPriceDropSubscriptionsRow, error)
+	// Published products by units sold (internal/catalog/popularity.go), then the newest.
+	ListPopularProducts(ctx context.Context, arg ListPopularProductsParams) ([]ListPopularProductsRow, error)
 	// Queries that start with like_prefix (an escaped LIKE pattern) and were made by
 	// enough different visitors, most visitors first.
 	ListPopularQueries(ctx context.Context, arg ListPopularQueriesParams) ([]ListPopularQueriesRow, error)
 	ListPriceTiers(ctx context.Context, arg ListPriceTiersParams) ([]ListPriceTiersRow, error)
+	ListProductIDsAfter(ctx context.Context, arg ListProductIDsAfterParams) ([]pgtype.UUID, error)
 	ListProductImages(ctx context.Context, arg ListProductImagesParams) ([]ListProductImagesRow, error)
 	ListProductQuestions(ctx context.Context, arg ListProductQuestionsParams) ([]ListProductQuestionsRow, error)
 	ListProductReviews(ctx context.Context, arg ListProductReviewsParams) ([]ListProductReviewsRow, error)
 	// Category and brand of products, for vouchers limited to either.
 	ListProductScopes(ctx context.Context, arg ListProductScopesParams) ([]ListProductScopesRow, error)
+	// Published products from the same orders as the seeds, most orders first.
+	ListProductsBoughtWith(ctx context.Context, arg ListProductsBoughtWithParams) ([]ListProductsBoughtWithRow, error)
 	ListProductsByTenant(ctx context.Context, arg ListProductsByTenantParams) ([]ListProductsByTenantRow, error)
 	ListProductsPublic(ctx context.Context, arg ListProductsPublicParams) ([]ListProductsPublicRow, error)
+	// Published products looked at by the same visitors as the seeds, most visitors first.
+	ListProductsViewedWith(ctx context.Context, arg ListProductsViewedWithParams) ([]ListProductsViewedWithRow, error)
+	// What the answers show of these products, in the given order.
+	ListRecommendedProducts(ctx context.Context, arg ListRecommendedProductsParams) ([]ListRecommendedProductsRow, error)
 	// Pending referrals with the first order of the new customer that counts: it was
 	// delivered hold_days ago, no return is open, and the goods that were not refunded
 	// are worth at least min_amount. With an id it looks at that referral only.
@@ -644,6 +673,7 @@ type Querier interface {
 	ListReservedInventoryByOrderForUpdate(ctx context.Context, orderID pgtype.UUID) ([]InventoryReservation, error)
 	// Who already brought this referrer a reward.
 	ListRewardedReferees(ctx context.Context, arg ListRewardedRefereesParams) ([]ListRewardedRefereesRow, error)
+	ListRunningExperiments(ctx context.Context, tenantID pgtype.UUID) ([]ListRunningExperimentsRow, error)
 	ListSavedSearches(ctx context.Context, arg ListSavedSearchesParams) ([]SavedSearch, error)
 	ListSavedSearchesDueForAlert(ctx context.Context, arg ListSavedSearchesDueForAlertParams) ([]pgtype.UUID, error)
 	ListSearchHistory(ctx context.Context, arg ListSearchHistoryParams) ([]string, error)
@@ -678,6 +708,8 @@ type Querier interface {
 	// Freezes the lines while checkout prices and orders them. A quantity change that
 	// arrives meanwhile waits and then finds the line gone.
 	LockCartItems(ctx context.Context, cartID pgtype.UUID) ([]pgtype.UUID, error)
+	// Waits for the exposures that are being recorded (RecordExposure).
+	LockExperiment(ctx context.Context, arg LockExperimentParams) (Experiment, error)
 	// Checkout locks the flash-sale items it is about to reserve, in ascending id,
 	// after all variant rows. Matching the two id lists independently can lock a
 	// few extra (campaign, product) rows; that is harmless and keeps the order.
@@ -768,7 +800,26 @@ type Querier interface {
 	PruneSearchHistory(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	PruneSearchQueries(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	QueryMatchesProduct(ctx context.Context, arg QueryMatchesProductParams) (bool, error)
+	// Counts, for the pairs whose first product is in products, the orders that hold
+	// both. Only orders that count as sales (see product_sales.sql) made since then
+	// count. Very large orders are left out: they say little and hold many pairs.
+	// Rows that are right already are not written, and pairs without an order go.
+	// EXCEPT always compares by hash. A join can turn quadratic when estimates are off.
+	RebuildOrderPairs(ctx context.Context, arg RebuildOrderPairsParams) (RebuildOrderPairsRow, error)
+	// Like RebuildOrderPairs, for the visitors who looked at both products. A pair needs
+	// min_visitors, so it does not show what one person looked at. A customer counts
+	// only with consent.
+	RebuildViewPairs(ctx context.Context, arg RebuildViewPairsParams) (RebuildViewPairsRow, error)
+	// Stores nothing for an unknown product or without consent. The lock on the
+	// preferences makes a customer who switches tracking off wait for this row, which
+	// is then deleted with the others (DeleteUserProductViews).
+	RecordCustomerView(ctx context.Context, arg RecordCustomerViewParams) (int64, error)
 	RecordDomainEventDispatchFailure(ctx context.Context, arg RecordDomainEventDispatchFailureParams) error
+	// Keeps the first variant of a subject. The variants are those the subject was
+	// assigned from: when staff change the experiment at this moment, nothing is stored.
+	RecordExposure(ctx context.Context, arg RecordExposureParams) (int64, error)
+	// Stores nothing for an unknown product.
+	RecordGuestView(ctx context.Context, arg RecordGuestViewParams) (int64, error)
 	// Messages customers did not ask for at that moment: cart reminders and product
 	// alerts by mail. They share a limit per customer, store and week.
 	// No row when the customer had max_per_week messages in the last seven days. Two
@@ -822,6 +873,7 @@ type Querier interface {
 	// Exchanges a refresh token for the next one. It is one statement, so of two
 	// requests with the same token only one gets a row. The old token is remembered.
 	RotateSessionToken(ctx context.Context, arg RotateSessionTokenParams) (RotateSessionTokenRow, error)
+	SaveFeatureFlag(ctx context.Context, arg SaveFeatureFlagParams) (FeatureFlag, error)
 	// enabledAt is when the program was last switched on. Orders delivered before it
 	// earn nothing, so it only moves when a program that was off is switched on.
 	SaveLoyaltyProgram(ctx context.Context, arg SaveLoyaltyProgramParams) (SaveLoyaltyProgramRow, error)
@@ -868,11 +920,17 @@ type Querier interface {
 	// Gives a guest cart to the customer it was merged for.
 	TransferCartToUser(ctx context.Context, arg TransferCartToUserParams) error
 	TransitionInventoryReservation(ctx context.Context, arg TransitionInventoryReservationParams) (InventoryReservation, error)
+	// Keeps the latest views of a customer in a store.
+	TrimCustomerViews(ctx context.Context, arg TrimCustomerViewsParams) error
+	// Keeps the latest views of a guest in a store.
+	TrimGuestViews(ctx context.Context, arg TrimGuestViewsParams) error
 	// Keeps the $2 most recently (re)subscribed subscriptions of a user and
 	// deletes the rest. updated_at is bumped by the CreatePushSubscription upsert.
 	TrimPushSubscriptions(ctx context.Context, arg TrimPushSubscriptionsParams) error
 	// Transaction-scoped advisory lock so only one refresher works on a tenant at a time.
 	TryLockProductSalesTenant(ctx context.Context, tenantID pgtype.UUID) (bool, error)
+	// Held until the transaction ends, so one run at a time works on a store.
+	TryLockRecommendationPairs(ctx context.Context, tenantID pgtype.UUID) (bool, error)
 	UnsetDefaultAddresses(ctx context.Context, arg UnsetDefaultAddressesParams) error
 	// An open confirmation link stops working too.
 	UnsubscribeNewsletter(ctx context.Context, arg UnsubscribeNewsletterParams) error
@@ -881,6 +939,7 @@ type Querier interface {
 	UpdateAddress(ctx context.Context, arg UpdateAddressParams) (Address, error)
 	UpdateCartItemQty(ctx context.Context, arg UpdateCartItemQtyParams) (CartItem, error)
 	UpdateCartVoucher(ctx context.Context, arg UpdateCartVoucherParams) error
+	UpdateExperiment(ctx context.Context, arg UpdateExperimentParams) (Experiment, error)
 	UpdateLoyaltyProfilePoints(ctx context.Context, arg UpdateLoyaltyProfilePointsParams) (UpdateLoyaltyProfilePointsRow, error)
 	UpdateOrderStatus(ctx context.Context, arg UpdateOrderStatusParams) error
 	// The status guard. The parameter is cast explicitly: without the cast
@@ -897,14 +956,12 @@ type Querier interface {
 	// Product alert subscriptions (back-in-stock / price-drop).
 	// Creates a subscription or re-arms an existing one for the same target.
 	UpsertAlertSubscription(ctx context.Context, arg UpsertAlertSubscriptionParams) (ProductAlertSubscription, error)
-	UpsertOrderProductPair(ctx context.Context, arg UpsertOrderProductPairParams) (OrderProductPair, error)
 	// No row lock on products: locking every sold product on every run would dirty and
 	// WAL-log hot products pages even when nothing changed. A product deleted after this
 	// statement's snapshot makes the FK check fail with 23503; RefreshTenant then skips the
 	// tenant until the next run.
 	UpsertProductSalesForTenant(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	UpsertPushPreferences(ctx context.Context, arg UpsertPushPreferencesParams) (PushPreference, error)
-	UpsertUserProductView(ctx context.Context, arg UpsertUserProductViewParams) (UserProductView, error)
 	UpsertUserRecommendationCache(ctx context.Context, arg UpsertUserRecommendationCacheParams) (UserRecommendationCache, error)
 	UseRecoveryCode(ctx context.Context, arg UseRecoveryCodeParams) (int64, error)
 	VoteQuestion(ctx context.Context, arg VoteQuestionParams) error

@@ -374,3 +374,30 @@ to verify and how to roll back.
   the points.
 - **Roll back:** for one store, `PUT` the program with `enabled: false`; refunds still take
   points back. For all, set the flag to `false` and restart both. Points already given stay.
+
+## OP-26 Switch on the new recommendations
+
+- **What:** `RECOMMENDATIONS_V2_ENABLED=true` in the environment of `toko-api` and
+  `toko-worker`.
+- **Why:** the lists then come from what is really bought and looked at together.
+- **When:** after the storefront has released WEB-42 and chooses the section title from
+  `reason`; otherwise popular products appear under "bought together". It needs
+  `WORKER_JOBS_ENABLED=true` (OP-02): the worker counts the pairs and deletes old views.
+- **How:** set the variable for both services and run
+  `sudo systemctl restart toko-api toko-worker`.
+- **Verify:** `worker_job_items_total{job="recommendation_pairs"}` grows within an hour, and
+  `GET /api/v1/recommendations/trending` answers with `reason`.
+- **Roll back:** set the variable to `false` and restart both. The old "bought together"
+  list reads the counted pairs too. `DELETE FROM order_product_pairs;` empties it, as it is
+  today.
+
+## OP-27 Switch on feature flags and experiments
+
+- **What:** `EXPERIMENTS_ENABLED=true` in the environment of `toko-api`.
+- **Why:** staff can show a change to a part of the visitors first and compare variants.
+- **When:** after the storefront has released WEB-43.
+- **How:** set the variable and run `sudo systemctl restart toko-api`.
+- **Verify:** `GET /api/v1/features` answers `200`, and an owner can
+  `PUT /api/v1/admin/features/test`.
+- **Roll back:** set it to `false` and restart. Flags, experiments and counts stay; the
+  storefront shows its defaults.
