@@ -25,6 +25,7 @@ func TestCustomerCancelEmitsEvent(t *testing.T) {
 	r.Post("/orders/{orderId}/cancel", h.Cancel)
 	store := d.Tenant()
 	user, email := d.User()
+	require.Equal(t, "ok", d.Str(`UPDATE users SET email_verified_at = now() WHERE id = $1 RETURNING 'ok'`, user))
 	order := d.Order(fx.OrderOpts{TenantID: store, UserID: user, PaymentStatus: dbgen.PaymentStatusPENDING, PaymentExpiresAt: time.Now().Add(time.Hour)})
 	cancel := func() int {
 		return web.Do(t, r, web.Caller{Tenant: store, User: user, Role: rbac.RoleCustomer}, http.MethodPost, "/orders/"+fx.UUIDString(order.ID)+"/cancel", "").Status

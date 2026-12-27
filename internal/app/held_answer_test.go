@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +14,11 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/httpserver"
 )
+
+func never(*http.Request) bool { return false }
+
+// isOwn stands for the server of the storefront.
+func isOwn(r *http.Request) bool { return strings.HasPrefix(r.RemoteAddr, "203.0.113.9:") }
 
 // stuck is the connection of a client that does not read.
 type stuck struct {
@@ -29,7 +35,7 @@ func (s *stuck) Write([]byte) (int, error) {
 }
 
 func TestClientsThatDoNotReadHoldNoSlot(t *testing.T) {
-	shop := inFlight(1, func(*http.Request) bool { return false })(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	shop := inFlight(1, never, isOwn)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(make([]byte, 50_000))
 	}))
 	get := func() *http.Request { return httptest.NewRequest(http.MethodGet, "/api/v1/products", nil) }
@@ -58,7 +64,7 @@ func TestClientsThatDoNotReadHoldNoSlot(t *testing.T) {
 
 // Large answers take a slot for transfers, and one address gets a few of them only.
 func TestLargeAnswersHoldNoSlotOfTheShop(t *testing.T) {
-	shop := inFlight(40, func(*http.Request) bool { return false })(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	shop := inFlight(40, never, isOwn)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		size := 10
 		if r.URL.Path == "/large" {
 			size = maxHeld + 1
@@ -85,8 +91,14 @@ func TestLargeAnswersHoldNoSlotOfTheShop(t *testing.T) {
 		return n
 	}
 	require.Equal(t, 2, refused("198.51.100.1"))
+	saved := &stuck{ResponseRecorder: httptest.NewRecorder(), reached: make(chan struct{}), release: release}
+	change := get("/large", "198.51.100.1")
+	change.Method = http.MethodPost
+	clients.Go(func() { shop.ServeHTTP(saved, change) })
+	<-saved.reached
+	require.Equal(t, http.StatusOK, saved.Code, "a change that was made is not refused afterwards")
 	require.Equal(t, maxTransfersPerAddress, refused("198.51.100.2"), "all ten slots for transfers are taken")
-	for range 40 {
+	for range 39 {
 		rec := httptest.NewRecorder()
 		shop.ServeHTTP(rec, get("/small", "198.51.100.3"))
 		require.Equal(t, 10, rec.Body.Len())
@@ -156,4 +168,22 @@ func TestAnswers(t *testing.T) {
 			require.Equal(t, tc.until, out.until)
 		})
 	}
+}
+
+func TestOwnServersMayTakeEverySlotForTransfers(t *testing.T) {
+	shop := inFlight(4*(maxTransfersPerAddress+4), never, isOwn)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(make([]byte, maxHeld+1))
+	}))
+	var clients sync.WaitGroup
+	release := make(chan struct{})
+	for range maxTransfersPerAddress + 4 {
+		client := &stuck{ResponseRecorder: httptest.NewRecorder(), reached: make(chan struct{}), release: release}
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/vouchers", nil)
+		r.RemoteAddr = "203.0.113.9:1"
+		clients.Go(func() { shop.ServeHTTP(client, r) })
+		<-client.reached
+		require.Equal(t, http.StatusOK, client.Code)
+	}
+	close(release)
+	clients.Wait()
 }

@@ -1400,7 +1400,12 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
 - `POST /carts/{id}/quote/shipping`, `POST /checkout/draft` and `POST /checkout` together answer
   `429` after 30 requests of one customer in a minute, and an upload
   `429` while eight others from the same address are under way. Answers of more than 256 KB count, too.
-- The messages of a support ticket are its last 200.
+- The messages of a support ticket are its last 200, or fewer when they are very long. The reason and
+  the notes of a return have at most 2000 characters each.
+- A cart has at most 100 lines: `409 CART_FULL` from `POST /carts/{id}/items` and `/bundles`, and from the
+  checkout for an older cart. `POST /checkout` answers `409 TOO_MANY_ORDERS` after 20 orders in 24 hours.
+  **UI:** show both messages.
+- `GET /users/me/data-export` answers `429` after five in an hour, and `503` while others run.
 - `DELETE /users/me` answers `409 ACCOUNT_HAS_OPEN_ORDERS` also while the money of a cancelled
   order was not returned.
 - `POST /auth/logout/all` and a password reset delete the push subscriptions of the account, while

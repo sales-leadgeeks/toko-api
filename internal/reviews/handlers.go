@@ -184,6 +184,7 @@ func isForm(r *http.Request) bool {
 // read reads the photos only when files can store them.
 func (c *createRequest) read(r *http.Request, files *media.Service) error {
 	if !isForm(r) {
+		r.Body = http.MaxBytesReader(nil, r.Body, 1<<20) // the route's own limit is for photos
 		return common.DecodeJSON(r, c)
 	}
 	tooLarge := common.NewAppError("PAYLOAD_TOO_LARGE", "a photo must be at most 5 MB", http.StatusRequestEntityTooLarge, nil)

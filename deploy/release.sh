@@ -209,6 +209,11 @@ main() {
   fi
 
   log "The new release does not work. Its logs: journalctl -u $API_SERVICE -u $WORKER_SERVICE"
+  if [ "$same" = yes ]; then
+    # It ran before, so the cause is outside. The release before it would not help.
+    log "It is the release that ran before. Act now: RUNBOOK, \"Release and rollback\""
+    exit 2
+  fi
   if roll_back; then
     log "The previous release runs again. Migrations stay applied; the previous release works with them."
     exit 1

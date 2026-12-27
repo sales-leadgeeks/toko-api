@@ -114,8 +114,8 @@ Status values are returned in **lowercase** (e.g. `pending_payment`, not `PENDIN
 ### Errors
 
 Nothing is ordered after an error, and the cart keeps its lines. The checks run in this order: the fields of the request, the
-`Idempotency-Key` (a repeated request is answered here), address and cart, prices, shipping, the number of unpaid
-orders, products, voucher, total, stock.
+`Idempotency-Key` (a repeated request is answered here), address and cart, prices, shipping, the number of the
+customer's orders, products, voucher, total, stock.
 
 | HTTP | Code | Meaning |
 |------|------|-------------|
@@ -134,6 +134,8 @@ orders, products, voucher, total, stock.
 | 409 | `PRODUCT_UNAVAILABLE` | A cart line's product is no longer published (`details: {productId, slug}`) |
 | 409 | `VOUCHER_NOT_APPLICABLE` | The voucher does not apply to these lines. `details: {voucherCode, reason}` with `reason` `NOT_STARTED`, `EXPIRED`, `MIN_SPEND` (plus `minSpend`) or `NO_ELIGIBLE_ITEMS` |
 | 409 | `VOUCHER_USAGE_EXCEEDED` | The voucher's total or per-customer limit is reached. `details: {voucherCode, reason}` with `reason` `USAGE_LIMIT` or `PER_USER_LIMIT` |
+| 409 | `TOO_MANY_ORDERS` | The customer made 20 orders in 24 hours, cancelled ones included (`CHECKOUT_MAX_ORDERS_PER_DAY`, `details: {orders}`). The message can be shown |
+| 409 | `CART_FULL` | A cart from before has more than 100 lines (`details: {maxLines}`) |
 | 409 | `TOO_MANY_UNPAID_ORDERS` | The customer already has 5 unpaid orders (`CHECKOUT_MAX_UNPAID_ORDERS`, `details: {unpaid}`); each holds stock. The message can be shown |
 | 429 | `RATE_LIMIT_EXCEEDED` | More than 30 quotes, drafts and checkouts of one customer in a minute |
 | 409 | `ORDER_TOTAL_NOT_PAYABLE` | The total is 0 or less, for example because a voucher covers everything (`details: {total}`) |

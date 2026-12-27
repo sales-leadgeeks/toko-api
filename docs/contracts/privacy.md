@@ -35,7 +35,7 @@ as `false`. Every saved choice is kept with its time.
 
 ## Data export
 
-`GET /api/v1/users/me/data-export` answers `{"data": {...}}` with everything stored
+At most five times an hour (`429`), and `503` while others are running, `GET /api/v1/users/me/data-export` answers `{"data": {...}}` with everything stored
 about the person, in all stores (`store` names the store of an order): `profile`, `orders` (items, payments, shipments, address), `returns`,
 `addresses`, `reviews`, `supportTickets`, `loyalty` and the other sections listed in
 `openapi.yaml` (`DataExport`). `activityLog` has the latest 1000 requests. Passwords, tokens and

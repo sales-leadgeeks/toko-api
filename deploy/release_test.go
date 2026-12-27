@@ -193,6 +193,14 @@ func TestReleaseOfTheSamePrograms(t *testing.T) {
 	require.Zero(t, code, out)
 	require.Contains(t, h.read("state/calls"), "restart toko-api")
 	require.Equal(t, "v1 v1 v1", h.installed(".prev"))
+
+	// While something outside is broken, an older release does not help.
+	h.health.Close()
+	h.upload("v2", works)
+	code, out = h.release()
+	require.Equal(t, 2, code, out)
+	require.Equal(t, "v2 v2 v2", h.installed(""))
+	require.Equal(t, "v2 v2", h.running())
 }
 
 func TestReleaseRollsBack(t *testing.T) {

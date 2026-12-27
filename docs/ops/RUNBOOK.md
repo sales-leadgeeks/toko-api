@@ -219,14 +219,14 @@ A push to `main` runs `.github/workflows/deploy.yml`. It uploads the binaries an
 1. `migrate.new up`. **When it fails, nothing else changes**: the running release keeps running. The reason is in `/opt/toko-api/bin/migrate.log` on the host, not in the public workflow log. See [When a migration fails](#when-a-migration-fails).
 2. The running binaries are kept as `bin/*.prev`, the new ones are activated and both services restart.
 3. `/health/ready` must answer `200` within 60 s, and both services must stay active, without a restart by systemd, for another 15 s.
-4. When step 2 or 3 fails, `bin/*.prev` is put back, the services restart and are checked again. The workflow run fails either way. The rejected binaries stay as `bin/*.failed` until the next successful release; `journalctl -u toko-api -u toko-worker` has the reason.
+4. When step 2 or 3 fails and the programs are other ones than before, `bin/*.prev` is put back, the services restart and are checked again. The workflow run fails either way. The rejected binaries stay as `bin/*.failed` until the next successful release; `journalctl -u toko-api -u toko-worker` has the reason.
 
 **Migrations are not rolled back.** By policy a migration only adds to the schema, so the previous release works with the new schema: add columns with a default or nullable, never rename or drop something the previous release uses, and remove it one release later.
 
 **The run says that the previous release is not healthy either (exit code 2).** The cause is not the release: check PostgreSQL (`/health/ready` is `503` without it) and Redis (the API does not start without it).
 
 **Roll back by hand**, for example when an error shows up hours later. `bin/*.prev` is the release that ran before the last
-one with other programs; a push that changed documents only leaves it alone.
+one with other programs; a push that changed documents only leaves it alone, and is never rolled back.
 ```sh
 cd /opt/toko-api
 cmp bin/api bin/api.prev && echo "the same: this is no older release"

@@ -102,7 +102,7 @@ func (w *wiring) accountRoutes(v chi.Router, h *handlers) {
 	// Both are recorded: who took a copy of an account, and which accounts to
 	// delete again after a backup is restored.
 	account := member.With(w.recordAudit(audit.HTTPConfig{ResourceType: "account"}))
-	account.Get("/users/me/data-export", h.Privacy.Export)
+	account.With(w.limits.export).Get("/users/me/data-export", h.Privacy.Export)
 	account.Delete("/users/me", h.Privacy.Delete)
 	member.Get("/users/me/privacy", h.Privacy.Get)
 	member.Put("/users/me/privacy", h.Privacy.Update)

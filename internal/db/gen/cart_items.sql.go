@@ -11,6 +11,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countCartItems = `-- name: CountCartItems :one
+SELECT count(*) FROM cart_items WHERE cart_id = $1
+`
+
+func (q *Queries) CountCartItems(ctx context.Context, cartID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countCartItems, cartID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createCartItem = `-- name: CreateCartItem :one
 INSERT INTO cart_items (cart_id, product_id, variant_id, campaign_id, title, slug, qty, unit_price, subtotal)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)

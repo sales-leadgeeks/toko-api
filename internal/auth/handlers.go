@@ -384,8 +384,8 @@ func accountMailKey(kind, email string) string {
 }
 
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
-	var appErr *common.AppError
-	if errors.As(err, &appErr) {
+	appErr := common.ClientFault(err)
+	if appErr != nil || errors.As(err, &appErr) {
 		status := appErr.HTTPStatus
 		if status == 0 {
 			status = http.StatusInternalServerError

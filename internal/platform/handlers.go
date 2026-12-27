@@ -65,6 +65,8 @@ const (
 	maxStoreName = 100
 	// maxStoresPerOwner keeps one account from filling the server with stores.
 	maxStoresPerOwner = 10
+	// maxReturnText is the longest reason or note of a return.
+	maxReturnText = 2000
 )
 
 type tenantCreateInput struct {
@@ -166,6 +168,10 @@ func (h *Handler) ReturnCreate(w http.ResponseWriter, r *http.Request) {
 	var input returnInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil || strings.TrimSpace(input.Reason) == "" {
 		common.JSONError(w, 400, "BAD_REQUEST", "reason is required", nil)
+		return
+	}
+	if err := errors.Join(common.CheckLength("reason", input.Reason, maxReturnText), common.CheckLength("notes", input.Notes, maxReturnText)); err != nil {
+		common.WriteError(w, r, err, "read the return")
 		return
 	}
 	var exists pgtype.UUID

@@ -54,6 +54,9 @@ Content-Type: application/json
 - `anonId` is optional; the server creates one when it is absent. Keep `cartId` and `anonId` on the device.
 - An `anonId` that already has an active cart gets that cart, with its voucher.
 
+A cart has at most 100 lines. Adding another one, also with a bundle, answers `409 CART_FULL` (`details: {maxLines}`), whose
+message can be shown. A merge takes over as many lines of the guest cart as fit.
+
 ### Find the active cart
 
 ```http
@@ -292,7 +295,7 @@ Content-Type: application/json
 ```
 
 **Errors:** `400 BAD_REQUEST` (missing destination, empty or unsupported courier, invalid cart id), `401 UNAUTHORIZED` and `404 NOT_FOUND` (cart, see above), `429 RATE_LIMIT_EXCEEDED` (more than 30 in a minute, together
-with checkout drafts and checkouts), `502 SHIPPING_ERROR` (provider failure), `503 UNAVAILABLE` (no shipping provider configured).
+with checkout drafts and checkouts, or 60 in an hour that the courier service had to answer), `502 SHIPPING_ERROR` (provider failure), `503 UNAVAILABLE` (no shipping provider configured).
 
 ---
 

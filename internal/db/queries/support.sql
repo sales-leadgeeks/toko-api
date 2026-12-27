@@ -58,10 +58,12 @@ SET staff_read_at = CASE WHEN sqlc.arg(is_staff)::boolean THEN clock_timestamp()
 WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id) AND (sqlc.arg(is_staff)::boolean OR user_id = sqlc.arg(user_id));
 
 -- name: ListSupportMessages :many
--- The last 200. after is the message the reader already has.
+-- The last 200, but not more than about 200,000 characters. after is the message the reader
+-- already has.
 SELECT latest.id, latest.ticket_id, latest.author_id, latest.body, latest.created_at, latest.by_customer
 FROM (
-  SELECT m.id, m.ticket_id, m.author_id, m.body, m.created_at, (m.author_id = t.user_id)::boolean AS by_customer
+  SELECT m.id, m.ticket_id, m.author_id, m.body, m.created_at, (m.author_id = t.user_id)::boolean AS by_customer,
+         sum(length(m.body)) OVER (ORDER BY m.created_at DESC, m.id DESC) - length(m.body) AS newer
   FROM support_messages m
   JOIN support_tickets t ON t.id = m.ticket_id
   WHERE m.ticket_id = sqlc.arg(ticket_id) AND t.tenant_id = sqlc.arg(tenant_id)
@@ -70,6 +72,7 @@ FROM (
   ORDER BY m.created_at DESC, m.id DESC
   LIMIT 200
 ) latest
+WHERE latest.newer < 200000
 ORDER BY latest.created_at, latest.id;
 
 -- name: SupportTicketStates :many

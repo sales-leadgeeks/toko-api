@@ -109,6 +109,22 @@ func TestWatcher(t *testing.T) {
 	rows.change(func() { require.LessOrEqual(t, rows.queries, 25, "one poll runs") })
 }
 
+func TestGateCountsAnAddress(t *testing.T) {
+	g := &Gate{PerUser: 5, PerAddress: 2, Total: 10}
+	enter := func(user string) (func(), bool) {
+		return g.Enter(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), "order", user)
+	}
+	leave, ok := enter("a")
+	require.True(t, ok)
+	_, ok = enter("b")
+	require.True(t, ok)
+	_, ok = enter("c")
+	require.False(t, ok)
+	leave()
+	_, ok = enter("c")
+	require.True(t, ok)
+}
+
 func TestGate(t *testing.T) {
 	g := &Gate{PerUser: 2, Total: 3}
 	enter := func(user string) (func(), int) {

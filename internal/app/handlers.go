@@ -163,7 +163,7 @@ func (w *wiring) account(h *handlers) {
 	}
 
 	// Open streams use the server's request slots, so they may take a quarter.
-	streams := &stream.Gate{PerUser: 5, Total: max(cfg.HTTPMaxInFlight/4, 1)}
+	streams := &stream.Gate{PerUser: 5, PerAddress: max(cfg.HTTPMaxInFlight/16, 1), Total: max(cfg.HTTPMaxInFlight/4, 1)}
 	h.OrderEvents = &order.EventsHandler{Q: w.queries, Gate: streams, Orders: &stream.Watcher[order.State]{
 		Load: order.LoadStates(w.queries), Interval: 2 * time.Second, Logger: w.Logger,
 	}}
@@ -285,6 +285,7 @@ func (w *wiring) buying(h *handlers) error {
 		Pricer:                  pricer,
 		RequireIdempotencyKey:   cfg.CheckoutRequireIdempotencyKey,
 		MaxUnpaidOrders:         cfg.CheckoutMaxUnpaidOrders,
+		MaxOrdersPerDay:         cfg.CheckoutMaxOrdersPerDay,
 		Logger:                  &w.Logger,
 	}}
 	h.CustomerOrders = &order.Handler{Q: w.queries, Pool: w.Pool, Alerts: w.alerts, Events: w.delivery.Bus}

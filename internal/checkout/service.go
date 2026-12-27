@@ -170,6 +170,8 @@ type Service struct {
 	// MaxUnpaidOrders is how many orders of one customer may wait for payment, each of
 	// which holds stock. 0 is no limit.
 	MaxUnpaidOrders int
+	// MaxOrdersPerDay limits the orders of a customer in 24 hours, cancelled ones included.
+	MaxOrdersPerDay int
 	// Logger is optional; nil disables checkout warnings.
 	Logger *zerolog.Logger
 }
@@ -490,22 +492,8 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	} else if found {
 		return placed{}, errAlreadyOrdered{order: existing}
 	}
-	if s.MaxUnpaidOrders > 0 {
-		// One at a time: checkouts of other carts of the customer count each other.
-		if err := qtx.LockCustomerCheckout(ctx, dbgen.LockCustomerCheckoutParams{UserID: uID, TenantID: tID}); err != nil {
-			return placed{}, fmt.Errorf("lock the customer: %w", err)
-		}
-		unpaid, err := qtx.CountUnpaidOrders(ctx, dbgen.CountUnpaidOrdersParams{UserID: uID, TenantID: tID})
-		if err != nil {
-			return placed{}, fmt.Errorf("count unpaid orders: %w", err)
-		}
-		if unpaid >= int64(s.MaxUnpaidOrders) {
-			return placed{}, &common.AppError{
-				HTTPStatus: http.StatusConflict, Code: "TOO_MANY_UNPAID_ORDERS",
-				Message: fmt.Sprintf("Anda memiliki %d pesanan yang belum lunas. Bayar atau batalkan salah satunya, atau tunggu sampai bukti transfer Anda diperiksa.", unpaid),
-				Details: map[string]any{"unpaid": unpaid},
-			}
-		}
+	if err := s.mayOrder(ctx, qtx, uID, tID); err != nil {
+		return placed{}, err
 	}
 	if _, err := qtx.LockCartItems(ctx, cID); err != nil {
 		return placed{}, err
@@ -522,6 +510,9 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	items := priced.Items
 	if len(items) == 0 {
 		return placed{}, common.ErrBadRequest("cart is empty")
+	}
+	if len(items) > cart.MaxLines {
+		return placed{}, cart.ErrTooManyLines()
 	}
 	if s.Shipping.ParcelWeight(cart.WeightLines(items)) != quote.weightGram {
 		return placed{}, errCartChanged
@@ -829,6 +820,9 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 	if len(items) == 0 {
 		return DraftOutput{}, common.ErrBadRequest("cart is empty")
 	}
+	if len(items) > cart.MaxLines {
+		return DraftOutput{}, cart.ErrTooManyLines()
+	}
 	// The draft never refuses a differing shippingCost: it is how the
 	// storefront learns the current price.
 	rate, err := s.quoteShipping(ctx, tenantID, textVal(addrRow.City), in, items, false)
@@ -1024,4 +1018,43 @@ func textVal(t pgtype.Text) string {
 		return ""
 	}
 	return t.String
+}
+
+// mayOrder refuses a customer who holds stock with many unpaid orders, or who makes orders
+// all day: each sends mail.
+func (s *Service) mayOrder(ctx context.Context, q *dbgen.Queries, user, tenant pgtype.UUID) error {
+	if s.MaxUnpaidOrders <= 0 && s.MaxOrdersPerDay <= 0 {
+		return nil
+	}
+	// One at a time: checkouts of other carts of the customer count each other.
+	if err := q.LockCustomerCheckout(ctx, dbgen.LockCustomerCheckoutParams{UserID: user, TenantID: tenant}); err != nil {
+		return fmt.Errorf("lock the customer: %w", err)
+	}
+	if s.MaxUnpaidOrders > 0 {
+		unpaid, err := q.CountUnpaidOrders(ctx, dbgen.CountUnpaidOrdersParams{UserID: user, TenantID: tenant})
+		if err != nil {
+			return fmt.Errorf("count unpaid orders: %w", err)
+		}
+		if unpaid >= int64(s.MaxUnpaidOrders) {
+			return &common.AppError{
+				HTTPStatus: http.StatusConflict, Code: "TOO_MANY_UNPAID_ORDERS",
+				Message: fmt.Sprintf("Anda memiliki %d pesanan yang belum lunas. Bayar atau batalkan salah satunya, atau tunggu sampai bukti transfer Anda diperiksa.", unpaid),
+				Details: map[string]any{"unpaid": unpaid},
+			}
+		}
+	}
+	if s.MaxOrdersPerDay > 0 {
+		orders, err := q.CountRecentOrders(ctx, dbgen.CountRecentOrdersParams{UserID: user, TenantID: tenant})
+		if err != nil {
+			return fmt.Errorf("count orders of the day: %w", err)
+		}
+		if orders >= int64(s.MaxOrdersPerDay) {
+			return &common.AppError{
+				HTTPStatus: http.StatusConflict, Code: "TOO_MANY_ORDERS",
+				Message: fmt.Sprintf("Anda sudah membuat %d pesanan dalam 24 jam terakhir. Coba lagi besok atau hubungi toko.", orders),
+				Details: map[string]any{"orders": orders},
+			}
+		}
+	}
+	return nil
 }

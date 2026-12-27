@@ -802,6 +802,8 @@ paths:
         '401': { description: Unauthorized }
         '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: '`NOT_FOUND`: the account no longer exists' }
+        '429': { description: '`RATE_LIMIT_EXCEEDED`: 5 exports in an hour' }
+        '503': { description: '`UNAVAILABLE`: other exports are still running, try again later' }
   /api/v1/users/me/addresses:
     get:
       summary: List saved addresses
@@ -2500,7 +2502,10 @@ paths:
         '401': { $ref: '#/components/responses/CartOwnerRequired' }
         '404': { description: 'Cart, product or variant not found' }
         '409':
-          $ref: '#/components/responses/IdempotentReplay'
+          description: '`CART_FULL`: the cart has 100 different lines (`details: {maxLines}`), and the message can be shown; `IDEMPOTENT_REPLAY`: see the header `Idempotency-Key`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '200':
           description: The updated cart
           content:
@@ -2614,7 +2619,7 @@ paths:
         '400': { description: '`BAD_REQUEST` (invalid id or qty) or `INVALID_BODY` (the body is not valid JSON)' }
         '401': { description: '`UNAUTHORIZED`: the cart belongs to a customer and the token is no longer valid' }
         '404': { description: '`NOT_FOUND` (cart or bundle), or `FEATURE_DISABLED` while the feature is off' }
-        '409': { description: '`BUNDLE_UNAVAILABLE` (over, or an item is not for sale) | `OUT_OF_STOCK` (`details: {productId, variantId, slug}`) | `IDEMPOTENT_REPLAY`' }
+        '409': { description: '`CART_FULL` (100 lines) | `BUNDLE_UNAVAILABLE` (over, or an item is not for sale) | `OUT_OF_STOCK` (`details: {productId, variantId, slug}`) | `IDEMPOTENT_REPLAY`' }
   /api/v1/carts/{id}/apply-voucher:
     post:
       summary: Apply voucher
@@ -2949,6 +2954,11 @@ paths:
             client sent, `actual` the server rate). Negative values land here
             too.
 
+            `CART_FULL`: a cart from before has more than 100 lines (`details: {maxLines}`).
+
+            `TOO_MANY_ORDERS`: the customer made 20 orders in 24 hours (`CHECKOUT_MAX_ORDERS_PER_DAY`,
+            cancelled ones included). `details: {orders}`; the message can be shown.
+
             `TOO_MANY_UNPAID_ORDERS`: the customer already has as many unpaid orders as allowed
             (5, `CHECKOUT_MAX_UNPAID_ORDERS`). `details: {unpaid}`; the message can be shown.
 
@@ -3022,7 +3032,10 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '403': { $ref: '#/components/responses/TenantForbidden' }
         '409':
-          $ref: '#/components/responses/IdempotentReplay'
+          description: '`CART_FULL`: a cart from before has more than 100 lines; `IDEMPOTENT_REPLAY`: see the header `Idempotency-Key`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '201':
           description: Checkout draft
           content:

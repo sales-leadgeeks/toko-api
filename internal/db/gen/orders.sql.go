@@ -30,6 +30,23 @@ func (q *Queries) CountOrdersForUser(ctx context.Context, arg CountOrdersForUser
 	return count, err
 }
 
+const countRecentOrders = `-- name: CountRecentOrders :one
+SELECT count(*) FROM orders
+WHERE tenant_id = $1 AND user_id = $2 AND created_at > now() - interval '24 hours'
+`
+
+type CountRecentOrdersParams struct {
+	TenantID pgtype.UUID `json:"tenant_id"`
+	UserID   pgtype.UUID `json:"user_id"`
+}
+
+func (q *Queries) CountRecentOrders(ctx context.Context, arg CountRecentOrdersParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countRecentOrders, arg.TenantID, arg.UserID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countUnpaidOrders = `-- name: CountUnpaidOrders :one
 SELECT count(*) FROM orders o
 WHERE o.tenant_id = $1 AND o.user_id = $2 AND o.status = 'PENDING_PAYMENT'

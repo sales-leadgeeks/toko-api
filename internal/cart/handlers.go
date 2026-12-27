@@ -413,6 +413,10 @@ func (h *Handler) QuoteShipping(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "courier is not supported", nil)
 			return
 		}
+		if common.IsAppError(err) {
+			common.WriteError(w, r, err, "quote shipping")
+			return
+		}
 		zerolog.Ctx(r.Context()).Error().Err(err).Str("courier", payload.Courier).Msg("shipping quote failed")
 		common.JSONError(w, http.StatusBadGateway, "SHIPPING_ERROR", "failed to fetch rates", nil)
 		return

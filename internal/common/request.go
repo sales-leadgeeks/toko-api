@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 
@@ -113,6 +114,22 @@ func DecodeJSON(r *http.Request, v any) error {
 	return nil
 }
 
+// ClientFault recognises what the database refuses because of the request itself. It is nil
+// for every other error.
+func ClientFault(err error) *AppError {
+	var refused *pgconn.PgError
+	if !errors.As(err, &refused) {
+		return nil
+	}
+	switch {
+	case refused.Code == "22021" || refused.Code == "22P05": // a NUL character
+		return ErrBadRequest("the request contains a character that cannot be stored")
+	case refused.Code == "23503" && strings.HasSuffix(refused.ConstraintName, "tenant_id_fkey"):
+		return ErrNotFound("store not found")
+	}
+	return nil
+}
+
 // WriteError answers an AppError as it is. Any other error is logged with action
 // and answered with a general 500 INTERNAL, so its text never reaches the client.
 func WriteError(w http.ResponseWriter, r *http.Request, err error, action string) {
@@ -121,8 +138,8 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error, action string
 
 // WriteCodedError is WriteError for endpoints whose 500 answer has its own code.
 func WriteCodedError(w http.ResponseWriter, r *http.Request, err error, code, action string) {
-	var appErr *AppError
-	if errors.As(err, &appErr) {
+	appErr := ClientFault(err)
+	if appErr != nil || errors.As(err, &appErr) {
 		status, code := appErr.HTTPStatus, appErr.Code
 		if status == 0 {
 			status = http.StatusBadRequest

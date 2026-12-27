@@ -11,6 +11,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/common"
 	"github.com/noah-isme/backend-toko/internal/httpserver"
 	"github.com/noah-isme/backend-toko/internal/obs"
+	"github.com/noah-isme/backend-toko/internal/ratelimit"
 )
 
 // Limits of one stream.
@@ -24,28 +25,33 @@ const (
 // connection and one of the server's request slots.
 type Gate struct {
 	PerUser int
-	Total   int
+	// PerAddress counts the streams of all users at one address; 0 is no limit.
+	PerAddress int
+	Total      int
 
 	mu    sync.Mutex
 	total int
 	users map[string]int
+	from  map[string]int
 }
 
 // Enter counts a stream of a user. It answers 429 TOO_MANY_STREAMS and returns
 // false when a limit is reached. leave must be called otherwise.
 func (g *Gate) Enter(w http.ResponseWriter, r *http.Request, kind, user string) (leave func(), ok bool) {
+	address := ratelimit.AddressKey(common.ClientIP(r))
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.users[user] >= g.PerUser || g.total >= g.Total {
+	if g.users[user] >= g.PerUser || g.PerAddress > 0 && g.from[address] >= g.PerAddress || g.total >= g.Total {
 		obs.IncStreamRefused(kind)
 		w.Header().Set("Retry-After", "60")
 		common.WriteError(w, r, common.NewAppError("TOO_MANY_STREAMS", "too many open event streams", http.StatusTooManyRequests, nil), "open event stream")
 		return nil, false
 	}
 	if g.users == nil {
-		g.users = map[string]int{}
+		g.users, g.from = map[string]int{}, map[string]int{}
 	}
 	g.users[user]++
+	g.from[address]++
 	g.total++
 	obs.AddOpenStreams(kind, 1)
 	return func() {
@@ -54,6 +60,9 @@ func (g *Gate) Enter(w http.ResponseWriter, r *http.Request, kind, user string) 
 		g.total--
 		if g.users[user]--; g.users[user] == 0 {
 			delete(g.users, user)
+		}
+		if g.from[address]--; g.from[address] == 0 {
+			delete(g.from, address)
 		}
 		obs.AddOpenStreams(kind, -1)
 	}, true

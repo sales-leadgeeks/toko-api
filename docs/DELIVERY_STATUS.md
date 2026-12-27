@@ -217,6 +217,9 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   registrations does not use up the mail account for orders. The registration works without the mail.
 - 2026-12-27: A chargeback after the parcel was sent is announced to staff but not booked. A refund
   belongs to a return here, and nobody sends goods back in that case.
+- 2026-12-27: Requests that are expensive have limits of their own: 100 lines in a cart, 20 orders of a
+  customer in a day, five data exports in an hour and one at a time. One account could otherwise keep all
+  database connections busy.
 - 2026-12-27: Points taken for a refund that failed later are not given back by themselves. It needs a
   gateway that gives an accepted refund up and a return that is then closed without one.
 - 2026-12-27: A product form with a new price for the product and for one variant, and the old price

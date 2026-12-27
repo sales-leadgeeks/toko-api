@@ -196,6 +196,38 @@ func TestQuoterProviderErrorIsNotTyped(t *testing.T) {
 	}
 }
 
+type refusingClient struct{ calls int }
+
+func (c *refusingClient) Rates(context.Context, RateReq) ([]Rate, error) {
+	c.calls++
+	return nil, &RefusedError{Reason: "destination unknown"}
+}
+
+// The courier service counts calls.
+func TestQuoterAsksOnceForARefusedDestination(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := &refusingClient{}
+	q := &Quoter{Client: client, Couriers: []string{"jne"}, Cache: redis.NewClient(&redis.Options{Addr: mr.Addr()}), CacheTTL: time.Hour}
+	for range 3 {
+		_, err := q.Rates(context.Background(), "tenant-a", "Atlantis", "jne", 0)
+		var refused *RefusedError
+		if !errors.As(err, &refused) {
+			t.Fatalf("err = %v, want a refusal", err)
+		}
+	}
+	if client.calls != 1 {
+		t.Fatalf("the provider was asked %d times", client.calls)
+	}
+	mr.FastForward(refusedFor + time.Second)
+	limited := errors.New("no more calls")
+	if _, err := q.Rates(WithAsker(context.Background(), func() error { return limited }), "tenant-a", "Atlantis", "jne", 0); !errors.Is(err, limited) {
+		t.Fatalf("err = %v, want the limit", err)
+	}
+	if client.calls != 1 {
+		t.Fatalf("the provider was asked in spite of the limit")
+	}
+}
+
 func TestQuoterMissingDestination(t *testing.T) {
 	_, err := NewTestQuoter().Rates(context.Background(), "t", "   ", "jne", 0)
 	if !errors.Is(err, ErrMissingDestination) {

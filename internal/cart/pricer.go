@@ -290,6 +290,9 @@ func (s *Service) addBundleItem(ctx context.Context, cartID pgtype.UUID, item db
 	}
 	itemID := line.ID
 	if isNew {
+		if err := s.roomForLine(ctx, cartID); err != nil {
+			return err
+		}
 		created, err := s.Q.CreateCartItem(ctx, dbgen.CreateCartItemParams{
 			CartID: cartID, ProductID: item.ProductID, VariantID: item.VariantID, Title: item.Title, Slug: item.Slug, Qty: int32(total),
 		})

@@ -217,7 +217,7 @@ func parseEmail(raw string) (string, error) {
 		return "", common.ErrValidation("email", "email is required")
 	}
 	parsed, err := netmail.ParseAddress(raw)
-	if err != nil {
+	if err != nil || len(parsed.Address) > 254 {
 		return "", common.ErrValidation("email", "invalid email address")
 	}
 	return parsed.Address, nil

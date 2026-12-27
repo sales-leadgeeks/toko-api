@@ -116,7 +116,8 @@ func (q *Queries) GetSupportTicket(ctx context.Context, arg GetSupportTicketPara
 const listSupportMessages = `-- name: ListSupportMessages :many
 SELECT latest.id, latest.ticket_id, latest.author_id, latest.body, latest.created_at, latest.by_customer
 FROM (
-  SELECT m.id, m.ticket_id, m.author_id, m.body, m.created_at, (m.author_id = t.user_id)::boolean AS by_customer
+  SELECT m.id, m.ticket_id, m.author_id, m.body, m.created_at, (m.author_id = t.user_id)::boolean AS by_customer,
+         sum(length(m.body)) OVER (ORDER BY m.created_at DESC, m.id DESC) - length(m.body) AS newer
   FROM support_messages m
   JOIN support_tickets t ON t.id = m.ticket_id
   WHERE m.ticket_id = $1 AND t.tenant_id = $2
@@ -125,6 +126,7 @@ FROM (
   ORDER BY m.created_at DESC, m.id DESC
   LIMIT 200
 ) latest
+WHERE latest.newer < 200000
 ORDER BY latest.created_at, latest.id
 `
 
@@ -143,7 +145,8 @@ type ListSupportMessagesRow struct {
 	ByCustomer bool               `json:"by_customer"`
 }
 
-// The last 200. after is the message the reader already has.
+// The last 200, but not more than about 200,000 characters. after is the message the reader
+// already has.
 func (q *Queries) ListSupportMessages(ctx context.Context, arg ListSupportMessagesParams) ([]ListSupportMessagesRow, error) {
 	rows, err := q.db.Query(ctx, listSupportMessages, arg.TicketID, arg.TenantID, arg.After)
 	if err != nil {

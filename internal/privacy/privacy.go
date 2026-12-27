@@ -159,8 +159,20 @@ func (s *Service) Delete(ctx context.Context, user pgtype.UUID) error {
 	return nil
 }
 
+// exporting allows one export at a time: each holds a database connection, and all of its
+// data in memory.
+var exporting = make(chan struct{}, 1)
+
 // Export returns everything stored about a customer.
 func (s *Service) Export(ctx context.Context, user pgtype.UUID) (map[string]any, error) {
+	wait, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	select {
+	case exporting <- struct{}{}:
+		defer func() { <-exporting }()
+	case <-wait.Done():
+		return nil, common.NewAppError("UNAVAILABLE", "other exports are still running, please try again later", http.StatusServiceUnavailable, nil)
+	}
 	data := map[string]any{"exportedAt": time.Now().UTC()}
 	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SET LOCAL TimeZone = 'UTC'`); err != nil {

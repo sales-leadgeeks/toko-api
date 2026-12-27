@@ -28,11 +28,12 @@ Requesting a return and refunding one accept an optional [`Idempotency-Key`](REA
   opens a `RESOLVED` or `CLOSED` ticket again.
 - `PATCH` takes `{"status"}` with any of `OPEN`, `PENDING_CUSTOMER`, `PENDING_AGENT`, `RESOLVED`, `CLOSED`.
 - The lists have the latest activity first and take `status`, `page` and `limit` ([paging](README.md#pagination)).
-  Messages come in the order they were written, the last 200 of a ticket.
+  Messages come in the order they were written, the last 200 of a ticket, or fewer
+  when they have more than 200,000 characters together.
 
 ## Returns
 
-`POST /api/v1/orders/{orderId}/returns` takes `{"reason", "notes"?}`. The order must be `PAID`, `SHIPPED` or
+`POST /api/v1/orders/{orderId}/returns` takes `{"reason", "notes"?}`, each at most 2000 characters. The order must be `PAID`, `SHIPPED` or
 `DELIVERED` (`409 RETURN_NOT_ALLOWED` otherwise). An order has one open return at a time (`409 RETURN_EXISTS`).
 
 `GET /api/v1/returns` lists all returns of the customer, newest first. `GET /api/v1/admin/returns`

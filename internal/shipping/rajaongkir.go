@@ -78,6 +78,9 @@ func (c RajaOngkirClient) Rates(ctx context.Context, r RateReq) ([]Rate, error) 
 	if closeErr != nil {
 		return nil, fmt.Errorf("close rajaongkir quote response: %w", closeErr)
 	}
+	if response.StatusCode == http.StatusBadRequest {
+		return nil, &RefusedError{Reason: strings.TrimSpace(string(body))}
+	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, fmt.Errorf("rajaongkir quote: status %d: %s", response.StatusCode, strings.TrimSpace(string(body)))
 	}
@@ -102,11 +105,14 @@ func (c RajaOngkirClient) Rates(ctx context.Context, r RateReq) ([]Rate, error) 
 	if err := json.Unmarshal(body, &result); err != nil {
 		return nil, fmt.Errorf("decode rajaongkir quote: %w", err)
 	}
+	if result.RajaOngkir.Status.Code == http.StatusBadRequest {
+		return nil, &RefusedError{Reason: result.RajaOngkir.Status.Description}
+	}
 	if result.RajaOngkir.Status.Code != 0 && result.RajaOngkir.Status.Code != 200 {
 		return nil, errors.New(result.RajaOngkir.Status.Description)
 	}
 	if len(result.RajaOngkir.Results) == 0 {
-		return nil, errors.New("rajaongkir returned no courier result")
+		return nil, &RefusedError{Reason: "no courier result"}
 	}
 	rates := make([]Rate, 0, len(result.RajaOngkir.Results[0].Costs))
 	for _, cost := range result.RajaOngkir.Results[0].Costs {
@@ -116,7 +122,7 @@ func (c RajaOngkirClient) Rates(ctx context.Context, r RateReq) ([]Rate, error) 
 		rates = append(rates, Rate{Service: cost.Service, Price: cost.Cost[0].Value, ETD: cost.Cost[0].ETD, Courier: courier})
 	}
 	if len(rates) == 0 {
-		return nil, errors.New("rajaongkir returned no shipping services")
+		return nil, &RefusedError{Reason: "no shipping services"}
 	}
 	return rates, nil
 }

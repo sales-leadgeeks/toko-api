@@ -42,6 +42,23 @@ func (e *InvalidServiceError) Error() string {
 	}
 }
 
+// RefusedError means that the courier service does not know the destination, or does not
+// deliver there. Asking again gives the same answer.
+type RefusedError struct{ Reason string }
+
+func (e *RefusedError) Error() string { return "courier service: " + e.Reason }
+
+// refusedFor is how long a refusal is remembered.
+const refusedFor = 10 * time.Minute
+
+type askerKey struct{}
+
+// WithAsker sets what is asked before the courier service is called, because it counts
+// calls. Rates that are cached cost nothing.
+func WithAsker(ctx context.Context, may func() error) context.Context {
+	return context.WithValue(ctx, askerKey{}, may)
+}
+
 // Quoter prices shipping on the server. The quote endpoint, the checkout
 // draft and the checkout all use one Quoter, so they see the same rate: the
 // destination comes from the caller (the address row at checkout), the
@@ -133,10 +150,22 @@ func (q *Quoter) Rates(ctx context.Context, tenantID, destination, courier strin
 	}
 	key := q.cacheKey(tenantID, dest, c, weight)
 	if rates, ok := q.cached(ctx, key); ok {
+		if len(rates) == 0 {
+			return nil, &RefusedError{Reason: "refused a moment ago"}
+		}
 		return rates, nil
+	}
+	if may, ok := ctx.Value(askerKey{}).(func() error); ok {
+		if err := may(); err != nil {
+			return nil, err
+		}
 	}
 	raw, err := q.Client.Rates(ctx, RateReq{Origin: q.Origin, Destination: dest, WeightGram: weight, Courier: c})
 	if err != nil {
+		var refused *RefusedError
+		if errors.As(err, &refused) {
+			q.store(ctx, key, []Rate{}, min(refusedFor, q.CacheTTL))
+		}
 		return nil, fmt.Errorf("quote %s rates: %w", c, err)
 	}
 	rates := make([]Rate, 0, len(raw))
@@ -148,7 +177,7 @@ func (q *Quoter) Rates(ctx context.Context, tenantID, destination, courier strin
 		rates = append(rates, r)
 	}
 	if len(rates) > 0 {
-		q.store(ctx, key, rates)
+		q.store(ctx, key, rates, q.CacheTTL)
 	}
 	return rates, nil
 }
@@ -201,6 +230,7 @@ func (q *Quoter) cacheKey(tenantID, dest, courier string, weight int) string {
 	return fmt.Sprintf("%s:%s:%s:%s:%d:%s", quoteCacheKeyPrefix, tenantID, strings.ToLower(strings.TrimSpace(q.Origin)), courier, weight, strings.ToLower(dest))
 }
 
+// cached returns no rates for a destination that was refused.
 func (q *Quoter) cached(ctx context.Context, key string) ([]Rate, bool) {
 	if q.Cache == nil || q.CacheTTL <= 0 {
 		return nil, false
@@ -210,13 +240,13 @@ func (q *Quoter) cached(ctx context.Context, key string) ([]Rate, bool) {
 		return nil, false
 	}
 	var rates []Rate
-	if err := json.Unmarshal(raw, &rates); err != nil || len(rates) == 0 {
+	if err := json.Unmarshal(raw, &rates); err != nil {
 		return nil, false
 	}
 	return rates, true
 }
 
-func (q *Quoter) store(ctx context.Context, key string, rates []Rate) {
+func (q *Quoter) store(ctx context.Context, key string, rates []Rate, ttl time.Duration) {
 	if q.Cache == nil || q.CacheTTL <= 0 {
 		return
 	}
@@ -224,5 +254,5 @@ func (q *Quoter) store(ctx context.Context, key string, rates []Rate) {
 	if err != nil {
 		return
 	}
-	_ = q.Cache.Set(ctx, key, raw, q.CacheTTL).Err()
+	_ = q.Cache.Set(ctx, key, raw, ttl).Err()
 }

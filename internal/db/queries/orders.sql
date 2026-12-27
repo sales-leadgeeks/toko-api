@@ -44,6 +44,10 @@ WHERE o.tenant_id = sqlc.arg(tenant_id) AND o.user_id = sqlc.arg(user_id) AND o.
        OR EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.status = 'PENDING' AND p.expires_at > now())
        OR EXISTS (SELECT 1 FROM payment_proofs f WHERE f.order_id = o.id HAVING min(f.created_at) > now() - interval '3 days'));
 
+-- name: CountRecentOrders :one
+SELECT count(*) FROM orders
+WHERE tenant_id = sqlc.arg(tenant_id) AND user_id = sqlc.arg(user_id) AND created_at > now() - interval '24 hours';
+
 -- name: LockCustomerCheckout :exec
 SELECT pg_advisory_xact_lock(hashtextextended('checkout:' || sqlc.arg(tenant_id)::uuid::text || ':' || sqlc.arg(user_id)::uuid::text, 0));
 

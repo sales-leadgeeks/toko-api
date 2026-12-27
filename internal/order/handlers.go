@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -400,6 +401,15 @@ func recordCanceled(ctx context.Context, bus *events.Bus, q *dbgen.Queries, ord 
 	}
 	if err := events.AddCustomer(ctx, q, payload, ord.UserID); err != nil {
 		return dbgen.DomainEvent{}, err
+	}
+	if source == "customer" {
+		// Whoever cancels an order knows it. Another person may own an address that was never
+		// confirmed.
+		if user, err := q.GetUserByID(ctx, ord.UserID); err == nil && !user.EmailVerifiedAt.Valid {
+			delete(payload, "email")
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return dbgen.DomainEvent{}, fmt.Errorf("load customer: %w", err)
+		}
 	}
 	return bus.Record(ctx, q, ord.TenantID, events.TopicOrderCanceled, ord.ID, payload)
 }

@@ -308,6 +308,67 @@ func TestSearchesThatMatchByTrickAreNotCounted(t *testing.T) {
 	}
 }
 
+// Every line costs several queries at the checkout.
+func TestACartHasAHundredLines(t *testing.T) {
+	c := newContract(t)
+	item, address := c.seedCatalog("cl"), c.address()
+	fill := func(cart string, lines int) {
+		c.exec(`WITH p AS (INSERT INTO products(tenant_id, title, slug, price, status, in_stock) SELECT $1, 'P', 'p' || gen_random_uuid(), 1000, 'published', true FROM generate_series(1, $3::int) i RETURNING id, slug),
+			v AS (INSERT INTO product_variants(product_id, price, stock) SELECT id, 1000, 10 FROM p RETURNING id, product_id)
+			INSERT INTO cart_items(cart_id, product_id, variant_id, title, slug, qty, unit_price, subtotal) SELECT $2::uuid, p.id, v.id, 'P', p.slug, 1, 1000, 1000 FROM p JOIN v ON v.product_id = p.id`, c.tenant, cart, lines)
+	}
+	guest := c.cart(item)
+	own := c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": c.cart(item)}}).str("data.cartId")
+	fill(own, 98)
+	fill(guest, 5)
+	c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": guest}})
+	require.Equal(t, 100, c.db.Int(`SELECT count(*) FROM cart_items WHERE cart_id = $1`, own), "as many as fit")
+	other := c.seedCatalog("cl2")
+	add := request{op: "POST /api/v1/carts/{id}/items", path: []string{own}, as: c.customer, want: 409, body: obj{"productId": other.id, "variantId": other.variant, "qty": 1}}
+	require.Equal(t, "CART_FULL", c.call(add).str("error.code"))
+	fill(own, 1) // as an older release allowed it
+	c.call(request{op: "POST /api/v1/checkout", as: c.customer, want: 409, body: obj{"cartId": own, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}})
+	c.call(request{op: "POST /api/v1/checkout/draft", as: c.customer, want: 409, body: obj{"cartId": own, "shippingAddressId": address, "shippingService": "jne-REG"}})
+}
+
+func TestOrdersOfOneDayAreLimited(t *testing.T) {
+	c := newContract(t, "CHECKOUT_MAX_ORDERS_PER_DAY=2")
+	item, address := c.seedCatalog("od"), c.address()
+	for range 2 {
+		c.call(request{op: "POST /api/v1/orders/{orderId}/cancel", path: []string{c.order(item, address)}, as: c.customer, want: 200})
+	}
+	cart := c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": c.cart(item)}}).str("data.cartId")
+	refused := c.call(request{op: "POST /api/v1/checkout", as: c.customer, want: 409, body: obj{"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}})
+	require.Equal(t, "TOO_MANY_ORDERS", refused.str("error.code"))
+}
+
+func TestDataExportsAreLimited(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_DATA_EXPORT_MAX=1")
+	export := request{op: "GET /api/v1/users/me/data-export", as: c.customer, want: 200}
+	c.call(export)
+	export.want = 429
+	c.call(export)
+}
+
+// What the database refuses because of the request is no error of the server.
+func TestCharactersAndStoresThatDoNotExist(t *testing.T) {
+	c := newContract(t)
+	for _, r := range []struct {
+		method, path, body, store string
+		want                      int
+	}{
+		{"GET", "/api/v1/products?q=%00", "", c.tenant, 400},
+		{"GET", "/api/v1/products/%00", "", c.tenant, 400},
+		{"POST", "/api/v1/auth/login", `{"email":"a\u0000@example.test","password":"Wrong-pass-1"}`, c.tenant, 400},
+		{"POST", "/api/v1/auth/password/forgot", `{"email":"a\u0000@example.test"}`, c.tenant, 400},
+		{"POST", "/api/v1/carts", `{}`, unknownID, 404},
+		{"POST", "/api/v1/newsletter/subscribe", `{"email":"nul@example.test"}`, unknownID, 404},
+	} {
+		res := c.from("198.51.100.20", r.method, r.path, r.body, "X-Tenant-ID", r.store)
+		require.Equal(t, r.want, res.Code, r.path+" "+res.Body.String())
+	}
+}
+
 func TestACrowdOfGuestsCannotStopSignIns(t *testing.T) {
 	c := newContract(t, "RATE_LIMIT_GLOBAL_MAX=60")
 	last := 0

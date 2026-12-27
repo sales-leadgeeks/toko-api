@@ -161,6 +161,8 @@ their consent.
 | `RATE_LIMIT_PUSH_TEST` | 5 in 60 s | user |
 | `RATE_LIMIT_VOTE` | 30 in 60 s | user |
 | `RATE_LIMIT_SHIPPING_QUOTE` | 30 in 60 s | user, or address of a guest, over quotes, drafts and checkouts |
+| `RATE_LIMIT_COURIER`, `RATE_LIMIT_COURIER_GUESTS` | 60 and 600 in 3600 s | user or address of a guest, and all guests together; only quotes that are not cached |
+| `RATE_LIMIT_DATA_EXPORT` | 5 in 3600 s | user |
 | `RATE_LIMIT_PRODUCT_VIEW`, `RATE_LIMIT_EXPOSURE` | 60 in 60 s | user, or address of a guest |
 | `RATE_LIMIT_CALLBACK` | 3000 in 60 s | address, for payment providers and couriers |
 

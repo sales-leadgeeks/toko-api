@@ -183,6 +183,8 @@ func newContract(t *testing.T, overrides ...string) *contract {
 		"RATE_LIMIT_SHIPPING_QUOTE_MAX": "100000",
 		"STORE_SIGNUP_ENABLED":          "true",
 		"CHECKOUT_MAX_UNPAID_ORDERS":    "0",
+		"CHECKOUT_MAX_ORDERS_PER_DAY":   "0",
+		"RATE_LIMIT_DATA_EXPORT_MAX":    "100000",
 		"SHIPPING_PROVIDER":             "rajaongkir-mock",
 		"SHIPPING_WEBHOOK_SECRET":       "contract",
 		"PAYMENT_PROVIDER":              "stub",

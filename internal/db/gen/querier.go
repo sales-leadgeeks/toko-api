@@ -223,6 +223,7 @@ type Querier interface {
 	// on to be paid or fulfilled.
 	CountAnomalousExpiredReservationsForTenant(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountAuditLogsFiltered(ctx context.Context, arg CountAuditLogsFilteredParams) (int64, error)
+	CountCartItems(ctx context.Context, cartID pgtype.UUID) (int64, error)
 	CountDeletionBlockers(ctx context.Context, userID pgtype.UUID) (CountDeletionBlockersRow, error)
 	CountExposures(ctx context.Context, arg CountExposuresParams) ([]CountExposuresRow, error)
 	CountNewsletterSubscribers(ctx context.Context, tenantID pgtype.UUID) (int64, error)
@@ -245,6 +246,7 @@ type Querier interface {
 	// filters p.status = 'published' (products.status, migration 000053), so draft and archived
 	// products never appear in results, counts, facets or suggestions.
 	CountProductsPublic(ctx context.Context, arg CountProductsPublicParams) (int64, error)
+	CountRecentOrders(ctx context.Context, arg CountRecentOrdersParams) (int64, error)
 	CountRecentProofs(ctx context.Context, userID pgtype.UUID) (int64, error)
 	CountRecoveryCodes(ctx context.Context, userID pgtype.UUID) (int64, error)
 	// A pending referral of a deleted account can never be rewarded.
@@ -720,7 +722,8 @@ type Querier interface {
 	// Low-stock alerts for staff. A store switches them on with its setting
 	// inventory.lowStockAlerts; the threshold is that of catalog.EffectiveThreshold.
 	ListStoresWithLowStockAlerts(ctx context.Context) ([]ListStoresWithLowStockAlertsRow, error)
-	// The last 200. after is the message the reader already has.
+	// The last 200, but not more than about 200,000 characters. after is the message the reader
+	// already has.
 	ListSupportMessages(ctx context.Context, arg ListSupportMessagesParams) ([]ListSupportMessagesRow, error)
 	// unread counts the messages of the other side after the last sign that this side
 	// read the ticket: it said so, or it wrote.

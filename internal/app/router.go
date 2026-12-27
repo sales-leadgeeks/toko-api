@@ -88,7 +88,7 @@ func (w *wiring) edge(r chi.Router, bodyLimits []security.BodyLimitOverride) {
 	body := security.BodyLimit{Max: int64(envPositive("SECURITY_BODY_LIMIT_BYTES", defaultBodyLimit)), Overrides: bodyLimits}
 	r.Use(body.Middleware)
 	// After the body was read: a client that sends it slowly holds no slot.
-	r.Use(inFlight(cfg.HTTPMaxInFlight, body.Streams))
+	r.Use(inFlight(cfg.HTTPMaxInFlight, body.Streams, w.limits.own))
 	if envBool("SECURITY_CSRF_ENABLED", true) {
 		r.Use(security.CSRF{
 			Header:         env("SECURITY_CSRF_HEADER", "X-CSRF-Token"),
@@ -108,7 +108,7 @@ const maxTransfersPerAddress = 8
 // large answers take is up to the client, so they have slots of their own, a quarter of the
 // others, and never hold up the shop. Health checks need no slot. Other answers are sent
 // after the slot was given back.
-func inFlight(limit int, upload func(*http.Request) bool) middleware {
+func inFlight(limit int, upload, own func(*http.Request) bool) middleware {
 	if limit <= 0 {
 		limit = 400
 	}
@@ -120,9 +120,12 @@ func inFlight(limit int, upload func(*http.Request) bool) middleware {
 				next.ServeHTTP(w, r)
 				return
 			}
-			slots, from, transfer := slots, address(r), upload(r)
+			slots, from, transfer, most := slots, address(r), upload(r), maxTransfersPerAddress
+			if own(r) {
+				most = cap(transfers)
+			}
 			if transfer {
-				if !perAddress.add(from, maxTransfersPerAddress) {
+				if !perAddress.add(from, most) {
 					tooManyTransfers(w)
 					return
 				}
@@ -136,11 +139,13 @@ func inFlight(limit int, upload func(*http.Request) bool) middleware {
 			select {
 			case slots <- struct{}{}:
 				held := &heldAnswer{ResponseWriter: w, large: func() bool {
+					// Only a request that changes nothing can be refused after its work is done.
+					harmless := r.Method == http.MethodGet || r.Method == http.MethodHead
 					if transfer {
 						return true
 					}
-					if !perAddress.add(from, maxTransfersPerAddress) {
-						return false
+					if !perAddress.add(from, most) {
+						return !harmless
 					}
 					select {
 					case transfers <- struct{}{}:
@@ -149,7 +154,7 @@ func inFlight(limit int, upload func(*http.Request) bool) middleware {
 						return true
 					default:
 						perAddress.done(from)
-						return false
+						return !harmless
 					}
 				}}
 				func() {

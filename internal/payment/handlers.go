@@ -87,6 +87,10 @@ func (h *Handler) Intent(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "orderId is required", nil)
 		return
 	}
+	if err := common.CheckLength("channel", req.Channel, 100); err != nil {
+		common.WriteError(w, r, err, "read the payment")
+		return
+	}
 	order, ok := h.ownOrder(w, r, req.OrderID)
 	if !ok {
 		return

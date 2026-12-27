@@ -103,6 +103,9 @@ WHERE cart_id = $1
 ORDER BY id
 FOR UPDATE;
 
+-- name: CountCartItems :one
+SELECT count(*) FROM cart_items WHERE cart_id = $1;
+
 -- name: DeleteMergedCartItems :exec
 -- The lines are in the cart of the customer now. A browser tab that still knows the guest
 -- cart must not order them again.

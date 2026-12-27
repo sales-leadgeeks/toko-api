@@ -350,6 +350,9 @@ func (s *Service) addLine(ctx context.Context, cart dbgen.Cart, pID, vID pgtype.
 	if unitPrice < 0 {
 		unitPrice = 0
 	}
+	if err := s.roomForLine(ctx, cart.ID); err != nil {
+		return err
+	}
 	created, err := s.Q.CreateCartItem(ctx, dbgen.CreateCartItemParams{
 		CartID:     cart.ID,
 		ProductID:  pID,
@@ -365,6 +368,29 @@ func (s *Service) addLine(ctx context.Context, cart dbgen.Cart, pID, vID pgtype.
 		return fmt.Errorf("create cart item: %w", err)
 	}
 	return s.Pricer.afterEdit(ctx, s.Q, cart.ID, created.ID)
+}
+
+// MaxLines is the most different goods in one cart. Every line costs several queries at the
+// checkout.
+const MaxLines = 100
+
+// ErrTooManyLines is shown to the shopper as it is.
+func ErrTooManyLines() error {
+	return &common.AppError{
+		HTTPStatus: http.StatusConflict, Code: "CART_FULL", Message: "keranjang dapat berisi paling banyak 100 jenis barang; pesan sebagian terlebih dahulu",
+		Details: map[string]any{"maxLines": MaxLines},
+	}
+}
+
+func (s *Service) roomForLine(ctx context.Context, cartID pgtype.UUID) error {
+	lines, err := s.Q.CountCartItems(ctx, cartID)
+	if err != nil {
+		return fmt.Errorf("count cart items: %w", err)
+	}
+	if lines >= MaxLines {
+		return ErrTooManyLines()
+	}
+	return nil
 }
 
 // setQty changes a line of the cart after checking that the stock allows it.
@@ -605,6 +631,12 @@ func (s *Service) mergeLine(ctx context.Context, cartID pgtype.UUID, item dbgen.
 	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
+		if full := s.roomForLine(ctx, cartID); full != nil {
+			if common.IsAppError(full) {
+				return nil // the customer's own goods stay; there is no more room
+			}
+			return full
+		}
 		_, err = s.Q.CreateCartItem(ctx, dbgen.CreateCartItemParams{
 			CartID: cartID, ProductID: item.ProductID, VariantID: item.VariantID, CampaignID: item.CampaignID,
 			Title: item.Title, Slug: item.Slug, Qty: item.Qty, UnitPrice: item.UnitPrice, Subtotal: item.Subtotal,

@@ -15,6 +15,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/common"
 	"github.com/noah-isme/backend-toko/internal/ratelimit"
 	"github.com/noah-isme/backend-toko/internal/resilience"
+	"github.com/noah-isme/backend-toko/internal/shipping"
 )
 
 type middleware = func(http.Handler) http.Handler
@@ -23,6 +24,8 @@ type middleware = func(http.Handler) http.Handler
 // RATE_LIMIT_<NAME>_WINDOW_SEC.
 type limits struct {
 	global, ip, user middleware // every request passes these three
+	// own tells the servers of the shop itself, which send requests for many.
+	own func(*http.Request) bool
 
 	callback    middleware // of payment providers and couriers, per address
 	login       middleware
@@ -33,7 +36,8 @@ type limits struct {
 	productView middleware
 	exposure    middleware
 	writing     middleware // support messages and product questions of one customer
-	quote       middleware // shipping quotes, which the courier service counts
+	export      middleware // of everything stored about a customer
+	quote       middleware // shipping quotes, and what they may ask the courier service
 
 	// Guessing one account's password from many addresses. More than one address may
 	// try, so that nobody can lock an account from a single one.
@@ -45,6 +49,27 @@ type limits struct {
 	// Mail to addresses nobody has confirmed, all together: a flood of it must not use up
 	// the mail account, which also sends the mail about orders.
 	strangerMail ratelimit.Handler
+}
+
+func chain(first, second middleware) middleware {
+	return func(next http.Handler) http.Handler { return first(second(next)) }
+}
+
+// askCourier limits the calls to the courier service, which counts them, for one customer or
+// address and for all guests together. Quotes from the cache are free.
+func askCourier(each, guests ratelimit.Handler) middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := shipping.WithAsker(r.Context(), func() error {
+				from := customerOrAddress(r)
+				if each.Count(r, "courier:"+from) && (strings.HasPrefix(from, "user:") || guests.Count(r, "courier-guests")) {
+					return nil
+				}
+				return common.NewAppError("RATE_LIMIT_EXCEEDED", "too many shipping quotes, please try again later", http.StatusTooManyRequests, nil)
+			})
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
 }
 
 func (l limits) mayMailStranger(r *http.Request) bool {
@@ -76,6 +101,7 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 		return err == nil && slices.ContainsFunc(exempt, func(p netip.Prefix) bool { return p.Contains(from.Unmap()) })
 	}
 	return limits{
+		own: known,
 		// Guests only: many addresses together must not lock customers and staff out, who
 		// have their own limits, nor keep them from signing in.
 		global: limit("RATE_LIMIT_GLOBAL", 12000, 60, func(r *http.Request) string {
@@ -113,9 +139,13 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 			return "vote:user:" + userID
 		}).Middleware,
 		productView: limit("RATE_LIMIT_PRODUCT_VIEW", 60, 60, func(r *http.Request) string { return "product-view:" + customerOrAddress(r) }).Middleware,
-		quote:       limit("RATE_LIMIT_SHIPPING_QUOTE", 30, 60, func(r *http.Request) string { return "shipping-quote:" + customerOrAddress(r) }).Middleware,
-		writing:     limit("RATE_LIMIT_WRITING", 60, 3600, func(r *http.Request) string { return "writing:" + customerOrAddress(r) }).Middleware,
-		exposure:    limit("RATE_LIMIT_EXPOSURE", 60, 60, func(r *http.Request) string { return "exposure:" + customerOrAddress(r) }).Middleware,
+		quote: chain(
+			limit("RATE_LIMIT_SHIPPING_QUOTE", 30, 60, func(r *http.Request) string { return "shipping-quote:" + customerOrAddress(r) }).Middleware,
+			askCourier(limit("RATE_LIMIT_COURIER", 60, 3600, nil), limit("RATE_LIMIT_COURIER_GUESTS", 600, 3600, nil)),
+		),
+		export:   limit("RATE_LIMIT_DATA_EXPORT", 5, 3600, func(r *http.Request) string { return "data-export:" + customerOrAddress(r) }).Middleware,
+		writing:  limit("RATE_LIMIT_WRITING", 60, 3600, func(r *http.Request) string { return "writing:" + customerOrAddress(r) }).Middleware,
+		exposure: limit("RATE_LIMIT_EXPOSURE", 60, 60, func(r *http.Request) string { return "exposure:" + customerOrAddress(r) }).Middleware,
 
 		loginFailures:     limit("RATE_LIMIT_LOGIN_ACCOUNT", 50, 900, nil),
 		accountMail:       limit("RATE_LIMIT_ACCOUNT_MAIL", 5, 3600, nil),
