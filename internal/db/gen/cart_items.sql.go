@@ -157,9 +157,11 @@ func (q *Queries) GetCartItemByID(ctx context.Context, id pgtype.UUID) (CartItem
 const listCartItems = `-- name: ListCartItems :many
 SELECT ci.id, ci.cart_id, ci.product_id, ci.variant_id, ci.campaign_id, ci.title, ci.slug,
        ci.qty, ci.unit_price, ci.subtotal,
-       p.thumbnail AS image_url
+       p.thumbnail AS image_url,
+       COALESCE(pv.weight_gram, p.weight_gram, 0)::int AS weight_gram
 FROM cart_items ci
 LEFT JOIN products p ON p.id = ci.product_id
+LEFT JOIN product_variants pv ON pv.id = ci.variant_id
 WHERE ci.cart_id = $1
 ORDER BY ci.title ASC, ci.id
 `
@@ -176,12 +178,13 @@ type ListCartItemsRow struct {
 	UnitPrice  int64       `json:"unit_price"`
 	Subtotal   int64       `json:"subtotal"`
 	ImageUrl   pgtype.Text `json:"image_url"`
+	WeightGram int32       `json:"weight_gram"`
 }
 
 // The image is joined live rather than snapshotted into cart_items alongside
 // title and unit_price: those are frozen because a cart's price must not shift
 // underneath the shopper, whereas the image is presentational and should track
-// the product.
+// the product. weight_gram is the variant's weight, else the product's, else 0.
 func (q *Queries) ListCartItems(ctx context.Context, cartID pgtype.UUID) ([]ListCartItemsRow, error) {
 	rows, err := q.db.Query(ctx, listCartItems, cartID)
 	if err != nil {
@@ -203,6 +206,7 @@ func (q *Queries) ListCartItems(ctx context.Context, cartID pgtype.UUID) ([]List
 			&i.UnitPrice,
 			&i.Subtotal,
 			&i.ImageUrl,
+			&i.WeightGram,
 		); err != nil {
 			return nil, err
 		}

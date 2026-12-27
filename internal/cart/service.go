@@ -14,6 +14,7 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/shipping"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 	"github.com/noah-isme/backend-toko/internal/voucher"
 )
@@ -578,6 +579,15 @@ func VoucherLines(items []dbgen.ListCartItemsRow) []voucher.Line {
 	lines := make([]voucher.Line, 0, len(items))
 	for _, it := range items {
 		lines = append(lines, voucher.Line{ProductID: it.ProductID, Subtotal: int64(it.Qty) * it.UnitPrice})
+	}
+	return lines
+}
+
+// WeightLines converts cart lines to the lines shipping is quoted for.
+func WeightLines(items []dbgen.ListCartItemsRow) []shipping.WeightLine {
+	lines := make([]shipping.WeightLine, 0, len(items))
+	for _, it := range items {
+		lines = append(lines, shipping.WeightLine{Qty: it.Qty, WeightGram: it.WeightGram})
 	}
 	return lines
 }

@@ -183,7 +183,7 @@ func (q *Queries) AdminCreateCategory(ctx context.Context, arg AdminCreateCatego
 }
 
 const adminCreateProduct = `-- name: AdminCreateProduct :one
-INSERT INTO products (title, slug, brand_id, category_id, price, compare_at, in_stock, thumbnail, badges, description, tenant_id, status, low_stock_threshold)
+INSERT INTO products (title, slug, brand_id, category_id, price, compare_at, in_stock, thumbnail, badges, description, tenant_id, status, low_stock_threshold, weight_gram)
 VALUES (
     $1,
     $2,
@@ -197,7 +197,8 @@ VALUES (
     $10,
     $11,
     $12,
-    $13
+    $13,
+    $14
 )
 RETURNING id
 `
@@ -216,6 +217,7 @@ type AdminCreateProductParams struct {
 	TenantID          pgtype.UUID `json:"tenant_id"`
 	Status            string      `json:"status"`
 	LowStockThreshold pgtype.Int4 `json:"low_stock_threshold"`
+	WeightGram        pgtype.Int4 `json:"weight_gram"`
 }
 
 func (q *Queries) AdminCreateProduct(ctx context.Context, arg AdminCreateProductParams) (pgtype.UUID, error) {
@@ -233,6 +235,7 @@ func (q *Queries) AdminCreateProduct(ctx context.Context, arg AdminCreateProduct
 		arg.TenantID,
 		arg.Status,
 		arg.LowStockThreshold,
+		arg.WeightGram,
 	)
 	var id pgtype.UUID
 	err := row.Scan(&id)
@@ -495,7 +498,7 @@ func (q *Queries) AdminExportProductPage(ctx context.Context, arg AdminExportPro
 }
 
 const adminGetPrimaryVariant = `-- name: AdminGetPrimaryVariant :one
-SELECT id, product_id, sku, price, stock, attributes, tenant_id
+SELECT id, product_id, sku, price, stock, attributes, tenant_id, weight_gram
 FROM product_variants
 WHERE product_id = $1
   AND EXISTS (SELECT 1 FROM products WHERE products.id = $1 AND products.tenant_id = $2)
@@ -519,6 +522,7 @@ func (q *Queries) AdminGetPrimaryVariant(ctx context.Context, arg AdminGetPrimar
 		&i.Stock,
 		&i.Attributes,
 		&i.TenantID,
+		&i.WeightGram,
 	)
 	return i, err
 }
@@ -544,7 +548,8 @@ SELECT p.id,
        p.status,
        p.low_stock_threshold,
        c.slug AS category_slug,
-       b.slug AS brand_slug
+       b.slug AS brand_slug,
+       p.weight_gram
 FROM products p
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
@@ -580,6 +585,7 @@ type AdminGetProductRow struct {
 	LowStockThreshold pgtype.Int4        `json:"low_stock_threshold"`
 	CategorySlug      pgtype.Text        `json:"category_slug"`
 	BrandSlug         pgtype.Text        `json:"brand_slug"`
+	WeightGram        pgtype.Int4        `json:"weight_gram"`
 }
 
 func (q *Queries) AdminGetProduct(ctx context.Context, arg AdminGetProductParams) (AdminGetProductRow, error) {
@@ -607,6 +613,7 @@ func (q *Queries) AdminGetProduct(ctx context.Context, arg AdminGetProductParams
 		&i.LowStockThreshold,
 		&i.CategorySlug,
 		&i.BrandSlug,
+		&i.WeightGram,
 	)
 	return i, err
 }
@@ -674,9 +681,9 @@ func (q *Queries) AdminInsertProductSpec(ctx context.Context, arg AdminInsertPro
 }
 
 const adminInsertProductVariant = `-- name: AdminInsertProductVariant :one
-INSERT INTO product_variants (product_id, sku, price, stock, attributes)
-SELECT $1, $2, $3, $4, $5
-WHERE EXISTS (SELECT 1 FROM products WHERE products.id = $1 AND products.tenant_id = $6)
+INSERT INTO product_variants (product_id, sku, price, stock, attributes, weight_gram)
+SELECT $1, $2, $3, $4, $5, $6::int
+WHERE EXISTS (SELECT 1 FROM products WHERE products.id = $1 AND products.tenant_id = $7)
 RETURNING id
 `
 
@@ -686,6 +693,7 @@ type AdminInsertProductVariantParams struct {
 	Price      int64       `json:"price"`
 	Stock      int32       `json:"stock"`
 	Attributes []byte      `json:"attributes"`
+	WeightGram pgtype.Int4 `json:"weight_gram"`
 	TenantID   pgtype.UUID `json:"tenant_id"`
 }
 
@@ -696,6 +704,7 @@ func (q *Queries) AdminInsertProductVariant(ctx context.Context, arg AdminInsert
 		arg.Price,
 		arg.Stock,
 		arg.Attributes,
+		arg.WeightGram,
 		arg.TenantID,
 	)
 	var id pgtype.UUID
@@ -1180,9 +1189,10 @@ SET title       = COALESCE($1, title),
     description = CASE WHEN $15::boolean THEN $16 ELSE description END,
     status      = COALESCE($17, status),
     low_stock_threshold = CASE WHEN $18::boolean THEN $19 ELSE low_stock_threshold END,
+    weight_gram = CASE WHEN $20::boolean THEN $21::int ELSE weight_gram END,
     updated_at  = now()
-WHERE id = $20
-  AND tenant_id = $21
+WHERE id = $22
+  AND tenant_id = $23
 RETURNING id
 `
 
@@ -1206,6 +1216,8 @@ type AdminUpdateProductParams struct {
 	Status               pgtype.Text `json:"status"`
 	SetLowStockThreshold bool        `json:"set_low_stock_threshold"`
 	LowStockThreshold    pgtype.Int4 `json:"low_stock_threshold"`
+	SetWeightGram        bool        `json:"set_weight_gram"`
+	WeightGram           pgtype.Int4 `json:"weight_gram"`
 	ID                   pgtype.UUID `json:"id"`
 	TenantID             pgtype.UUID `json:"tenant_id"`
 }
@@ -1231,6 +1243,8 @@ func (q *Queries) AdminUpdateProduct(ctx context.Context, arg AdminUpdateProduct
 		arg.Status,
 		arg.SetLowStockThreshold,
 		arg.LowStockThreshold,
+		arg.SetWeightGram,
+		arg.WeightGram,
 		arg.ID,
 		arg.TenantID,
 	)
@@ -1244,20 +1258,23 @@ UPDATE product_variants
 SET sku        = COALESCE($1, sku),
     price      = COALESCE($2, price),
     stock      = COALESCE($3, stock),
-    attributes = COALESCE($4, attributes)
-WHERE product_variants.id = $5 AND product_id = $6
-  AND EXISTS (SELECT 1 FROM products WHERE products.id = $6 AND products.tenant_id = $7)
-RETURNING id, product_id, sku, price, stock, attributes, tenant_id
+    attributes = COALESCE($4, attributes),
+    weight_gram = CASE WHEN $5::boolean THEN $6::int ELSE weight_gram END
+WHERE product_variants.id = $7 AND product_id = $8
+  AND EXISTS (SELECT 1 FROM products WHERE products.id = $8 AND products.tenant_id = $9)
+RETURNING id, product_id, sku, price, stock, attributes, tenant_id, weight_gram
 `
 
 type AdminUpdateProductVariantParams struct {
-	Sku        pgtype.Text `json:"sku"`
-	Price      pgtype.Int8 `json:"price"`
-	Stock      pgtype.Int4 `json:"stock"`
-	Attributes []byte      `json:"attributes"`
-	ID         pgtype.UUID `json:"id"`
-	ProductID  pgtype.UUID `json:"product_id"`
-	TenantID   pgtype.UUID `json:"tenant_id"`
+	Sku           pgtype.Text `json:"sku"`
+	Price         pgtype.Int8 `json:"price"`
+	Stock         pgtype.Int4 `json:"stock"`
+	Attributes    []byte      `json:"attributes"`
+	SetWeightGram bool        `json:"set_weight_gram"`
+	WeightGram    pgtype.Int4 `json:"weight_gram"`
+	ID            pgtype.UUID `json:"id"`
+	ProductID     pgtype.UUID `json:"product_id"`
+	TenantID      pgtype.UUID `json:"tenant_id"`
 }
 
 func (q *Queries) AdminUpdateProductVariant(ctx context.Context, arg AdminUpdateProductVariantParams) (ProductVariant, error) {
@@ -1266,6 +1283,8 @@ func (q *Queries) AdminUpdateProductVariant(ctx context.Context, arg AdminUpdate
 		arg.Price,
 		arg.Stock,
 		arg.Attributes,
+		arg.SetWeightGram,
+		arg.WeightGram,
 		arg.ID,
 		arg.ProductID,
 		arg.TenantID,
@@ -1279,6 +1298,7 @@ func (q *Queries) AdminUpdateProductVariant(ctx context.Context, arg AdminUpdate
 		&i.Stock,
 		&i.Attributes,
 		&i.TenantID,
+		&i.WeightGram,
 	)
 	return i, err
 }

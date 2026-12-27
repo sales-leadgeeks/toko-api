@@ -205,7 +205,8 @@ SELECT id,
        price,
        stock,
        attributes,
-       tenant_id
+       tenant_id,
+       weight_gram
 FROM product_variants
 WHERE product_id = $1
 ORDER BY sku NULLS LAST, id;

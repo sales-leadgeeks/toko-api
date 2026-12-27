@@ -68,7 +68,7 @@ and `POST /checkout` share one quoter, configured by:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SHIPPING_DEFAULT_WEIGHT_GRAM` | `1000` | Parcel weight of every quote. The client's `weightGram` is ignored. |
+| `SHIPPING_DEFAULT_WEIGHT_GRAM` | `1000` | Weight of one unit without a `weightGram` of its own or its product's. A cart where no line has a weight is one parcel of this weight. The client's `weightGram` is ignored. |
 | `SHIPPING_COURIERS` | `jne` | Comma-separated courier allow-list. |
 | `SHIPPING_QUOTE_CACHE_TTL` | `15m` | How long a quote is cached in Redis (Go duration; `0` disables). |
 

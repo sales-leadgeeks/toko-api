@@ -237,10 +237,10 @@ this JSON body; the original response is not saved or replayed:
 }
 ```
 
-The Redis key is derived from the header alone rather than the route or user,
-so clients should use a unique key for each logical operation across these
-endpoints. Redis errors return an `INTERNAL` JSON error; they do not silently
-create a replay response.
+The Redis key is scoped to the tenant, the signed-in user, the method and the
+path, so the same header value on another route or by another user is a separate
+operation. When Redis fails, the request is served without the check and counted
+in `toko_idempotency_fail_open_total`.
 
 ## Multi-Tenant UX
 

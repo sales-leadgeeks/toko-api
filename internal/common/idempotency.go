@@ -2,17 +2,19 @@ package common
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"io"
 	"net/http"
 	"time"
 
 	redis "github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog"
+
+	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
-// Idem provides an Idempotency-Key middleware backed by Redis.
+// Idem provides an Idempotency-Key middleware backed by Redis. A key is scoped to
+// the tenant, the signed-in user (when there is one), the method and the path, so
+// install the middleware after authentication.
 //
 // A request carrying an Idempotency-Key reserves the key before the handler
 // runs. A second request with the same key while the first is in flight, or
@@ -31,9 +33,10 @@ type Idem struct {
 	OnFailOpen func()
 }
 
-func hashKey(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return "idem:" + hex.EncodeToString(sum[:])
+func scopedKey(r *http.Request, key string) string {
+	tenantID, _ := tenant.FromContext(r.Context())
+	userID, _ := UserID(r.Context())
+	return "idem:" + Fingerprint(tenantID, userID, r.Method, r.URL.Path, key)
 }
 
 // statusRecorder captures the status code the handler writes.
@@ -70,7 +73,7 @@ func (i Idem) Middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		key := hashKey(header)
+		key := scopedKey(r, header)
 		ok, err := i.R.SetNX(r.Context(), key, "locked", i.TTL).Result()
 		if err != nil {
 			if i.Logger != nil {

@@ -91,13 +91,17 @@ type productVariantDTO struct {
 	Price      int64           `json:"price"`
 	Stock      int32           `json:"stock"`
 	Attributes json.RawMessage `json:"attributes"`
+	// WeightGram is the variant's own weight; null means the product's.
+	WeightGram *int32 `json:"weightGram"`
 }
 
 type productDetailDTO struct {
 	productDTO
-	Images   []productImageDTO   `json:"images"`
-	Specs    []productSpecDTO    `json:"specs"`
-	Variants []productVariantDTO `json:"variants"`
+	// WeightGram is the shipping weight of one unit; null means the store default.
+	WeightGram *int32              `json:"weightGram"`
+	Images     []productImageDTO   `json:"images"`
+	Specs      []productSpecDTO    `json:"specs"`
+	Variants   []productVariantDTO `json:"variants"`
 }
 
 type variantPayload struct {
@@ -106,6 +110,8 @@ type variantPayload struct {
 	Price      *int64          `json:"price"`
 	Stock      *int32          `json:"stock"`
 	Attributes json.RawMessage `json:"attributes"`
+	// WeightGram: null clears it, a missing key leaves it unchanged.
+	WeightGram weightField `json:"weightGram"`
 }
 
 type productPayload struct {
@@ -125,6 +131,8 @@ type productPayload struct {
 	Status      *string          `json:"status"`
 	// LowStockThreshold: present-and-null clears the override on PATCH.
 	LowStockThreshold *int64 `json:"lowStockThreshold"`
+	// WeightGram: null clears it, a missing key leaves it unchanged.
+	WeightGram weightField `json:"weightGram"`
 	// fieldsPresent records which optional keys the client actually sent so
 	// partial updates can distinguish "clear this" from "leave unchanged".
 	fieldsPresent map[string]bool
@@ -304,6 +312,8 @@ func (h *CatalogHandler) GetProduct(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:         timestamp(row.CreatedAt).UTC().Format(timeLayout),
 			UpdatedAt:         timestamp(row.UpdatedAt).UTC().Format(timeLayout),
 		},
+		WeightGram: nullableInt32(row.WeightGram),
+
 		Images:   make([]productImageDTO, 0, len(images)),
 		Specs:    make([]productSpecDTO, 0, len(specs)),
 		Variants: make([]productVariantDTO, 0, len(variants)),
@@ -325,6 +335,7 @@ func (h *CatalogHandler) GetProduct(w http.ResponseWriter, r *http.Request) {
 			Price:      variant.Price,
 			Stock:      variant.Stock,
 			Attributes: rawJSON(variant.Attributes),
+			WeightGram: nullableInt32(variant.WeightGram),
 		})
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": detail})
@@ -386,6 +397,10 @@ func (h *CatalogHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
 		return
 	}
+	if err := payload.validateWeights(); err != nil {
+		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), map[string]any{"field": "weightGram"})
+		return
+	}
 
 	ctx := r.Context()
 	tenantID := tenantIDFromContext(ctx)
@@ -407,6 +422,7 @@ func (h *CatalogHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 		Status:      status,
 
 		LowStockThreshold: threshold,
+		WeightGram:        payload.WeightGram.value,
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -488,6 +504,10 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
 		return
 	}
+	if err := payload.validateWeights(); err != nil {
+		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), map[string]any{"field": "weightGram"})
+		return
+	}
 	if payload.Price != nil && *payload.Price < 0 {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "price must be zero or greater", nil)
 		return
@@ -534,6 +554,8 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 
 		SetLowStockThreshold: payload.has("lowStockThreshold"),
 		LowStockThreshold:    threshold,
+		SetWeightGram:        payload.WeightGram.set,
+		WeightGram:           payload.WeightGram.value,
 	}
 	var oldVariants []dbgen.ProductVariant
 	if len(payload.Variants) > 0 {
@@ -820,6 +842,9 @@ func (h *CatalogHandler) writeChildRows(ctx context.Context, id pgtype.UUID, pay
 				ID:         variantID,
 				ProductID:  id,
 				TenantID:   tenantID,
+
+				SetWeightGram: variant.WeightGram.set,
+				WeightGram:    variant.WeightGram.value,
 			}); err != nil {
 				return err
 			}
@@ -840,6 +865,7 @@ func (h *CatalogHandler) writeChildRows(ctx context.Context, id pgtype.UUID, pay
 			Stock:      stock,
 			Attributes: attributes,
 			TenantID:   tenantID,
+			WeightGram: variant.WeightGram.value,
 		}); err != nil {
 			return err
 		}

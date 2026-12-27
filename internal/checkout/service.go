@@ -129,6 +129,8 @@ type DraftShippingOption struct {
 	// provider did not return one.
 	ETD  string `json:"etd,omitempty"`
 	Cost int64  `json:"cost"`
+	// WeightGram is the parcel weight the quote was made for.
+	WeightGram int `json:"weightGram"`
 }
 
 type DraftTotals struct {
@@ -255,18 +257,7 @@ func (s *Service) Create(ctx context.Context, userID *string, in Input) (Output,
 		"addressLine1": textVal(addrRow.AddressLine1),
 		"addressLine2": textVal(addrRow.AddressLine2),
 	})
-	rate, err := s.quoteShipping(ctx, tenantID, textVal(addrRow.City), in, true)
-	if err != nil {
-		return Output{}, err
-	}
-	shippingOption := toJSON(map[string]any{
-		"courier": rate.Courier,
-		"service": rate.Service,
-		"etd":     rate.ETD,
-		"cost":    rate.Price,
-	})
-
-	order, err := s.placeOrder(ctx, att, cID, in, rate.Price, shippingAddress, shippingOption)
+	order, err := s.placeOrder(ctx, att, cID, in, textVal(addrRow.City), shippingAddress)
 	var already errAlreadyOrdered
 	if errors.As(err, &already) {
 		return s.replay(ctx, already.order, in), nil
@@ -302,12 +293,38 @@ func (s *Service) Create(ctx context.Context, userID *string, in Input) (Output,
 	return out, nil
 }
 
-// placeOrder runs createOrderTx until it commits or fails for good. It is run
-// again when PostgreSQL picks it as a deadlock victim, so a concurrent expiry or
-// settlement never fails the customer's checkout, when the order number is already
-// taken, and when the voucher changed between pricing and reservation.
-func (s *Service) placeOrder(ctx context.Context, att attempt, cartID pgtype.UUID, in Input, shippingCost int64, shippingAddress, shippingOption []byte) (dbgen.Order, error) {
+// errCartChanged asks the shopper to try again: the cart or its voucher kept
+// changing while the order was being placed.
+var errCartChanged = &common.AppError{
+	HTTPStatus: http.StatusConflict,
+	Code:       "CONFLICT",
+	Message:    "the cart changed during checkout, please retry",
+	Details:    map[string]any{"retryable": true},
+}
+
+// shippingQuote is a server quote and the parcel weight it was made for.
+type shippingQuote struct {
+	shipping.Rate
+	weightGram int
+}
+
+// placeOrder quotes shipping and runs createOrderTx until it commits or fails for
+// good. The transaction is run again when PostgreSQL picks it as a deadlock
+// victim, so a concurrent expiry or settlement never fails the customer's
+// checkout. Everything is run again when the order number is already taken, or
+// when the cart's weight or voucher changed after it was priced.
+func (s *Service) placeOrder(ctx context.Context, att attempt, cartID pgtype.UUID, in Input, city string, shippingAddress []byte) (dbgen.Order, error) {
 	for try := 1; ; try++ {
+		// The provider is asked outside the transaction: no lock is held while
+		// waiting for it.
+		items, err := s.Q.ListCartItems(ctx, cartID)
+		if err != nil {
+			return dbgen.Order{}, err
+		}
+		quote, err := s.quoteShipping(ctx, cart.UUIDString(att.tenantID), city, in, items, true)
+		if err != nil {
+			return dbgen.Order{}, err
+		}
 		number, err := nextOrderNumber(ctx, s.Q, time.Now().UTC())
 		if err != nil {
 			return dbgen.Order{}, err
@@ -315,13 +332,13 @@ func (s *Service) placeOrder(ctx context.Context, att attempt, cartID pgtype.UUI
 		var order dbgen.Order
 		err = txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
 			var txErr error
-			order, txErr = s.createOrderTx(ctx, att, cartID, number, in, shippingCost, shippingAddress, shippingOption)
+			order, txErr = s.createOrderTx(ctx, att, cartID, number, in, quote, shippingAddress)
 			return txErr
 		})
 		switch {
 		case err == nil:
 			return order, nil
-		case (violates(err, orderNumberConstraint) || errors.Is(err, voucher.ErrChanged)) && try < maxOrderAttempts:
+		case (violates(err, orderNumberConstraint) || errors.Is(err, errCartChanged)) && try < maxOrderAttempts:
 			continue
 		case violates(err, idempotencyConstraint):
 			// The key was used at the same moment for another cart.
@@ -342,7 +359,7 @@ func (s *Service) placeOrder(ctx context.Context, att attempt, cartID pgtype.UUI
 // follow the global order documented in internal/reservation: the cart, then
 // every product_variants row in ascending variant_id, then every flash_sale_items
 // row in ascending id, then the voucher.
-func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUID, orderNumber string, in Input, shippingCost int64, shippingAddress, shippingOption []byte) (dbgen.Order, error) {
+func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUID, orderNumber string, in Input, quote shippingQuote, shippingAddress []byte) (dbgen.Order, error) {
 	var zeroOrder dbgen.Order
 	tID, uID := att.tenantID, att.userID
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{})
@@ -377,6 +394,9 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	if len(items) == 0 {
 		return zeroOrder, errors.New("cart is empty")
 	}
+	if s.Shipping.ParcelWeight(cart.WeightLines(items)) != quote.weightGram {
+		return zeroOrder, errCartChanged
+	}
 	for _, it := range items {
 		if !it.VariantID.Valid {
 			return zeroOrder, fmt.Errorf("product %s has no inventory variant", cart.UUIDString(it.ProductID))
@@ -408,7 +428,7 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	if err != nil {
 		return zeroOrder, voucherAppError(err)
 	}
-	summary := pricing.Compute(pricingItems, pricing.Money(applied.Discount), s.TaxBps, pricing.Money(shippingCost))
+	summary := pricing.Compute(pricingItems, pricing.Money(applied.Discount), s.TaxBps, pricing.Money(quote.Price))
 	// No payment provider accepts an intent for 0, so such an order could
 	// never be paid: refuse it before any row is written.
 	if summary.Total <= 0 {
@@ -417,17 +437,23 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 
 	key, fingerprint := att.columns()
 	order, err := qtx.CreateOrder(ctx, dbgen.CreateOrderParams{
-		UserID:             uID,
-		CartID:             cID,
-		Status:             "PENDING_PAYMENT",
-		Currency:           s.Currency,
-		PricingSubtotal:    summary.Subtotal,
-		PricingDiscount:    summary.Discount,
-		PricingTax:         summary.Tax,
-		PricingShipping:    summary.Shipping,
-		PricingTotal:       summary.Total,
-		ShippingAddress:    shippingAddress,
-		ShippingOption:     shippingOption,
+		UserID:          uID,
+		CartID:          cID,
+		Status:          "PENDING_PAYMENT",
+		Currency:        s.Currency,
+		PricingSubtotal: summary.Subtotal,
+		PricingDiscount: summary.Discount,
+		PricingTax:      summary.Tax,
+		PricingShipping: summary.Shipping,
+		PricingTotal:    summary.Total,
+		ShippingAddress: shippingAddress,
+		ShippingOption: toJSON(map[string]any{
+			"courier":    quote.Courier,
+			"service":    quote.Service,
+			"etd":        quote.ETD,
+			"cost":       quote.Price,
+			"weightGram": quote.weightGram,
+		}),
 		Notes:              toNullableText(in.Notes),
 		AppliedVoucherCode: cartRow.AppliedVoucherCode,
 		TenantID:           tID,
@@ -516,7 +542,11 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	}
 	if s.ReserveVouchers && voucherInput.Code != "" {
 		// Last: vouchers end the lock order.
-		if err := s.Vouchers.ReserveTx(ctx, qtx, voucherInput, applied, order.ID); err != nil {
+		err := s.Vouchers.ReserveTx(ctx, qtx, voucherInput, applied, order.ID)
+		if errors.Is(err, voucher.ErrChanged) {
+			return zeroOrder, errCartChanged
+		}
+		if err != nil {
 			return zeroOrder, voucherAppError(err)
 		}
 	}
@@ -604,13 +634,6 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 	if err != nil {
 		return DraftOutput{}, fmt.Errorf("shipping address not found: %w", err)
 	}
-	// The draft never refuses a differing shippingCost: it is how the
-	// storefront learns the current price.
-	rate, err := s.quoteShipping(ctx, tenantID, textVal(addrRow.City), in, false)
-	if err != nil {
-		return DraftOutput{}, err
-	}
-
 	cartRow, err := s.Q.GetCartByID(ctx, dbgen.GetCartByIDParams{ID: cID, TenantID: tID})
 	if err != nil {
 		return DraftOutput{}, err
@@ -624,6 +647,12 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 	}
 	if len(items) == 0 {
 		return DraftOutput{}, errors.New("cart is empty")
+	}
+	// The draft never refuses a differing shippingCost: it is how the
+	// storefront learns the current price.
+	rate, err := s.quoteShipping(ctx, tenantID, textVal(addrRow.City), in, items, false)
+	if err != nil {
+		return DraftOutput{}, err
 	}
 
 	pricingItems := make([]pricing.Item, 0, len(items))
@@ -657,6 +686,8 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 			Service: rate.Service,
 			ETD:     rate.ETD,
 			Cost:    rate.Price,
+
+			WeightGram: rate.weightGram,
 		},
 		PaymentMethod: in.PaymentMethod,
 		Notes:         derefString(in.Notes),
@@ -714,33 +745,35 @@ func draftVoucher(code pgtype.Text, applied voucher.Evaluation, rejection *vouch
 	return out
 }
 
-// quoteShipping prices in.ShippingService for the address city through the
+// quoteShipping prices in.ShippingService for the address city and the weight of
+// the cart lines through the
 // server Quoter and maps its failures to API errors: an unknown courier or
 // service, or an id without a courier prefix, is 400 SHIPPING_SERVICE_INVALID;
 // any provider failure is 502 SHIPPING_UNAVAILABLE (retryable), never a
 // fallback to the client's value. With checkExpected, a supplied
 // in.ShippingCost that differs from the quote is 409 SHIPPING_COST_CHANGED.
-func (s *Service) quoteShipping(ctx context.Context, tenantID, city string, in Input, checkExpected bool) (shipping.Rate, error) {
+func (s *Service) quoteShipping(ctx context.Context, tenantID, city string, in Input, items []dbgen.ListCartItemsRow, checkExpected bool) (shippingQuote, error) {
 	if s.Shipping == nil {
-		return shipping.Rate{}, &common.AppError{
+		return shippingQuote{}, &common.AppError{
 			HTTPStatus: http.StatusServiceUnavailable,
 			Code:       "UNAVAILABLE",
 			Message:    "shipping provider not configured",
 		}
 	}
-	rate, err := s.Shipping.Resolve(ctx, tenantID, city, in.ShippingService)
+	weight := s.Shipping.ParcelWeight(cart.WeightLines(items))
+	rate, err := s.Shipping.Resolve(ctx, tenantID, city, in.ShippingService, weight)
 	if err != nil {
 		var invalid *shipping.InvalidServiceError
 		switch {
 		case errors.As(err, &invalid):
-			return shipping.Rate{}, &common.AppError{
+			return shippingQuote{}, &common.AppError{
 				HTTPStatus: http.StatusBadRequest,
 				Code:       "SHIPPING_SERVICE_INVALID",
 				Message:    invalid.Error(),
 				Details:    map[string]any{"shippingService": in.ShippingService},
 			}
 		case errors.Is(err, shipping.ErrMissingDestination):
-			return shipping.Rate{}, &common.AppError{
+			return shippingQuote{}, &common.AppError{
 				HTTPStatus: http.StatusBadRequest,
 				Code:       "BAD_REQUEST",
 				Message:    "shipping address has no city",
@@ -749,7 +782,7 @@ func (s *Service) quoteShipping(ctx context.Context, tenantID, city string, in I
 			if s.Logger != nil {
 				s.Logger.Warn().Err(err).Str("shippingService", in.ShippingService).Msg("checkout: shipping quote failed")
 			}
-			return shipping.Rate{}, &common.AppError{
+			return shippingQuote{}, &common.AppError{
 				HTTPStatus: http.StatusBadGateway,
 				Code:       "SHIPPING_UNAVAILABLE",
 				Message:    "shipping rates are unavailable, please retry",
@@ -758,14 +791,14 @@ func (s *Service) quoteShipping(ctx context.Context, tenantID, city string, in I
 		}
 	}
 	if checkExpected && in.ShippingCost != nil && *in.ShippingCost != rate.Price {
-		return shipping.Rate{}, &common.AppError{
+		return shippingQuote{}, &common.AppError{
 			HTTPStatus: http.StatusConflict,
 			Code:       "SHIPPING_COST_CHANGED",
 			Message:    "shipping cost has changed",
 			Details:    map[string]any{"expected": *in.ShippingCost, "actual": rate.Price},
 		}
 	}
-	return rate, nil
+	return shippingQuote{Rate: rate, weightGram: weight}, nil
 }
 
 // errOrderTotalNotPayable is returned by Create when the computed total is 0

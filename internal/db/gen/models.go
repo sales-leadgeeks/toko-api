@@ -679,6 +679,7 @@ type Product struct {
 	SearchVector       interface{}        `json:"search_vector"`
 	Status             string             `json:"status"`
 	LowStockThreshold  pgtype.Int4        `json:"low_stock_threshold"`
+	WeightGram         pgtype.Int4        `json:"weight_gram"`
 	SearchVectorSimple interface{}        `json:"search_vector_simple"`
 }
 
@@ -760,6 +761,7 @@ type ProductVariant struct {
 	Stock      int32       `json:"stock"`
 	Attributes []byte      `json:"attributes"`
 	TenantID   pgtype.UUID `json:"tenant_id"`
+	WeightGram pgtype.Int4 `json:"weight_gram"`
 }
 
 type PushPreference struct {

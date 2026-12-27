@@ -330,7 +330,7 @@ func Load() (*Config, error) {
 
 		// Server-side shipping quotes (shipping.Quoter), shared by the quote
 		// endpoint, the checkout draft and the checkout. The client's
-		// weightGram is ignored; every quote uses SHIPPING_DEFAULT_WEIGHT_GRAM.
+		// weightGram is ignored; goods without a weight use SHIPPING_DEFAULT_WEIGHT_GRAM.
 		// SHIPPING_COURIERS is the comma-separated courier allow-list.
 		// SHIPPING_QUOTE_CACHE_TTL is a Go duration ("0" disables the cache).
 		ShippingDefaultWeightGram: parsePositiveInt(k.String("SHIPPING_DEFAULT_WEIGHT_GRAM"), 1000),

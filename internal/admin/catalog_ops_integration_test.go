@@ -118,6 +118,9 @@ func newOpsEnv(t *testing.T) *opsEnv {
 	r.Post("/admin/products/bulk/status", e.catalog.BulkStatus)
 	r.Get("/admin/products/export", func(w http.ResponseWriter, req *http.Request) { e.catalog.ExportProductsCSV(w, req) })
 	r.Post("/admin/products/import", e.catalog.ImportProductsCSV)
+	r.Post("/admin/products", e.catalog.CreateProduct)
+	r.Get("/admin/products/{id}", e.catalog.GetProduct)
+	r.Patch("/admin/products/{id}", e.catalog.UpdateProduct)
 	r.Get("/admin/orders/export", func(w http.ResponseWriter, req *http.Request) { e.orders.ExportOrdersCSV(w, req) })
 	r.Get("/admin/inventory", plat.InventoryList)
 	r.Patch("/admin/settings", plat.SettingsUpdate)
@@ -1172,4 +1175,50 @@ func TestIntegrationLowStock(t *testing.T) {
 	require.Equal(t, "in", inventory("")[lowV])
 	l, _ = overview()
 	require.Equal(t, 1, l)
+}
+
+func TestIntegrationProductWeightRoundTrip(t *testing.T) {
+	e := newOpsEnv(t)
+	type weights struct {
+		Data struct {
+			ID         string `json:"id"`
+			WeightGram *int32 `json:"weightGram"`
+			Variants   []struct {
+				ID         string `json:"id"`
+				WeightGram *int32 `json:"weightGram"`
+			} `json:"variants"`
+		} `json:"data"`
+	}
+	read := func(id string) weights {
+		rec := e.do(http.MethodGet, "/admin/products/"+id, e.tenA, nil, "")
+		require.Equal(t, 200, rec.Code, rec.Body.String())
+		var out weights
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+		require.Len(t, out.Data.Variants, 1)
+		return out
+	}
+	patch := func(id, body string) int {
+		return e.do(http.MethodPatch, "/admin/products/"+id, e.tenA, []byte(body), "application/json").Code
+	}
+	rec := e.do(http.MethodPost, "/admin/products", e.tenA, []byte(`{"title":"Weighed `+e.tag+`","price":1000,"weightGram":700,"variants":[{"price":1000,"weightGram":900}]}`), "application/json")
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	var created weights
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+	id := created.Data.ID
+
+	got := read(id)
+	require.EqualValues(t, 700, *got.Data.WeightGram)
+	require.EqualValues(t, 900, *got.Data.Variants[0].WeightGram)
+	variant := got.Data.Variants[0].ID
+
+	// A missing key changes nothing; null clears.
+	require.Equal(t, 204, patch(id, `{"price":1100,"variants":[{"id":"`+variant+`","price":1100}]}`))
+	got = read(id)
+	require.EqualValues(t, 700, *got.Data.WeightGram)
+	require.EqualValues(t, 900, *got.Data.Variants[0].WeightGram)
+	require.Equal(t, 204, patch(id, `{"weightGram":null,"variants":[{"id":"`+variant+`","weightGram":null}]}`))
+	got = read(id)
+	require.Nil(t, got.Data.WeightGram)
+	require.Nil(t, got.Data.Variants[0].WeightGram)
+	require.Equal(t, 400, patch(id, `{"weightGram":0}`))
 }

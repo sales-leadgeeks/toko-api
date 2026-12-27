@@ -206,7 +206,7 @@ Content-Type: application/json
 |-------|------|----------|-------------|
 | `destination` | string | Yes | Destination city. |
 | `courier` | string | Yes | One of the supported couriers below. There is no default: an empty or unsupported courier is `400 BAD_REQUEST` (it no longer falls back to `jne`). |
-| `weightGram` | integer | No | **Deprecated and ignored.** The package weight is a server setting, so the quote matches what checkout charges. |
+| `weightGram` | integer | No | **Deprecated and ignored.** The weight comes from the cart lines, so the quote matches what checkout charges: a variant's `weightGram`, else its product's, else `SHIPPING_DEFAULT_WEIGHT_GRAM` per unit. A cart where no line has a weight is quoted as one parcel of the default weight. |
 
 Rates come from the same server-side quoter (15-minute cache) that `POST /checkout` and `POST /checkout/draft` use. To check out, send `shippingService` = `<courier>-<service>` lower-cased (for example `jne` + `REG` = `jne-reg`); the cost of that service is what checkout charges.
 

@@ -388,7 +388,7 @@ type Querier interface {
 	// The image is joined live rather than snapshotted into cart_items alongside
 	// title and unit_price: those are frozen because a cart's price must not shift
 	// underneath the shopper, whereas the image is presentational and should track
-	// the product.
+	// the product. weight_gram is the variant's weight, else the product's, else 0.
 	ListCartItems(ctx context.Context, cartID pgtype.UUID) ([]ListCartItemsRow, error)
 	ListCategories(ctx context.Context, tenantID pgtype.UUID) ([]ListCategoriesRow, error)
 	// Like every query here, it lists all domain_events columns in table order so

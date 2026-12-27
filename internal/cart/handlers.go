@@ -304,8 +304,8 @@ func (h *Handler) RemoveVoucher(w http.ResponseWriter, r *http.Request) {
 
 // QuoteShipping returns shipping rates from the configured provider through
 // the shared Quoter. The courier must be allow-listed; the body's weightGram
-// is accepted for compatibility but ignored: the Quoter uses the server's
-// default weight, so the quote matches what checkout charges.
+// is accepted for compatibility but ignored: the weight comes from the cart
+// lines, so the quote matches what checkout charges.
 func (h *Handler) QuoteShipping(w http.ResponseWriter, r *http.Request) {
 	if h.Quoter == nil || h.Quoter.Client == nil {
 		common.JSONError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "shipping provider not configured", nil)
@@ -335,6 +335,7 @@ func (h *Handler) QuoteShipping(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid cart id", nil)
 		return
 	}
+	weight := 0
 	if h.Q != nil {
 		tenantID, tenantErr := requestTenantID(r.Context())
 		if tenantErr != nil {
@@ -349,9 +350,15 @@ func (h *Handler) QuoteShipping(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "unable to load cart", nil)
 			return
 		}
+		items, err := h.Q.ListCartItems(r.Context(), cID)
+		if err != nil {
+			common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "unable to load cart", nil)
+			return
+		}
+		weight = h.Quoter.ParcelWeight(WeightLines(items))
 	}
 	tenantID, _ := tenant.FromContext(r.Context())
-	rates, err := h.Quoter.Rates(r.Context(), tenantID, payload.Destination, payload.Courier)
+	rates, err := h.Quoter.Rates(r.Context(), tenantID, payload.Destination, payload.Courier, weight)
 	if err != nil {
 		var invalid *shipping.InvalidServiceError
 		if errors.As(err, &invalid) {

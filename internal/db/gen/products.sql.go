@@ -762,7 +762,8 @@ SELECT id,
        price,
        stock,
        attributes,
-       tenant_id
+       tenant_id,
+       weight_gram
 FROM product_variants
 WHERE product_id = $1
 ORDER BY sku NULLS LAST, id
@@ -785,6 +786,7 @@ func (q *Queries) ListVariantsByProduct(ctx context.Context, productID pgtype.UU
 			&i.Stock,
 			&i.Attributes,
 			&i.TenantID,
+			&i.WeightGram,
 		); err != nil {
 			return nil, err
 		}

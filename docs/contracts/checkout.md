@@ -118,7 +118,7 @@ Status values are returned in **lowercase** (e.g. `pending_payment`, not `PENDIN
 | 400 | `BAD_REQUEST` | `cartId` or `shippingAddressId` is not a valid UUID |
 | 401 | `UNAUTHORIZED` | Missing or invalid auth token |
 | 409 | `PRODUCT_UNAVAILABLE` | A cart line's product is no longer published (`details: {productId, slug}`) |
-| 409 | `CONFLICT` | Lost a row-lock race (deadlock, lock timeout, serialization failure) with another checkout or an admin catalog write; nothing was committed, retry (`details: {retryable: true}`) |
+| 409 | `CONFLICT` | The cart kept changing during the checkout, or it lost a row-lock race (deadlock, lock timeout, serialization failure) with another checkout or an admin catalog write; nothing was committed, retry (`details: {retryable: true}`) |
 | 409 | `SHIPPING_COST_CHANGED` | `shippingCost` was sent and differs from the server's quote; nothing was ordered. `details: {expected, actual}`: `expected` is the value the client sent, `actual` the server rate. Re-quote and show the new price. Negative values are refused the same way. |
 | 409 | `ORDER_TOTAL_NOT_PAYABLE` | The computed total is 0 or less (for example a voucher covering everything); no order is written (`details: {total}`) |
 | 400 | `VOUCHER_INVALID` | The cart's voucher does not exist in this store (`details: {voucherCode}`) |
@@ -138,7 +138,7 @@ A use is recorded when the order is paid. With `VOUCHER_RESERVE_AT_CHECKOUT=true
 
 ### Checkout draft
 
-`POST /api/v1/checkout/draft` takes the same body and returns the totals the order would get. Shipping is quoted on the server exactly as above, but `shippingCost` is ignored (the draft never answers `SHIPPING_COST_CHANGED`), so it always returns the current rate. `data.shippingOption` is `{id, courier, service, etd, cost}`: `id` echoes the request's `shippingService`, `service` is the quoted provider service (e.g. `REG`), and `cost` is the server rate (also `data.totals.shipping`). When the cart has a voucher, `data.voucher` is `{code, applied, discount}`, plus `error: {code, reason, minSpend?}` when it does not apply. A total of 0 or less is returned as is; `POST /checkout` then refuses it with `ORDER_TOTAL_NOT_PAYABLE`. Errors: `400 SHIPPING_SERVICE_INVALID`, `400 BAD_REQUEST` (empty address city), `502 SHIPPING_UNAVAILABLE`, `503 UNAVAILABLE`.
+`POST /api/v1/checkout/draft` takes the same body and returns the totals the order would get. Shipping is quoted on the server exactly as above, but `shippingCost` is ignored (the draft never answers `SHIPPING_COST_CHANGED`), so it always returns the current rate. `data.shippingOption` is `{id, courier, service, etd, cost, weightGram}`: `id` echoes the request's `shippingService`, `service` is the quoted provider service (e.g. `REG`), `weightGram` is the weight of the cart lines, and `cost` is the server rate (also `data.totals.shipping`). When the cart has a voucher, `data.voucher` is `{code, applied, discount}`, plus `error: {code, reason, minSpend?}` when it does not apply. A total of 0 or less is returned as is; `POST /checkout` then refuses it with `ORDER_TOTAL_NOT_PAYABLE`. Errors: `400 SHIPPING_SERVICE_INVALID`, `400 BAD_REQUEST` (empty address city), `502 SHIPPING_UNAVAILABLE`, `503 UNAVAILABLE`.
 
 ### Idempotency-Key
 

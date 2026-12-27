@@ -50,11 +50,11 @@ func newCachedQuoter(t *testing.T) (*Quoter, *countingClient, *miniredis.Minired
 func TestQuoterCacheHitAvoidsSecondClientCall(t *testing.T) {
 	q, client, _ := newCachedQuoter(t)
 	ctx := context.Background()
-	first, err := q.Rates(ctx, "tenant-a", "Jakarta", "jne")
+	first, err := q.Rates(ctx, "tenant-a", "Jakarta", "jne", 0)
 	if err != nil {
 		t.Fatalf("first Rates: %v", err)
 	}
-	second, err := q.Rates(ctx, "tenant-a", "Jakarta", "jne")
+	second, err := q.Rates(ctx, "tenant-a", "Jakarta", "jne", 0)
 	if err != nil {
 		t.Fatalf("second Rates: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestQuoterCacheHitAvoidsSecondClientCall(t *testing.T) {
 		t.Fatalf("cached rates differ: %+v vs %+v", first, second)
 	}
 	// A different tenant has its own entry.
-	if _, err := q.Rates(ctx, "tenant-b", "Jakarta", "jne"); err != nil {
+	if _, err := q.Rates(ctx, "tenant-b", "Jakarta", "jne", 0); err != nil {
 		t.Fatalf("tenant-b Rates: %v", err)
 	}
 	if client.calls != 2 {
@@ -76,14 +76,14 @@ func TestQuoterCacheHitAvoidsSecondClientCall(t *testing.T) {
 func TestQuoterRedisErrorFallsThroughToClient(t *testing.T) {
 	q, client, mr := newCachedQuoter(t)
 	mr.Close() // every Redis command now fails
-	rates, err := q.Rates(context.Background(), "tenant-a", "Jakarta", "jne")
+	rates, err := q.Rates(context.Background(), "tenant-a", "Jakarta", "jne", 0)
 	if err != nil {
 		t.Fatalf("Rates with Redis down: %v", err)
 	}
 	if client.calls != 1 || len(rates) != 2 {
 		t.Fatalf("calls = %d, rates = %+v; want 1 live call and 2 rates", client.calls, rates)
 	}
-	if _, err := q.Rates(context.Background(), "tenant-a", "Jakarta", "jne"); err != nil {
+	if _, err := q.Rates(context.Background(), "tenant-a", "Jakarta", "jne", 0); err != nil {
 		t.Fatalf("second Rates with Redis down: %v", err)
 	}
 	if client.calls != 2 {
@@ -94,13 +94,13 @@ func TestQuoterRedisErrorFallsThroughToClient(t *testing.T) {
 func TestQuoterDestinationCaseAndSpacesShareOneEntry(t *testing.T) {
 	q, client, _ := newCachedQuoter(t)
 	ctx := context.Background()
-	if _, err := q.Rates(ctx, "t", "Jakarta Selatan", "jne"); err != nil {
+	if _, err := q.Rates(ctx, "t", "Jakarta Selatan", "jne", 0); err != nil {
 		t.Fatalf("Rates: %v", err)
 	}
 	if client.last.Destination != "Jakarta Selatan" {
 		t.Fatalf("provider destination = %q, want trimmed original", client.last.Destination)
 	}
-	if _, err := q.Rates(ctx, "t", "  jakarta selatan ", "JNE"); err != nil {
+	if _, err := q.Rates(ctx, "t", "  jakarta selatan ", "JNE", 0); err != nil {
 		t.Fatalf("Rates: %v", err)
 	}
 	if client.calls != 1 {
@@ -111,7 +111,7 @@ func TestQuoterDestinationCaseAndSpacesShareOneEntry(t *testing.T) {
 func TestQuoterSendsTrimmedDestinationAndServerWeight(t *testing.T) {
 	client := &countingClient{inner: MockClient{}}
 	q := &Quoter{Client: client, Origin: "ORIG", DefaultWeightGram: 1250, Couriers: []string{"jne"}}
-	if _, err := q.Rates(context.Background(), "t", "  Bandung  ", "jne"); err != nil {
+	if _, err := q.Rates(context.Background(), "t", "  Bandung  ", "jne", 0); err != nil {
 		t.Fatalf("Rates: %v", err)
 	}
 	want := RateReq{Origin: "ORIG", Destination: "Bandung", WeightGram: 1250, Courier: "jne"}
@@ -127,13 +127,13 @@ func TestQuoterUnknownCourierAndServiceAreTyped(t *testing.T) {
 		name string
 		call func() error
 	}{
-		{"rates unknown courier", func() error { _, err := q.Rates(ctx, "t", "Jakarta", "tiki"); return err }},
-		{"rates empty courier", func() error { _, err := q.Rates(ctx, "t", "Jakarta", ""); return err }},
-		{"resolve unknown courier", func() error { _, err := q.Resolve(ctx, "t", "Jakarta", "tiki-reg"); return err }},
-		{"resolve unknown service", func() error { _, err := q.Resolve(ctx, "t", "Jakarta", "jne-oke"); return err }},
-		{"resolve without courier prefix", func() error { _, err := q.Resolve(ctx, "t", "Jakarta", "jne"); return err }},
-		{"resolve leading hyphen", func() error { _, err := q.Resolve(ctx, "t", "Jakarta", "-reg"); return err }},
-		{"resolve trailing hyphen", func() error { _, err := q.Resolve(ctx, "t", "Jakarta", "jne-"); return err }},
+		{"rates unknown courier", func() error { _, err := q.Rates(ctx, "t", "Jakarta", "tiki", 0); return err }},
+		{"rates empty courier", func() error { _, err := q.Rates(ctx, "t", "Jakarta", "", 0); return err }},
+		{"resolve unknown courier", func() error { _, err := q.Resolve(ctx, "t", "Jakarta", "tiki-reg", 0); return err }},
+		{"resolve unknown service", func() error { _, err := q.Resolve(ctx, "t", "Jakarta", "jne-oke", 0); return err }},
+		{"resolve without courier prefix", func() error { _, err := q.Resolve(ctx, "t", "Jakarta", "jne", 0); return err }},
+		{"resolve leading hyphen", func() error { _, err := q.Resolve(ctx, "t", "Jakarta", "-reg", 0); return err }},
+		{"resolve trailing hyphen", func() error { _, err := q.Resolve(ctx, "t", "Jakarta", "jne-", 0); return err }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -149,7 +149,7 @@ func TestQuoterUnknownCourierAndServiceAreTyped(t *testing.T) {
 func TestQuoterResolveJneRegFromMockClient(t *testing.T) {
 	q := NewTestQuoter()
 	for _, id := range []string{"jne-reg", "JNE-REG", " jne-Reg "} {
-		rate, err := q.Resolve(context.Background(), "t", "Jakarta", id)
+		rate, err := q.Resolve(context.Background(), "t", "Jakarta", id, 0)
 		if err != nil {
 			t.Fatalf("Resolve(%q): %v", id, err)
 		}
@@ -162,7 +162,7 @@ func TestQuoterResolveJneRegFromMockClient(t *testing.T) {
 func TestQuoterResolveNormalisesMultiWordService(t *testing.T) {
 	client := &countingClient{rates: []Rate{{Service: "Same Day", Price: 40000, ETD: "0"}}}
 	q := &Quoter{Client: client, Couriers: []string{"jne"}}
-	rate, err := q.Resolve(context.Background(), "t", "Jakarta", "jne-same-day")
+	rate, err := q.Resolve(context.Background(), "t", "Jakarta", "jne-same-day", 0)
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestQuoterResolveNormalisesMultiWordService(t *testing.T) {
 func TestQuoterNeverReturnsNegativePrice(t *testing.T) {
 	client := &countingClient{rates: []Rate{{Service: "REG", Price: -500, ETD: "1"}}}
 	q := &Quoter{Client: client, Couriers: []string{"jne"}}
-	rate, err := q.Resolve(context.Background(), "t", "Jakarta", "jne-reg")
+	rate, err := q.Resolve(context.Background(), "t", "Jakarta", "jne-reg", 0)
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestQuoterNeverReturnsNegativePrice(t *testing.T) {
 func TestQuoterProviderErrorIsNotTyped(t *testing.T) {
 	client := &countingClient{err: errors.New("provider down")}
 	q := &Quoter{Client: client, Couriers: []string{"jne"}}
-	_, err := q.Resolve(context.Background(), "t", "Jakarta", "jne-reg")
+	_, err := q.Resolve(context.Background(), "t", "Jakarta", "jne-reg", 0)
 	if err == nil {
 		t.Fatal("want error")
 	}
@@ -197,8 +197,26 @@ func TestQuoterProviderErrorIsNotTyped(t *testing.T) {
 }
 
 func TestQuoterMissingDestination(t *testing.T) {
-	_, err := NewTestQuoter().Rates(context.Background(), "t", "   ", "jne")
+	_, err := NewTestQuoter().Rates(context.Background(), "t", "   ", "jne", 0)
 	if !errors.Is(err, ErrMissingDestination) {
 		t.Fatalf("err = %v, want ErrMissingDestination", err)
+	}
+}
+
+func TestParcelWeight(t *testing.T) {
+	q := &Quoter{DefaultWeightGram: 800}
+	for name, tc := range map[string]struct {
+		lines []WeightLine
+		want  int
+	}{
+		"empty cart":                         {nil, 800},
+		"no weights is one default parcel":   {[]WeightLine{{Qty: 3}, {Qty: 2}}, 800},
+		"weights add up by quantity":         {[]WeightLine{{Qty: 3, WeightGram: 250}, {Qty: 1, WeightGram: 1200}}, 1950},
+		"units without a weight use default": {[]WeightLine{{Qty: 2, WeightGram: 100}, {Qty: 2}}, 1800},
+		"bounded":                            {[]WeightLine{{Qty: 1 << 30, WeightGram: 100_000}, {Qty: 1 << 30, WeightGram: 100_000}}, maxParcelWeightGram},
+	} {
+		if got := q.ParcelWeight(tc.lines); got != tc.want {
+			t.Errorf("%s: %d, want %d", name, got, tc.want)
+		}
 	}
 }

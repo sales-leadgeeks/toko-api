@@ -37,7 +37,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | M5 | Provider callbacks | todo | |
 | M6 | Admin money paths | todo | |
 | M7 | Loyalty per tenant: ADR and impact report | blocked-operator | ADR-012, `docs/ops/reports/loyalty_per_tenant_impact.sql`; OP-08 |
-| M8 | Shipping weight, idempotency key scope | todo | |
+| M8 | Shipping weight, idempotency key scope | done | migration 000077; `internal/checkout/weight_test.go`, `TestParcelWeight`, `TestIdemKeyScope` |
 | C1 | Product Q&A contract | todo | |
 | C2 | Review helpful vote | todo | |
 | C3 | Search: saved, suggestions, trending | todo | |
@@ -89,3 +89,5 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 - 2026-12-27: `POST /carts/{id}/apply-voucher` keeps its `400` status and now uses the
   codes its contract lists (`VOUCHER_INVALID`, `VOUCHER_MIN_SPEND`,
   `VOUCHER_ALREADY_USED`), which the storefront already translates.
+- 2026-12-27: A cart where no line has a weight stays one parcel of the default weight,
+  so shipping prices change only for stores that enter weights.

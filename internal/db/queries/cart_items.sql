@@ -2,12 +2,14 @@
 -- The image is joined live rather than snapshotted into cart_items alongside
 -- title and unit_price: those are frozen because a cart's price must not shift
 -- underneath the shopper, whereas the image is presentational and should track
--- the product.
+-- the product. weight_gram is the variant's weight, else the product's, else 0.
 SELECT ci.id, ci.cart_id, ci.product_id, ci.variant_id, ci.campaign_id, ci.title, ci.slug,
        ci.qty, ci.unit_price, ci.subtotal,
-       p.thumbnail AS image_url
+       p.thumbnail AS image_url,
+       COALESCE(pv.weight_gram, p.weight_gram, 0)::int AS weight_gram
 FROM cart_items ci
 LEFT JOIN products p ON p.id = ci.product_id
+LEFT JOIN product_variants pv ON pv.id = ci.variant_id
 WHERE ci.cart_id = $1
 ORDER BY ci.title ASC, ci.id;
 

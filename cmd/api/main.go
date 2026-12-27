@@ -924,14 +924,14 @@ func main() {
 				g.Delete("/{id}/voucher", cartHandler.RemoveVoucher)
 				g.Post("/{id}/quote/shipping", cartHandler.QuoteShipping)
 				g.Post("/{id}/quote/tax", cartHandler.QuoteTax)
-				g.With(authMiddleware.RequireAuth, tenantMembership).Post("/merge", cartHandler.Merge)
 			})
+			c.With(authMiddleware.RequireAuth, tenantMembership, idem.Middleware).Post("/merge", cartHandler.Merge)
 		})
 
 		// No idem.Middleware: checkout keeps the Idempotency-Key on the order itself.
 		v.With(authMiddleware.RequireAuth, tenantMembership).Post("/checkout", checkoutHandler.Checkout)
 
-		v.With(idem.Middleware, authMiddleware.RequireAuth, tenantMembership).Post("/checkout/draft", checkoutHandler.CreateDraft)
+		v.With(authMiddleware.RequireAuth, tenantMembership, idem.Middleware).Post("/checkout/draft", checkoutHandler.CreateDraft)
 		v.Group(func(authR chi.Router) {
 			authR.Use(authMiddleware.RequireAuth)
 			authR.Use(tenantMembership)

@@ -258,7 +258,7 @@ the same limits.
 
 ### WEB-06 Shipping weight
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoints:** `POST /carts/{id}/quote/shipping`, `POST /checkout/draft`,
   `/admin/products`, `/admin/products/{id}`
 - **Role:** as today; `catalog:write` to edit
@@ -268,7 +268,8 @@ Shipping is quoted from the weight of the cart lines.
 
 - Admin product payloads and responses gain an optional `weightGram` (integer
   1 to 100000, or `null`) on the product and on each variant. A variant without
-  a weight uses the product's; a product without one uses the store default.
+  a weight uses the product's; a product without one uses the store default. A cart
+  where no line has a weight is quoted as one parcel of the store default.
 - `POST /checkout/draft` gains `shippingOption.weightGram`: the weight used for
   the price.
 - The quote endpoint keeps ignoring a client `weightGram`. Shipping quotes depend

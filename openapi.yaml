@@ -1758,7 +1758,9 @@ paths:
         Returns the provider's rates for the cart's destination and one courier.
         Rates come from the same server-side quoter (and 15-minute cache) that
         checkout and the checkout draft use, so a quoted cost is the cost
-        checkout charges. The package weight is a server setting.
+        checkout charges. The weight comes from the cart lines: a variant's
+        `weightGram`, else its product's, else the store default. A cart where
+        no line has a weight is quoted as one parcel of the store default.
       requestBody:
         required: true
         content:
@@ -1778,7 +1780,7 @@ paths:
                 weightGram:
                   type: integer
                   deprecated: true
-                  description: Deprecated and ignored. The server uses its configured default weight.
+                  description: Deprecated and ignored. The weight comes from the cart lines.
       responses:
         '200':
           description: Rates for the courier
@@ -1894,7 +1896,8 @@ paths:
             archived (or deleted) after it was added. Nothing is reserved or
             ordered. `details: {productId, slug}`.
 
-            `CONFLICT`: the checkout lost a row-lock race (deadlock, lock
+            `CONFLICT`: the cart kept changing during the checkout, or the
+            checkout lost a row-lock race (deadlock, lock
             timeout or serialization failure) with another checkout or an
             admin catalog write. Nothing was committed; retry the request.
             `details: {retryable: true}`.
@@ -5237,7 +5240,8 @@ components:
         same key may be reused to retry a failed or refused request (a handler panic, which ends as
         a 500, also releases it). When the idempotency store (Redis) is unavailable the request is
         served without idempotency (fail open; counted in `toko_idempotency_fail_open_total`). Keys
-        are global (not scoped per user or route): generate a fresh one per logical operation.
+        are scoped to the store, the signed-in customer, the method and the path. Generate a fresh one
+        per logical operation.
   securitySchemes:
     bearerAuth:
       type: http
@@ -5675,8 +5679,9 @@ components:
       allOf:
         - $ref: '#/components/schemas/AdminProduct'
         - type: object
-          required: [images, specs, variants]
+          required: [images, specs, variants, weightGram]
           properties:
+            weightGram: { type: [integer, "null"], description: Shipping weight of one unit; null means the store default }
             images:
               type: array
               items:
@@ -5694,13 +5699,14 @@ components:
               type: array
               items:
                 type: object
-                required: [id, price, stock, attributes]
+                required: [id, price, stock, attributes, weightGram]
                 properties:
                   id: { type: string, format: uuid }
                   sku: { type: [string, "null"] }
                   price: { type: integer }
                   stock: { type: integer }
                   attributes: { type: object, additionalProperties: true }
+                  weightGram: { type: [integer, "null"], description: Null means the product's weight }
     AdminProductSpec:
       type: object
       required: [key, value]
@@ -5716,6 +5722,7 @@ components:
         price: { type: integer }
         stock: { type: integer }
         attributes: { type: object, additionalProperties: true }
+        weightGram: { type: [integer, "null"], minimum: 1, maximum: 100000, description: null clears it; a missing key leaves it unchanged }
     AdminProductCreateRequest:
       type: object
       required: [title, price]
@@ -5724,6 +5731,7 @@ components:
         slug: { type: string, description: Derived from title when omitted }
         status: { type: string, enum: [draft, published, archived], default: published }
         lowStockThreshold: { type: [integer, "null"], minimum: 0, maximum: 1000000 }
+        weightGram: { type: [integer, "null"], minimum: 1, maximum: 100000, description: Shipping weight of one unit }
         price: { type: integer, minimum: 0 }
         compareAt: { type: [integer, "null"] }
         inStock: { type: boolean, default: true }
@@ -5757,6 +5765,7 @@ components:
         slug: { type: string }
         status: { type: string, enum: [draft, published, archived] }
         lowStockThreshold: { type: [integer, "null"], minimum: 0, maximum: 1000000, description: null clears the override }
+        weightGram: { type: [integer, "null"], minimum: 1, maximum: 100000, description: null clears it }
         price: { type: integer, minimum: 0 }
         compareAt: { type: [integer, "null"] }
         inStock: { type: boolean }
@@ -6088,13 +6097,14 @@ components:
             country: { type: string }
         shippingOption:
           type: object
-          required: [id, courier, service, cost]
+          required: [id, courier, service, cost, weightGram]
           properties:
             id: { type: string, example: jne-reg }
             courier: { type: string }
             service: { type: string }
             etd: { type: string }
             cost: { type: integer, format: int64 }
+            weightGram: { type: integer, description: Parcel weight the quote was made for }
         paymentMethod: { type: string }
         notes: { type: string }
         totals:

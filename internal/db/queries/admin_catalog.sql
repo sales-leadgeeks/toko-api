@@ -273,7 +273,8 @@ SELECT p.id,
        p.status,
        p.low_stock_threshold,
        c.slug AS category_slug,
-       b.slug AS brand_slug
+       b.slug AS brand_slug,
+       p.weight_gram
 FROM products p
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
@@ -282,7 +283,7 @@ WHERE p.id = sqlc.arg(id)
 LIMIT 1;
 
 -- name: AdminCreateProduct :one
-INSERT INTO products (title, slug, brand_id, category_id, price, compare_at, in_stock, thumbnail, badges, description, tenant_id, status, low_stock_threshold)
+INSERT INTO products (title, slug, brand_id, category_id, price, compare_at, in_stock, thumbnail, badges, description, tenant_id, status, low_stock_threshold, weight_gram)
 VALUES (
     sqlc.arg(title),
     sqlc.arg(slug),
@@ -296,7 +297,8 @@ VALUES (
     sqlc.narg(description),
     sqlc.arg(tenant_id),
     sqlc.arg(status),
-    sqlc.narg(low_stock_threshold)
+    sqlc.narg(low_stock_threshold),
+    sqlc.narg(weight_gram)
 )
 RETURNING id;
 
@@ -314,6 +316,7 @@ SET title       = COALESCE(sqlc.narg(title), title),
     description = CASE WHEN sqlc.arg(set_description)::boolean THEN sqlc.narg(description) ELSE description END,
     status      = COALESCE(sqlc.narg(status), status),
     low_stock_threshold = CASE WHEN sqlc.arg(set_low_stock_threshold)::boolean THEN sqlc.narg(low_stock_threshold) ELSE low_stock_threshold END,
+    weight_gram = CASE WHEN sqlc.arg(set_weight_gram)::boolean THEN sqlc.narg(weight_gram)::int ELSE weight_gram END,
     updated_at  = now()
 WHERE id = sqlc.arg(id)
   AND tenant_id = sqlc.arg(tenant_id)
@@ -344,8 +347,8 @@ SELECT sqlc.arg(product_id), sqlc.arg(key), sqlc.arg(value)
 WHERE EXISTS (SELECT 1 FROM products WHERE products.id = sqlc.arg(product_id) AND products.tenant_id = sqlc.arg(tenant_id));
 
 -- name: AdminInsertProductVariant :one
-INSERT INTO product_variants (product_id, sku, price, stock, attributes)
-SELECT sqlc.arg(product_id), sqlc.narg(sku), sqlc.arg(price), sqlc.arg(stock), sqlc.arg(attributes)
+INSERT INTO product_variants (product_id, sku, price, stock, attributes, weight_gram)
+SELECT sqlc.arg(product_id), sqlc.narg(sku), sqlc.arg(price), sqlc.arg(stock), sqlc.arg(attributes), sqlc.narg(weight_gram)::int
 WHERE EXISTS (SELECT 1 FROM products WHERE products.id = sqlc.arg(product_id) AND products.tenant_id = sqlc.arg(tenant_id))
 RETURNING id;
 
@@ -354,10 +357,11 @@ UPDATE product_variants
 SET sku        = COALESCE(sqlc.narg(sku), sku),
     price      = COALESCE(sqlc.narg(price), price),
     stock      = COALESCE(sqlc.narg(stock), stock),
-    attributes = COALESCE(sqlc.narg(attributes), attributes)
+    attributes = COALESCE(sqlc.narg(attributes), attributes),
+    weight_gram = CASE WHEN sqlc.arg(set_weight_gram)::boolean THEN sqlc.narg(weight_gram)::int ELSE weight_gram END
 WHERE product_variants.id = sqlc.arg(id) AND product_id = sqlc.arg(product_id)
   AND EXISTS (SELECT 1 FROM products WHERE products.id = sqlc.arg(product_id) AND products.tenant_id = sqlc.arg(tenant_id))
-RETURNING id, product_id, sku, price, stock, attributes, tenant_id;
+RETURNING id, product_id, sku, price, stock, attributes, tenant_id, weight_gram;
 
 -- name: AdminDeleteProductVariant :execrows
 DELETE FROM product_variants
@@ -365,7 +369,7 @@ WHERE product_variants.id = sqlc.arg(id) AND product_id = sqlc.arg(product_id)
   AND EXISTS (SELECT 1 FROM products WHERE products.id = sqlc.arg(product_id) AND products.tenant_id = sqlc.arg(tenant_id));
 
 -- name: AdminGetPrimaryVariant :one
-SELECT id, product_id, sku, price, stock, attributes, tenant_id
+SELECT id, product_id, sku, price, stock, attributes, tenant_id, weight_gram
 FROM product_variants
 WHERE product_id = sqlc.arg(product_id)
   AND EXISTS (SELECT 1 FROM products WHERE products.id = sqlc.arg(product_id) AND products.tenant_id = sqlc.arg(tenant_id))

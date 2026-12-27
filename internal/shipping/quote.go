@@ -12,9 +12,8 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// DefaultQuoteWeightGram is the parcel weight used when no weight is
-// configured. Products carry no weight yet, so every quote uses one
-// server-side weight (SHIPPING_DEFAULT_WEIGHT_GRAM).
+// DefaultQuoteWeightGram is used for goods without a weight when
+// SHIPPING_DEFAULT_WEIGHT_GRAM is not configured.
 const DefaultQuoteWeightGram = 1000
 
 // quoteCacheKeyPrefix namespaces cached quotes in Redis.
@@ -46,8 +45,8 @@ func (e *InvalidServiceError) Error() string {
 // Quoter prices shipping on the server. The quote endpoint, the checkout
 // draft and the checkout all use one Quoter, so they see the same rate: the
 // destination comes from the caller (the address row at checkout), the
-// courier must be allow-listed, and the weight is DefaultWeightGram. Cached
-// rates keep the three calls on one provider response for CacheTTL.
+// courier must be allow-listed, and the weight is ParcelWeight of the cart lines.
+// Cached rates keep the three calls on one provider response for CacheTTL.
 type Quoter struct {
 	Client            Client
 	Origin            string
@@ -82,10 +81,41 @@ func (q *Quoter) AllowsCourier(courier string) bool {
 	return false
 }
 
-// Rates returns the rates of one allow-listed courier for a destination. The
+// maxParcelWeightGram keeps the sum of the largest possible cart within an int32.
+const maxParcelWeightGram = 1_000_000_000
+
+// WeightLine is one cart line; WeightGram is 0 when neither the variant nor the
+// product has a weight.
+type WeightLine struct {
+	Qty        int32
+	WeightGram int32
+}
+
+// ParcelWeight is the weight a cart is quoted at. Units without a weight count as
+// the default each. A cart where no line has a weight is one parcel of the default
+// weight, so a store that sets no weights has one shipping price per destination.
+func (q *Quoter) ParcelWeight(lines []WeightLine) int {
+	total, weighed := int64(0), false
+	for _, line := range lines {
+		unit := int64(line.WeightGram)
+		if unit > 0 {
+			weighed = true
+		} else {
+			unit = int64(q.defaultWeight())
+		}
+		total = min(total+unit*int64(line.Qty), maxParcelWeightGram)
+	}
+	if !weighed {
+		return q.defaultWeight()
+	}
+	return int(total)
+}
+
+// Rates returns the rates of one allow-listed courier for a destination and a
+// parcel weight (0 or less means the default weight). The
 // provider receives the trimmed destination; the cache key uses it trimmed
 // and lower-cased. Prices are never negative.
-func (q *Quoter) Rates(ctx context.Context, tenantID, destination, courier string) ([]Rate, error) {
+func (q *Quoter) Rates(ctx context.Context, tenantID, destination, courier string, weightGram int) ([]Rate, error) {
 	if q == nil || q.Client == nil {
 		return nil, errors.New("shipping quoter not configured")
 	}
@@ -97,7 +127,10 @@ func (q *Quoter) Rates(ctx context.Context, tenantID, destination, courier strin
 	if !q.AllowsCourier(c) {
 		return nil, &InvalidServiceError{Courier: c, Reason: "courier is not supported"}
 	}
-	weight := q.weight()
+	weight := weightGram
+	if weight <= 0 {
+		weight = q.defaultWeight()
+	}
 	key := q.cacheKey(tenantID, dest, c, weight)
 	if rates, ok := q.cached(ctx, key); ok {
 		return rates, nil
@@ -123,7 +156,7 @@ func (q *Quoter) Rates(ctx context.Context, tenantID, destination, courier strin
 // Resolve prices one shipping service id of the form "<courier>-<service>",
 // the id the storefront builds from a quote. The service part is matched
 // after the storefront's normalisation (trim, lower-case, whitespace to "-").
-func (q *Quoter) Resolve(ctx context.Context, tenantID, destination, shippingServiceID string) (Rate, error) {
+func (q *Quoter) Resolve(ctx context.Context, tenantID, destination, shippingServiceID string, weightGram int) (Rate, error) {
 	id := strings.TrimSpace(shippingServiceID)
 	idx := strings.Index(id, "-")
 	if idx <= 0 || idx == len(id)-1 {
@@ -137,7 +170,7 @@ func (q *Quoter) Resolve(ctx context.Context, tenantID, destination, shippingSer
 	if !q.AllowsCourier(courier) {
 		return Rate{}, &InvalidServiceError{ServiceID: shippingServiceID, Courier: courier, Reason: "courier is not supported"}
 	}
-	rates, err := q.Rates(ctx, tenantID, destination, courier)
+	rates, err := q.Rates(ctx, tenantID, destination, courier, weightGram)
 	if err != nil {
 		return Rate{}, err
 	}
@@ -157,7 +190,7 @@ func NormaliseServiceCode(service string) string {
 	return whitespaceRun.ReplaceAllString(strings.ToLower(strings.TrimSpace(service)), "-")
 }
 
-func (q *Quoter) weight() int {
+func (q *Quoter) defaultWeight() int {
 	if q.DefaultWeightGram > 0 {
 		return q.DefaultWeightGram
 	}

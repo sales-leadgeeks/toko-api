@@ -14,6 +14,8 @@ import (
 	miniredis "github.com/alicebob/miniredis/v2"
 	redis "github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog"
+
+	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
 type idemFixture struct {
@@ -54,6 +56,38 @@ func (f *idemFixture) serve(ctx context.Context, key string, h http.HandlerFunc)
 	return rec
 }
 
+// intentKey is the Redis key of an anonymous request made by serve.
+func intentKey(key string) string {
+	return scopedKey(httptest.NewRequest(http.MethodPost, "/api/v1/payments/intent", nil), key)
+}
+
+func TestIdemKeyScope(t *testing.T) {
+	f := newIdemFixture(t)
+	handler := f.idem.Middleware(status(http.StatusCreated))
+	send := func(tenantID, userID, method, path string) int {
+		ctx := WithUserID(tenant.WithTenant(context.Background(), tenantID), userID)
+		req := httptest.NewRequest(method, path, nil).WithContext(ctx)
+		req.Header.Set("Idempotency-Key", "same")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	requests := [][4]string{
+		{"t1", "u1", http.MethodPost, "/a"},
+		{"t2", "u1", http.MethodPost, "/a"},
+		{"t1", "u2", http.MethodPost, "/a"},
+		{"t1", "u1", http.MethodPatch, "/a"},
+		{"t1", "u1", http.MethodPost, "/b"},
+	}
+	for _, want := range []int{http.StatusCreated, http.StatusConflict} {
+		for _, r := range requests {
+			if got := send(r[0], r[1], r[2], r[3]); got != want {
+				t.Fatalf("%v: status %d, want %d", r, got, want)
+			}
+		}
+	}
+}
+
 func status(code int) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
 }
@@ -78,7 +112,7 @@ func TestIdemFailedResponseReleasesKey(t *testing.T) {
 	if rec := f.serve(ctx, "k-500", status(http.StatusInternalServerError)); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("first attempt status = %d, want 500", rec.Code)
 	}
-	if f.mr.Exists(hashKey("k-500")) {
+	if f.mr.Exists(intentKey("k-500")) {
 		t.Fatal("key kept after a failed response")
 	}
 	// The retry with the same key reaches the handler again.
@@ -93,7 +127,7 @@ func TestIdemFailedResponseReleasesKey(t *testing.T) {
 func TestIdemClientErrorReleasesKey(t *testing.T) {
 	f := newIdemFixture(t)
 	f.serve(context.Background(), "k-409", status(http.StatusConflict))
-	if f.mr.Exists(hashKey("k-409")) {
+	if f.mr.Exists(intentKey("k-409")) {
 		t.Fatal("key kept after a 4xx response")
 	}
 }
@@ -105,10 +139,10 @@ func TestIdemSuccessThenReplay(t *testing.T) {
 	if rec := f.serve(ctx, "k-201", status(http.StatusCreated)); rec.Code != http.StatusCreated {
 		t.Fatalf("first status = %d, want 201", rec.Code)
 	}
-	if !f.mr.Exists(hashKey("k-201")) {
+	if !f.mr.Exists(intentKey("k-201")) {
 		t.Fatal("key not kept after success")
 	}
-	if ttl := f.mr.TTL(hashKey("k-201")); ttl <= 0 || ttl > 10*time.Minute {
+	if ttl := f.mr.TTL(intentKey("k-201")); ttl <= 0 || ttl > 10*time.Minute {
 		t.Fatalf("key TTL = %s, want (0, 10m]", ttl)
 	}
 	rec := f.serve(ctx, "k-201", status(http.StatusCreated))
@@ -126,7 +160,7 @@ func TestIdemImplicitOKKeepsKey(t *testing.T) {
 	f.serve(context.Background(), "k-200", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"data":{}}`))
 	})
-	if !f.mr.Exists(hashKey("k-200")) {
+	if !f.mr.Exists(intentKey("k-200")) {
 		t.Fatal("key not kept after an implicit 200")
 	}
 }
@@ -183,7 +217,7 @@ func TestIdemCancelledRequestContextStillReleasesKey(t *testing.T) {
 		cancel() // the client went away while the handler ran
 		w.WriteHeader(http.StatusInternalServerError)
 	})
-	if f.mr.Exists(hashKey("k-cancel")) {
+	if f.mr.Exists(intentKey("k-cancel")) {
 		t.Fatal("key kept: the release must not use the (cancelled) request context")
 	}
 }
@@ -194,7 +228,7 @@ func TestIdemPanicReleasesKeyAndRepanics(t *testing.T) {
 		if recover() == nil {
 			t.Fatal("panic was swallowed")
 		}
-		if f.mr.Exists(hashKey("k-panic")) {
+		if f.mr.Exists(intentKey("k-panic")) {
 			t.Fatal("key kept after a handler panic")
 		}
 	}()
@@ -302,7 +336,7 @@ func TestIdemMiddlewareReleasesKeyOn5xx(t *testing.T) {
 	if rec := idemCall(h, "k"); rec.Code != http.StatusBadGateway {
 		t.Fatalf("first: %d", rec.Code)
 	}
-	if mr.Exists(hashKey("k")) {
+	if mr.Exists(scopedKey(httptest.NewRequest(http.MethodPost, "/x", nil), "k")) {
 		t.Fatal("key must be released after a 5xx")
 	}
 	status = http.StatusOK
@@ -328,7 +362,7 @@ func TestIdemMiddlewareReleasesKeyOnPanic(t *testing.T) {
 	if recovered != "boom" {
 		t.Fatalf("panic must propagate to the recoverer, got %v", recovered)
 	}
-	if mr.Exists(hashKey("k")) {
+	if mr.Exists(scopedKey(httptest.NewRequest(http.MethodPost, "/x", nil), "k")) {
 		t.Fatal("key must be released after a panic (it ends as a 500)")
 	}
 }
@@ -337,7 +371,7 @@ func TestIdemMiddlewareImplicitOKOnWrite(t *testing.T) {
 	idem, mr := newIdem(t)
 	h := idem.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) }))
 	idemCall(h, "k")
-	if !mr.Exists(hashKey("k")) {
+	if !mr.Exists(scopedKey(httptest.NewRequest(http.MethodPost, "/x", nil), "k")) {
 		t.Fatal("implicit 200 must keep the key")
 	}
 	if http.NewResponseController(&statusRecorder{ResponseWriter: httptest.NewRecorder()}).Flush() != nil {
