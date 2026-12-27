@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -84,9 +85,10 @@ func (w *wiring) edge(r chi.Router, bodyLimits []security.BodyLimitOverride) {
 		origins = "http://localhost:3000"
 	}
 	r.Use(security.AllowCORS(env("SECURITY_ALLOWED_ORIGINS", origins)))
-	r.Use(security.BodyLimit{Max: int64(envPositive("SECURITY_BODY_LIMIT_BYTES", defaultBodyLimit)), Overrides: bodyLimits}.Middleware)
+	body := security.BodyLimit{Max: int64(envPositive("SECURITY_BODY_LIMIT_BYTES", defaultBodyLimit)), Overrides: bodyLimits}
+	r.Use(body.Middleware)
 	// After the body was read: a client that sends it slowly holds no slot.
-	r.Use(inFlight(cfg.HTTPMaxInFlight))
+	r.Use(inFlight(cfg.HTTPMaxInFlight, body.Streams))
 	if envBool("SECURITY_CSRF_ENABLED", true) {
 		r.Use(security.CSRF{
 			Header:         env("SECURITY_CSRF_HEADER", "X-CSRF-Token"),
@@ -99,14 +101,35 @@ func (w *wiring) edge(r chi.Router, bodyLimits []security.BodyLimitOverride) {
 	}
 }
 
-// inFlight lets at most limit requests run at once. The others wait.
-func inFlight(limit int) middleware {
+// maxUploadsPerAddress keeps one client from taking all slots for uploads.
+const maxUploadsPerAddress = 8
+
+// inFlight lets at most limit requests run at once. The others wait. Uploads are read
+// while they run and last as long as the client likes, so they have slots of their own,
+// a quarter of the others, and never hold up the shop. Health checks need no slot.
+func inFlight(limit int, upload func(*http.Request) bool) middleware {
 	if limit <= 0 {
 		limit = 400
 	}
-	slots := make(chan struct{}, limit)
+	slots, uploads := make(chan struct{}, limit), make(chan struct{}, max(limit/4, 1))
+	perAddress := counter{open: map[string]int{}}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/health/") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			slots := slots
+			if upload(r) {
+				from := address(r)
+				if !perAddress.add(from, maxUploadsPerAddress) {
+					w.Header().Set("Retry-After", "5")
+					common.JSONError(w, http.StatusTooManyRequests, "RATE_LIMIT_EXCEEDED", "too many uploads at once, please try again later", map[string]any{"retryAfter": 5})
+					return
+				}
+				defer perAddress.done(from)
+				slots = uploads
+			}
 			select {
 			case slots <- struct{}{}:
 				defer func() { <-slots }()
@@ -115,6 +138,30 @@ func inFlight(limit int) middleware {
 				common.JSONError(w, http.StatusRequestTimeout, "REQUEST_TIMEOUT", "the request was cancelled before it was served", nil)
 			}
 		})
+	}
+}
+
+// counter counts what is open per key.
+type counter struct {
+	mu   sync.Mutex
+	open map[string]int
+}
+
+func (c *counter) add(key string, limit int) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.open[key] >= limit {
+		return false
+	}
+	c.open[key]++
+	return true
+}
+
+func (c *counter) done(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.open[key]--; c.open[key] <= 0 {
+		delete(c.open, key)
 	}
 }
 

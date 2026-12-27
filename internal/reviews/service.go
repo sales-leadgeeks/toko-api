@@ -57,6 +57,15 @@ func reviewFrom(row dbgen.ListProductReviewsRow) Review {
 // Create stores the customer's one review of the product. files are photos as
 // they were uploaded.
 func (s *Service) Create(ctx context.Context, in Scope, userID pgtype.UUID, rating int32, comment string, files [][]byte) (Review, error) {
+	exists := common.NewAppError("REVIEW_EXISTS", "you have already reviewed this product", http.StatusConflict, nil)
+	if len(files) > 0 {
+		// Before the work on the photos. The constraint decides when two are sent at once.
+		if found, err := s.Q.HasReviewed(ctx, dbgen.HasReviewedParams{ProductID: in.ProductID, UserID: userID}); err != nil {
+			return Review{}, fmt.Errorf("look for a review: %w", err)
+		} else if found {
+			return Review{}, exists
+		}
+	}
 	photos, urls := make([]media.Stored, 0, len(files)), make([]string, 0, len(files))
 	for _, file := range files {
 		photo, err := s.Media.Upload(ctx, "reviews", file)
@@ -87,7 +96,7 @@ func (s *Service) Create(ctx context.Context, in Scope, userID pgtype.UUID, rati
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		return Review{}, common.NewAppError("REVIEW_EXISTS", "you have already reviewed this product", http.StatusConflict, nil)
+		return Review{}, exists
 	}
 	if err != nil {
 		return Review{}, fmt.Errorf("create review: %w", err)

@@ -87,6 +87,9 @@ type Querier interface {
 	AdminFindProductsForImport(ctx context.Context, arg AdminFindProductsForImportParams) ([]AdminFindProductsForImportRow, error)
 	// Resolves import row keys (variant ids and SKUs) within the tenant.
 	AdminFindVariantsForImport(ctx context.Context, arg AdminFindVariantsForImportParams) ([]AdminFindVariantsForImportRow, error)
+	// Gives the variants that cost what the product did the new price of the product. The
+	// cart charges the price of the variant.
+	AdminFollowProductPrice(ctx context.Context, arg AdminFollowProductPriceParams) error
 	AdminGetBundle(ctx context.Context, arg AdminGetBundleParams) (AdminGetBundleRow, error)
 	AdminGetOrder(ctx context.Context, arg AdminGetOrderParams) (AdminGetOrderRow, error)
 	// Tenant-scoped order status transitions for the admin API.
@@ -138,6 +141,7 @@ type Querier interface {
 	// SHARE on the product (inventory_reservations.product_id FK check), which
 	// FOR UPDATE would conflict with and turn into a deadlock cycle.
 	AdminLockProductsOfVariants(ctx context.Context, arg AdminLockProductsOfVariantsParams) ([]pgtype.UUID, error)
+	AdminLockVariantStock(ctx context.Context, arg AdminLockVariantStockParams) (int32, error)
 	// FOR NO KEY UPDATE: serializes against checkout's ReserveVariantStock and
 	// other catalog writers, but not against FK checks (cart_items.variant_id,
 	// inventory_reservations.variant_id), so add-to-cart does not block on it.
@@ -179,6 +183,9 @@ type Querier interface {
 	AdminSetProductStockFlag(ctx context.Context, arg AdminSetProductStockFlagParams) error
 	AdminSetVariantPrice(ctx context.Context, arg AdminSetVariantPriceParams) (AdminSetVariantPriceRow, error)
 	AdminSetVariantStock(ctx context.Context, arg AdminSetVariantStockParams) (AdminSetVariantStockRow, error)
+	// Whether orders of the last 12 hours, counted back from the newest, took exactly qty
+	// pieces of a variant. Then its stock was qty higher when somebody opened a form.
+	AdminSoldSince(ctx context.Context, arg AdminSoldSinceParams) (bool, error)
 	// The classification of AdminListProducts, without what the list shows besides.
 	AdminStockStatusCounts(ctx context.Context, arg AdminStockStatusCountsParams) (AdminStockStatusCountsRow, error)
 	// Item-level gross subtotal of revenue orders (fully refunded orders excluded).
@@ -190,6 +197,7 @@ type Querier interface {
 	AdminUpdateOrderStatusIfAllowed(ctx context.Context, arg AdminUpdateOrderStatusIfAllowedParams) (pgtype.UUID, error)
 	AdminUpdateProduct(ctx context.Context, arg AdminUpdateProductParams) (pgtype.UUID, error)
 	AdminUpdateProductVariant(ctx context.Context, arg AdminUpdateProductVariantParams) (ProductVariant, error)
+	AdminVoucherExists(ctx context.Context, arg AdminVoucherExistsParams) (bool, error)
 	AdminVoucherExistsForTenant(ctx context.Context, arg AdminVoucherExistsForTenantParams) (bool, error)
 	AdminVoucherStats(ctx context.Context, tenantID pgtype.UUID) (AdminVoucherStatsRow, error)
 	AnswerQuestion(ctx context.Context, arg AnswerQuestionParams) (AnswerQuestionRow, error)
@@ -315,6 +323,7 @@ type Querier interface {
 	DeleteSavedSearch(ctx context.Context, arg DeleteSavedSearchParams) (int64, error)
 	DeleteSession(ctx context.Context, id pgtype.UUID) error
 	DeleteSessionByToken(ctx context.Context, refreshToken string) error
+	// Signs the user out everywhere. A device that is signed out gets no pushes either.
 	DeleteSessionsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeleteStaleProductSalesForTenant(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	// Keeps the latest rows of a store. A guest id is whatever the client sends, so
@@ -359,8 +368,8 @@ type Querier interface {
 	ForgetAuthorOfSupportMessages(ctx context.Context, authorID pgtype.UUID) error
 	// The next fall of these variants is reported again.
 	ForgetRestockedVariants(ctx context.Context, arg ForgetRestockedVariantsParams) (int64, error)
-	// The events of orders, shipments and product alerts carry the address the mail
-	// went to.
+	// Events carry the address the mail went to. Those of older releases have no userId,
+	// but belong to an order or an alert.
 	ForgetUserInEvents(ctx context.Context, userID pgtype.UUID) error
 	ForgetUserInOrders(ctx context.Context, userID pgtype.UUID) error
 	ForgetUserInPaymentProofs(ctx context.Context, userID pgtype.UUID) error
@@ -502,6 +511,7 @@ type Querier interface {
 	GetVoucherByTenant(ctx context.Context, arg GetVoucherByTenantParams) (GetVoucherByTenantRow, error)
 	GetVoucherUsageByOrder(ctx context.Context, arg GetVoucherUsageByOrderParams) (VoucherUsage, error)
 	GetWebhookEndpoint(ctx context.Context, id pgtype.UUID) (WebhookEndpoint, error)
+	HasReviewed(ctx context.Context, arg HasReviewedParams) (bool, error)
 	// Whether the account is signed in from this address.
 	HasSessionFrom(ctx context.Context, arg HasSessionFromParams) (bool, error)
 	// Records a use that has already happened (the order is paid), so it is not
@@ -829,7 +839,8 @@ type Querier interface {
 	// Gives every line its current price and returns the lines that changed. This is
 	// the only place that decides what a line costs: a flash-sale line the sale price
 	// while the sale runs and has enough left, any other line the price of its variant
-	// or product, or the price for its quantity when that is lower (with_tiers). A
+	// or product, or the price for its quantity when that is lower (with_tiers). A sale
+	// never makes a cheaper variant dearer. A
 	// flash-sale line whose sale is over becomes an ordinary line. item_id limits it to
 	// one line.
 	RefreshCartPrices(ctx context.Context, arg RefreshCartPricesParams) ([]RefreshCartPricesRow, error)
@@ -861,8 +872,8 @@ type Querier interface {
 	// row lock and has checked the limits; IncreaseVoucherUsedCount counts the use.
 	ReserveVoucherUsage(ctx context.Context, arg ReserveVoucherUsageParams) error
 	ResetDeliveryForReplay(ctx context.Context, id pgtype.UUID) (WebhookDelivery, error)
-	// Uses a reset token up, sets the password, and ends every session and other reset of
-	// the user. Only the first of several requests with one token gets a row.
+	// Uses a reset token up, sets the password, and ends every session, push subscription
+	// and other reset of the user. Only the first of several requests with one token gets a row.
 	ResetPassword(ctx context.Context, arg ResetPasswordParams) (ResetPasswordRow, error)
 	ResetTwoFactorFailures(ctx context.Context, userID pgtype.UUID) error
 	// Exchanges a refresh token for the next one. It is one statement, so of two

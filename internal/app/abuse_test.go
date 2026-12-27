@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"net"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/noah-isme/backend-toko/internal/alerts"
 )
 
 // from sends a JSON request from a network address, without checking the document.
@@ -118,6 +121,76 @@ func TestSlowClientsHoldNoSlot(t *testing.T) {
 	require.NoError(t, err)
 	_ = res.Body.Close()
 	require.Equal(t, 200, res.StatusCode)
+}
+
+// An upload is read while its request runs, and lasts as long as the client likes.
+func TestSlowUploadsDoNotHoldUpTheShop(t *testing.T) {
+	c := newContract(t, "HTTP_MAX_INFLIGHT=20")
+	server := httptest.NewServer(c.router)
+	defer server.Close()
+	var open []net.Conn
+	upload := func(address string) net.Conn {
+		conn, err := net.Dial("tcp", server.Listener.Addr().String())
+		require.NoError(t, err)
+		_, err = fmt.Fprintf(conn, "POST /api/v1/payments/%s/proof HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: %s\r\nX-Tenant-ID: %s\r\nAuthorization: Bearer %s\r\nContent-Type: multipart/form-data; boundary=x\r\nContent-Length: 1000\r\n\r\n",
+			unknownID, address, c.tenant, c.customer.token)
+		require.NoError(t, err)
+		return conn
+	}
+	defer func() {
+		for _, conn := range open {
+			_ = conn.Close()
+		}
+	}()
+	for i := range 24 {
+		open = append(open, upload(fmt.Sprintf("198.51.100.%d", 1+i/8)))
+	}
+	time.Sleep(200 * time.Millisecond)
+	client := &http.Client{Timeout: 5 * time.Second}
+	for _, path := range []string{"/health/live", "/api/v1/products"} {
+		res, err := client.Get(server.URL + path)
+		require.NoError(t, err, path)
+		_ = res.Body.Close()
+		require.Equal(t, 200, res.StatusCode, path)
+	}
+	ninth := upload("198.51.100.1")
+	defer func() { _ = ninth.Close() }()
+	require.NoError(t, ninth.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, err := ninth.Write(make([]byte, 1000)) // the server reads the rest before it answers
+	require.NoError(t, err)
+	res, err := http.ReadResponse(bufio.NewReader(ninth), nil)
+	require.NoError(t, err)
+	_ = res.Body.Close()
+	require.Equal(t, 429, res.StatusCode, "one address cannot take all places")
+}
+
+func TestGuestsCannotLockCustomersOut(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_GLOBAL_MAX=100")
+	last := 0
+	for i := range 101 {
+		last = c.from(fmt.Sprintf("2001:db8:1:%x::1", i), http.MethodGet, "/api/v1/categories", "").Code
+	}
+	require.Equal(t, 429, last)
+	require.Equal(t, 200, c.from("198.51.100.7", http.MethodGet, "/api/v1/orders", "", "Authorization", "Bearer "+c.customer.token, "X-Tenant-ID", c.tenant).Code)
+}
+
+// Anybody can open a store, choose its texts, and register the address of a stranger there.
+func TestAlertsGoToConfirmedAddressesOnly(t *testing.T) {
+	c := newContract(t)
+	item := c.seedCatalog("alert")
+	mailed := map[string]string{}
+	for _, confirmed := range []string{"now()", "NULL"} {
+		a := c.register("alert-" + strings.ToLower(confirmed[:3]))
+		c.exec(`UPDATE users SET email_verified_at = `+confirmed+` WHERE id = $1`, a.id)
+		c.call(request{op: "POST /api/v1/alerts", as: a, want: 201, body: obj{"productId": item.id, "type": "PRICE_DROP"}})
+		mailed[a.id] = map[bool]string{true: a.email}[confirmed != "NULL"]
+	}
+	c.call(request{op: "PATCH /api/v1/admin/products/{id}", path: []string{item.id}, as: c.owner, want: 204, body: obj{"price": 90000}})
+	_, err := (&alerts.Dispatcher{Pool: c.db.Pool, Q: c.db.Q}).Flush(context.Background())
+	require.NoError(t, err)
+	for id, email := range mailed {
+		require.Equal(t, email, c.db.Str(`SELECT coalesce(payload->>'email', '') FROM domain_events WHERE topic = 'alert.price_drop' AND payload->>'userId' = $1`, id))
+	}
 }
 
 // Bytes that Postgres refuses must not keep an action out of the audit log.

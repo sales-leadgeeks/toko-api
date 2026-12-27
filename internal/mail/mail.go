@@ -241,6 +241,12 @@ func plainName(name string) string {
 	return name
 }
 
+var link = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://\S*|\S*@\S*|(?:[a-z0-9-]+\.)+[a-z]{2,}\S*`)
+
+// WithoutLinks takes out of a text what mail programs would turn into a link. It is for
+// texts that anybody can have sent to somebody else, such as an address of a delivery.
+func WithoutLinks(s string) string { return oneLine(link.ReplaceAllString(s, " ")) }
+
 func execute(t *texttemplate.Template, name string, data any) (string, error) {
 	var out strings.Builder
 	err := t.ExecuteTemplate(&out, name, data)

@@ -304,10 +304,17 @@ func TestMailedTokensIntegration(t *testing.T) {
 	})
 }
 
+func (f *authFixture) confirmEmail() {
+	f.Helper()
+	_, err := f.db.Pool.Exec(context.Background(), `UPDATE users SET email_verified_at = now() WHERE id = $1`, f.user)
+	require.NoError(f, err)
+}
+
 // enableTwoFactor switches it on and returns the secret and the recovery codes.
 func (f *authFixture) enableTwoFactor() ([]byte, []string) {
 	f.Helper()
 	ctx := context.Background()
+	f.confirmEmail()
 	setup, err := f.svc.SetupTwoFactor(ctx, f.id, testPassword)
 	require.NoError(f, err)
 	secret, err := base32.StdEncoding.DecodeString(setup.Secret)
@@ -343,6 +350,9 @@ func TestTwoFactorIntegration(t *testing.T) {
 		requireCode(t, err, "PASSWORD_INVALID")
 		_, err = f.svc.EnableTwoFactor(ctx, f.id, "123456")
 		requireCode(t, err, "TWO_FACTOR_SETUP_REQUIRED")
+		_, err = f.svc.SetupTwoFactor(ctx, f.id, testPassword)
+		requireCode(t, err, "EMAIL_NOT_VERIFIED")
+		f.confirmEmail()
 
 		abandoned, err := f.svc.SetupTwoFactor(ctx, f.id, testPassword)
 		require.NoError(t, err)

@@ -68,6 +68,10 @@ func main() {
 		}
 	}()
 	obs.RegisterDBPool(app.MetricsNamespace(), pool)
+	home, err := app.DefaultTenant(ctx, pool)
+	if err != nil {
+		logger.Fatal().Err(err).Msg("open the store")
+	}
 
 	redisClient, err := app.OpenRedis(ctx, cfg, logger, nil)
 	if err != nil {
@@ -109,7 +113,7 @@ func main() {
 	}
 
 	// Email: rendered from domain_events and sent here, never on the request path.
-	emailWorker := delivery.EmailWorker(cfg, queries, logger)
+	emailWorker := delivery.EmailWorker(cfg, queries, home, logger)
 	pushWorker := &push.Worker{Svc: delivery.Push, Events: queries, Orders: queries, Logger: &logger}
 
 	// The outbox relay re-dispatches events through the same handlers the API

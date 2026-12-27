@@ -200,7 +200,7 @@ func TestReviewPhotos(t *testing.T) {
 		require.Equal(t, tc.code, res.Code(t), name)
 	}
 	require.Equal(t, http.StatusConflict, post(author, "5", jpeg).Status, "one review per customer")
-	require.Equal(t, 3, e.d.Int(`SELECT count(*) FROM media_deletions WHERE delete_after > now()`), "the photo of the refused review is cleaned up later")
+	require.Zero(t, e.d.Int(`SELECT count(*) FROM media_deletions WHERE delete_after > now()`), "the photo of the refused review was never stored")
 
 	require.Equal(t, http.StatusNoContent, web.Do(t, e.h, author, http.MethodDelete, e.path, "").Status)
 	require.Equal(t, 6, e.d.Int(`SELECT count(*) FROM media_deletions WHERE delete_after <= now()`))

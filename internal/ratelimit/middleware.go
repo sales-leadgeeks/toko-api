@@ -31,7 +31,8 @@ func (h Handler) Middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if !h.Allow(w, r, h.Config.Key(r)) {
+		// Requests without a key are not limited.
+		if key := h.Config.Key(r); key != "" && !h.Allow(w, r, key) {
 			return
 		}
 		next.ServeHTTP(w, r)

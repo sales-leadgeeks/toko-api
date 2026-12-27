@@ -176,6 +176,7 @@ func newMatrix(c *contract) *matrix {
 		m.addresses[a.id] = c.db.Str(`INSERT INTO addresses(user_id, label, receiver_name, phone, country, province, city, postal_code, address_line1, address_line2)
 			VALUES ($1, 'Home', 'Own', '0800', 'ID', 'DKI', 'Jakarta', '10110', 'Jl. 1', 'Lt. 2') RETURNING id::text`, a.id)
 	}
+	c.exec(`UPDATE users SET email_verified_at = now() WHERE id = ANY($1::uuid[])`, append(slices.Collect(maps.Keys(m.addresses)), c.owner.id))
 	m.fingerprint = m.fingerprintQuery()
 	return m
 }

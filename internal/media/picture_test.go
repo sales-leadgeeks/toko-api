@@ -119,6 +119,16 @@ func TestRenderRefuses(t *testing.T) {
 	require.ErrorIs(t, err, errTooLarge)
 	_, err = render(context.Background(), pngHeader(6000, 6000, 8))
 	require.ErrorIs(t, err, errTooLarge)
+	// The decoder keeps 20 bytes per pixel for this one, which has 200 KB.
+	file := progressiveCMYK(6000, 4360)
+	_, _, err = image.DecodeConfig(bytes.NewReader(file))
+	require.NoError(t, err)
+	require.Equal(t, 20, progressiveBytes(file))
+	_, err = render(context.Background(), file)
+	require.ErrorIs(t, err, errTooLarge)
+	_, err = render(context.Background(), progressiveCMYK(800, 600))
+	require.NoError(t, err)
+	require.Zero(t, progressiveBytes(mediafixture.JPEG(300, 300)))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	decoding <- struct{}{} // another image is being decoded
@@ -145,4 +155,24 @@ func FuzzExifOrientation(f *testing.F) {
 			t.Fatalf("orientation %d", o)
 		}
 	})
+}
+
+// progressiveCMYK is a picture of one colour, sent in passes, with all four colours in full.
+func progressiveCMYK(w, h int) []byte {
+	var b bytes.Buffer
+	seg := func(marker byte, body []byte) {
+		b.Write([]byte{0xFF, marker})
+		_ = binary.Write(&b, binary.BigEndian, uint16(len(body)+2))
+		b.Write(body)
+	}
+	b.Write([]byte{0xFF, 0xD8})
+	seg(0xEE, []byte("Adobe\x00\x64\x00\x00\x00\x00\x00")) // transform 0: CMYK
+	seg(0xDB, append([]byte{0}, bytes.Repeat([]byte{1}, 64)...))
+	seg(0xC2, []byte{8, byte(h >> 8), byte(h), byte(w >> 8), byte(w), 4, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 4, 0x11, 0})
+	seg(0xC4, append([]byte{0x00, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0)) // DC table: code "0" is category 0
+	seg(0xDA, []byte{4, 1, 0, 2, 0, 3, 0, 4, 0, 0, 0, 0})
+	blocks := ((w + 7) / 8) * ((h + 7) / 8)
+	b.Write(make([]byte, (blocks*4+7)/8))
+	b.Write([]byte{0xFF, 0xD9})
+	return b.Bytes()
 }

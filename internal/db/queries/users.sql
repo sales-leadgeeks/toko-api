@@ -23,8 +23,8 @@ WHERE id = $1
 LIMIT 1;
 
 -- name: ResetPassword :one
--- Uses a reset token up, sets the password, and ends every session and other reset of
--- the user. Only the first of several requests with one token gets a row.
+-- Uses a reset token up, sets the password, and ends every session, push subscription
+-- and other reset of the user. Only the first of several requests with one token gets a row.
 WITH claimed AS (
   UPDATE password_resets r
   SET used_at = sqlc.arg(now)
@@ -34,6 +34,8 @@ WITH claimed AS (
   RETURNING r.id AS reset_id, r.user_id AS reset_user
 ), ended AS (
   DELETE FROM sessions s USING claimed WHERE s.user_id = claimed.reset_user
+), pushes AS (
+  DELETE FROM push_subscriptions p USING claimed WHERE p.user_id = claimed.reset_user
 ), others AS (
   DELETE FROM password_resets r USING claimed WHERE r.user_id = claimed.reset_user AND r.id <> claimed.reset_id
 )

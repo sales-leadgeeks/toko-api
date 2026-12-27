@@ -86,12 +86,19 @@ func (m *Mailer) store(ctx context.Context, tenantID pgtype.UUID) dbgen.GetStore
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("mail: store not found")
 		return unknown
 	}
-	if tenantID != m.Home {
-		store.Name, store.Contact = plainName(store.Name), ""
-		if store.Name == "" {
-			return unknown
-		}
+	return Shown(store, tenantID == m.Home)
+}
+
+// Shown is what mail tells about a store. Anybody can open one, so a store that is not
+// the operator's own cannot put an address of its choice into mail of this server.
+func Shown(store dbgen.GetStoreForMailRow, own bool) dbgen.GetStoreForMailRow {
+	if own {
+		return store
 	}
+	if store.Name = plainName(store.Name); store.Name == "" {
+		store.Name = defaultStore
+	}
+	store.Contact = ""
 	return store
 }
 

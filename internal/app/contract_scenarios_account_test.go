@@ -111,6 +111,8 @@ func (c *contract) twoFactor() {
 	c.call(request{op: "POST /api/v1/auth/2fa/setup", as: a, want: 403, body: obj{"password": a.password}})
 	c.exec(`UPDATE tenant_memberships SET role = 'SUPPORT' WHERE user_id = $1`, a.id)
 
+	c.call(request{op: "POST /api/v1/auth/2fa/setup", as: a, want: 409, body: obj{"password": a.password}})
+	c.exec(`UPDATE users SET email_verified_at = now() WHERE id = $1`, a.id)
 	c.call(request{op: "POST /api/v1/auth/2fa/enable", as: a, want: 409, body: obj{"code": "000000"}})
 	c.call(request{op: "POST /api/v1/auth/2fa/setup", as: a, want: 400, body: obj{"password": "wrong"}})
 	secret, err := base32.StdEncoding.DecodeString(

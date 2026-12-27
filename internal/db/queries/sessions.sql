@@ -36,8 +36,12 @@ DELETE FROM sessions
 WHERE refresh_token = $1;
 
 -- name: DeleteSessionsByUser :exec
-DELETE FROM sessions
-WHERE user_id = $1;
+-- Signs the user out everywhere. A device that is signed out gets no pushes either.
+WITH pushes AS (
+  DELETE FROM push_subscriptions p WHERE p.user_id = $1
+)
+DELETE FROM sessions s
+WHERE s.user_id = $1;
 
 -- name: ListSessions :many
 SELECT *

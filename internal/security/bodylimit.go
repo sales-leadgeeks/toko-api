@@ -79,6 +79,12 @@ func (b BodyLimit) Middleware(next http.Handler) http.Handler {
 	})
 }
 
+// Streams reports whether the handler reads the body of r while the client sends it.
+func (b BodyLimit) Streams(r *http.Request) bool {
+	_, ok := b.override(r)
+	return ok
+}
+
 func (b BodyLimit) override(r *http.Request) (BodyLimitOverride, bool) {
 	for _, o := range b.Overrides {
 		if o.Method == r.Method && matchPath(o.Path, r.URL.Path) {

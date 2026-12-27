@@ -21,6 +21,7 @@ func TestCSVSafeCell(t *testing.T) {
 		"plain":                      "plain",
 		"":                           "",
 		"a=b":                        "a=b",
+		"Budi;=1+1;-2; 3":            "Budi;'=1+1;'-2; 3",
 		"'quoted":                    "'quoted",
 		"Kopi Luwak ☕":               "Kopi Luwak ☕",
 	}
@@ -32,7 +33,7 @@ func TestCSVSafeCell(t *testing.T) {
 }
 
 func TestCSVUnescapeCell(t *testing.T) {
-	for _, original := range []string{`=HYPERLINK("http://x","y")`, "+1", "-1", "@SUM(A1)", "\tx", "\rx", "plain", "'quoted", "''=x", "'", ""} {
+	for _, original := range []string{`=HYPERLINK("http://x","y")`, "+1", "-1", "@SUM(A1)", "\tx", "\rx", "plain", "'quoted", "''=x", "'", "", "Budi;=1+1;-2"} {
 		if got := csvUnescapeCell(csvSafeCell(original)); got != original {
 			t.Errorf("round trip of %q gave %q", original, got)
 		}

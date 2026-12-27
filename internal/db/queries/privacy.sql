@@ -54,17 +54,20 @@ SELECT
                        AND other.role = 'OWNER' AND other.status = 'ACTIVE')) AS stores;
 
 -- name: ForgetUserInEvents :exec
--- The events of orders, shipments and product alerts carry the address the mail
--- went to.
+-- Events carry the address the mail went to. Those of older releases have no userId,
+-- but belong to an order or an alert.
 UPDATE domain_events e
 SET payload = e.payload - 'email'
-WHERE e.aggregate_id IN (
-    SELECT o.id FROM orders o WHERE o.user_id = $1
+WHERE e.id IN (
+    SELECT x.id FROM domain_events x WHERE x.payload ? 'email' AND x.payload->>'userId' = sqlc.arg(user_id)::uuid::text
     UNION ALL
-    SELECT s.id FROM shipments s JOIN orders o ON o.id = s.order_id WHERE o.user_id = $1
-    UNION ALL
-    SELECT a.id FROM product_alert_subscriptions a WHERE a.user_id = $1)
-  AND e.payload ? 'email';
+    SELECT x.id FROM domain_events x
+    WHERE x.payload ? 'email' AND x.aggregate_id IN (
+        SELECT o.id FROM orders o WHERE o.user_id = sqlc.arg(user_id)
+        UNION ALL
+        SELECT s.id FROM shipments s JOIN orders o ON o.id = s.order_id WHERE o.user_id = sqlc.arg(user_id)
+        UNION ALL
+        SELECT a.id FROM product_alert_subscriptions a WHERE a.user_id = sqlc.arg(user_id)));
 
 -- name: ForgetUserInOrders :exec
 UPDATE orders

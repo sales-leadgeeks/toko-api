@@ -3,6 +3,9 @@ INSERT INTO reviews (product_id, user_id, rating, comment, tenant_id)
 VALUES ($1, $2, $3, $4, $5)
 RETURNING *;
 
+-- name: HasReviewed :one
+SELECT EXISTS (SELECT 1 FROM reviews WHERE product_id = $1 AND user_id = $2);
+
 -- name: ListProductReviews :many
 SELECT r.*,
        EXISTS (

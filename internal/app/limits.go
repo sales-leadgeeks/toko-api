@@ -29,6 +29,7 @@ type limits struct {
 	vote        middleware // helpful votes on reviews and questions
 	productView middleware
 	exposure    middleware
+	quote       middleware // shipping quotes, which the courier service counts
 
 	// Guessing one account's password from many addresses. More than one address may
 	// try, so that nobody can lock an account from a single one.
@@ -58,8 +59,15 @@ func newLimits(client *redis.Client, caller auth.Middleware, logger zerolog.Logg
 		}
 	}
 	return limits{
-		global: limit("RATE_LIMIT_GLOBAL", 1200, 60, func(*http.Request) string { return "global" }).Middleware,
-		ip:     limit("RATE_LIMIT_IP", 240, 60, func(r *http.Request) string { return "ip:" + address(r) }).Middleware,
+		// Guests only: many addresses together must not lock customers and staff out, who
+		// have their own limits.
+		global: limit("RATE_LIMIT_GLOBAL", 1200, 60, func(r *http.Request) string {
+			if caller.CallerID(r) != "" {
+				return ""
+			}
+			return "global"
+		}).Middleware,
+		ip: limit("RATE_LIMIT_IP", 240, 60, func(r *http.Request) string { return "ip:" + address(r) }).Middleware,
 		user: limit("RATE_LIMIT_USER", 120, 60, func(r *http.Request) string {
 			// This limiter runs before the routes check the token.
 			if userID := caller.CallerID(r); userID != "" {
@@ -80,6 +88,7 @@ func newLimits(client *redis.Client, caller auth.Middleware, logger zerolog.Logg
 			return "vote:user:" + userID
 		}).Middleware,
 		productView: limit("RATE_LIMIT_PRODUCT_VIEW", 60, 60, func(r *http.Request) string { return "product-view:" + customerOrAddress(r) }).Middleware,
+		quote:       limit("RATE_LIMIT_SHIPPING_QUOTE", 30, 60, func(r *http.Request) string { return "shipping-quote:" + customerOrAddress(r) }).Middleware,
 		exposure:    limit("RATE_LIMIT_EXPOSURE", 60, 60, func(r *http.Request) string { return "exposure:" + customerOrAddress(r) }).Middleware,
 
 		loginFailures:     limit("RATE_LIMIT_LOGIN_ACCOUNT", 50, 900, nil),

@@ -226,7 +226,7 @@ func (e *env) insertTenant() string {
 
 func (e *env) insertUser() (id, email string) {
 	email = rnd("buyer") + "@example.com"
-	require.NoError(e.t, e.pool.QueryRow(e.ctx, `INSERT INTO users(name,email,password_hash) VALUES('IT Buyer',$1,'x') RETURNING id::text`, email).Scan(&id))
+	require.NoError(e.t, e.pool.QueryRow(e.ctx, `INSERT INTO users(name,email,password_hash,email_verified_at) VALUES('IT Buyer',$1,'x',now()) RETURNING id::text`, email).Scan(&id))
 	e.users = append(e.users, id)
 	return id, email
 }

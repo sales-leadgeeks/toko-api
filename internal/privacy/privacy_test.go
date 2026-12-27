@@ -114,6 +114,7 @@ func (e env) fill(user pgtype.UUID) (order fx.Order, returnID string) {
 	e.d.Proof(order.ID, user, time.Now())
 	returnID = e.d.Str(`INSERT INTO returns(tenant_id, order_id, user_id, status, reason, notes) VALUES ($1, $2, $3, 'REFUNDED', 'DAMAGED', 'Kardus penyok') RETURNING id::text`, e.tenant, order.ID, user)
 	e.exec(`INSERT INTO refunds(tenant_id, return_id, order_id, provider, provider_ref, amount, status, settled_at) VALUES ($1, $2, $3, 'manual', 'r-1', 1000, 'SUCCEEDED', now())`, e.tenant, returnID, order.ID)
+	e.exec(`INSERT INTO domain_events(tenant_id, topic, aggregate_id, payload) VALUES ($1, 'cart.reminder', gen_random_uuid(), jsonb_build_object('email', 'budi@example.test', 'userId', $2::uuid))`, e.tenant, user)
 	e.exec(`INSERT INTO domain_events(tenant_id, topic, aggregate_id, payload) VALUES ($1, 'order.paid', $2, '{"email":"budi@example.test","orderNumber":"ORD-1"}')`, e.tenant, order.ID)
 	voucher := e.d.Str(`INSERT INTO vouchers(tenant_id, code, kind, value, valid_from, valid_to) VALUES ($1, 'P-' || left(gen_random_uuid()::text, 8), 'fixed_amount', 1000, now() - interval '1 day', now() + interval '1 day') RETURNING id::text`, e.tenant)
 	e.exec(`INSERT INTO voucher_usages(voucher_id, user_id, order_id, amount) VALUES ($1, $2, $3, 1000)`, voucher, user, order.ID)

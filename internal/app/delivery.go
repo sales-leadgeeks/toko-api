@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/jackc/pgx/v5/pgtype"
 	redis "github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog"
 
@@ -103,11 +104,11 @@ func emailTopics(cfg *config.Config) map[string]bool {
 	return notify.MergeShipmentToggles(cfg.NotifyEmailTopics, cfg.NotifyOnShipped, cfg.NotifyOnOutForDelivery, cfg.NotifyOnDelivered)
 }
 
-// EmailWorker writes and sends the queued mail.
-func (d *Delivery) EmailWorker(cfg *config.Config, queries *dbgen.Queries, logger zerolog.Logger) *notify.EmailWorker {
+// EmailWorker writes and sends the queued mail. home is the operator's own store.
+func (d *Delivery) EmailWorker(cfg *config.Config, queries *dbgen.Queries, home pgtype.UUID, logger zerolog.Logger) *notify.EmailWorker {
 	return &notify.EmailWorker{
 		Events:       queries,
-		Content:      notify.EmailContent{Q: queries, BaseURL: cfg.PublicBaseURL},
+		Content:      notify.EmailContent{Q: queries, BaseURL: cfg.PublicBaseURL, Home: home},
 		Mail:         notify.NewMailer(cfg, logger),
 		Enabled:      cfg.NotifyEmailEnabled,
 		TopicToggles: d.Email.TopicToggles,

@@ -44,7 +44,12 @@ func (l Limiter) Allow(ctx context.Context, key string, window time.Duration, ma
 		remaining = 0
 	}
 	allowed = current <= max
-	return allowed, remaining, until, nil
+	if !allowed {
+		// A refused request must not count. Otherwise demand just above the limit fills
+		// the window with refusals, and nobody is served until it drops.
+		err = l.Client.ZRem(ctx, redisKey, member).Err()
+	}
+	return allowed, remaining, until, err
 }
 
 // count returns how often key was registered in the window.

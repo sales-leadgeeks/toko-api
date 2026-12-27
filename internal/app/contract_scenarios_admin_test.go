@@ -164,6 +164,7 @@ func (c *contract) store() {
 	c.call(request{op: "POST /api/v1/onboarding", as: c.owner, want: 201, body: obj{"name": "Contract", "slug": slug}})
 	c.call(request{op: "POST /api/v1/onboarding", as: c.owner, want: 409, body: obj{"name": "Contract", "slug": slug}})
 	c.call(request{op: "POST /api/v1/onboarding", as: c.owner, want: 400, body: obj{"name": ""}})
+	c.call(request{op: "POST /api/v1/onboarding", as: c.owner, want: 400, body: obj{"name": strings.Repeat("x", 101), "slug": slug + "-2"}})
 
 	c.call(request{op: "GET /api/v1/admin/settings", as: c.owner, want: 200})
 	c.call(request{op: "PATCH /api/v1/admin/settings", as: c.owner, want: 200, body: obj{"inventory": obj{"lowStockThreshold": 7}, "theme": "dark"}})

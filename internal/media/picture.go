@@ -63,7 +63,11 @@ func render(ctx context.Context, file []byte) (picture, error) {
 	if config.Width > MaxSide || config.Height > MaxSide || config.Width < 1 || config.Height < 1 {
 		return picture{}, errTooLarge
 	}
-	if config.Width*config.Height*bytesPerPixel(config.ColorModel) > maxDecoded {
+	perPixel := bytesPerPixel(config.ColorModel)
+	if format == "jpeg" {
+		perPixel = max(perPixel, progressiveBytes(file))
+	}
+	if config.Width*config.Height*perPixel > maxDecoded {
 		return picture{}, errTooLarge
 	}
 	select {
@@ -116,6 +120,38 @@ func bytesPerPixel(model color.Model) int {
 		return 1
 	}
 	return 4
+}
+
+// progressiveBytes is what the decoder needs per pixel for a JPEG that is sent in
+// several passes, and 0 for any other: it keeps every coefficient in 4 bytes until the
+// last pass, besides the pixels.
+func progressiveBytes(file []byte) int {
+	const progressive = 0xC2
+	for i := 2; i+4 <= len(file) && file[i] == 0xFF; {
+		marker, size := file[i+1], int(file[i+2])<<8|int(file[i+3])
+		if marker == 0xFF { // padding
+			i++
+			continue
+		}
+		if marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC {
+			if marker != progressive {
+				return 0
+			}
+			frame := file[i+4:]
+			if len(frame) < 6 || len(frame) < 6+3*int(frame[5]) {
+				return 0
+			}
+			// Colour is often stored with fewer samples than brightness.
+			samples, most := 0, 1
+			for c := range int(frame[5]) {
+				h, v := int(frame[6+3*c+1]>>4), int(frame[6+3*c+1]&15)
+				samples, most = samples+h*v, max(most, h*v)
+			}
+			return (samples*5 + most - 1) / most
+		}
+		i += 2 + size
+	}
+	return 0
 }
 
 // shrink halves the image until one more step is enough. Each step blends the four

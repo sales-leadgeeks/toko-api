@@ -58,3 +58,27 @@ func TestLimiterAllowSlidingWindow(t *testing.T) {
 		t.Fatal("expected request after window to be allowed")
 	}
 }
+
+// Demand above the limit is served up to the limit, not refused altogether.
+func TestRefusedRequestsDoNotCount(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer func() { _ = client.Close() }()
+	limiter := Limiter{Client: client, Prefix: "test:"}
+	window := 200 * time.Millisecond
+	for round := range 3 {
+		served := 0
+		for end := time.Now().Add(window); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			allowed, _, _, err := limiter.Allow(context.Background(), "busy", window, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if allowed {
+				served++
+			}
+		}
+		if served < 8 {
+			t.Fatalf("round %d: %d of 10 served", round, served)
+		}
+	}
+}

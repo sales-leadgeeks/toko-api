@@ -171,7 +171,7 @@ func (w *wiring) buyingRoutes(v chi.Router, h *handlers) {
 			g.Post("/{id}/bundles", features.Only(on.Bundles, h.Carts.AddBundle))
 			g.Post("/{id}/apply-voucher", h.Carts.ApplyVoucher)
 			g.Delete("/{id}/voucher", h.Carts.RemoveVoucher)
-			g.Post("/{id}/quote/shipping", h.Carts.QuoteShipping)
+			g.With(w.limits.quote).Post("/{id}/quote/shipping", h.Carts.QuoteShipping)
 			g.Post("/{id}/quote/tax", h.Carts.QuoteTax)
 		})
 		w.member(c).With(once).Post("/merge", h.Carts.Merge)

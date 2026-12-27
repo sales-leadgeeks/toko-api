@@ -68,10 +68,14 @@ func (q *Queries) DeleteSessionByToken(ctx context.Context, refreshToken string)
 }
 
 const deleteSessionsByUser = `-- name: DeleteSessionsByUser :exec
-DELETE FROM sessions
-WHERE user_id = $1
+WITH pushes AS (
+  DELETE FROM push_subscriptions p WHERE p.user_id = $1
+)
+DELETE FROM sessions s
+WHERE s.user_id = $1
 `
 
+// Signs the user out everywhere. A device that is signed out gets no pushes either.
 func (q *Queries) DeleteSessionsByUser(ctx context.Context, userID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, deleteSessionsByUser, userID)
 	return err

@@ -40,6 +40,15 @@ type EmailContent struct {
 	Q ContentStore
 	// BaseURL is the storefront the buttons lead to (PUBLIC_BASE_URL).
 	BaseURL string
+	// Home is the operator's own store. Texts of the others are shown without links.
+	Home pgtype.UUID
+}
+
+func (c EmailContent) title(tenantID pgtype.UUID, title string) string {
+	if tenantID == c.Home {
+		return oneLine(title)
+	}
+	return mail.WithoutLinks(title)
 }
 
 // emailPayload are the fields of event payloads that mail uses besides the
@@ -69,6 +78,7 @@ func (c EmailContent) Load(ctx context.Context, event dbgen.DomainEvent) (Conten
 	if err != nil {
 		return Content{}, false, ignoreMissing("store", err)
 	}
+	store = mail.Shown(store, tenantID == c.Home)
 	content := Content{Data: mail.Data{Store: store.Name, Contact: store.Contact, At: event.OccurredAt.Time}}
 
 	load := c.loadOrder
@@ -82,14 +92,14 @@ func (c EmailContent) Load(ctx context.Context, event dbgen.DomainEvent) (Conten
 	return content, ok, err
 }
 
-func (c EmailContent) loadAlert(ctx context.Context, _ pgtype.UUID, _ dbgen.DomainEvent, payload emailPayload, content *Content) (bool, error) {
+func (c EmailContent) loadAlert(ctx context.Context, tenantID pgtype.UUID, _ dbgen.DomainEvent, payload emailPayload, content *Content) (bool, error) {
 	userID, _ := common.ParseUUID(payload.UserID)
 	user, err := c.Q.GetMailRecipient(ctx, userID)
 	if err != nil {
 		return false, ignoreMissing("recipient", err)
 	}
 	content.Locale, content.Data.Name = user.Locale, user.Name
-	content.Data.Product = &mail.Product{Title: payload.ProductTitle, Price: payload.Price, PreviousPrice: payload.PreviousPrice}
+	content.Data.Product = &mail.Product{Title: c.title(tenantID, payload.ProductTitle), Price: payload.Price, PreviousPrice: payload.PreviousPrice}
 	content.Data.Link = mail.Page(c.BaseURL, "/products/"+url.PathEscape(payload.ProductSlug))
 	return true, nil
 }
@@ -105,7 +115,7 @@ func (c EmailContent) loadCart(ctx context.Context, tenantID pgtype.UUID, event 
 	}
 	content.Locale, content.Data.Name = rows[0].CustomerLocale, rows[0].CustomerName
 	for _, row := range rows[:min(len(rows), maxCartLines)] {
-		content.Data.Cart = append(content.Data.Cart, mail.Item{Title: oneLine(row.Title), Qty: row.Qty, Subtotal: row.Subtotal})
+		content.Data.Cart = append(content.Data.Cart, mail.Item{Title: c.title(tenantID, row.Title), Qty: row.Qty, Subtotal: row.Subtotal})
 	}
 	content.Data.Link = mail.Page(c.BaseURL, "/cart")
 	content.Data.Unsubscribe = mail.Page(c.BaseURL, "/account/privacy")
@@ -141,7 +151,7 @@ func (c EmailContent) loadOrder(ctx context.Context, tenantID pgtype.UUID, event
 			return false, fmt.Errorf("order items: %w", err)
 		}
 		for _, item := range items {
-			order.Items = append(order.Items, mail.Item{Title: oneLine(item.Title), Qty: item.Qty, Subtotal: item.Subtotal})
+			order.Items = append(order.Items, mail.Item{Title: c.title(tenantID, item.Title), Qty: item.Qty, Subtotal: item.Subtotal})
 		}
 		if event.Topic != events.TopicOrderCanceled {
 			order.Address = addressLines(row.ShippingAddress)
@@ -206,7 +216,7 @@ func addressLines(raw []byte) []string {
 	}
 	var lines []string
 	for _, line := range []string{a.ReceiverName, a.Phone, a.Line1, a.Line2, a.City + " " + a.PostalCode, a.Province} {
-		if line = oneLine(line); line != "" {
+		if line = mail.WithoutLinks(line); line != "" {
 			lines = append(lines, line)
 		}
 	}

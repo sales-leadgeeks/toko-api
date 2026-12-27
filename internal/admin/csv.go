@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -43,6 +44,7 @@ func csvSafeCell(s string) string {
 	if s == "" {
 		return s
 	}
+	s = afterSeparator.ReplaceAllString(s, ";'$1")
 	first, _ := utf8.DecodeRuneInString(s)
 	if isFormulaTrigger(first) {
 		return "'" + s
@@ -50,9 +52,17 @@ func csvSafeCell(s string) string {
 	return s
 }
 
+// A spreadsheet program with Indonesian settings may split a line at semicolons too, so
+// that the text after one becomes a cell.
+var (
+	afterSeparator        = regexp.MustCompile(`;([=+\-@\t\r])`)
+	escapedAfterSeparator = regexp.MustCompile(`;'([=+\-@\t\r])`)
+)
+
 // csvUnescapeCell reverses csvSafeCell: a leading quote followed by a formula
 // trigger loses the quote. Any other text is returned unchanged.
 func csvUnescapeCell(s string) string {
+	s = escapedAfterSeparator.ReplaceAllString(s, ";$1")
 	if len(s) < 2 || s[0] != '\'' {
 		return s
 	}

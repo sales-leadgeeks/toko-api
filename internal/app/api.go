@@ -101,7 +101,7 @@ func newWiring(ctx context.Context, d Deps) (*wiring, error) {
 		idem:       common.Idem{R: d.Redis, TTL: cfg.IdempotencyTTL, Logger: &d.Logger, OnFailOpen: obs.IncIdempotencyFailOpen},
 		membership: rbac.RequireMembership(queries),
 	}
-	id, err := defaultTenant(ctx, d.Pool)
+	id, err := DefaultTenant(ctx, d.Pool)
 	if err != nil {
 		return nil, err
 	}
@@ -144,9 +144,9 @@ func newWiring(ctx context.Context, d Deps) (*wiring, error) {
 	return w, nil
 }
 
-// defaultTenant is the store of a request that names none: TENANT_DEFAULT_ID, or the
+// DefaultTenant is the store of a request that names none: TENANT_DEFAULT_ID, or the
 // row with the slug "default", which migration 000018 creates with a random id.
-func defaultTenant(ctx context.Context, pool *pgxpool.Pool) (id pgtype.UUID, err error) {
+func DefaultTenant(ctx context.Context, pool *pgxpool.Pool) (id pgtype.UUID, err error) {
 	if configured := env("TENANT_DEFAULT_ID", ""); configured != "" {
 		id, ok := common.ParseUUID(configured)
 		if !ok {

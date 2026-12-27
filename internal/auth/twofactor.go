@@ -123,6 +123,10 @@ func (s *Service) SetupTwoFactor(ctx context.Context, userID, password string) (
 	if err != nil {
 		return TwoFactorSetup{}, err
 	}
+	if !user.EmailVerifiedAt.Valid {
+		// Whoever owns the address could never sign in again if somebody else did this.
+		return TwoFactorSetup{}, twoFactorError(http.StatusConflict, "EMAIL_NOT_VERIFIED", "confirm your email address first")
+	}
 	secret := make([]byte, totpSecretSize)
 	if _, err := rand.Read(secret); err != nil {
 		return TwoFactorSetup{}, err

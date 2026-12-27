@@ -26,14 +26,14 @@ type mailShop struct {
 	email                     string
 	order                     fx.Order
 	shipment, returnID, alert string
-	cart                      string
+	cart, title               string
 	outbox                    *common.InMemoryEmail
 	worker                    *notify.EmailWorker
 }
 
 func newMailShop(t *testing.T) *mailShop {
 	d := fx.Open(t)
-	s := &mailShop{T: t, d: d, store: d.Tenant(), outbox: &common.InMemoryEmail{}}
+	s := &mailShop{T: t, d: d, store: d.Tenant(), outbox: &common.InMemoryEmail{}, title: "<script>Kopi</script>"}
 	s.user, s.email = d.User()
 	product, variant := d.Variant(s.store, 5)
 	s.order = d.Order(fx.OrderOpts{
@@ -52,7 +52,7 @@ func newMailShop(t *testing.T) *mailShop {
 	s.exec(`INSERT INTO cart_items(cart_id, product_id, title, slug, qty, unit_price, subtotal) VALUES ($1, $2, '<script>Teh</script>', 'teh', 3, 4000, 12000)`, s.cart, product)
 	s.exec(`INSERT INTO user_privacy_preferences(user_id, cart_reminders) VALUES ($1, true)`, s.user)
 	s.worker = &notify.EmailWorker{
-		Events: d.Q, Content: notify.EmailContent{Q: d.Q, BaseURL: "https://shop.example"}, Mail: s.outbox, Enabled: true,
+		Events: d.Q, Content: notify.EmailContent{Q: d.Q, BaseURL: "https://shop.example", Home: s.store}, Mail: s.outbox, Enabled: true,
 	}
 	t.Cleanup(func() { s.exec(`DELETE FROM domain_events WHERE tenant_id = $1`, s.store) })
 	return s
@@ -70,7 +70,7 @@ func (s *mailShop) event(topic string, store pgtype.UUID) []byte {
 	aggregate := fx.UUIDString(s.order.ID)
 	payload := map[string]any{
 		"email": s.email, "userId": fx.UUIDString(s.user), "orderId": aggregate, "returnId": s.returnID,
-		"productTitle": "<script>Kopi</script>", "productSlug": "kopi", "price": 8000, "previousPrice": 10000,
+		"productTitle": s.title, "productSlug": "kopi", "price": 8000, "previousPrice": 10000,
 	}
 	switch topic {
 	case events.TopicShipmentShipped, events.TopicShipmentOutForDelivery, events.TopicShipmentDelivered:
@@ -220,10 +220,27 @@ func TestEmailWorkerRetriesContentAndSendsOnce(t *testing.T) {
 	s := newMailShop(t)
 	task := s.event(events.TopicOrderPaid, s.store)
 	working := s.worker.Content
-	s.worker.Content = notify.EmailContent{Q: brokenStore{s.d.Q}, BaseURL: "https://shop.example"}
+	s.worker.Content = notify.EmailContent{Q: brokenStore{s.d.Q}, BaseURL: "https://shop.example", Home: s.store}
 	require.Error(t, s.worker.Handle(context.Background(), task), "the queue tries again")
 	require.Empty(t, s.outbox.Outbox, "no incomplete mail")
 	s.worker.Content = working
 	require.NoError(t, s.worker.Handle(context.Background(), task))
 	require.Len(t, s.outbox.Outbox, 1)
+}
+
+// Anybody can open a store. Its texts reach people through this server's mail address.
+func TestMailOfOtherStoresHasNoLinksOfTheirOwn(t *testing.T) {
+	s := newMailShop(t)
+	const lure = "Akun Anda diblokir, buka https://evil.example/login atau evil.example"
+	s.exec(`UPDATE tenant_settings SET value = to_jsonb($2::text) WHERE tenant_id = $1`, s.store, lure)
+	s.exec(`UPDATE order_items SET title = $2 WHERE order_id = $1`, s.order.ID, lure)
+	s.title = lure
+	s.exec(`UPDATE cart_items SET title = $2 WHERE cart_id = $1`, s.cart, lure)
+	s.exec(`UPDATE orders SET shipping_address = jsonb_build_object('receiverName', 'Budi', 'addressLine1', $2::text) WHERE id = $1`, s.order.ID, lure)
+	s.worker.Content = notify.EmailContent{Q: s.d.Q, BaseURL: "https://shop.example", Home: s.d.Tenant()}
+	for _, topic := range []string{events.TopicOrderPaid, events.TopicCartReminder, events.TopicAlertPriceDrop} {
+		sent := s.one(topic)
+		require.NotContains(t, sent.Subject+sent.Text+sent.HTML, "evil", topic)
+	}
+	require.Contains(t, s.one(events.TopicOrderPaid).Text, "Akun Anda diblokir, buka atau", "the rest of a title stays")
 }

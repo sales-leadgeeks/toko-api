@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
@@ -59,6 +60,12 @@ type statusInput struct {
 	Status string `json:"status"`
 }
 
+const (
+	maxStoreName = 100
+	// maxStoresPerOwner keeps one account from filling the server with stores.
+	maxStoresPerOwner = 10
+)
+
 type tenantCreateInput struct {
 	Name string `json:"name"`
 	Slug string `json:"slug"`
@@ -85,8 +92,8 @@ func (h *Handler) CreateTenant(w http.ResponseWriter, r *http.Request) {
 	}
 	input.Name = strings.TrimSpace(input.Name)
 	input.Slug = strings.ToLower(strings.TrimSpace(input.Slug))
-	if input.Name == "" || !validTenantSlug(input.Slug) {
-		common.JSONError(w, 400, "BAD_REQUEST", "name and a valid slug are required", nil)
+	if input.Name == "" || utf8.RuneCountInString(input.Name) > maxStoreName || !validTenantSlug(input.Slug) {
+		common.JSONError(w, 400, "BAD_REQUEST", "a name of at most 100 characters and a valid slug are required", nil)
 		return
 	}
 	tx, err := h.Pool.Begin(r.Context())
@@ -95,6 +102,15 @@ func (h *Handler) CreateTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
+	var owned int
+	if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM tenant_memberships WHERE user_id=$1 AND role='OWNER'`, userID).Scan(&owned); err != nil {
+		common.WriteError(w, r, err, "count stores")
+		return
+	}
+	if owned >= maxStoresPerOwner {
+		common.JSONError(w, 409, "LIMIT_REACHED", "this account already owns 10 stores", nil)
+		return
+	}
 	var tenantID pgtype.UUID
 	if err := tx.QueryRow(r.Context(), `INSERT INTO tenants(slug,name) VALUES($1,$2) RETURNING id`, input.Slug, input.Name).Scan(&tenantID); err != nil {
 		var pgErr *pgconn.PgError
