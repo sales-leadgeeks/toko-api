@@ -222,7 +222,7 @@ func (s *Service) Create(ctx context.Context, userID *string, in Input) (Output,
 	if err != nil {
 		return Output{}, fmt.Errorf("invalid shipping address id: %w", err)
 	}
-	if err := validateIdempotencyKey(in.IdempotencyKey); err != nil {
+	if err := common.ValidateIdempotencyKey(in.IdempotencyKey); err != nil {
 		return Output{}, err
 	}
 	if in.IdempotencyKey == "" {

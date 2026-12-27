@@ -29,14 +29,14 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | W0-1 | Contract plan for the storefront | done | `docs/WEB_HANDOFF.md` |
 | W0-2 | Baseline gates | doing | build, vet, unit and tenant guard pass at `6d3608e`; lint reports 7 issues |
 | W0-3 | Contract check in CI | todo | |
-| M1a | Voucher evaluation, errors and release | todo | |
-| M1b | Voucher reservation behind a flag, drift report | todo | |
-| M2 | One order per checkout attempt | todo | |
-| M3 | Loyalty redemption | todo | |
+| M1a | Voucher evaluation, errors and release | done | migrations 000071-000072; `internal/voucher/evaluate_test.go`, `internal/checkout/voucher_test.go`, `internal/reservation/voucher_integration_test.go`, `TestCheckoutExpiryIntegration_ReservedVoucherReleased` |
+| M1b | Voucher reservation behind a flag, drift report | done | `VOUCHER_RESERVE_AT_CHECKOUT` (off); `TestConcurrentReservationsStayWithinTheLimit`; drift report; OP-04, OP-05 |
+| M2 | One order per checkout attempt | done | migrations 000073-000074; `internal/checkout/attempt_test.go`; OP-06 |
+| M3 | Loyalty redemption | done | migrations 000075-000076; `internal/loyalty/redeem_test.go`; OP-07 |
 | M4 | Refund cap | todo | |
 | M5 | Provider callbacks | todo | |
 | M6 | Admin money paths | todo | |
-| M7 | Loyalty per tenant: ADR and impact report | todo | |
+| M7 | Loyalty per tenant: ADR and impact report | blocked-operator | ADR-012, `docs/ops/reports/loyalty_per_tenant_impact.sql`; OP-08 |
 | M8 | Shipping weight, idempotency key scope | todo | |
 | C1 | Product Q&A contract | todo | |
 | C2 | Review helpful vote | todo | |
@@ -80,3 +80,12 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   `EventSource`, which cannot send that header.
 - 2026-12-27: `GET /search` is not built. `GET /products?include=facets` already
   serves the same need.
+- 2026-12-27: Per-customer voucher limit: not set means the configured default, `0`
+  means unlimited. The cart, draft, checkout and admin preview share one rule.
+- 2026-12-27: A released voucher use keeps its row with status `RELEASED`, so the
+  history stays complete.
+- 2026-12-27: Order numbers come from a per-day counter outside the checkout
+  transaction. They stay unique but may have gaps.
+- 2026-12-27: `POST /carts/{id}/apply-voucher` keeps its `400` status and now uses the
+  codes its contract lists (`VOUCHER_INVALID`, `VOUCHER_MIN_SPEND`,
+  `VOUCHER_ALREADY_USED`), which the storefront already translates.

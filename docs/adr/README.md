@@ -17,6 +17,7 @@ This directory contains Architecture Decision Records (ADRs) for the Toko API.
 | [009](009-circuit-breaker-resilience.md) | In-process circuit breaker for webhook delivery | Accepted | 2024-05 |
 | [010](010-observability-stack.md) | Prometheus + OpenTelemetry + zerolog | Accepted | 2024-03 |
 | [011](011-tenant-rbac.md) | Tenant-scoped staff roles and permissions | Accepted | 2026-10 |
+| [012](012-loyalty-per-tenant.md) | Loyalty balances per tenant | Proposed | 2026-12 |
 
 ## Format
 

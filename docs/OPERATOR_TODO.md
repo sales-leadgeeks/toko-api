@@ -81,3 +81,30 @@ to verify and how to roll back.
 - **Verify:** place an order in the storefront. A request without the header answers
   `400 IDEMPOTENCY_KEY_REQUIRED`.
 - **Roll back:** set it to `false` and restart.
+
+## OP-07 Validate the loyalty balance constraint
+
+- **What:** validate `loyalty_profiles_points_nonnegative`.
+- **Why:** the constraint already checks every new write. Validating it confirms the
+  rows that existed before.
+- **How:** check first, read only:
+  `SELECT user_id, points FROM loyalty_profiles WHERE points < 0;`
+  If it returns rows, decide with the store owner how to correct them and add a
+  ledger row of type `adjusted` for each. When it returns none:
+  `ALTER TABLE loyalty_profiles VALIDATE CONSTRAINT loyalty_profiles_points_nonnegative;`
+- **Verify:** `SELECT convalidated FROM pg_constraint WHERE conname =
+  'loyalty_profiles_points_nonnegative';` returns `t`.
+- **Roll back:** nothing to undo. Validation changes no data and blocks no writes.
+
+## OP-08 Decide how loyalty balances move to tenants
+
+- **What:** review the impact report and choose how existing balances are assigned.
+- **Why:** [ADR-012](adr/012-loyalty-per-tenant.md) gives each store its own loyalty
+  balance. Which store owns an existing balance is a business decision, so the data
+  migration waits for it.
+- **How:** run the read-only report:
+  `psql "$DATABASE_URL" -f docs/ops/reports/loyalty_per_tenant_impact.sql`, then
+  choose one of the options in the ADR and record the choice there.
+- **Verify:** the ADR names the chosen option and its date. The migration can then be
+  written and tested.
+- **Roll back:** nothing changes until the migration is released.

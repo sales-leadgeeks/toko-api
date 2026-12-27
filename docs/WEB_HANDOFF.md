@@ -77,7 +77,7 @@ release, so its state stays `planned`.
 
 ### WEB-01 Voucher errors at checkout
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoints:** `POST /checkout`, `POST /checkout/draft`
 - **Role:** signed in
 - **Flag:** none
@@ -87,12 +87,13 @@ the lines being bought. Nothing is created and the cart is unchanged.
 
 | Status | Code | When | `details` |
 |---|---|---|---|
-| 400 | `VOUCHER_INVALID` | The code does not exist in this store | `{"voucherCode": "HEMAT10"}` |
+| 400 | `VOUCHER_INVALID` | The code does not exist in this store | `{"voucherCode"}` |
 | 409 | `VOUCHER_NOT_APPLICABLE` | Not started, ended, below the minimum spend, or no eligible product | `{"voucherCode", "reason", "minSpend"?}` |
 | 409 | `VOUCHER_USAGE_EXCEEDED` | The total or per-customer limit is reached | `{"voucherCode", "reason"}` |
 
 `details.reason` is one of `NOT_STARTED`, `EXPIRED`, `MIN_SPEND`,
-`NO_ELIGIBLE_ITEMS`, `USAGE_LIMIT`, `PER_USER_LIMIT`.
+`NO_ELIGIBLE_ITEMS`, `USAGE_LIMIT`, `PER_USER_LIMIT`. In the draft, an unknown code
+has the reason `NOT_FOUND`.
 
 ```json
 {
@@ -125,6 +126,9 @@ the shopper places the order:
 When it applies: `{"code": "HEMAT10", "applied": true, "discount": 15000}`. The
 key is absent when the cart has no voucher.
 
+`POST /carts/{id}/apply-voucher` keeps status `400` and answers `VOUCHER_INVALID`,
+`VOUCHER_MIN_SPEND` or `VOUCHER_ALREADY_USED`, with the same `details.reason`.
+
 **UI:** show the reason next to the discount line, offer "Remove voucher"
 (`DELETE /carts/{id}/voucher`), and disable "Place order" while
 `voucher.applied` is `false`. After a voucher error from `POST /checkout`,
@@ -132,7 +136,7 @@ refetch the draft.
 
 ### WEB-02 One order per checkout attempt
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoint:** `POST /checkout`
 - **Role:** signed in
 - **Flag:** `CHECKOUT_REQUIRE_IDEMPOTENCY_KEY` (server side, off until the
@@ -172,7 +176,7 @@ state alone.
 
 ### WEB-03 Loyalty redemption
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoint:** `POST /loyalty/redeem`
 - **Role:** signed in
 - **Flag:** none
@@ -196,6 +200,10 @@ row the client schema already accepts:
 
 Errors: `400 INVALID_REWARD`, `400 INSUFFICIENT_POINTS` (`details: {"required":
 500, "available": 320}`), `404 NOT_FOUND`, `422 IDEMPOTENCY_KEY_REUSED`.
+
+`GET /loyalty/profile` leaves out `next_tier_name` and `next_tier_threshold` in the
+highest tier. In `GET /loyalty/transactions`, `reference_id` and `reference_type` are
+`null` when a row refers to nothing, and `type` filters the list.
 
 **UI:** send one key per press of "Redeem". Update the balance from
 `remaining_points`.

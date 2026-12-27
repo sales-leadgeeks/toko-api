@@ -509,15 +509,17 @@ type LoyaltyReward struct {
 }
 
 type LoyaltyTransaction struct {
-	ID            pgtype.UUID        `json:"id"`
-	UserID        pgtype.UUID        `json:"user_id"`
-	Type          string             `json:"type"`
-	Points        int32              `json:"points"`
-	Balance       int32              `json:"balance"`
-	Description   string             `json:"description"`
-	ReferenceID   pgtype.UUID        `json:"reference_id"`
-	ReferenceType pgtype.Text        `json:"reference_type"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	ID                     pgtype.UUID        `json:"id"`
+	UserID                 pgtype.UUID        `json:"user_id"`
+	Type                   string             `json:"type"`
+	Points                 int32              `json:"points"`
+	Balance                int32              `json:"balance"`
+	Description            string             `json:"description"`
+	ReferenceID            pgtype.UUID        `json:"reference_id"`
+	ReferenceType          pgtype.Text        `json:"reference_type"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	IdempotencyKey         pgtype.Text        `json:"idempotency_key"`
+	IdempotencyFingerprint pgtype.Text        `json:"idempotency_fingerprint"`
 }
 
 type NewsletterSubscriber struct {

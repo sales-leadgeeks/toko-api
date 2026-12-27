@@ -28,6 +28,8 @@ Returns the authenticated user's loyalty profile including current points, tier,
 }
 ```
 
+`next_tier_threshold` and `next_tier_name` are left out when there is no higher tier.
+
 **Tier values:** `bronze` | `silver` | `gold` | `platinum`
 
 **Tier thresholds:**
@@ -53,7 +55,7 @@ Returns a paginated list of point transactions for the authenticated user.
 **Query parameters:**
 
 - `page` — page number (default: 1)
-- `limit` — page size (default: 10)
+- `limit` — page size (default: 10, maximum: 100)
 - `type` — filter by transaction type: `earned`, `redeemed`, `expired`, `adjusted`, `bonus`
 
 **Response:** `200 OK`
@@ -81,6 +83,8 @@ Returns a paginated list of point transactions for the authenticated user.
   }
 }
 ```
+
+`reference_id` and `reference_type` are `null` when a row refers to nothing.
 
 **Transaction types:** `earned` | `redeemed` | `expired` | `adjusted` | `bonus`
 
@@ -114,13 +118,22 @@ Redeems a reward from the loyalty catalog using the user's points.
 {
   "success": true,
   "message": "Reward redeemed successfully",
-  "remaining_points": 3000
+  "remaining_points": 3000,
+  "transaction": {
+    "id": "txn-uuid", "user_id": "user-uuid", "type": "redeemed", "points": -500, "balance": 3000,
+    "description": "Redeemed reward: voucher-10k",
+    "reference_id": null, "reference_type": "promo", "created_at": "2026-12-27T08:00:00Z"
+  }
 }
 ```
 
+Checking the balance, deducting the points and writing the ledger row are one database statement, so concurrent redemptions never spend a point twice.
+
+**Idempotency-Key** (optional header, up to 200 printable ASCII characters, scoped to the customer and this endpoint): repeating the request with the same key spends nothing and returns the first redemption with `Idempotent-Replayed: true`. Using the key for another reward answers `422 IDEMPOTENCY_KEY_REUSED`.
+
 **Error responses:**
 
-- `400 BAD_REQUEST` with code `INSUFFICIENT_POINTS` — user has fewer points than the reward costs
+- `400 BAD_REQUEST` with code `INSUFFICIENT_POINTS` — user has fewer points than the reward costs (`details: {required, available}`)
 - `400 BAD_REQUEST` with code `INVALID_REWARD` — reward ID not found or inactive
 
 ---

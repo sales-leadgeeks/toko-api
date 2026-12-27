@@ -2,9 +2,6 @@ package checkout
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,8 +19,6 @@ import (
 )
 
 const (
-	maxIdempotencyKeyLen = 200
-
 	idempotencyConstraint = "uq_orders_tenant_user_idempotency_key"
 	orderNumberConstraint = "idx_orders_order_number_unique"
 
@@ -32,36 +27,11 @@ const (
 	maxOrderAttempts = 5
 )
 
-// validateIdempotencyKey accepts an empty key or up to 200 printable ASCII
-// characters.
-func validateIdempotencyKey(key string) error {
-	valid := len(key) <= maxIdempotencyKeyLen
-	for i := 0; valid && i < len(key); i++ {
-		valid = key[i] > ' ' && key[i] <= '~'
-	}
-	if valid {
-		return nil
-	}
-	return &common.AppError{
-		HTTPStatus: http.StatusBadRequest,
-		Code:       "IDEMPOTENCY_KEY_INVALID",
-		Message:    fmt.Sprintf("Idempotency-Key must be at most %d printable ASCII characters", maxIdempotencyKeyLen),
-	}
-}
-
 func errIdempotencyKeyRequired() error {
 	return &common.AppError{
 		HTTPStatus: http.StatusBadRequest,
 		Code:       "IDEMPOTENCY_KEY_REQUIRED",
 		Message:    "Idempotency-Key header is required",
-	}
-}
-
-func errIdempotencyKeyReused() error {
-	return &common.AppError{
-		HTTPStatus: http.StatusUnprocessableEntity,
-		Code:       "IDEMPOTENCY_KEY_REUSED",
-		Message:    "Idempotency-Key was already used with a different request",
 	}
 }
 
@@ -81,12 +51,10 @@ type attempt struct {
 // newAttempt fingerprints every field of the request that shapes the order. The
 // ids are the parsed ones, so their spelling does not matter.
 func newAttempt(tenantID, userID, cartID, addressID pgtype.UUID, in Input) attempt {
-	payload, _ := json.Marshal([]any{
+	return attempt{tenantID: tenantID, userID: userID, key: in.IdempotencyKey, fingerprint: common.Fingerprint(
 		cart.UUIDString(cartID), cart.UUIDString(addressID), strings.TrimSpace(in.ShippingService),
 		in.ShippingCost, in.PaymentMethod, in.Notes,
-	})
-	sum := sha256.Sum256(payload)
-	return attempt{tenantID: tenantID, userID: userID, key: in.IdempotencyKey, fingerprint: hex.EncodeToString(sum[:])}
+	)}
 }
 
 // find returns the order this attempt already created. The second result is false
@@ -105,7 +73,7 @@ func (a attempt) find(ctx context.Context, q *dbgen.Queries) (dbgen.Order, bool,
 		return dbgen.Order{}, false, fmt.Errorf("find checkout attempt: %w", err)
 	}
 	if order.IdempotencyFingerprint.String != a.fingerprint {
-		return dbgen.Order{}, false, errIdempotencyKeyReused()
+		return dbgen.Order{}, false, common.ErrIdempotencyKeyReused()
 	}
 	return order, true, nil
 }
