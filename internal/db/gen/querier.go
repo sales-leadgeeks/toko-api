@@ -291,7 +291,8 @@ type Querier interface {
 	ForgetAuthorOfAnswers(ctx context.Context, answeredBy pgtype.UUID) error
 	// Answers in the tickets of other people. The user's own tickets are deleted.
 	ForgetAuthorOfSupportMessages(ctx context.Context, authorID pgtype.UUID) error
-	// Order events carry the address the mail went to.
+	// The events of orders, shipments and product alerts carry the address the mail
+	// went to.
 	ForgetUserInEvents(ctx context.Context, userID pgtype.UUID) error
 	ForgetUserInOrders(ctx context.Context, userID pgtype.UUID) error
 	ForgetUserInPaymentProofs(ctx context.Context, userID pgtype.UUID) error
@@ -587,7 +588,7 @@ type Querier interface {
 	LockStaffOfOwnedStores(ctx context.Context, userID pgtype.UUID) error
 	// Transaction-scoped advisory lock serializing staff mutations per tenant.
 	LockTenantStaff(ctx context.Context, tenantID pgtype.UUID) error
-	LockUserForDeletion(ctx context.Context, id pgtype.UUID) (string, error)
+	LockUserForDeletion(ctx context.Context, id pgtype.UUID) (LockUserForDeletionRow, error)
 	// Locks, in ascending id, the vouchers the orders hold a reservation on. Vouchers
 	// come last in the lock order of internal/reservation.
 	LockVouchersReservedByOrders(ctx context.Context, orderIds []pgtype.UUID) ([]pgtype.UUID, error)

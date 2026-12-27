@@ -1,6 +1,6 @@
 # In-App Notifications
 
-> **Last Updated:** 2026-10-25
+> **Last Updated:** 2026-12-27
 
 Per-user in-app notifications. Notifications are created automatically as a side
 effect of order and shipment lifecycle events (see [Webhooks](webhooks.md) for
@@ -23,6 +23,25 @@ the `NOTIFY_ON_SHIPPED`, `NOTIFY_ON_OUT_FOR_DELIVERY` and `NOTIFY_ON_DELIVERED`
 flags still gate them (together with `NOTIFY_EMAIL_ENABLED` and the per-topic
 toggles), so a shipment status change sends one email, not two. Web push is
 documented in [Web Push](push.md).
+
+**Email.** Mail is written in the customer's language (`locale` of `GET /auth/me`,
+Indonesian or English), as HTML with a plain-text part. It names the order by its
+number and links to the storefront.
+
+| Mail | Sent | Can the customer switch it off? |
+|---|---|---|
+| Order created, paid, cancelled; payment failed, expired | once per event | no, it is part of the sale |
+| Return requested, approved, rejected, received, cancelled, refunded | once per event | no, it is part of the sale |
+| Shipped, out for delivery, delivered | once per event | yes: `orderUpdates` of `PUT /users/me/privacy` |
+| Back in stock, price drop | once per subscription | yes: the alert, or `stockUpdates` of the push preferences |
+| Verify address, reset password | on request | |
+| Password changed, two-factor sign-in on or off, account deleted | at once, by the API | no, it protects the account |
+| Newsletter | see [Newsletter](newsletter.md) | yes: the link in every mail |
+
+The operator can switch off each mail about an event with
+`NOTIFY_EMAIL_TOPIC_<TOPIC>=false`, for example `NOTIFY_EMAIL_TOPIC_RETURN_APPROVED`.
+Orders without a customer account, also after the account was deleted, get no mail. A
+refund the payment gateway refused sends none either: staff see it and try again.
 
 All endpoints require a Bearer token and are tenant-scoped: a user only ever
 sees notifications belonging to their own account within the active tenant.

@@ -15,6 +15,7 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/mail"
 )
 
 // Preferences are the choices of one customer. The JSON is also what is kept as
@@ -38,6 +39,8 @@ func Defaults() Preferences {
 type Service struct {
 	Pool *pgxpool.Pool
 	Q    *dbgen.Queries
+	// Mail, when set, confirms the deletion of an account.
+	Mail *mail.Mailer
 }
 
 // Get returns the preferences of a customer.
@@ -77,9 +80,11 @@ func (s *Service) Save(ctx context.Context, user pgtype.UUID, p Preferences) err
 // order or a return still needs the customer's details, or while a store would lose
 // its last owner.
 func (s *Service) Delete(ctx context.Context, user pgtype.UUID) error {
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+	var account dbgen.LockUserForDeletionRow
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := s.Q.WithTx(tx)
-		email, err := q.LockUserForDeletion(ctx, user)
+		var err error
+		account, err = q.LockUserForDeletion(ctx, user)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return common.ErrUnauthorized()
 		}
@@ -115,7 +120,7 @@ func (s *Service) Delete(ctx context.Context, user pgtype.UUID) error {
 			func() error { return q.DeleteUserCarts(ctx, user) },
 			func() error { return q.DeleteUserProductViews(ctx, user) },
 			func() error { return q.DeleteUserRecommendations(ctx, user) },
-			func() error { return q.DeleteNewsletterSubscriptions(ctx, email) },
+			func() error { return q.DeleteNewsletterSubscriptions(ctx, account.Email) },
 			func() error { return q.DeleteUser(ctx, user) },
 		} {
 			if err := step(); err != nil {
@@ -124,6 +129,12 @@ func (s *Service) Delete(ctx context.Context, user pgtype.UUID) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	// Sent directly: an event would keep the address of a deleted account.
+	s.Mail.Send(ctx, account.Email, account.Locale, mail.AccountDeleted, mail.Data{Name: account.Name, At: time.Now()})
+	return nil
 }
 
 // Export returns everything stored about a customer.

@@ -129,11 +129,17 @@ func (q *Queries) ForgetAuthorOfSupportMessages(ctx context.Context, authorID pg
 const forgetUserInEvents = `-- name: ForgetUserInEvents :exec
 UPDATE domain_events e
 SET payload = e.payload - 'email'
-WHERE e.aggregate_id IN (SELECT o.id FROM orders o WHERE o.user_id = $1)
+WHERE e.aggregate_id IN (
+    SELECT o.id FROM orders o WHERE o.user_id = $1
+    UNION ALL
+    SELECT s.id FROM shipments s JOIN orders o ON o.id = s.order_id WHERE o.user_id = $1
+    UNION ALL
+    SELECT a.id FROM product_alert_subscriptions a WHERE a.user_id = $1)
   AND e.payload ? 'email'
 `
 
-// Order events carry the address the mail went to.
+// The events of orders, shipments and product alerts carry the address the mail
+// went to.
 func (q *Queries) ForgetUserInEvents(ctx context.Context, userID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, forgetUserInEvents, userID)
 	return err
@@ -217,14 +223,20 @@ func (q *Queries) LockStaffOfOwnedStores(ctx context.Context, userID pgtype.UUID
 }
 
 const lockUserForDeletion = `-- name: LockUserForDeletion :one
-SELECT email FROM users WHERE id = $1 FOR UPDATE
+SELECT name, email, locale FROM users WHERE id = $1 FOR UPDATE
 `
 
-func (q *Queries) LockUserForDeletion(ctx context.Context, id pgtype.UUID) (string, error) {
+type LockUserForDeletionRow struct {
+	Name   string `json:"name"`
+	Email  string `json:"email"`
+	Locale string `json:"locale"`
+}
+
+func (q *Queries) LockUserForDeletion(ctx context.Context, id pgtype.UUID) (LockUserForDeletionRow, error) {
 	row := q.db.QueryRow(ctx, lockUserForDeletion, id)
-	var email string
-	err := row.Scan(&email)
-	return email, err
+	var i LockUserForDeletionRow
+	err := row.Scan(&i.Name, &i.Email, &i.Locale)
+	return i, err
 }
 
 const savePrivacyPreferences = `-- name: SavePrivacyPreferences :exec

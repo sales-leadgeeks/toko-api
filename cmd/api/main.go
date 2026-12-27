@@ -689,7 +689,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	qaSvc := &qa.Service{Q: queries, Pool: pool}
 	qaHandler := &qa.Handler{Svc: qaSvc}
 
-	privacySvc := &privacy.Service{Pool: pool, Q: queries}
+	privacySvc := &privacy.Service{Pool: pool, Q: queries, Mail: requestMail}
 	privacyHandler := &privacy.Handler{Svc: privacySvc}
 	searchHandler := &search.Handler{Svc: &search.Service{Q: queries, VisitorKey: []byte("search-visitor:" + cfg.JWTSecret), Consent: privacySvc.AllowsAnalytics}}
 

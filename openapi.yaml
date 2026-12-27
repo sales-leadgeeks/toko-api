@@ -8877,12 +8877,13 @@ components:
       properties:
         profile:
           type: object
-          required: [id, name, email, phone, createdAt, emailVerifiedAt, twoFactorEnabled]
+          required: [id, name, email, phone, locale, createdAt, emailVerifiedAt, twoFactorEnabled]
           properties:
             id: { type: string, format: uuid }
             name: { type: string }
             email: { type: string }
             phone: { type: [string, 'null'] }
+            locale: { $ref: '#/components/schemas/Locale' }
             createdAt: { type: string, format: date-time }
             emailVerifiedAt: { type: [string, 'null'], format: date-time }
             twoFactorEnabled: { type: boolean }
