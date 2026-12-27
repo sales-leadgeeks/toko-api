@@ -54,6 +54,8 @@ export interface RegisterRequest {
   email: string;
   password: string;
   locale?: 'id' | 'en';
+  /** `ref` of a shared link; ignored when it does not work. */
+  referralCode?: string;
 }
 
 export interface LoginRequest {
@@ -687,6 +689,50 @@ export interface LoyaltyTransactionListResponse {
   meta: LoyaltyTransactionListMeta;
 }
 
+/** GET /loyalty/program. A store can have fewer than four tiers. */
+export interface LoyaltyProgram {
+  enabled: boolean;
+  /** `pointsPerAmount` for every full `amount` paid for goods. */
+  earning: { pointsPerAmount: number; amount: number };
+  tiers: { name: LoyaltyTier; minLifetimePoints: number; multiplierBps: number }[];
+  /** Send `id` as `reward_id` to redeem. */
+  rewards: { id: string; name: string; description: string | null; pointsCost: number }[];
+}
+
+export interface LoyaltyReferralRules {
+  enabled: boolean;
+  rewardPoints: number;
+  minOrderAmount: number;
+  holdDays: number;
+  limit: number;
+}
+
+/** GET and PUT /admin/loyalty/program. */
+export interface AdminLoyaltyProgram extends LoyaltyProgram {
+  referral: LoyaltyReferralRules;
+  updatedAt: string | null;
+}
+
+/** Without `referral` its rules stay as they are. */
+export interface SaveLoyaltyProgramRequest {
+  enabled: boolean;
+  earning: LoyaltyProgram['earning'];
+  tiers: LoyaltyProgram['tiers'];
+  referral?: LoyaltyReferralRules;
+}
+
+/** GET /loyalty/referral */
+export interface LoyaltyReferral {
+  code: string;
+  url: string;
+  rewardPoints: number;
+  minOrderAmount: number;
+  holdDays: number;
+  pending: number;
+  rewarded: number;
+  limit: number;
+}
+
 export interface RedeemRewardRequest {
   rewardId: string;
 }
@@ -929,6 +975,11 @@ export type {
   LoyaltyTransactionListParams,
   LoyaltyTransactionListMeta,
   LoyaltyTransactionListResponse,
+  LoyaltyProgram,
+  LoyaltyReferralRules,
+  AdminLoyaltyProgram,
+  SaveLoyaltyProgramRequest,
+  LoyaltyReferral,
   RedeemRewardRequest,
   RedeemRewardResponse,
   // Web Push

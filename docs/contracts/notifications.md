@@ -86,6 +86,8 @@ Base path: `/api/v1/notifications`
 | `shipment_out_for_delivery`| A shipment is out for delivery.       |
 | `shipment_delivered`       | A shipment is delivered.              |
 | `back_in_stock`            | A product/variant the user subscribed to is sellable again (see [Product Alerts](alerts.md)). |
+| `loyalty_points_earned`    | A delivered order gave points. `data`: `{orderId, points}` (see [Loyalty](loyalty.md)). |
+| `loyalty_referral_reward`  | A referral was rewarded. `data`: `{points}`. |
 | `price_drop`               | A subscribed product/variant price fell below the price at subscribe time (see [Product Alerts](alerts.md)). |
 
 ---

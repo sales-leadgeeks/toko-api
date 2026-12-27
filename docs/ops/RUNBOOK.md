@@ -180,7 +180,7 @@ What to do:
 ## Worker metrics
 The worker serves `/metrics` and `/health/live` on `WORKER_METRICS_ADDR` (default `127.0.0.1:8081`, `off` for none). A port that is taken is logged as an error and does not stop the worker. In Kubernetes use `:8081` (`deploy/k8s/worker.yaml`). The API serves `/metrics` on its own port; do not publish either to the internet.
 
-- `worker_job_last_success_timestamp_seconds`, `worker_job_interval_seconds`, `worker_job_runs_total`, `worker_job_duration_seconds`, `worker_job_items_total` by `job`: `checkout_expiry`, `shipment_tracking`, `search_alerts`, `low_stock`, `housekeeping`, `outbox_relay`, `product_sales_refresh` (worker) and `product_alerts`, `product_alert_emails` (API).
+- `worker_job_last_success_timestamp_seconds`, `worker_job_interval_seconds`, `worker_job_runs_total`, `worker_job_duration_seconds`, `worker_job_items_total` by `job`: `checkout_expiry`, `shipment_tracking`, `search_alerts`, `low_stock`, `loyalty`, `housekeeping`, `outbox_relay`, `product_sales_refresh` (worker) and `product_alerts`, `product_alert_emails` (API).
 - `PeriodicJobStalled`: a job has not succeeded for five intervals. Read its log lines (`"job":"<name>"`), then check Redis (the lock) and PostgreSQL.
 - `PeriodicJobsMissing`: no process reports `checkout_expiry`: the worker is down or not scraped, or `WORKER_JOBS_ENABLED` is `false`.
 - `PeriodicJobItemErrors`: runs succeed but skip items with errors.
@@ -241,7 +241,7 @@ Both files start with `SET LOCAL lock_timeout = '5s';` and run while the old api
 - `000045` down converts `EXPIRED` orders to `CANCELLED`; the enum label itself stays (Postgres cannot drop enum values).
 
 ## Periodic jobs (worker)
-`cmd/worker` runs these jobs when `WORKER_JOBS_ENABLED=true`: `checkout_expiry` (expire unpaid orders, sweep orphaned reservations), `shipment_tracking` (poll the carrier), `search_alerts` (saved searches), `low_stock` (tell staff about low stock) and `housekeeping` (delete expired sign-in data and newsletter addresses nobody confirmed). Each tick takes the Redis lock `lock:job:<name>`, so only one worker replica runs a job at a time.
+`cmd/worker` runs these jobs when `WORKER_JOBS_ENABLED=true`: `checkout_expiry` (expire unpaid orders, sweep orphaned reservations), `shipment_tracking` (poll the carrier), `search_alerts` (saved searches), `low_stock` (tell staff about low stock), `loyalty` (give and take back points; does nothing while `LOYALTY_PROGRAM_ENABLED` is off) and `housekeeping` (delete expired sign-in data and newsletter addresses nobody confirmed). Each tick takes the Redis lock `lock:job:<name>`, so only one worker replica runs a job at a time.
 
 **Confirm runs.** Every run logs `"message":"job run"` with `job`, `status` (`success`/`error`/`interrupted`), `duration_ms` and `counters` (e.g. `orders_expired`, `orders_expired_silent`, `orders_expired_proof_unreviewed`, `skipped_proof_hold`, `skipped_renewed`, `no_tracking_data`, `reservations_expired`, `reservations_anomalous`, `polled`, `events_applied`, `errors`, `skipped_breaker`, `deferred_cap`, `stopped_*`). Replicas that lost the lock log `job run skipped` with `reason=lock_held` at debug level. The runner logs `jobs heartbeat` every `WORKER_HEARTBEAT_SEC` with each job's `last_run_age_sec` and `last_status`. Metrics and alerts: section "Worker metrics".
 
@@ -284,11 +284,32 @@ Their stock stays reserved until the window closes (at most 24 h after the deplo
 
 **Pause.** Set `WORKER_JOBS_ENABLED=false` and restart the worker. The webhook delivery worker keeps running.
 
-**Tuning.** `JOB_CHECKOUT_EXPIRY_INTERVAL_SEC` (60), `JOB_CHECKOUT_EXPIRY_GRACE_SEC` (600; how long an order stays payable after its deadline), `JOB_CHECKOUT_EXPIRY_SILENT_AFTER_HOURS` (24; older orders expire without notifications, 0 = never silent; orders with a payment proof always notify), `JOB_CHECKOUT_PROOF_HOLD_HOURS` (72), `JOB_BATCH_SIZE` (100), `JOB_LOCK_TTL_SEC` (300; each run is cancelled after 90 % of it so the lock never expires under a running job), `JOB_SHIPMENT_TRACKING_INTERVAL_SEC` (300), `JOB_SEARCH_ALERTS_INTERVAL_SEC` (900; saved-search alerts and deletion of old search activity), `JOB_LOW_STOCK_INTERVAL_SEC` (300), `JOB_HOUSEKEEPING_INTERVAL_SEC` (3600; deletion of expired sessions and mailed tokens, of newsletter addresses a week after their unused link expired, and of audit logs older than `AUDIT_LOG_RETENTION_DAYS`), `SHIPMENT_TRACK_MAX_CALLS_PER_TICK` (50), `SHIPMENT_TRACK_BACKOFF_BASE_SEC` (900), `SHIPMENT_TRACK_BACKOFF_MAX_SEC` (21600), `SHIPMENT_TRACK_MAX_ATTEMPTS` (200), `SHIPMENT_TRACK_MAX_AGE_DAYS` (30), `SHIPMENT_TRACK_SILENT_AFTER_HOURS` (48). Carrier calls go through the `shipping-track` circuit breaker (`CB_SHIPPING_*`). A carrier answer with no data for a waybill (not scanned yet, unknown waybill) counts as `no_tracking_data`, backs off that shipment, and does not count as a breaker failure.
+**Tuning.** `JOB_CHECKOUT_EXPIRY_INTERVAL_SEC` (60), `JOB_CHECKOUT_EXPIRY_GRACE_SEC` (600; how long an order stays payable after its deadline), `JOB_CHECKOUT_EXPIRY_SILENT_AFTER_HOURS` (24; older orders expire without notifications, 0 = never silent; orders with a payment proof always notify), `JOB_CHECKOUT_PROOF_HOLD_HOURS` (72), `JOB_BATCH_SIZE` (100), `JOB_LOCK_TTL_SEC` (300; each run is cancelled after 90 % of it so the lock never expires under a running job), `JOB_SHIPMENT_TRACKING_INTERVAL_SEC` (300), `JOB_SEARCH_ALERTS_INTERVAL_SEC` (900; saved-search alerts and deletion of old search activity), `JOB_LOW_STOCK_INTERVAL_SEC` (300), `JOB_LOYALTY_INTERVAL_SEC` (300), `JOB_HOUSEKEEPING_INTERVAL_SEC` (3600; deletion of expired sessions and mailed tokens, of newsletter addresses a week after their unused link expired, and of audit logs older than `AUDIT_LOG_RETENTION_DAYS`), `SHIPMENT_TRACK_MAX_CALLS_PER_TICK` (50), `SHIPMENT_TRACK_BACKOFF_BASE_SEC` (900), `SHIPMENT_TRACK_BACKOFF_MAX_SEC` (21600), `SHIPMENT_TRACK_MAX_ATTEMPTS` (200), `SHIPMENT_TRACK_MAX_AGE_DAYS` (30), `SHIPMENT_TRACK_SILENT_AFTER_HOURS` (48). Carrier calls go through the `shipping-track` circuit breaker (`CB_SHIPPING_*`). A carrier answer with no data for a waybill (not scanned yet, unknown waybill) counts as `no_tracking_data`, backs off that shipment, and does not count as a breaker failure.
 
 **Tracking state.** `shipments.track_next_poll_at IS NULL` means polling stopped; `track_last_error` says why (`stopped: delivered`, `stopped: returned`, `stopped: lost`, `stopped: max_attempts`, `stopped: max_age`) or holds the last carrier error. To re-poll a shipment: `UPDATE shipments SET track_next_poll_at = now(), track_attempts = 0, track_last_error = NULL WHERE id = '<id>' AND tenant_id = '<tenant>';`.
 
 **Reservation anomaly.** A `reservation_anomaly` warning / `reservations_anomalous` counter means expired `RESERVED` reservations exist on orders that are `PAID` or later. They are left untouched; investigate the order's settlement (`payment_events`, webhook logs).
+
+## Loyalty points
+The worker job `loyalty` compares delivered orders and settled refunds with `loyalty_order_points` and writes what is missing. It never has to be run by hand or repeated: after a crash or a pause the next run does the rest. The rules are in [the loyalty contract](../contracts/loyalty.md).
+
+- **Counters** of the `job run` line: `orders_credited`, `customers_settled` (points taken back), `referrals_rewarded`, `referrals_rejected`. Metrics: `toko_loyalty_points_total` by `type` (`earned`, `bonus`, `adjusted`) and `toko_loyalty_referrals_total` by `outcome`.
+- **Which stores.** Only the tenant ids in `LOYALTY_PROGRAM_STORES` (API and worker; empty: the default store) can run a program. A store that is taken off the list gives no more points, but refunds still take points back.
+- **The switch.** `LOYALTY_PROGRAM_ENABLED` belongs to the API and the worker. While it is off nothing is given or taken back. Switched on again, the job catches up with all orders since the store enabled its program. To leave out the orders of a long pause, let the store switch its program off and on with `PUT /admin/loyalty/program` before the worker starts: that moves the start to now.
+- **`status` or `updated_at` changed by hand.** An order without points earns when it is `DELIVERED` and its `updated_at` is after the start of the program. A script that touches `orders.updated_at` of old delivered orders gives points to all of them: keep the column as it is, or stop the job (`WORKER_JOBS_ENABLED=false`) and add rows with `earned = 0` for these orders first.
+- **A customer asks for points.** `reversed` above what the ledger took back means that spent points are still owed:
+  ```sql
+  SELECT o.order_number, o.status, o.updated_at, p.earned, p.reversed,
+         (SELECT -sum(t.points) FROM loyalty_transactions t WHERE t.reference_id = o.id AND t.type = 'adjusted') AS taken_back
+  FROM orders o LEFT JOIN loyalty_order_points p ON p.order_id = o.id
+  WHERE o.tenant_id = '<tenant>' AND o.user_id = '<user>' ORDER BY o.created_at DESC LIMIT 20;
+  ```
+- **A customer asks for a referral reward.** Do not pass the reason on: it can say something about the other customer.
+  ```sql
+  SELECT status, reason, created_at, settled_at FROM referrals
+  WHERE tenant_id = '<tenant>' AND referrer_id = '<user>' ORDER BY created_at DESC;
+  ```
+- **Balances that differ from their ledger.** `docs/ops/reports/loyalty_per_tenant_impact.sql`, part 4. The program keeps both equal, so a difference comes from data that existed before it or from a change by hand.
 
 ## Checkout attempts
 

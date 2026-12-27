@@ -1567,6 +1567,13 @@ with its photos and votes; it is audit-logged.
 | `contact` | `email`, `phone`, `whatsapp`, `address` (at most 500 characters) |
 | `social` | `instagram`, `facebook`, `tiktok` (https) |
 
+## 6.44 Loyalty Program
+
+`GET` and `PUT /api/v1/admin/loyalty/program` read and replace the rules for points, tiers and
+referrals. Fields and limits: [Loyalty](loyalty.md#5-set-the-program-staff). Both answer `404
+FEATURE_DISABLED` while `LOYALTY_PROGRAM_ENABLED` is off and for stores that
+`LOYALTY_PROGRAM_STORES` does not allow.
+
 ---
 
 ## Permissions per endpoint
@@ -1598,8 +1605,8 @@ with its photos and votes; it is audit-logged.
 | `POST /admin/vouchers`, `PUT /admin/vouchers/{code}`, `DELETE /admin/vouchers/{code}`, `POST /admin/flash-sales`, `PATCH /admin/flash-sales/{id}` | `promotions:write` |
 | `GET /admin/analytics/overview`, `GET /admin/reports/sales-by-category`, `GET /admin/reports/sales-by-product`, `GET /admin/reports/conversion`, `GET /admin/reports/customers` | `analytics:read` |
 | `GET /analytics/sales`, `GET /analytics/top-products`, `GET /analytics/overview` | `analytics:read` |
-| `GET /admin/settings` | `settings:read` |
-| `PATCH /admin/settings`, `POST /admin/onboarding` | `settings:write` |
+| `GET /admin/settings`, `GET /admin/loyalty/program` | `settings:read` |
+| `PATCH /admin/settings`, `POST /admin/onboarding`, `PUT /admin/loyalty/program` | `settings:write` |
 | `GET /admin/roles`, `GET /admin/staff` | `staff:read` |
 | `POST /admin/staff`, `PATCH /admin/staff/{userId}`, `DELETE /admin/staff/{userId}` | `staff:manage` |
 | `POST/GET /admin/webhooks`, `PUT/DELETE /admin/webhooks/{id}`, `GET /admin/webhook-deliveries`, `POST /admin/webhook-deliveries/{id}/replay`, `GET /admin/queue/dlq`, `POST /admin/queue/dlq/replay`, `GET /admin/queue/stats`, `GET /admin/audit-logs` | **platform-admin** |
