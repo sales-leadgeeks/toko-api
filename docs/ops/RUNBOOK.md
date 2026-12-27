@@ -229,17 +229,16 @@ A push to `main` runs `.github/workflows/deploy.yml`. It uploads the binaries an
 one with other programs; a push that changed documents only leaves it alone, and is never rolled back.
 ```sh
 cd /opt/toko-api
-cmp bin/api bin/api.prev && echo "the same: this is no older release"
+for b in api worker migrate; do cmp -s bin/$b bin/$b.prev || echo "$b differs"; done   # no line: there is no older release here
 for b in api worker migrate; do cp -p bin/$b.prev bin/$b.tmp && mv bin/$b.tmp bin/$b; done
 sudo systemctl restart toko-api toko-worker
 curl -fsS -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$(sed -n 's/^PORT=//p' .env | tail -1 | grep . || echo 8080)/health/ready"
 ```
-Then bring `main` in line, or the next push releases it again. Keep the migrations, the deploy script and its workflow:
+Then bring `main` in line, or the next push releases it again. Keep the migrations, the documents, the deploy script and its workflow:
 the schema stays, and an older `migrate` that does not know its version stops the deploy.
 ```sh
 git revert --no-commit -m 1 <merge commit>
-git checkout HEAD -- migrations deploy/release.sh .github/workflows/deploy.yml
-git add docs   # when git reports a conflict there: the documents stay
+git checkout HEAD -- migrations deploy/release.sh .github/workflows/deploy.yml docs   # also after a conflict
 go test ./... && git commit && git push
 ```
 
@@ -263,7 +262,8 @@ The running release keeps serving. On the host:
    `Dirty database version N` names the file that failed. Every later `up` refuses to run until
    this is resolved.
 2. **`canceling statement due to lock timeout`:** another transaction held a table for more than
-   5 seconds, six times in a row with pauses of 10 seconds. `./bin/migrate.new force <N-1>`. A file with several
+   5 seconds, six times in a row with pauses of 10 seconds. A deadlock (`deadlock detected`) is repeated in the same way.
+   The schema is not marked as dirty then: go on with step 6. A file with several
    transactions (000077, 000095, 000101) may be applied in part; running it again is safe.
 3. **An index was being built** (`CREATE INDEX CONCURRENTLY`): an unfinished index may remain,
    and a second run would keep it. Find and drop it, then `./bin/migrate.new force <N-1>`:

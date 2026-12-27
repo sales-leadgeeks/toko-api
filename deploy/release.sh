@@ -185,7 +185,13 @@ main() {
   for name in "${BINARIES[@]}"; do
     cmp -s "bin/$name.new" "bin/$name" || same=no
   done
-  if [ "$same" = yes ] && healthy; then
+  # bin/released is there once the programs in bin/ have worked. Without it an earlier run
+  # was interrupted, and the services may still run the release before.
+  local worked=no
+  if [ "$same" = yes ] && [ -f bin/released ]; then
+    worked=yes
+  fi
+  if [ "$worked" = yes ] && healthy; then
     rm -f bin/api.new bin/worker.new bin/migrate.new
     log "Released: the programs are the same as before"
     return 0
@@ -198,23 +204,27 @@ main() {
       mv -f "bin/$name.tmp" "bin/$name.prev"
     fi
   done
+  rm -f bin/released
   for name in "${BINARIES[@]}"; do
     mv -f "bin/$name.new" "bin/$name"
   done
 
   if restart_services && healthy; then
     rm -f bin/*.failed
+    touch bin/released
     log "Released"
     return 0
   fi
 
   log "The new release does not work. Its logs: journalctl -u $API_SERVICE -u $WORKER_SERVICE"
-  if [ "$same" = yes ]; then
-    # It ran before, so the cause is outside. The release before it would not help.
+  if [ "$worked" = yes ]; then
+    # It worked before, so the cause is outside. The release before it would not help.
+    touch bin/released
     log "It is the release that ran before. Act now: RUNBOOK, \"Release and rollback\""
     exit 2
   fi
   if roll_back; then
+    touch bin/released
     log "The previous release runs again. Migrations stay applied; the previous release works with them."
     exit 1
   fi

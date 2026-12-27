@@ -168,6 +168,28 @@ func TestReleaseSucceeds(t *testing.T) {
 	require.Equal(t, 1, strings.Count(calls, "restart toko-api"))
 }
 
+// The script was stopped after the new programs were in place and before both services were
+// started again.
+func TestReleaseAfterAnInterruptedOne(t *testing.T) {
+	for behaviour, want := range map[string]string{works: "v2 v2", apiNotReady: "v1 v1"} {
+		h := withV1(t)
+		for _, name := range []string{"api", "worker", "migrate"} {
+			h.write("bin/"+name+".prev", h.read("bin/"+name))
+		}
+		h.upload("v2", behaviour)
+		for _, name := range []string{"api", "worker", "migrate"} {
+			require.NoError(t, os.Rename(filepath.Join(h.dir, "bin", name+".new"), filepath.Join(h.dir, "bin", name)))
+		}
+		require.NoError(t, os.Remove(filepath.Join(h.dir, "bin", "released")))
+		require.Equal(t, "v1 v1", h.running())
+
+		h.upload("v2", behaviour)
+		code, out := h.release()
+		require.Equal(t, behaviour == works, code == 0, out)
+		require.Equal(t, want, h.running())
+	}
+}
+
 // A push that changes documents only must not replace the release to go back to.
 func TestReleaseOfTheSamePrograms(t *testing.T) {
 	h := withV1(t)

@@ -109,13 +109,13 @@ const upAttempts = 6
 var upPause = 10 * time.Second // shorter in the test
 
 // up applies the pending migrations. A migration gives up when a query of the running
-// release holds a table for longer than its lock_timeout. Every file that sets one can run
-// again, so up waits and repeats it.
+// release holds a table for longer than its lock_timeout, or in a deadlock with one. Every
+// file that sets a lock_timeout can run again, so up waits and repeats it.
 func up(databaseURL string) error {
-	last := uint(0)
-	for attempt := 1; ; attempt++ {
+	attempts := map[uint]int{} // of each file
+	for {
 		waited, err := upOnce(databaseURL)
-		if !waited || attempt == upAttempts {
+		if !waited {
 			return err
 		}
 		// On a new connection: a file with transactions of its own leaves the old one in a
@@ -125,8 +125,8 @@ func up(databaseURL string) error {
 		if forceErr != nil {
 			return errors.Join(err, forceErr)
 		}
-		if version != last { // each file has its attempts
-			last, attempt = version, 1
+		if attempts[version]++; attempts[version] == upAttempts {
+			return fmt.Errorf("migration %d did not get its tables in %d attempts, and nothing of it is applied; run it again at a quiet time: %w", version, upAttempts, err)
 		}
 		fmt.Printf("migration %d waited too long for a table; trying again in %s\n", version, upPause)
 		time.Sleep(upPause)
@@ -146,7 +146,7 @@ func upOnce(databaseURL string) (waited bool, err error) {
 	if err := migrator.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
 		var failed database.Error
 		var cause *pq.Error
-		waited = errors.As(err, &failed) && errors.As(failed.OrigErr, &cause) && cause.Code == "55P03"
+		waited = errors.As(err, &failed) && errors.As(failed.OrigErr, &cause) && (cause.Code == "55P03" || cause.Code == "40P01")
 		return waited, fmt.Errorf("up: %w", err)
 	}
 	return false, reportVersion(migrator, "migrations applied")
