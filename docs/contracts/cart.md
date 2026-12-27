@@ -2,14 +2,13 @@
 
 > **Last Updated:** 2026-12-27
 
-**Idempotency-Key.** The cart write routes (`POST /carts`, `POST /carts/{cartId}/items`, `PATCH`/`DELETE /carts/{cartId}/items/{itemId}`, `POST /carts/{cartId}/apply-voucher`, `DELETE /carts/{cartId}/voucher`, `POST /carts/{cartId}/quote/shipping`, `POST /carts/{cartId}/quote/tax`, `POST /carts/merge`) accept an optional `Idempotency-Key` header:
+Every write request here accepts an optional [`Idempotency-Key`](README.md#idempotency-key).
 
-- Same key while the first request is still in flight, or after it succeeded (status < 400): `409 IDEMPOTENT_REPLAY` (`{"error":{"code":"IDEMPOTENT_REPLAY","message":"duplicate request"}}`); the handler does not run again. The key is kept for `IDEMPOTENCY_TTL_SEC` (default 600 s).
-- A non-2xx response (or a server panic) releases the key, so a retry with the same key reaches the handler again.
-- If the idempotency store (Redis) is unavailable the request is served **without** idempotency rather than failing (fail open; logged and counted in `toko_idempotency_fail_open_total`).
-- A key is scoped to the store, the signed-in user, the method and the path.
+Each change of a cart is one transaction together with its answer: after an error the cart is as it was, and
+sending the request again is safe. Requests for one cart run one after the other.
 
-**Who may use a cart.** A guest cart belongs to nobody: whoever has its id may use it. Merging it (3.10) or signing in gives a cart that belongs to a customer. Send the bearer token on every cart request of a signed-in customer.
+**Who may use a cart.** A guest cart belongs to nobody: its id is enough. The cart from a merge (3.10), or from
+`GET /carts` with a token, belongs to a customer. Send the bearer token on every cart request of a signed-in customer.
 
 | Request on a customer's cart | Answer |
 |---|---|
@@ -18,9 +17,14 @@
 | No token, or one that is not valid: `GET /carts/{cartId}`, `POST .../apply-voucher`, `DELETE .../voucher` | served |
 | No token, or one that is not valid: every other cart request | `401 UNAUTHORIZED`: refresh the token and send the request again |
 
-A cart of another store is `404 NOT_FOUND`. An id that is not a UUID is `400 BAD_REQUEST`.
+A cart of another store is `404 NOT_FOUND`, and so is `GET /carts/{cartId}` of an expired cart. An id that is not a
+UUID is `400 BAD_REQUEST`.
 
-## 3.1 Create Cart (Guest)
+**How long a cart lives.** A cart ends 7 days (`CART_TTL_HOURS`) after its last change, or after the last
+`GET /carts`. Only a change starts the time until a [cart reminder](notifications.md) again; looking at
+the cart does not.
+
+## 3.1 Create Cart
 
 ```http
 POST /api/v1/carts
@@ -30,7 +34,7 @@ Content-Type: application/json
 **Request:**
 ```json
 {
-  "anonId": "optional-client-generated-uuid"
+  "anonId": "client-generated-uuid"
 }
 ```
 
@@ -38,17 +42,26 @@ Content-Type: application/json
 ```json
 {
   "data": {
-    "cartId": "uuid",
-    "anonId": "uuid",
+    "cartId": "cart-uuid",
+    "anonId": "client-generated-uuid",
     "voucher": null
   }
 }
 ```
 
-**Notes:**
-- Jika `anonId` tidak diberikan, server akan generate baru
-- Simpan `cartId` dan `anonId` di localStorage untuk guest checkout
-- Cart expired setelah 7 hari tidak aktif
+- This is a guest cart, also when the request has a token.
+- `anonId` is optional; the server creates one when it is absent. Keep `cartId` and `anonId` on the device.
+- An `anonId` that already has an active cart gets that cart, with its voucher.
+
+### Find the active cart
+
+```http
+GET /api/v1/carts?anonId=client-generated-uuid
+```
+
+Answers `200` with `{"data": {"id", "anonId", "voucher"}}`: the active cart of the signed-in customer, or that
+of `anonId` for a guest. It is created when there is none. Read the lines with 3.2. Without a valid
+token and without `anonId` the answer is `200` with an error body, code `NO_CONTENT`.
 
 ---
 
@@ -74,30 +87,35 @@ GET /api/v1/carts/{cartId}
         "slug": "samsung-galaxy-s24",
         "qty": 2,
         "unitPrice": 12000000,
-        "subtotal": 24000000
+        "baseUnitPrice": 12000000,
+        "subtotal": 24000000,
+        "imageUrl": "https://cdn.toko.com/products/s24.jpg"
       }
     ],
+    "bundles": [],
     "pricing": {
       "subtotal": 24000000,
       "discount": 4800000,
-      "tax": 1920000,
-      "shipping": 15000,
-      "total": 21135000
+      "bundleDiscount": 0,
+      "tax": 2112000,
+      "shipping": 0,
+      "total": 21312000
     },
-    "currency": "IDR"
+    "currency": "IDR",
+    "priceChanges": []
   }
 }
 ```
 
 Every line has its current price: the sale price of its flash sale while the sale runs and
 has enough left, else the price of the variant or product. `priceChanges` lists the lines
-whose price changed since the cart was last read (`[{"itemId", "productId", "variantId",
+whose price changed since the last answer that showed the cart (`[{"itemId", "productId", "variantId",
 "title", "from", "to"}]`), and is empty otherwise.
 
 `baseUnitPrice` of a line is the price of one piece without a flash sale or a quantity price.
 `bundles` (`[{"bundleId", "name", "qty", "discount"}]`) are the bundles whose price the cart has
 now, and `pricing.bundleDiscount` is what they save, as part of `pricing.discount`. See
-[Promotions](promotions.md).
+[Promotions](promotions.md). `pricing.shipping` is always 0 in a cart; the checkout adds the shipping cost.
 
 ---
 
@@ -106,7 +124,6 @@ now, and `pricing.bundleDiscount` is what they save, as part of `pricing.discoun
 ```http
 POST /api/v1/carts/{cartId}/items
 Content-Type: application/json
-Authorization: Bearer <token> (optional untuk guest)
 ```
 
 **Request:**
@@ -114,17 +131,23 @@ Authorization: Bearer <token> (optional untuk guest)
 {
   "productId": "product-uuid",
   "variantId": "variant-uuid",
+  "campaignId": "flash-sale-uuid",
   "qty": 1
 }
 ```
 
-**Response:** `200 OK`
-Returns updated cart (sama dengan Get Cart response)
+- Send a `variantId`. A line without one can be in a cart, but [checkout](checkout.md) refuses it.
+- `campaignId` is optional: the flash sale whose price the line gets ([promotions.md](promotions.md)).
+- When the cart already has the product, variant and sale, `qty` is added to that line.
 
-**Error Cases:**
-- `400 BAD_REQUEST`: id tidak valid, `qty` tidak positif, qty melebihi stock (`"variant out of stock"`, `"requested quantity exceeds available stock"`), atau produk tidak dijual (`"product is not available"`)
-- `404 NOT_FOUND`: cart, product atau variant tidak ditemukan
-- `401 UNAUTHORIZED`: cart milik customer dan request tanpa token yang valid
+**Response:** `200 OK` with the whole cart, as in 3.2.
+
+**Errors:**
+- `400 BAD_REQUEST`: an id that is not valid, `qty` below 1, more than there is in stock (`"variant out of stock"`,
+  `"requested quantity exceeds available stock"`, `"product out of stock"`), a product that is not for sale
+  (`"product is not available"`), or a flash sale that is over or has too few pieces left
+- `404 NOT_FOUND`: no such cart, product or variant
+- `401 UNAUTHORIZED`: the cart belongs to a customer and the request has no valid token
 
 ---
 
@@ -142,10 +165,10 @@ Content-Type: application/json
 }
 ```
 
-**Response:** `200 OK`
-Returns updated cart
+**Response:** `200 OK` with the whole cart.
 
-**Error Cases:** sama dengan 3.3; `404 NOT_FOUND` juga bila item tidak ada di cart ini.
+**Errors:** as in 3.3; `404 NOT_FOUND` also when the item is not in this cart. `qty: 0` is `400`: remove the
+item instead.
 
 ---
 
@@ -155,8 +178,9 @@ Returns updated cart
 DELETE /api/v1/carts/{cartId}/items/{itemId}
 ```
 
-**Response:** `200 OK`
-Returns updated cart, also when the item was already gone.
+**Response:** `200 OK` with the whole cart, also when the item was already gone.
+
+`POST /api/v1/carts/{cartId}/bundles` adds a bundle: see [promotions.md](promotions.md#bundles).
 
 ---
 
@@ -179,21 +203,27 @@ Content-Type: application/json
 {
   "data": { "discount": 4800000 },
   "valid": true,
-  "promo": { "code": "DISC20", "discountType": "percent", "value": 20, "expiresAt": "2025-12-31T17:00:00Z", "minSubtotal": 100000 },
+  "promo": { "code": "DISC20", "discountType": "percent", "value": 20, "expiresAt": "2026-12-31T17:00:00Z", "minSubtotal": 100000 },
   "appliedSubtotal": 19200000,
   "finalTotal": 21312000
 }
 ```
 
-`discountType` is `percent` (`value` 20 means 20%) or `amount` (`value` in rupiah). `expiresAt` and `minSubtotal` are left out when the voucher has none. `finalTotal` includes tax but not shipping.
+A cart has one voucher; a new one replaces it. `discountType` is `percent` (`value` 20 means 20%) or `amount` (`value` in rupiah). `expiresAt` and `minSubtotal` are left out when the voucher has none. `finalTotal` includes tax but not shipping.
 
-**Error Cases:**
-- `400 VOUCHER_INVALID`: voucher tidak ditemukan, belum berlaku, sudah berakhir, kuotanya habis, atau tidak berlaku untuk produk di keranjang
-- `400 VOUCHER_MIN_SPEND`: subtotal belum memenuhi minimum belanja (`details.minSpend`)
-- `400 VOUCHER_ALREADY_USED`: batas pemakaian per pelanggan sudah tercapai
-- `details.reason` menyebut aturannya: `NOT_FOUND`, `NOT_STARTED`, `EXPIRED`, `MIN_SPEND`, `NO_ELIGIBLE_ITEMS`, `USAGE_LIMIT`, `PER_USER_LIMIT`
-- Batas per pelanggan: `perUserLimit` kosong berarti default (`VOUCHER_PER_USER_LIMIT_DEFAULT`), `0` berarti tanpa batas
-- Kode yang tidak dikenal atau milik tenant lain dijawab `400 VOUCHER_INVALID` (`voucher tidak ditemukan`). Voucher bersifat per tenant; kode dari tenant lain diperlakukan sama dengan kode yang tidak ada. Checkout menerapkan aturan yang sama dan menolak pesanan bila voucher tidak berlaku (lihat [checkout.md](checkout.md)).
+**Errors:**
+
+| HTTP | Code | `details.reason` |
+|---|---|---|
+| 400 | `VOUCHER_INVALID` | `NOT_FOUND` (also a code of another store), `NOT_STARTED`, `EXPIRED`, `USAGE_LIMIT`, `NO_ELIGIBLE_ITEMS` |
+| 400 | `VOUCHER_MIN_SPEND` | `MIN_SPEND`, with `details.minSpend` |
+| 400 | `VOUCHER_ALREADY_USED` | `PER_USER_LIMIT` |
+| 400 | `BAD_REQUEST` | no code, or the cart is empty |
+
+- The limit per customer is checked on the cart of a customer, not on a guest cart. When the voucher sets no
+  `perUserLimit`, `VOUCHER_PER_USER_LIMIT_DEFAULT` (1) applies; `0` means no limit.
+- A voucher that stops applying stays on the cart without a discount. The
+  [checkout draft](checkout.md#checkout-draft) tells why, and the checkout then refuses the order.
 
 ---
 
@@ -231,41 +261,32 @@ Content-Type: application/json
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `destination` | string | Yes | Destination city. |
-| `courier` | string | Yes | One of the supported couriers below. There is no default: an empty or unsupported courier is `400 BAD_REQUEST` (it no longer falls back to `jne`). |
+| `courier` | string | Yes | A courier the server allows: `SHIPPING_COURIERS`, only `jne` by default. |
 | `weightGram` | integer | No | **Deprecated and ignored.** The weight comes from the cart lines, so the quote matches what checkout charges: a variant's `weightGram`, else its product's, else `SHIPPING_DEFAULT_WEIGHT_GRAM` per unit. A cart where no line has a weight is quoted as one parcel of the default weight. |
 
-Rates come from the same server-side quoter (15-minute cache) that `POST /checkout` and `POST /checkout/draft` use. To check out, send `shippingService` = `<courier>-<service>` lower-cased (for example `jne` + `REG` = `jne-reg`); the cost of that service is what checkout charges.
+`POST /checkout` and `POST /checkout/draft` use the same rates, which are kept for 15 minutes (`SHIPPING_QUOTE_CACHE_TTL`). To check out, send `shippingService` = `<courier>-<service>` lower-cased (for example `jne` + `REG` = `jne-reg`); the cost of that service is what checkout charges.
 
 **Response:** `200 OK`
 ```json
 {
   "data": [
     {
+      "courier": "jne",
       "service": "REG",
-      "description": "Regular Service",
       "cost": 15000,
-      "etd": "2-3 days",
-      "note": ""
+      "etd": "2-3"
     },
     {
+      "courier": "jne",
       "service": "YES",
-      "description": "Yakin Esok Sampai",
       "cost": 35000,
-      "etd": "1 day",
-      "note": ""
+      "etd": "1"
     }
   ]
 }
 ```
 
 **Errors:** `400 BAD_REQUEST` (missing destination, empty or unsupported courier, invalid cart id), `401 UNAUTHORIZED` and `404 NOT_FOUND` (cart, see above), `502 SHIPPING_ERROR` (provider failure), `503 UNAVAILABLE` (no shipping provider configured).
-
-**Supported Couriers:**
-- `jne` - JNE
-- `pos` - Pos Indonesia
-- `tiki` - TIKI
-- `sicepat` - SiCepat
-- `jnt` - J&T Express
 
 ---
 
@@ -279,12 +300,13 @@ POST /api/v1/carts/{cartId}/quote/tax
 ```json
 {
   "data": {
-    "tax": 1920000
+    "tax": 2640000
   }
 }
 ```
 
-**Note:** Tax rate = 10% (1000 basis points)
+The rate is `PRICING_TAX_RATE_BPS`, 1100 (11%) by default. The quote is made after the bundle discounts and before
+the voucher. `pricing.tax` of the cart also takes the voucher into account, so prefer it.
 
 ---
 
@@ -312,8 +334,10 @@ Authorization: Bearer <token>
 }
 ```
 
-**Notes:**
-- Gunakan endpoint ini setelah user login
-- Guest cart akan di-merge ke user cart, lalu menjadi milik customer dan expired
-- Item yang sama di kedua cart memakai quantity yang lebih besar
-- Merge cart aktif milik customer sendiri tidak mengubah apa pun
+- Call it after the login. The answer names the customer's active cart, which is created when there is none.
+- A product in both carts keeps the larger quantity. The voucher of the guest cart is not taken over.
+- The guest cart then belongs to the customer and ends.
+- Merging the customer's own active cart changes nothing.
+
+**Errors:** `400 BAD_REQUEST` (no or an invalid `cartId`), `401 UNAUTHORIZED`, `403 TENANT_FORBIDDEN`,
+`404 NOT_FOUND` (no such cart, or the cart of another customer).
