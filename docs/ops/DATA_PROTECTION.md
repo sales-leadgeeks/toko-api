@@ -11,6 +11,8 @@ It is not legal advice: have a lawyer confirm the periods and texts below.
 | Account: name, email, phone | `users` | sign-in, contact | the account is deleted |
 | Addresses | `addresses` | delivery | the customer or the account deletion removes them |
 | Orders, items, payments, invoices | `orders`, `order_items`, `payments`, `order_invoices` | the sale and the books | not deleted; user, address and notes are removed with the account |
+| Messages of the payment provider | `payments`, `payment_events` | evidence of payment | not deleted, also not with the account; they can name a bank, a masked card number or the payer's mail address |
+| Parcels | `shipments`, `shipment_events` | delivery | not deleted; tracking number and places, no name |
 | Transfer proofs | `payment_proofs` | evidence of payment | not deleted; the user is removed with the account |
 | Returns and refunds | `returns`, `refunds` | the sale and the books | not deleted; user and notes are removed with the account |
 | Carts | `carts`, `cart_items` | shopping | the account is deleted |
@@ -19,7 +21,7 @@ It is not legal advice: have a lawyer confirm the periods and texts below.
 | Loyalty | `loyalty_profiles`, `loyalty_transactions` | points | the account is deleted |
 | Points of an order | `loyalty_order_points` | taking points back after a refund | not deleted; the user is removed with the account |
 | Referrals | `referral_codes`, `referrals` | rewards and their limit | the account of the person who invited is deleted; the invited person is removed with their account |
-| Notifications, alerts, push devices | `notifications`, `product_alert_subscriptions`, `push_subscriptions` | service | the account is deleted |
+| Favorites, notifications, alerts, push devices | `favorites`, `notifications`, `product_alert_subscriptions`, `push_subscriptions` | service | the account is deleted |
 | Recent and saved searches | `search_history`, `saved_searches` | convenience | the customer clears them, 180 days (history), or the account is deleted |
 | Popular searches | `search_query_visitors` | statistics | 30 days; the visitor is a keyed hash |
 | Products a customer looked at, with consent | `user_product_views` | recommendations | 180 days after the last visit, consent is withdrawn, or the account is deleted; the latest 50 per store |
@@ -28,11 +30,15 @@ It is not legal advice: have a lawyer confirm the periods and texts below.
 | Who saw which variant of an experiment | `experiment_exposures` | statistics, for customers only with `analyticsTracking` | after a year; the visitor is a keyed hash |
 | Reminders and alert mail: kind and time | `marketing_messages` | the weekly limit of messages | the account is deleted; after a year |
 | Newsletter: address, language, times of confirmation and unsubscribe | `newsletter_subscribers` | marketing; the times are evidence of consent | the account is deleted; an address nobody confirmed: a week after its link expired |
-| Sessions, sign-in tokens | `sessions`, `password_resets`, `email_verifications` | security | expiry (sessions) or a week after expiry; job `housekeeping` |
+| Sessions, sign-in tokens | `sessions`, `session_used_tokens`, `password_resets`, `email_verifications` | security | expiry (sessions), 90 days (used tokens, as a hash) or a week after expiry |
 | Two-factor secrets | `user_two_factor`, `user_recovery_codes` | security | switched off or the account is deleted; encrypted or hashed |
 | Audit log: user, address, browser, action | `audit_logs` | security | `AUDIT_LOG_RETENTION_DAYS`; not removed with the account |
 | Events of orders, parcels, returns and alerts | `domain_events` | mail and webhooks | not deleted; the mail address is removed with the account |
 | Privacy choices | `user_privacy_preferences`, `privacy_preference_changes` | evidence of consent | the account is deleted |
+
+The periods hold only while the worker's periodic jobs run (`WORKER_JOBS_ENABLED=true`, OP-02): the
+jobs `housekeeping` and `search_alerts` delete the data. Backups keep deleted data until they are
+replaced themselves.
 
 A test (`TestExportCoversEveryTable`) fails when a new table refers to a user and is
 in neither the data export nor its list of exceptions.
@@ -67,7 +73,8 @@ in neither the data export nor its list of exceptions.
 - Sign data processing agreements with the providers that receive personal data:
   payment provider, courier aggregator, mail provider, hosting.
 - Choose `AUDIT_LOG_RETENTION_DAYS` and the period for orders and invoices (bookkeeping
-  rules), and write both into the privacy notice. See OP-13.
+  rules), and write both into the privacy notice. See OP-13 in
+  [OPERATOR_TODO.md](../OPERATOR_TODO.md).
 - After a restore from a backup, delete again the accounts that were deleted since that
   backup. The audit log lists them: `method = 'DELETE' AND path = '/api/v1/users/me'`.
 - Failure of protection (Pasal 46): notify the affected people and the agency in
