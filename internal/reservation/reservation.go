@@ -1,5 +1,6 @@
-// Package reservation releases the stock and flash-sale quota an unpaid order
-// holds.
+// Package reservation releases the stock and flash-sale quota an order holds:
+// ReleaseOrder for an order that ends unpaid, ReleasePaidOrder for a paid order
+// an admin cancels.
 //
 // Lock order. Every transaction that touches settlement rows takes locks in
 // this order, so none of them can deadlock with another:
@@ -84,4 +85,48 @@ func ReleaseFlashSale(ctx context.Context, q Queries, orderIDs []pgtype.UUID) er
 		}
 	}
 	return nil
+}
+
+// PaidQueries is the subset of generated queries ReleasePaidOrder needs.
+type PaidQueries interface {
+	ListHeldInventoryByOrderForUpdate(ctx context.Context, arg dbgen.ListHeldInventoryByOrderForUpdateParams) ([]dbgen.InventoryReservation, error)
+	TransitionInventoryReservation(ctx context.Context, arg dbgen.TransitionInventoryReservationParams) (dbgen.InventoryReservation, error)
+	ReleaseVariantStock(ctx context.Context, arg dbgen.ReleaseVariantStockParams) error
+	LockHeldFlashSaleItemsForOrder(ctx context.Context, arg dbgen.LockHeldFlashSaleItemsForOrderParams) ([]pgtype.UUID, error)
+	ReleaseHeldFlashSaleQuota(ctx context.Context, arg dbgen.ReleaseHeldFlashSaleQuotaParams) error
+}
+
+// ReleasePaidOrder returns the stock and flash-sale quota of a paid order that
+// is being cancelled. Settlement moved its reservations from RESERVED to
+// COMMITTED; any that stayed RESERVED hold stock too. Rows that already are
+// RELEASED or EXPIRED gave their stock back and are left alone, so every unit
+// is returned once however often this runs. Same contract as ReleaseOrder: the
+// caller holds the order's row lock in the same transaction, and the number of
+// reservations released is returned.
+//
+// It does not touch the voucher: the order was paid with it.
+func ReleasePaidOrder(ctx context.Context, q PaidQueries, tenantID, orderID pgtype.UUID) (int, error) {
+	rows, err := q.ListHeldInventoryByOrderForUpdate(ctx, dbgen.ListHeldInventoryByOrderForUpdateParams{OrderID: orderID, TenantID: tenantID})
+	if err != nil {
+		return 0, fmt.Errorf("list held reservations: %w", err)
+	}
+	released := 0
+	for _, r := range rows {
+		if _, err := q.TransitionInventoryReservation(ctx, dbgen.TransitionInventoryReservationParams{
+			ID: r.ID, FromStatus: r.Status, ToStatus: dbgen.InventoryReservationStatusRELEASED,
+		}); err != nil {
+			return released, fmt.Errorf("transition reservation: %w", err)
+		}
+		if err := q.ReleaseVariantStock(ctx, dbgen.ReleaseVariantStockParams{ID: r.VariantID, Qty: r.Qty}); err != nil {
+			return released, fmt.Errorf("release variant stock: %w", err)
+		}
+		released++
+	}
+	if _, err := q.LockHeldFlashSaleItemsForOrder(ctx, dbgen.LockHeldFlashSaleItemsForOrderParams{OrderID: orderID, TenantID: tenantID}); err != nil {
+		return released, fmt.Errorf("lock flash-sale items: %w", err)
+	}
+	if err := q.ReleaseHeldFlashSaleQuota(ctx, dbgen.ReleaseHeldFlashSaleQuotaParams{OrderID: orderID, TenantID: tenantID}); err != nil {
+		return released, fmt.Errorf("release flash-sale quota: %w", err)
+	}
+	return released, nil
 }

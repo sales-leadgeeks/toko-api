@@ -402,6 +402,12 @@ type Querier interface {
 	// younger than the proof hold are skipped.
 	ListExpiredUnpaidOrderCandidates(ctx context.Context, arg ListExpiredUnpaidOrderCandidatesParams) ([]pgtype.UUID, error)
 	ListFavorites(ctx context.Context, arg ListFavoritesParams) ([]ListFavoritesRow, error)
+	// Queries of an admin cancellation of a PAID order (reservation.ReleasePaidOrder).
+	// They cover both RESERVED and COMMITTED rows; the queries the unpaid paths use
+	// (orders_settlement.sql) cover only RESERVED ones.
+	// Stock a paid order holds, locked in ascending variant_id. Callers hold the
+	// order row lock first.
+	ListHeldInventoryByOrderForUpdate(ctx context.Context, arg ListHeldInventoryByOrderForUpdateParams) ([]InventoryReservation, error)
 	ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]ProductImage, error)
 	ListInventoryReservationsByOrder(ctx context.Context, orderID pgtype.UUID) ([]InventoryReservation, error)
 	ListInvoiceItems(ctx context.Context, arg ListInvoiceItemsParams) ([]ListInvoiceItemsRow, error)
@@ -469,6 +475,8 @@ type Querier interface {
 	// Locks the flash-sale items that still hold RESERVED quota for the given
 	// orders, in ascending id, before ReleaseFlashSaleReservations decrements them.
 	LockFlashSaleItemsForOrders(ctx context.Context, orderIds []pgtype.UUID) ([]pgtype.UUID, error)
+	// Locks the flash-sale items a paid order holds quota on, in ascending id.
+	LockHeldFlashSaleItemsForOrder(ctx context.Context, arg LockHeldFlashSaleItemsForOrderParams) ([]pgtype.UUID, error)
 	// Upserts the tenant's counter row and takes its row lock, serializing invoice
 	// number assignment per tenant for the rest of the transaction.
 	LockInvoiceCounter(ctx context.Context, tenantID pgtype.UUID) (int64, error)
@@ -505,6 +513,9 @@ type Querier interface {
 	RecordDomainEventDispatchFailure(ctx context.Context, arg RecordDomainEventDispatchFailureParams) error
 	// Release quota reserved by an unpaid, expired, or cancelled order.
 	ReleaseFlashSaleReservations(ctx context.Context, orderID pgtype.UUID) error
+	// Returns the flash-sale quota of a paid order. A row leaves RESERVED/COMMITTED
+	// exactly once, so running it again changes nothing.
+	ReleaseHeldFlashSaleQuota(ctx context.Context, arg ReleaseHeldFlashSaleQuotaParams) error
 	ReleaseVariantStock(ctx context.Context, arg ReleaseVariantStockParams) error
 	RemoveFavorite(ctx context.Context, arg RemoveFavoriteParams) error
 	// Reserve flash-sale quota at checkout. sold_count includes active order

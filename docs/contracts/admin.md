@@ -510,7 +510,8 @@ The order must belong to the admin's tenant; an order of another tenant is repor
 **Cancellation:**
 
 - `PENDING_PAYMENT` → `CANCELLED` runs in one transaction under the order row lock (lock order: order, payments, reservations): `PENDING` payments become `EXPIRED`, still-`RESERVED` inventory reservations become `RELEASED` and their stock is returned, the flash-sale quota is released, and the order is cancelled. If the order left `PENDING_PAYMENT` before its row was locked (paid or expired concurrently), nothing is written and the response is `409 ORDER_STATUS_CHANGED`.
-- `PAID` → `CANCELLED` only changes the order status. Committed stock is not restocked and no refund is issued: refund and restock are manual.
+- `PAID` → `CANCELLED` runs in one transaction with the same locks: the order is cancelled, its `COMMITTED` reservations become `RELEASED` and their stock is returned, its flash-sale quota is released, and intents that are still `PENDING` become `EXPIRED`. If the order left `PAID` before its row was locked (packed or cancelled concurrently), nothing is written and the response is `409 ORDER_STATUS_CHANGED`. Stock and quota are returned exactly once.
+- Cancelling a paid order **never calls the payment provider**. The captured payment stays `PAID` and appears in [6.35](#635-payments-needing-refund) with the amount still to be refunded, and `toko_payment_refund_needed_total{provider,reason="order_cancelled"}` is incremented (alert `PaymentRefundNeeded`). Refund the customer at the provider, then record it with [6.36](#636-mark-payment-refunded). A payment that was already fully refunded is not listed. The voucher usage of a paid order is kept.
 - Both emit the `order.canceled` event after the change is committed, with payload `{orderId, tenantId, status: "CANCELLED", userId?, email?, source: "admin"}`.
 
 `EXPIRED` is a system-only terminal status (set by the worker when the payment deadline passed, or
@@ -522,7 +523,7 @@ whose `paymentStatus` is `PAID` received a late payment and needs a manual refun
 
 **Response:** `204 No Content`
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `MISSING_TENANT`, `NOT_FOUND` (unknown order or another tenant's order), `INVALID_STATE` (transition not allowed), `ORDER_STATUS_CHANGED` (409, the order left `PENDING_PAYMENT` during cancellation), `INTERNAL`.
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `MISSING_TENANT`, `NOT_FOUND` (unknown order or another tenant's order), `INVALID_STATE` (transition not allowed), `ORDER_STATUS_CHANGED` (409, the order's status changed during cancellation; reload and retry), `INTERNAL`.
 
 ---
 

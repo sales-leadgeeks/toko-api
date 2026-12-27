@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -18,6 +19,7 @@ import (
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/db/txretry"
 	"github.com/noah-isme/backend-toko/internal/events"
+	"github.com/noah-isme/backend-toko/internal/obs"
 	"github.com/noah-isme/backend-toko/internal/reservation"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 )
@@ -32,8 +34,8 @@ type AdminOrderStore interface {
 // AdminHandler provides administrative order management endpoints.
 type AdminHandler struct {
 	Q AdminOrderStore
-	// Pool runs PENDING_PAYMENT -> CANCELLED together with the stock release
-	// in one transaction. Nil falls back to the plain status transition (unit
+	// Pool runs a cancellation together with the stock release in one
+	// transaction. Nil falls back to the plain status transition (unit
 	// tests only).
 	Pool *pgxpool.Pool
 	// Events receives order.canceled after an admin cancellation commits.
@@ -105,10 +107,14 @@ func (h *AdminHandler) PatchStatus(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusConflict, "INVALID_STATE", "cannot transition to equal or previous state", nil)
 		return
 	}
-	if target == dbgen.OrderStatusCANCELLED && current == dbgen.OrderStatusPENDINGPAYMENT && h.Pool != nil {
-		// Cancelling an unpaid order also gives back its reserved stock and
-		// flash-sale quota and expires its pending payments, in one transaction.
-		if err := h.cancelPending(r.Context(), tenantID, oID); err != nil {
+	if target == dbgen.OrderStatusCANCELLED && h.Pool != nil {
+		// Cancelling also gives back the stock and flash-sale quota the order
+		// holds and expires its pending payments, in one transaction.
+		cancel := h.cancelPending
+		if current == dbgen.OrderStatusPAID {
+			cancel = h.cancelPaid
+		}
+		if err := cancel(r.Context(), tenantID, oID); err != nil {
 			switch {
 			case errors.Is(err, errOrderStatusChanged):
 				common.JSONError(w, http.StatusConflict, "ORDER_STATUS_CHANGED", "order status changed concurrently; reload and retry", nil)
@@ -128,8 +134,6 @@ func (h *AdminHandler) PatchStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if target == dbgen.OrderStatusCANCELLED {
-		// PAID -> CANCELLED only announces the cancellation: committed stock is
-		// not restocked and refunds stay manual.
 		h.emitCanceled(r.Context(), tenantID, oID)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -162,15 +166,8 @@ func (h *AdminHandler) cancelPending(ctx context.Context, tenantID, orderID pgty
 		if ord.Status != dbgen.OrderStatusPENDINGPAYMENT {
 			return errOrderStatusChanged
 		}
-		paymentIDs, err := qtx.ExpirePendingPaymentsByOrder(ctx, orderID)
-		if err != nil {
-			return fmt.Errorf("expire payments: %w", err)
-		}
-		eventPayload, _ := json.Marshal(map[string]any{"source": "admin", "reason": "order_cancelled"})
-		for _, pid := range paymentIDs {
-			if err := qtx.InsertPaymentEvent(ctx, dbgen.InsertPaymentEventParams{PaymentID: pid, Status: dbgen.PaymentStatusEXPIRED, Payload: eventPayload}); err != nil {
-				return fmt.Errorf("insert payment event: %w", err)
-			}
+		if err := expirePendingPayments(ctx, qtx, orderID); err != nil {
+			return err
 		}
 		if _, err := qtx.AdminUpdateOrderStatusIfAllowed(ctx, dbgen.AdminUpdateOrderStatusIfAllowedParams{ID: orderID, TenantID: tenantID, Status: dbgen.OrderStatusCANCELLED}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -183,6 +180,87 @@ func (h *AdminHandler) cancelPending(ctx context.Context, tenantID, orderID pgty
 		}
 		return tx.Commit(ctx)
 	})
+}
+
+// cancelPaid cancels a PAID order of tenantID and returns its stock and
+// flash-sale quota, with the same lock order and errors as cancelPending. It
+// never calls the payment provider: a captured payment keeps its status, which
+// puts it in the refund-needed list (GET /admin/payments/refund-needed) until
+// staff have refunded it by hand. Intents that are still open are expired.
+func (h *AdminHandler) cancelPaid(ctx context.Context, tenantID, orderID pgtype.UUID) error {
+	var captured []dbgen.Payment
+	err := txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
+		captured = nil
+		tx, err := h.Pool.BeginTx(ctx, pgx.TxOptions{})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		qtx := dbgen.New(tx)
+		ord, err := qtx.GetOrderByIDForUpdate(ctx, orderID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errOrderNotFound
+			}
+			return fmt.Errorf("lock order: %w", err)
+		}
+		if !cart.UUIDEqual(ord.TenantID, tenantID) {
+			return errOrderNotFound
+		}
+		if ord.Status != dbgen.OrderStatusPAID {
+			return errOrderStatusChanged
+		}
+		payments, err := qtx.ListPaymentsByOrderForUpdate(ctx, orderID)
+		if err != nil {
+			return fmt.Errorf("lock payments: %w", err)
+		}
+		for _, p := range payments {
+			if p.Status == dbgen.PaymentStatusPAID || p.Status == dbgen.PaymentStatusPARTIALLYREFUNDED {
+				captured = append(captured, p)
+			}
+		}
+		if err := expirePendingPayments(ctx, qtx, orderID); err != nil {
+			return err
+		}
+		if _, err := qtx.AdminUpdateOrderStatusIfAllowed(ctx, dbgen.AdminUpdateOrderStatusIfAllowedParams{ID: orderID, TenantID: tenantID, Status: dbgen.OrderStatusCANCELLED}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errOrderStatusChanged
+			}
+			return fmt.Errorf("cancel order: %w", err)
+		}
+		if _, err := reservation.ReleasePaidOrder(ctx, qtx, tenantID, orderID); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	})
+	if err != nil {
+		return err
+	}
+	for _, p := range captured {
+		// Drives the PaymentRefundNeeded alert.
+		provider := strings.ToLower(strings.TrimSpace(p.Provider.String))
+		if provider == "" {
+			provider = "unknown"
+		}
+		obs.IncPaymentRefundNeeded(provider, obs.RefundReasonOrderCancelled)
+	}
+	return nil
+}
+
+// expirePendingPayments expires the order's open intents, each with a payment
+// event, so none of them is reused for an order that is being cancelled.
+func expirePendingPayments(ctx context.Context, qtx *dbgen.Queries, orderID pgtype.UUID) error {
+	paymentIDs, err := qtx.ExpirePendingPaymentsByOrder(ctx, orderID)
+	if err != nil {
+		return fmt.Errorf("expire payments: %w", err)
+	}
+	eventPayload, _ := json.Marshal(map[string]any{"source": "admin", "reason": "order_cancelled"})
+	for _, pid := range paymentIDs {
+		if err := qtx.InsertPaymentEvent(ctx, dbgen.InsertPaymentEventParams{PaymentID: pid, Status: dbgen.PaymentStatusEXPIRED, Payload: eventPayload}); err != nil {
+			return fmt.Errorf("insert payment event: %w", err)
+		}
+	}
+	return nil
 }
 
 // emitCanceled announces order.canceled (source admin) after the cancellation

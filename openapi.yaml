@@ -2072,8 +2072,8 @@ paths:
       summary: Update order status (admin restricted)
       description: |
         Advances the order status using state-machine validation. The order must belong to the admin's tenant (another tenant's order is 404, nothing is written).
-        PENDING_PAYMENT -> CANCELLED also releases still-RESERVED inventory reservations (stock returned), releases flash-sale quota and expires PENDING payments in one transaction; if the order left PENDING_PAYMENT concurrently the response is 409 ORDER_STATUS_CHANGED and nothing is written.
-        PAID -> CANCELLED only changes the status (committed stock is not restocked; refund and restock are manual). Every cancellation emits order.canceled (source "admin") after commit.
+        A cancellation returns the order's stock and flash-sale quota and expires its PENDING payments in one transaction; if the order's status changed concurrently the response is 409 ORDER_STATUS_CHANGED and nothing is written.
+        PAID -> CANCELLED never calls the payment provider: the captured payment stays PAID and is listed by GET /api/v1/admin/payments/refund-needed until staff refund it by hand and mark it refunded. Every cancellation emits order.canceled (source "admin") after commit.
       security:
         - bearerAuth: []
       parameters:
@@ -2102,7 +2102,7 @@ paths:
         '404':
           description: Order not found (or it belongs to another tenant)
         '409':
-          description: Invalid state transition (INVALID_STATE) or the order left PENDING_PAYMENT during cancellation (ORDER_STATUS_CHANGED)
+          description: Invalid state transition (INVALID_STATE) or the order's status changed during cancellation (ORDER_STATUS_CHANGED)
         '500':
           description: Server error
   /api/v1/admin/orders/{id}/confirm-payment:
