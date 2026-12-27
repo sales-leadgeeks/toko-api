@@ -33,7 +33,7 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	payload.IdempotencyKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	out, err := h.Svc.Create(r.Context(), &userID, payload)
 	if err != nil {
-		h.writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	if out.Replayed {
@@ -61,38 +61,21 @@ func (h *Handler) CreateDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := h.Svc.CreateDraft(r.Context(), &userID, payload)
 	if err != nil {
-		h.writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	common.JSON(w, http.StatusCreated, map[string]any{"data": out})
 }
 
-func (h *Handler) writeError(w http.ResponseWriter, err error) {
-	if err == nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "unknown error", nil)
-		return
-	}
+func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var appErr *common.AppError
-	if errors.As(err, &appErr) {
-		status := appErr.HTTPStatus
-		if status == 0 {
-			status = http.StatusBadRequest
-		}
-		code := appErr.Code
-		if code == "" {
-			code = "BAD_REQUEST"
-		}
-		common.JSONError(w, status, code, appErr.Message, appErr.Details)
-		return
-	}
-	if isLockConflict(err) {
+	if !errors.As(err, &appErr) && isLockConflict(err) {
 		// A concurrent checkout or admin catalog write held the rows: nothing
-		// was committed, so the client can safely retry. Never leak the raw
-		// driver message (it carries the SQLSTATE and relation names).
+		// was committed, so the client can safely retry.
 		common.JSONError(w, http.StatusConflict, "CONFLICT", "checkout is busy, please retry", map[string]any{"retryable": true})
 		return
 	}
-	common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+	common.WriteError(w, r, err, "check out")
 }
 
 // isLockConflict reports deadlock (40P01), lock timeout (55P03) and

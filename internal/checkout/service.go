@@ -189,40 +189,40 @@ func (s *Service) Create(ctx context.Context, userID *string, in Input) (Output,
 		return Output{}, errors.New("checkout service not configured")
 	}
 	if userID == nil || *userID == "" {
-		return Output{}, errors.New("user is required for checkout")
+		return Output{}, common.ErrUnauthorized()
 	}
 	if in.CartID == "" {
-		return Output{}, errors.New("cartId is required")
+		return Output{}, common.ErrBadRequest("cartId is required")
 	}
 	if in.ShippingAddressID == "" {
-		return Output{}, errors.New("shippingAddressId is required")
+		return Output{}, common.ErrBadRequest("shippingAddressId is required")
 	}
 	if in.ShippingService == "" {
-		return Output{}, errors.New("shippingService is required")
+		return Output{}, common.ErrBadRequest("shippingService is required")
 	}
 	if _, ok := allowedPaymentMethods[in.PaymentMethod]; !ok {
-		return Output{}, fmt.Errorf("unsupported paymentMethod: %q", in.PaymentMethod)
+		return Output{}, common.ErrBadRequest(fmt.Sprintf("unsupported paymentMethod: %q", in.PaymentMethod))
 	}
 
 	tenantID, ok := tenant.FromContext(ctx)
 	if !ok || tenantID == "" {
-		return Output{}, errors.New("tenant is required")
+		return Output{}, common.ErrMissingTenant()
 	}
 	tID, err := cart.ToUUID(tenantID)
 	if err != nil {
-		return Output{}, fmt.Errorf("invalid tenant id: %w", err)
+		return Output{}, common.ErrMissingTenant()
 	}
 	cID, err := cart.ToUUID(in.CartID)
 	if err != nil {
-		return Output{}, fmt.Errorf("invalid cart id: %w", err)
+		return Output{}, common.ErrBadRequest("invalid cart id")
 	}
 	uID, err := cart.ToUUID(*userID)
 	if err != nil {
-		return Output{}, fmt.Errorf("invalid user id: %w", err)
+		return Output{}, common.ErrUnauthorized()
 	}
 	addrID, err := cart.ToUUID(in.ShippingAddressID)
 	if err != nil {
-		return Output{}, fmt.Errorf("invalid shipping address id: %w", err)
+		return Output{}, common.ErrBadRequest("invalid shipping address id")
 	}
 	if err := common.ValidateIdempotencyKey(in.IdempotencyKey); err != nil {
 		return Output{}, err
@@ -243,9 +243,14 @@ func (s *Service) Create(ctx context.Context, userID *string, in Input) (Output,
 		return s.replay(ctx, existing, in), nil
 	}
 
-	addrRow, err := s.Q.GetAddressByID(ctx, dbgen.GetAddressByIDParams{ID: addrID, UserID: uID})
+	addrRow, err := s.address(ctx, addrID, uID)
 	if err != nil {
-		return Output{}, fmt.Errorf("shipping address not found: %w", err)
+		return Output{}, err
+	}
+	if _, err := usableCart(uID, func() (dbgen.Cart, error) {
+		return s.Q.GetCartByID(ctx, dbgen.GetCartByIDParams{ID: cID, TenantID: tID})
+	}); err != nil {
+		return Output{}, err
 	}
 	shippingAddress := toJSON(map[string]any{
 		"receiverName": textVal(addrRow.ReceiverName),
@@ -291,6 +296,42 @@ func (s *Service) Create(ctx context.Context, userID *string, in Input) (Output,
 		s.Events.EmitLogged(ctx, events.TopicOrderCreated, order.ID, payload)
 	}
 	return out, nil
+}
+
+// address loads an address of the customer. An address of somebody else is
+// reported like one that does not exist.
+func (s *Service) address(ctx context.Context, id, userID pgtype.UUID) (dbgen.Address, error) {
+	row, err := s.Q.GetAddressByID(ctx, dbgen.GetAddressByIDParams{ID: id, UserID: userID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return row, common.ErrBadRequest("shipping address not found")
+	}
+	if err != nil {
+		return row, fmt.Errorf("load shipping address: %w", err)
+	}
+	return row, nil
+}
+
+// usableCart returns the cart load finds when the customer may order it: a guest
+// cart or the customer's own. Any other cart is reported like one that does not
+// exist.
+func usableCart(userID pgtype.UUID, load func() (dbgen.Cart, error)) (dbgen.Cart, error) {
+	row, err := load()
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && row.UserID.Valid && row.UserID != userID {
+		return dbgen.Cart{}, common.ErrBadRequest("cart not found")
+	}
+	if err != nil {
+		return dbgen.Cart{}, fmt.Errorf("load cart: %w", err)
+	}
+	return row, nil
+}
+
+// lineDetails names the cart line an error is about.
+func lineDetails(it dbgen.ListCartItemsRow) map[string]any {
+	return map[string]any{"productId": cart.UUIDString(it.ProductID), "slug": it.Slug}
+}
+
+func errOutOfStock(message string, it dbgen.ListCartItemsRow) error {
+	return &common.AppError{HTTPStatus: http.StatusBadRequest, Code: "OUT_OF_STOCK", Message: message, Details: lineDetails(it)}
 }
 
 // errCartChanged asks the shopper to try again: the cart or its voucher kept
@@ -371,7 +412,9 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	}()
 	qtx := s.Q.WithTx(tx)
 
-	cartRow, err := qtx.GetCartByIDForUpdate(ctx, dbgen.GetCartByIDForUpdateParams{ID: cID, TenantID: tID})
+	cartRow, err := usableCart(uID, func() (dbgen.Cart, error) {
+		return qtx.GetCartByIDForUpdate(ctx, dbgen.GetCartByIDForUpdateParams{ID: cID, TenantID: tID})
+	})
 	if err != nil {
 		return zeroOrder, err
 	}
@@ -381,9 +424,6 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	} else if found {
 		return zeroOrder, errAlreadyOrdered{order: existing}
 	}
-	if cartRow.UserID.Valid && !cart.UUIDEqual(cartRow.UserID, uID) {
-		return zeroOrder, errors.New("cart does not belong to user")
-	}
 	if _, err := qtx.LockCartItems(ctx, cID); err != nil {
 		return zeroOrder, err
 	}
@@ -392,14 +432,16 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 		return zeroOrder, err
 	}
 	if len(items) == 0 {
-		return zeroOrder, errors.New("cart is empty")
+		return zeroOrder, common.ErrBadRequest("cart is empty")
 	}
 	if s.Shipping.ParcelWeight(cart.WeightLines(items)) != quote.weightGram {
 		return zeroOrder, errCartChanged
 	}
 	for _, it := range items {
 		if !it.VariantID.Valid {
-			return zeroOrder, fmt.Errorf("product %s has no inventory variant", cart.UUIDString(it.ProductID))
+			err := common.ErrBadRequest(it.Title + " has no variant to order")
+			err.Details = lineDetails(it)
+			return zeroOrder, err
 		}
 	}
 	// A line may have been added before its product was set to draft or
@@ -415,7 +457,7 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 				HTTPStatus: http.StatusConflict,
 				Code:       "PRODUCT_UNAVAILABLE",
 				Message:    fmt.Sprintf("%s is no longer available", it.Title),
-				Details:    map[string]any{"productId": cart.UUIDString(it.ProductID), "slug": it.Slug},
+				Details:    lineDetails(it),
 			}
 		}
 	}
@@ -489,7 +531,7 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 	for _, it := range byVariant {
 		if _, err := qtx.ReserveVariantStock(ctx, dbgen.ReserveVariantStockParams{ID: it.VariantID, Qty: it.Qty}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return zeroOrder, fmt.Errorf("insufficient stock for %s", it.Title)
+				return zeroOrder, errOutOfStock("insufficient stock for "+it.Title, it)
 			}
 			return zeroOrder, err
 		}
@@ -532,7 +574,7 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 			Qty:        it.Qty,
 		}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return zeroOrder, fmt.Errorf("flash sale stock unavailable for %s", it.Title)
+				return zeroOrder, errOutOfStock("flash sale stock unavailable for "+it.Title, it)
 			}
 			return zeroOrder, err
 		}
@@ -591,62 +633,61 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 		return DraftOutput{}, errors.New("checkout service not configured")
 	}
 	if userID == nil || *userID == "" {
-		return DraftOutput{}, errors.New("user is required for checkout draft")
+		return DraftOutput{}, common.ErrUnauthorized()
 	}
 	if in.CartID == "" {
-		return DraftOutput{}, errors.New("cartId is required")
+		return DraftOutput{}, common.ErrBadRequest("cartId is required")
 	}
 	if in.ShippingAddressID == "" {
-		return DraftOutput{}, errors.New("shippingAddressId is required")
+		return DraftOutput{}, common.ErrBadRequest("shippingAddressId is required")
 	}
 	if in.ShippingService == "" {
-		return DraftOutput{}, errors.New("shippingService is required")
+		return DraftOutput{}, common.ErrBadRequest("shippingService is required")
 	}
 	// paymentMethod is optional at draft time — the shopper may still be choosing.
 	if in.PaymentMethod != "" {
 		if _, ok := allowedPaymentMethods[in.PaymentMethod]; !ok {
-			return DraftOutput{}, fmt.Errorf("unsupported paymentMethod: %q", in.PaymentMethod)
+			return DraftOutput{}, common.ErrBadRequest(fmt.Sprintf("unsupported paymentMethod: %q", in.PaymentMethod))
 		}
 	}
 	tenantID, ok := tenant.FromContext(ctx)
 	if !ok || tenantID == "" {
-		return DraftOutput{}, errors.New("tenant is required")
+		return DraftOutput{}, common.ErrMissingTenant()
 	}
 	tID, err := cart.ToUUID(tenantID)
 	if err != nil {
-		return DraftOutput{}, fmt.Errorf("invalid tenant id: %w", err)
+		return DraftOutput{}, common.ErrMissingTenant()
 	}
 
 	cID, err := cart.ToUUID(in.CartID)
 	if err != nil {
-		return DraftOutput{}, fmt.Errorf("invalid cart id: %w", err)
+		return DraftOutput{}, common.ErrBadRequest("invalid cart id")
 	}
 	uID, err := cart.ToUUID(*userID)
 	if err != nil {
-		return DraftOutput{}, fmt.Errorf("invalid user id: %w", err)
+		return DraftOutput{}, common.ErrUnauthorized()
 	}
 	addrID, err := cart.ToUUID(in.ShippingAddressID)
 	if err != nil {
-		return DraftOutput{}, fmt.Errorf("invalid shipping address id: %w", err)
+		return DraftOutput{}, common.ErrBadRequest("invalid shipping address id")
 	}
 
-	addrRow, err := s.Q.GetAddressByID(ctx, dbgen.GetAddressByIDParams{ID: addrID, UserID: uID})
-	if err != nil {
-		return DraftOutput{}, fmt.Errorf("shipping address not found: %w", err)
-	}
-	cartRow, err := s.Q.GetCartByID(ctx, dbgen.GetCartByIDParams{ID: cID, TenantID: tID})
+	addrRow, err := s.address(ctx, addrID, uID)
 	if err != nil {
 		return DraftOutput{}, err
 	}
-	if cartRow.UserID.Valid && !cart.UUIDEqual(cartRow.UserID, uID) {
-		return DraftOutput{}, errors.New("cart does not belong to user")
+	cartRow, err := usableCart(uID, func() (dbgen.Cart, error) {
+		return s.Q.GetCartByID(ctx, dbgen.GetCartByIDParams{ID: cID, TenantID: tID})
+	})
+	if err != nil {
+		return DraftOutput{}, err
 	}
 	items, err := s.Q.ListCartItems(ctx, cID)
 	if err != nil {
 		return DraftOutput{}, err
 	}
 	if len(items) == 0 {
-		return DraftOutput{}, errors.New("cart is empty")
+		return DraftOutput{}, common.ErrBadRequest("cart is empty")
 	}
 	// The draft never refuses a differing shippingCost: it is how the
 	// storefront learns the current price.
@@ -769,7 +810,7 @@ func (s *Service) quoteShipping(ctx context.Context, tenantID, city string, in I
 			return shippingQuote{}, &common.AppError{
 				HTTPStatus: http.StatusBadRequest,
 				Code:       "SHIPPING_SERVICE_INVALID",
-				Message:    invalid.Error(),
+				Message:    "invalid shipping service: " + invalid.Reason,
 				Details:    map[string]any{"shippingService": in.ShippingService},
 			}
 		case errors.Is(err, shipping.ErrMissingDestination):
