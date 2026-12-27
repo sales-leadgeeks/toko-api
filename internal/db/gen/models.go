@@ -661,6 +661,13 @@ type Plan struct {
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 }
 
+type PrivacyPreferenceChange struct {
+	ID          pgtype.UUID        `json:"id"`
+	UserID      pgtype.UUID        `json:"user_id"`
+	Preferences []byte             `json:"preferences"`
+	ChangedAt   pgtype.Timestamptz `json:"changed_at"`
+}
+
 type Product struct {
 	ID                 pgtype.UUID        `json:"id"`
 	Title              string             `json:"title"`

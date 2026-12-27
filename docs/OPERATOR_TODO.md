@@ -182,3 +182,14 @@ to verify and how to roll back.
 - **Verify:** after the release, `GET /api/v1/admin/webhook-deliveries` shows no new
   failed delivery with `destination address not allowed`.
 - **Roll back:** set the variable to `true` and restart both services.
+
+## OP-13 Decide how long audit logs are kept
+
+- **What:** set `AUDIT_LOG_RETENTION_DAYS` in the environment of `toko-worker`.
+- **Why:** audit logs hold addresses and browser names of people. The data protection
+  law asks for a period; without the variable they are kept without limit.
+- **How:** agree on a period (365 is common for security logs), set the variable,
+  restart `toko-worker`, and name the period in the privacy notice. The other points
+  that need people are in [DATA_PROTECTION.md](ops/DATA_PROTECTION.md).
+- **Verify:** the worker logs `job run` for `housekeeping` with `audit_logs_deleted`.
+- **Roll back:** set it to `0`. Deleted entries come back only from a backup.

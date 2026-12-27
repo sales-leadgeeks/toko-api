@@ -94,6 +94,10 @@ func (h *Handler) record(w http.ResponseWriter, r *http.Request) {
 		visitor := common.ClientIP(r)
 		if signedIn {
 			visitor = user.String()
+			// Without consent a search goes to the customer's own history only.
+			if allowed, consentErr := h.Svc.Consent(r.Context(), user); consentErr != nil || !allowed {
+				visitor = ""
+			}
 		}
 		err = h.Svc.Record(r.Context(), tenantID, user, req.Query, visitor)
 	}

@@ -173,6 +173,7 @@ type Querier interface {
 	// on to be paid or fulfilled.
 	CountAnomalousExpiredReservationsForTenant(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountAuditLogsFiltered(ctx context.Context, arg CountAuditLogsFilteredParams) (int64, error)
+	CountDeletionBlockers(ctx context.Context, userID pgtype.UUID) (CountDeletionBlockersRow, error)
 	CountNewsletterSubscribers(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountNotifications(ctx context.Context, arg CountNotificationsParams) (int64, error)
 	CountOrderItems(ctx context.Context, orderID pgtype.UUID) (int64, error)
@@ -245,6 +246,8 @@ type Querier interface {
 	DeleteCartItem(ctx context.Context, arg DeleteCartItemParams) error
 	DeleteDlqByDelivery(ctx context.Context, deliveryID pgtype.UUID) error
 	DeleteExpiredRecommendationCache(ctx context.Context) error
+	DeleteNewsletterSubscriptions(ctx context.Context, email string) error
+	DeleteOldAuditLogs(ctx context.Context, arg DeleteOldAuditLogsParams) (int64, error)
 	DeleteOrderedCartItems(ctx context.Context, arg DeleteOrderedCartItemsParams) error
 	DeletePasswordResetsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeletePushSubscription(ctx context.Context, arg DeletePushSubscriptionParams) error
@@ -256,6 +259,10 @@ type Querier interface {
 	DeleteSessionsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeleteStaleProductSalesForTenant(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	DeleteTwoFactor(ctx context.Context, userID pgtype.UUID) error
+	DeleteUser(ctx context.Context, id pgtype.UUID) error
+	DeleteUserCarts(ctx context.Context, userID pgtype.UUID) error
+	DeleteUserProductViews(ctx context.Context, userID pgtype.UUID) error
+	DeleteUserRecommendations(ctx context.Context, userID pgtype.UUID) error
 	DeleteWebhookEndpoint(ctx context.Context, arg DeleteWebhookEndpointParams) (int64, error)
 	DequeueDueDeliveries(ctx context.Context, limit int32) ([]WebhookDelivery, error)
 	// Used by Subscribe when the target became sellable (or cheaper) between the
@@ -272,6 +279,15 @@ type Querier interface {
 	// bucket = number of edges <= price, i.e. 0 for price < edges[1], len(edges) for price >= last edge.
 	FacetPriceBucketsPublic(ctx context.Context, arg FacetPriceBucketsPublicParams) ([]FacetPriceBucketsPublicRow, error)
 	FindCartItemByProductVariant(ctx context.Context, arg FindCartItemByProductVariantParams) (CartItem, error)
+	ForgetAuthorOfAnswers(ctx context.Context, answeredBy pgtype.UUID) error
+	// Answers in the tickets of other people. The user's own tickets are deleted.
+	ForgetAuthorOfSupportMessages(ctx context.Context, authorID pgtype.UUID) error
+	// Order events carry the address the mail went to.
+	ForgetUserInEvents(ctx context.Context, userID pgtype.UUID) error
+	ForgetUserInOrders(ctx context.Context, userID pgtype.UUID) error
+	ForgetUserInPaymentProofs(ctx context.Context, userID pgtype.UUID) error
+	ForgetUserInReturns(ctx context.Context, userID pgtype.UUID) error
+	ForgetUserInVoucherUsages(ctx context.Context, userID pgtype.UUID) error
 	GetActiveCartByAnon(ctx context.Context, arg GetActiveCartByAnonParams) (Cart, error)
 	GetActiveCartByUser(ctx context.Context, arg GetActiveCartByUserParams) (Cart, error)
 	GetActiveRewards(ctx context.Context) ([]LoyaltyReward, error)
@@ -331,6 +347,9 @@ type Querier interface {
 	GetOrderThumbnail(ctx context.Context, orderID pgtype.UUID) (string, error)
 	GetPaymentProof(ctx context.Context, arg GetPaymentProofParams) (GetPaymentProofRow, error)
 	GetPersonalizedRecommendations(ctx context.Context, arg GetPersonalizedRecommendationsParams) ([]GetPersonalizedRecommendationsRow, error)
+	// Data of one account. An account can shop in several stores, so these queries
+	// are scoped by the user and not by a tenant.
+	GetPrivacyPreferences(ctx context.Context, userID pgtype.UUID) (UserPrivacyPreference, error)
 	GetProductBySlug(ctx context.Context, arg GetProductBySlugParams) (GetProductBySlugRow, error)
 	GetProductDetailByTenant(ctx context.Context, arg GetProductDetailByTenantParams) (GetProductDetailByTenantRow, error)
 	GetProductForCart(ctx context.Context, arg GetProductForCartParams) (GetProductForCartRow, error)
@@ -541,8 +560,12 @@ type Querier interface {
 	LockQuestion(ctx context.Context, arg LockQuestionParams) (pgtype.UUID, error)
 	LockReview(ctx context.Context, arg LockReviewParams) (pgtype.UUID, error)
 	LockSavedSearchForAlert(ctx context.Context, id pgtype.UUID) (SavedSearch, error)
+	// The lock of LockTenantStaff for every store the user owns, always in the same
+	// order, so that no other owner leaves at the same moment.
+	LockStaffOfOwnedStores(ctx context.Context, userID pgtype.UUID) error
 	// Transaction-scoped advisory lock serializing staff mutations per tenant.
 	LockTenantStaff(ctx context.Context, tenantID pgtype.UUID) error
+	LockUserForDeletion(ctx context.Context, id pgtype.UUID) (string, error)
 	// Locks, in ascending id, the vouchers the orders hold a reservation on. Vouchers
 	// come last in the lock order of internal/reservation.
 	LockVouchersReservedByOrders(ctx context.Context, orderIds []pgtype.UUID) ([]pgtype.UUID, error)
@@ -615,6 +638,7 @@ type Querier interface {
 	// Exchanges a refresh token for the next one. It is one statement, so of two
 	// requests with the same token only one gets a row. The old token is remembered.
 	RotateSessionToken(ctx context.Context, arg RotateSessionTokenParams) (RotateSessionTokenRow, error)
+	SavePrivacyPreferences(ctx context.Context, arg SavePrivacyPreferencesParams) error
 	// Transaction-local (is_local => true, i.e. SET LOCAL) pg_trgm threshold; only call it inside
 	// a transaction so pooled connections never keep the setting.
 	SetLocalWordSimilarityThreshold(ctx context.Context, threshold string) error

@@ -69,114 +69,6 @@ type tenantCreateInput struct {
 	Slug string `json:"slug"`
 }
 
-type privacyPreferences struct {
-	MarketingEmails   bool   `json:"marketingEmails"`
-	OrderUpdates      bool   `json:"orderUpdates"`
-	SecurityAlerts    bool   `json:"securityAlerts"`
-	ProfileVisibility string `json:"profileVisibility"`
-	DataProcessing    bool   `json:"dataProcessing"`
-	AnalyticsTracking bool   `json:"analyticsTracking"`
-}
-
-func defaultPrivacyPreferences() privacyPreferences {
-	return privacyPreferences{MarketingEmails: true, OrderUpdates: true, SecurityAlerts: true, ProfileVisibility: "private", DataProcessing: true, AnalyticsTracking: true}
-}
-
-func (h *Handler) PrivacyGet(w http.ResponseWriter, r *http.Request) {
-	_, userID, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	preferences := defaultPrivacyPreferences()
-	err := h.Pool.QueryRow(r.Context(), `SELECT marketing_emails,order_updates,security_alerts,profile_visibility,data_processing,analytics_tracking FROM user_privacy_preferences WHERE user_id=$1`, userID).Scan(&preferences.MarketingEmails, &preferences.OrderUpdates, &preferences.SecurityAlerts, &preferences.ProfileVisibility, &preferences.DataProcessing, &preferences.AnalyticsTracking)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		common.JSONError(w, 500, "INTERNAL", "failed to load privacy preferences", nil)
-		return
-	}
-	common.JSON(w, 200, map[string]any{"data": preferences})
-}
-
-func (h *Handler) PrivacyUpdate(w http.ResponseWriter, r *http.Request) {
-	_, userID, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	var preferences privacyPreferences
-	if json.NewDecoder(r.Body).Decode(&preferences) != nil {
-		common.JSONError(w, 400, "BAD_REQUEST", "invalid privacy preferences", nil)
-		return
-	}
-	if preferences.ProfileVisibility != "public" && preferences.ProfileVisibility != "friends" && preferences.ProfileVisibility != "private" {
-		common.JSONError(w, 400, "BAD_REQUEST", "invalid profile visibility", nil)
-		return
-	}
-	_, err := h.Pool.Exec(r.Context(), `INSERT INTO user_privacy_preferences(user_id,marketing_emails,order_updates,security_alerts,profile_visibility,data_processing,analytics_tracking,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,now()) ON CONFLICT(user_id) DO UPDATE SET marketing_emails=EXCLUDED.marketing_emails,order_updates=EXCLUDED.order_updates,security_alerts=EXCLUDED.security_alerts,profile_visibility=EXCLUDED.profile_visibility,data_processing=EXCLUDED.data_processing,analytics_tracking=EXCLUDED.analytics_tracking,updated_at=now()`, userID, preferences.MarketingEmails, preferences.OrderUpdates, preferences.SecurityAlerts, preferences.ProfileVisibility, preferences.DataProcessing, preferences.AnalyticsTracking)
-	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to save privacy preferences", nil)
-		return
-	}
-	common.JSON(w, 200, map[string]any{"data": preferences})
-}
-
-func (h *Handler) DataExport(w http.ResponseWriter, r *http.Request) {
-	_, userID, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	var profile map[string]any
-	var id pgtype.UUID
-	var name, email string
-	var phone pgtype.Text
-	var created time.Time
-	if err := h.Pool.QueryRow(r.Context(), `SELECT id,name,email,phone,created_at FROM users WHERE id=$1`, userID).Scan(&id, &name, &email, &phone, &created); err != nil {
-		common.JSONError(w, 404, "NOT_FOUND", "user not found", nil)
-		return
-	}
-	profile = map[string]any{"id": cart.UUIDString(id), "name": name, "email": email, "phone": nullableText(phone), "createdAt": created}
-	orders := make([]map[string]any, 0)
-	rows, err := h.Pool.Query(r.Context(), `SELECT id,status::text,currency,pricing_total,created_at FROM orders WHERE user_id=$1 ORDER BY created_at DESC`, userID)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var orderID pgtype.UUID
-			var status, currency string
-			var total int64
-			var createdAt time.Time
-			if rows.Scan(&orderID, &status, &currency, &total, &createdAt) == nil {
-				orders = append(orders, map[string]any{"id": cart.UUIDString(orderID), "status": status, "currency": currency, "total": total, "createdAt": createdAt})
-			}
-		}
-	}
-	common.JSON(w, 200, map[string]any{"data": map[string]any{"profile": profile, "orders": orders, "exportedAt": time.Now().UTC()}})
-}
-
-func (h *Handler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
-	_, userID, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	tx, err := h.Pool.Begin(r.Context())
-	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to begin account deletion", nil)
-		return
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	// Orders remain for accounting, but are detached and their delivery PII is removed.
-	if _, err := tx.Exec(r.Context(), `UPDATE orders SET user_id=NULL,shipping_address=NULL,updated_at=now() WHERE user_id=$1`, userID); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to anonymize orders", nil)
-		return
-	}
-	if _, err := tx.Exec(r.Context(), `DELETE FROM users WHERE id=$1`, userID); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to delete account", nil)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to commit account deletion", nil)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
 // CreateTenant provisions a new store for the authenticated user and returns
 // the tenant id that the client should send as X-Tenant-ID for subsequent
 // requests.
@@ -453,7 +345,7 @@ func (h *Handler) ticketMessages(w http.ResponseWriter, r *http.Request, admin b
 		return
 	}
 	rows, err := h.Pool.Query(r.Context(), `
-		SELECT m.id,m.ticket_id,m.author_id,m.body,m.created_at,
+		SELECT m.id,m.ticket_id,COALESCE(m.author_id,'00000000-0000-0000-0000-000000000000'),m.body,m.created_at,
 		       CASE WHEN m.author_id=t.user_id THEN 'customer' ELSE 'agent' END
 		FROM support_messages m
 		JOIN support_tickets t ON t.id=m.ticket_id

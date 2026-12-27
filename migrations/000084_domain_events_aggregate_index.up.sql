@@ -1,0 +1,12 @@
+-- Events of one order, return or product: used by the order timeline and when an
+-- account is deleted.
+--
+-- This file must contain exactly one statement: CREATE INDEX CONCURRENTLY refuses
+-- to run inside a transaction block.
+--
+-- Recovery: if the build is interrupted, golang-migrate marks version 84 dirty and
+-- Postgres may leave an INVALID index behind. Fix with:
+--   migrate force 83
+--   psql -c 'DROP INDEX CONCURRENTLY IF EXISTS idx_domain_events_aggregate;'
+--   migrate up
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_domain_events_aggregate ON domain_events (aggregate_id, occurred_at);

@@ -46,7 +46,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | S2 | Session, reset, CSRF, CORS, limits, uploads, webhooks | done | `internal/auth/auth_integration_test.go`, `internal/security/*_test.go`, `internal/payment/proof_test.go`, `TestUploadProofIntegration`, `TestHttpClientTargets`; OP-10, OP-11, OP-12 |
 | S3 | Two-factor sign-in for staff | done | `STAFF_2FA_ENABLED` (off); migration 000082; `TestTwoFactorIntegration`, RFC 6238 vectors, contract scenario; OP-09 |
 | S4 | Error responses | todo | |
-| S5 | Data protection checklist | todo | |
+| S5 | Data protection checklist | done | `docs/ops/DATA_PROTECTION.md`; migrations 000083-000084; `internal/privacy/privacy_test.go`, `TestExportCoversEveryTable`; OP-13 |
 | S6 | `govulncheck` and secret scanning in CI | todo | |
 | S7 | Shutdown, timeouts, retries, Redis loss, job metrics | todo | |
 | S8 | Deploy health check and rollback, backup and restore | todo | |
@@ -111,3 +111,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   that do not use it see no change, so the storefront can follow later.
 - 2026-12-27: `X-Forwarded-For` is read only from listed proxies, by default the same
   machine.
+- 2026-12-27: Deleting an account keeps orders, payments, transfer proofs, returns and
+  refunds without the person, and waits until open orders and returns are finished.
+- 2026-12-27: Marketing mail and analytics are off until a customer agrees. Customers
+  who saved a choice before keep it.

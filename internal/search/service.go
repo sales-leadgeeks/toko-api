@@ -37,6 +37,8 @@ type Service struct {
 	Q *dbgen.Queries
 	// VisitorKey keys the hash that tells visitors of a query apart.
 	VisitorKey []byte
+	// Consent tells whether a customer agreed to be counted.
+	Consent func(ctx context.Context, user pgtype.UUID) (bool, error)
 }
 
 // SavedSearch is the API shape of a saved search.

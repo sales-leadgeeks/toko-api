@@ -297,6 +297,9 @@ func (c *contract) searches() {
 	c.exec(`UPDATE products SET title = 'Sepatu Kontrak' WHERE id = $1`, item.id)
 	for i := range 3 {
 		visitor := c.register(fmt.Sprintf("searcher%d", i))
+		c.call(request{op: "PUT /api/v1/users/me/privacy", as: visitor, want: 200, body: obj{ // only searches of customers who agree count
+			"profileVisibility": "private", "dataProcessing": true, "analyticsTracking": true,
+		}})
 		c.call(request{op: "POST /api/v1/search/events", as: visitor, want: 204, body: obj{"query": "sepatu kontrak"}})
 	}
 	c.call(request{op: "POST /api/v1/search/events", as: c.customer, want: 204, body: obj{"query": "sepatu kontrak"}})

@@ -50,6 +50,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/order"
 	"github.com/noah-isme/backend-toko/internal/payment"
 	"github.com/noah-isme/backend-toko/internal/platform"
+	"github.com/noah-isme/backend-toko/internal/privacy"
 	"github.com/noah-isme/backend-toko/internal/push"
 	"github.com/noah-isme/backend-toko/internal/qa"
 	"github.com/noah-isme/backend-toko/internal/queue"
@@ -687,7 +688,9 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	qaSvc := &qa.Service{Q: queries, Pool: pool}
 	qaHandler := &qa.Handler{Svc: qaSvc}
 
-	searchHandler := &search.Handler{Svc: &search.Service{Q: queries, VisitorKey: []byte("search-visitor:" + cfg.JWTSecret)}}
+	privacySvc := &privacy.Service{Pool: pool, Q: queries}
+	privacyHandler := &privacy.Handler{Svc: privacySvc}
+	searchHandler := &search.Handler{Svc: &search.Service{Q: queries, VisitorKey: []byte("search-visitor:" + cfg.JWTSecret), Consent: privacySvc.AllowsAnalytics}}
 
 	loyaltySvc := &loyalty.Service{Q: queries}
 	loyaltyHandler := &loyalty.Handler{Svc: loyaltySvc}
@@ -1081,10 +1084,13 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 			authR.Use(authMiddleware.RequireAuth)
 			authR.Use(tenantMembership)
 			authR.Get("/tenant", platformHandler.Tenant)
-			authR.Get("/users/me/privacy", platformHandler.PrivacyGet)
-			authR.Put("/users/me/privacy", platformHandler.PrivacyUpdate)
-			authR.Get("/users/me/data-export", platformHandler.DataExport)
-			authR.Delete("/users/me", platformHandler.DeleteAccount)
+			authR.Get("/users/me/privacy", privacyHandler.Get)
+			authR.Put("/users/me/privacy", privacyHandler.Update)
+			// Both are recorded: who took a copy of an account, and which accounts to
+			// delete again after a backup is restored.
+			account := authR.With(auditRecorder.Middleware(audit.HTTPConfig{ResourceType: "account"}))
+			account.Get("/users/me/data-export", privacyHandler.Export)
+			account.Delete("/users/me", privacyHandler.Delete)
 			authR.Post("/onboarding", platformHandler.CreateTenant)
 			authR.Get("/orders", orderHandler.List)
 			authR.Get("/orders/{orderId}", orderHandler.Get)

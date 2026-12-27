@@ -24,6 +24,8 @@ type JobsConfig struct {
 	JobSearchAlertsInterval time.Duration
 	// JobHousekeepingInterval is how often expired sessions and tokens are deleted.
 	JobHousekeepingInterval time.Duration
+	// AuditLogRetention is how long audit logs are kept; zero keeps them.
+	AuditLogRetention time.Duration
 	// JobCheckoutExpiryGrace keeps an order payable after its payment
 	// deadline to absorb late provider notifications.
 	JobCheckoutExpiryGrace time.Duration
@@ -60,6 +62,7 @@ func loadJobsConfig(k *koanf.Koanf) JobsConfig {
 		JobCheckoutExpiryInterval:    sec("JOB_CHECKOUT_EXPIRY_INTERVAL_SEC", 60),
 		JobSearchAlertsInterval:      sec("JOB_SEARCH_ALERTS_INTERVAL_SEC", 900),
 		JobHousekeepingInterval:      sec("JOB_HOUSEKEEPING_INTERVAL_SEC", 3600),
+		AuditLogRetention:            hours("AUDIT_LOG_RETENTION_DAYS", 0) * 24,
 		JobCheckoutExpiryGrace:       sec("JOB_CHECKOUT_EXPIRY_GRACE_SEC", 600),
 		JobCheckoutExpirySilentAfter: hours("JOB_CHECKOUT_EXPIRY_SILENT_AFTER_HOURS", 24),
 		JobCheckoutProofHold:         hours("JOB_CHECKOUT_PROOF_HOLD_HOURS", 72),

@@ -89,7 +89,13 @@ func (c *contract) accounts() {
 	}})
 	c.call(request{op: "PUT /api/v1/users/me/privacy", as: a, want: 400, body: obj{"profileVisibility": "x"}})
 	c.call(request{op: "GET /api/v1/users/me/data-export", as: a, want: 200})
+	c.exec(`INSERT INTO orders(tenant_id, user_id, status, pricing_subtotal, pricing_total) VALUES ($1, $2, 'SHIPPED', 1000, 1000)`, c.tenant, a.id)
+	c.call(request{op: "GET /api/v1/users/me/data-export", as: a, want: 200})
+	c.call(request{op: "DELETE /api/v1/users/me", as: a, want: 409})
+	c.exec(`UPDATE orders SET status = 'DELIVERED' WHERE user_id = $1`, a.id)
 	c.call(request{op: "DELETE /api/v1/users/me", as: a, want: 204})
+	require.Equal(c.t, 1, c.db.Int(`SELECT count(*) FROM audit_logs WHERE actor_user_id = $1 AND method = 'DELETE' AND path = '/api/v1/users/me' AND status = 204`, a.id),
+		"a deleted account is on record")
 }
 
 // twoFactor covers two-factor sign-in, with a staff account of its own.

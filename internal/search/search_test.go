@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
 
+	"github.com/noah-isme/backend-toko/internal/privacy"
 	"github.com/noah-isme/backend-toko/internal/rbac"
 	"github.com/noah-isme/backend-toko/internal/search"
 	fx "github.com/noah-isme/backend-toko/internal/testutil/pgfixture"
@@ -27,7 +28,8 @@ type env struct {
 
 func newEnv(t *testing.T) env {
 	d := fx.Open(t)
-	h := &search.Handler{Svc: &search.Service{Q: d.Q, VisitorKey: []byte("k")}}
+	consent := (&privacy.Service{Pool: d.Pool, Q: d.Q}).AllowsAnalytics
+	h := &search.Handler{Svc: &search.Service{Q: d.Q, VisitorKey: []byte("k"), Consent: consent}}
 	r := chi.NewRouter()
 	r.Route("/search", func(r chi.Router) {
 		h.MountPublic(r, func(next http.Handler) http.Handler { return next })
@@ -45,6 +47,7 @@ func (e env) exec(sql string, args ...any) {
 func (e env) customer() web.Caller {
 	user, _ := e.d.User()
 	e.exec(`INSERT INTO tenant_memberships(tenant_id, user_id, role, status) VALUES ($1, $2, 'CUSTOMER', 'ACTIVE') ON CONFLICT DO NOTHING`, e.tenant, user)
+	e.exec(`INSERT INTO user_privacy_preferences(user_id, data_processing, analytics_tracking) VALUES ($1, true, true)`, user)
 	return web.Caller{Tenant: e.tenant, User: user, Role: rbac.RoleCustomer}
 }
 
@@ -142,6 +145,12 @@ func TestPopularQueriesNeedSeveralVisitors(t *testing.T) {
 	for range 3 {
 		record(e.customer(), "kata tanpa hasil")
 	}
+	// A customer without consent is not counted, but keeps the own history.
+	silent := e.customer()
+	e.exec(`UPDATE user_privacy_preferences SET analytics_tracking = false WHERE user_id = $1`, silent.User)
+	record(silent, "sepatu lari")
+	require.Len(t, e.do(silent, http.MethodGet, "/search/recent", "").Body, 1)
+	require.Equal(t, 3, e.d.Int(`SELECT count(*) FROM search_query_visitors WHERE tenant_id = $1 AND query = 'sepatu lari'`, e.tenant))
 
 	want := map[string]any{"type": "query", "value": "sepatu lari", "label": "sepatu lari", "count": 4.0}
 	require.Equal(t, []any{want}, e.do(e.guest(), http.MethodGet, "/search/trending", "").Body)

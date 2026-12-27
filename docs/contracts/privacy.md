@@ -1,9 +1,46 @@
 # Privacy & Account
 
-> **Last Updated:** 2026-08-07
+> **Last Updated:** 2026-12-27
 
-Authenticated account controls:
+All endpoints need a signed-in user and concern only their own account.
 
-- `GET/PUT /api/v1/users/me/privacy` — persisted communication, visibility, processing, and analytics preferences.
-- `GET /api/v1/users/me/data-export` — JSON export of the user's profile and retained order summary.
-- `DELETE /api/v1/users/me` — deletes the account and anonymizes retained orders.
+## Preferences
+
+`GET /api/v1/users/me/privacy` and `PUT /api/v1/users/me/privacy`:
+
+```json
+{ "data": { "marketingEmails": false, "orderUpdates": true, "securityAlerts": true,
+  "profileVisibility": "private", "dataProcessing": true, "analyticsTracking": false } }
+```
+
+These are the values until the customer saves a choice: marketing and tracking are off
+because they need consent. `PUT` replaces every preference; an omitted flag is stored
+as `false`. Every saved choice is kept with its time.
+
+- `analyticsTracking`: the customer's searches count towards the popular searches.
+  Without it they appear only in the customer's own recent searches.
+
+`400 BAD_REQUEST` for a malformed body or an unknown `profileVisibility` (`public`,
+`friends`, `private`).
+
+## Data export
+
+`GET /api/v1/users/me/data-export` answers `{"data": {...}}` with everything stored
+about the person: `profile`, `orders` (items, payments, shipments, address), `returns`,
+`addresses`, `reviews`, `supportTickets`, `loyalty` and the other sections listed in
+`openapi.yaml` (`DataExport`). Passwords, tokens and two-factor secrets are not part of
+it.
+
+## Account deletion
+
+`DELETE /api/v1/users/me` answers `204 No Content`. The account and the data about the
+person are deleted. Orders, payments, transfer proofs, returns and refunds stay for the
+books, without the user, address and notes.
+
+| Error | When |
+|---|---|
+| `409 ACCOUNT_HAS_OPEN_ORDERS` | an order is unpaid or on its way, or a return is open; `details`: `{"orders": 1, "returns": 0}` |
+| `409 LAST_OWNER` | a store would be left without an owner |
+
+[docs/ops/DATA_PROTECTION.md](../ops/DATA_PROTECTION.md) lists what is stored, why and
+for how long.

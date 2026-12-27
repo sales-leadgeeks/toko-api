@@ -13,16 +13,20 @@ import (
 // HousekeepingJobName is the job's name and lock suffix.
 const HousekeepingJobName = "housekeeping"
 
-// usedTokenRetention is how long an exchanged refresh token is remembered. It is
-// longer than any session lives without being refreshed.
-const usedTokenRetention = 90 * 24 * time.Hour
+const (
+	// usedTokenRetention is how long an exchanged refresh token is remembered. It
+	// is longer than any session lives without being refreshed.
+	usedTokenRetention = 90 * 24 * time.Hour
+	auditBatchSize     = 5000
+)
 
-// HousekeepingJob deletes sign-in data that can no longer be used: expired
-// sessions, and password reset and verification tokens a week after they expired.
+// HousekeepingJob deletes data whose purpose has ended: expired sessions,
+// password reset and verification tokens a week after they expired, and audit
+// logs past their retention. docs/ops/DATA_PROTECTION.md lists the periods.
 type HousekeepingJob struct {
-	Q interface {
-		PruneExpiredAuth(context.Context, dbgen.PruneExpiredAuthParams) (int64, error)
-	}
+	Q *dbgen.Queries
+	// AuditRetention keeps audit logs this long; zero keeps them.
+	AuditRetention time.Duration
 }
 
 // Name implements Job.
@@ -37,8 +41,19 @@ func (j *HousekeepingJob) Run(ctx context.Context) (Result, error) {
 		Now: at(now), UsedBefore: at(now.Add(-usedTokenRetention)), TokensBefore: at(now.AddDate(0, 0, -7)),
 	})
 	if err != nil {
-		return res, fmt.Errorf("housekeeping: %w", err)
+		return res, fmt.Errorf("housekeeping: sign-in data: %w", err)
 	}
 	res.Add("auth_rows_deleted", int(deleted))
+
+	for j.AuditRetention > 0 {
+		deleted, err := j.Q.DeleteOldAuditLogs(ctx, dbgen.DeleteOldAuditLogsParams{Before: at(now.Add(-j.AuditRetention)), Batch: auditBatchSize})
+		if err != nil {
+			return res, fmt.Errorf("housekeeping: audit logs: %w", err)
+		}
+		res.Add("audit_logs_deleted", int(deleted))
+		if deleted < auditBatchSize {
+			break
+		}
+	}
 	return res, nil
 }

@@ -56,6 +56,7 @@ release, so its state stays `planned`.
 | [WEB-21](#web-21-error-messages) | Error messages | planned | 3 |
 | [WEB-22](#web-22-signed-in-devices) | Signed-in devices | planned | 3 |
 | [WEB-23](#web-23-payment-proofs-for-staff) | Payment proofs (admin) | planned | 3 |
+| [WEB-24](#web-24-account-data-and-deletion) | Account data and deletion | planned | 3 |
 | [WEB-30](#web-30-product-images) | Product images (admin) | planned | 4 |
 | [WEB-31](#web-31-search-facets-and-corrections) | Search facets and corrections | planned | 4 |
 | [WEB-32](#web-32-low-stock-alerts) | Low-stock alerts (admin) | planned | 4 |
@@ -555,6 +556,24 @@ translates the `415`.
 **UI:** on the admin order page, next to "confirm payment", list the proofs. Load a
 file with `fetch` and the token, then show it from a blob URL. `image/heic` files
 have no preview in most browsers: offer the download.
+
+### WEB-24 Account data and deletion
+
+- **State:** planned. **Built**, waits for its release.
+- **Endpoints:** `GET /users/me/privacy`, `GET /users/me/data-export`, `DELETE /users/me`
+- **Role:** signed in
+- **Flag:** none
+
+- `DELETE /users/me` can answer `409 ACCOUNT_HAS_OPEN_ORDERS` with `details`
+  `{"orders": 1, "returns": 0}`, and `409 LAST_OWNER` for the only owner of a store.
+- Until a customer saves a choice, `marketingEmails` and `analyticsTracking` are now
+  `false`.
+- The export has many more sections. `profile`, `orders` and `exportedAt` keep their
+  fields. The file is still one JSON document to download.
+
+**UI:** on `ACCOUNT_HAS_OPEN_ORDERS`, say that the account can be deleted once its
+orders and returns are finished, with a link to the orders. Show the consent switches as
+off for customers who have not chosen.
 
 ### WEB-21 Error messages
 

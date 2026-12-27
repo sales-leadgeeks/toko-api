@@ -659,17 +659,30 @@ paths:
                 $ref: '#/components/schemas/ApiError'
     delete:
       summary: Delete the authenticated account and anonymize retained orders
+      description: >-
+        Deletes the account and the data about the person. Orders, payments,
+        returns and refunds stay for the books, without the person.
       security: [{ bearerAuth: [] }]
       responses:
         '204': { description: Account deleted }
         '401': { description: Unauthorized }
+        '409':
+          description: >-
+            `ACCOUNT_HAS_OPEN_ORDERS`: orders or returns are not finished
+            (`details.orders`, `details.returns`); `LAST_OWNER`: a store would be
+            left without an owner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/users/me/privacy:
     get:
       summary: Get privacy preferences
       security: [{ bearerAuth: [] }]
       responses:
         '200':
-          description: Privacy preferences (the defaults until saved)
+          description: >-
+            Privacy preferences. Until saved, marketing emails and analytics are off
+            and the rest is on.
           content:
             application/json:
               schema:
@@ -8541,29 +8554,137 @@ components:
         analyticsTracking: { type: boolean }
     DataExport:
       type: object
-      required: [profile, orders, exportedAt]
+      description: >-
+        Everything stored about the person. The sections other than profile and
+        orders are meant to be read by people and may gain fields.
+      required: [profile, orders, exportedAt, activityLog, addresses, answers, carts, favorites, helpfulVotes, loyalty, newsletter, notifications, privacyChoices, privacyPreferences, productAlerts, pushDevices, pushPreferences, questions, returns, reviews, savedSearches, searchHistory, sessions, stores, supportAnswers, supportTickets, viewedProducts, voucherUses]
       properties:
         profile:
           type: object
-          required: [id, name, email, phone, createdAt]
+          required: [id, name, email, phone, createdAt, emailVerifiedAt, twoFactorEnabled]
           properties:
             id: { type: string, format: uuid }
             name: { type: string }
             email: { type: string }
             phone: { type: [string, 'null'] }
             createdAt: { type: string, format: date-time }
+            emailVerifiedAt: { type: [string, 'null'], format: date-time }
+            twoFactorEnabled: { type: boolean }
         orders:
           type: array
           items:
             type: object
             required: [id, status, currency, total, createdAt]
+            additionalProperties: true
             properties:
               id: { type: string, format: uuid }
+              orderNumber: { type: [string, 'null'] }
+              store: { type: string }
               status: { $ref: '#/components/schemas/OrderStatus' }
               currency: { type: string }
               total: { type: integer, format: int64 }
               createdAt: { type: string, format: date-time }
         exportedAt: { type: string, format: date-time }
+        stores:
+          type: array
+          description: Stores the account belongs to
+          items: { type: object, additionalProperties: true }
+        addresses:
+          type: array
+          description: Saved addresses
+          items: { type: object, additionalProperties: true }
+        returns:
+          type: array
+          description: Returns with their refunds
+          items: { type: object, additionalProperties: true }
+        voucherUses:
+          type: array
+          description: Vouchers used
+          items: { type: object, additionalProperties: true }
+        carts:
+          type: array
+          description: Carts
+          items: { type: object, additionalProperties: true }
+        favorites:
+          type: array
+          description: Favourites
+          items: { type: object, additionalProperties: true }
+        reviews:
+          type: array
+          description: Reviews
+          items: { type: object, additionalProperties: true }
+        questions:
+          type: array
+          description: Questions about products
+          items: { type: object, additionalProperties: true }
+        answers:
+          type: array
+          description: Answers given as staff
+          items: { type: object, additionalProperties: true }
+        helpfulVotes:
+          type: array
+          description: Helpful votes
+          items: { type: object, additionalProperties: true }
+        supportTickets:
+          type: array
+          description: Support tickets with their messages
+          items: { type: object, additionalProperties: true }
+        supportAnswers:
+          type: array
+          description: Support messages written as staff
+          items: { type: object, additionalProperties: true }
+        notifications:
+          type: array
+          description: In-app notifications
+          items: { type: object, additionalProperties: true }
+        productAlerts:
+          type: array
+          description: Stock and price alerts
+          items: { type: object, additionalProperties: true }
+        savedSearches:
+          type: array
+          description: Saved searches
+          items: { type: object, additionalProperties: true }
+        searchHistory:
+          type: array
+          description: Recent searches
+          items: { type: object, additionalProperties: true }
+        viewedProducts:
+          type: array
+          description: Products looked at
+          items: { type: object, additionalProperties: true }
+        newsletter:
+          type: array
+          description: Newsletter subscriptions
+          items: { type: object, additionalProperties: true }
+        privacyChoices:
+          type: array
+          description: Every saved privacy choice with its time
+          items: { type: object, additionalProperties: true }
+        pushDevices:
+          type: array
+          description: Devices with push notifications
+          items: { type: object, additionalProperties: true }
+        sessions:
+          type: array
+          description: Signed-in devices
+          items: { type: object, additionalProperties: true }
+        activityLog:
+          type: array
+          description: The last 1000 recorded actions
+          items: { type: object, additionalProperties: true }
+        loyalty:
+          type: [object, 'null']
+          description: Points and their history
+          additionalProperties: true
+        privacyPreferences:
+          type: [object, 'null']
+          description: Current privacy preferences
+          additionalProperties: true
+        pushPreferences:
+          type: [object, 'null']
+          description: Push preferences
+          additionalProperties: true
     OrderStatus:
       type: string
       description: Order status as stored. The customer order endpoints return it in lower case.
