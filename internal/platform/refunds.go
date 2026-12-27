@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -111,7 +112,9 @@ func (e *apiError) write(w http.ResponseWriter) {
 	common.JSONError(w, e.status, e.code, e.message, e.details)
 }
 
-func internalError(message string) *apiError {
+// internalError logs err and returns a 500 that does not show it.
+func internalError(ctx context.Context, err error, message string) *apiError {
+	zerolog.Ctx(ctx).Error().Err(err).Msg(message)
 	return &apiError{status: http.StatusInternalServerError, code: "INTERNAL", message: message}
 }
 
@@ -183,7 +186,7 @@ func (h *Handler) AdminRefund(w http.ResponseWriter, r *http.Request) {
 		if gwErr != nil {
 			h.recordGatewayFailure(r, &log, att, gwErr)
 			definite := payment.IsDefiniteRefundFailure(gwErr)
-			common.JSONError(w, http.StatusBadGateway, "REFUND_FAILED", gwErr.Error(),
+			common.JSONError(w, http.StatusBadGateway, "REFUND_FAILED", refundFailureMessage(gwErr),
 				map[string]any{"refundId": cart.UUIDString(att.refundID), "retryable": !definite})
 			return
 		}
@@ -224,13 +227,30 @@ func (h *Handler) AdminRefund(w http.ResponseWriter, r *http.Request) {
 	}})
 }
 
+// gatewayCode is the form of a gateway's error code (INSUFFICIENT_BALANCE, 412).
+var gatewayCode = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+// refundFailureMessage tells staff what became of the refund, with the gateway's
+// error code when it gave one. The gateway's own text is in the log and on the
+// refunds row.
+func refundFailureMessage(err error) string {
+	message := "the payment gateway did not confirm the refund; retry the same request"
+	if payment.IsDefiniteRefundFailure(err) {
+		message = "the payment gateway rejected the refund"
+	}
+	if code := payment.RefundErrorCode(err); gatewayCode.MatchString(code) {
+		message += " (" + code + ")"
+	}
+	return message
+}
+
 // reserveRefund is Phase A. The refunds row is examined before any status check so
 // an accepted-but-unrecorded refund is always reconciled.
 func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.UUID, input refundInput) (refundAttempt, *apiError) {
 	att := refundAttempt{tenantID: tenantID, returnID: returnID}
 	tx, err := h.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return att, internalError("failed to start refund")
+		return att, internalError(ctx, err, "failed to start refund")
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -239,7 +259,7 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 		if errors.Is(err, pgx.ErrNoRows) {
 			return att, &apiError{status: 404, code: "NOT_FOUND", message: "return not found"}
 		}
-		return att, internalError("failed to load return")
+		return att, internalError(ctx, err, "failed to load return")
 	}
 
 	var (
@@ -258,7 +278,7 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 	case errors.Is(err, pgx.ErrNoRows):
 		att.mode = refundModeFresh
 	case err != nil:
-		return att, internalError("failed to load refund")
+		return att, internalError(ctx, err, "failed to load refund")
 	default:
 		hasRow = true
 	}
@@ -280,7 +300,7 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 						return att, &apiError{status: 409, code: "REFUND_IN_PROGRESS", message: "refund state requires reconciliation by an operator",
 							details: map[string]any{"refundId": cart.UUIDString(att.refundID)}}
 					}
-					return att, internalError("failed to load payment")
+					return att, internalError(ctx, err, "failed to load payment")
 				}
 			}
 			att.provider = rowProvider
@@ -294,7 +314,7 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 				att.status = payment.RefundStatusSucceeded
 			}
 			if err := tx.Commit(ctx); err != nil {
-				return att, internalError("failed to start refund")
+				return att, internalError(ctx, err, "failed to start refund")
 			}
 			return att, nil
 		case rowStatus == "PENDING" && providerStatusNull && recent:
@@ -345,7 +365,7 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 		if errors.Is(err, pgx.ErrNoRows) {
 			return att, &apiError{status: 409, code: "PAYMENT_NOT_REFUNDABLE", message: "order has no paid payment to refund"}
 		}
-		return att, internalError("failed to load payment")
+		return att, internalError(ctx, err, "failed to load payment")
 	}
 	if att.mode == refundModeRetrySameKey && rowProvider != "" && !strings.EqualFold(rowProvider, att.provider) {
 		return att, &apiError{status: 409, code: "REFUND_IN_PROGRESS", message: "refund state requires reconciliation by an operator",
@@ -366,7 +386,7 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 	// every settlement of this payment takes the same lock.
 	reserved, err := reservedRefunds(ctx, tx, att)
 	if err != nil {
-		return att, internalError("failed to load refunds")
+		return att, internalError(ctx, err, "failed to load refunds")
 	}
 	refundable := paid - refunded - reserved
 	if att.mode == refundModeRetrySameKey {
@@ -416,10 +436,10 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 		}
 	}
 	if err != nil {
-		return att, internalError("failed to reserve refund")
+		return att, internalError(ctx, err, "failed to reserve refund")
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return att, internalError("failed to reserve refund")
+		return att, internalError(ctx, err, "failed to reserve refund")
 	}
 	return att, nil
 }
@@ -636,7 +656,7 @@ func (h *Handler) AdminReturnStatus(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tx, err := h.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to update return", nil)
+		common.WriteError(w, r, err, "update return")
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
@@ -651,7 +671,7 @@ func (h *Handler) AdminReturnStatus(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, pgx.ErrNoRows) {
 			common.JSONError(w, 404, "NOT_FOUND", "return not found", nil)
 		} else {
-			common.JSONError(w, 500, "INTERNAL", "failed to update return", nil)
+			common.WriteError(w, r, err, "update return")
 		}
 		return
 	}
@@ -666,11 +686,11 @@ func (h *Handler) AdminReturnStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	var updated time.Time
 	if err := tx.QueryRow(ctx, `UPDATE returns SET status=$1,updated_at=now() WHERE id=$2 AND tenant_id=$3 RETURNING updated_at`, status, id, tenantID).Scan(&updated); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to update return", nil)
+		common.WriteError(w, r, err, "update return")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to update return", nil)
+		common.WriteError(w, r, err, "update return")
 		return
 	}
 	common.JSON(w, 200, map[string]any{"data": map[string]any{"id": cart.UUIDString(id), "status": status, "updatedAt": updated}})

@@ -167,7 +167,7 @@ type Querier interface {
 	CountNewsletterSubscribers(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountNotifications(ctx context.Context, arg CountNotificationsParams) (int64, error)
 	CountOrderItems(ctx context.Context, orderID pgtype.UUID) (int64, error)
-	CountOrdersForUser(ctx context.Context, userID pgtype.UUID) (int64, error)
+	CountOrdersForUser(ctx context.Context, arg CountOrdersForUserParams) (int64, error)
 	CountProductQuestions(ctx context.Context, arg CountProductQuestionsParams) (int64, error)
 	// Search predicate shared by every public list/facet query below:
 	//   match_mode 'fts'   -> websearch_to_tsquery('simple', q) against the stored

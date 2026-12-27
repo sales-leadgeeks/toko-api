@@ -39,14 +39,26 @@ var (
 	errOrderNotCancellable = errors.New("order not cancellable")
 )
 
+// caller returns the signed-in user and the store of the request, or writes the
+// error answer.
+func caller(w http.ResponseWriter, r *http.Request) (userID, tenantID pgtype.UUID, ok bool) {
+	if userID, ok = common.UserUUID(r); !ok {
+		common.JSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required", nil)
+		return userID, tenantID, false
+	}
+	if tenantID, ok = common.TenantUUID(r); !ok {
+		common.JSONError(w, http.StatusBadRequest, "MISSING_TENANT", "tenant is required", nil)
+	}
+	return userID, tenantID, ok
+}
+
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	if h.Q == nil {
 		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "order queries not configured", nil)
 		return
 	}
-	userID, ok := common.UserID(r.Context())
-	if !ok || userID == "" {
-		common.JSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required", nil)
+	uID, tID, ok := caller(w, r)
+	if !ok {
 		return
 	}
 	page, perPage := common.ParsePagination(r, 20)
@@ -54,19 +66,14 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		perPage = 100
 	}
 	offset := int32((page - 1) * perPage)
-	uID, err := cart.ToUUID(userID)
+	total, err := h.Q.CountOrdersForUser(r.Context(), dbgen.CountOrdersForUserParams{UserID: uID, TenantID: tID})
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid user id", nil)
+		common.WriteError(w, r, err, "count orders")
 		return
 	}
-	total, err := h.Q.CountOrdersForUser(r.Context(), uID)
+	orders, err := h.Q.ListOrdersForUser(r.Context(), dbgen.ListOrdersForUserParams{UserID: uID, TenantID: tID, LimitValue: int32(perPage), OffsetValue: offset})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to count orders", nil)
-		return
-	}
-	orders, err := h.Q.ListOrdersForUser(r.Context(), dbgen.ListOrdersForUserParams{UserID: uID, Limit: int32(perPage), Offset: offset})
-	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to list orders", nil)
+		common.WriteError(w, r, err, "list orders")
 		return
 	}
 	response := make([]map[string]any, 0, len(orders))
@@ -115,29 +122,22 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "order queries not configured", nil)
 		return
 	}
-	userID, ok := common.UserID(r.Context())
-	if !ok || userID == "" {
-		common.JSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required", nil)
+	uID, tID, ok := caller(w, r)
+	if !ok {
 		return
 	}
-	orderID := chi.URLParam(r, "orderId")
-	oID, err := cart.ToUUID(orderID)
-	if err != nil {
+	oID, ok := common.ParseUUID(chi.URLParam(r, "orderId"))
+	if !ok {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid order id", nil)
 		return
 	}
-	uID, err := cart.ToUUID(userID)
-	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid user id", nil)
-		return
-	}
-	ord, err := h.Q.GetOrderByIDForUser(r.Context(), dbgen.GetOrderByIDForUserParams{ID: oID, UserID: uID})
+	ord, err := h.Q.GetOrderByIDForUser(r.Context(), dbgen.GetOrderByIDForUserParams{ID: oID, UserID: uID, TenantID: tID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "order not found", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load order", nil)
+		common.WriteError(w, r, err, "load order")
 		return
 	}
 
@@ -145,7 +145,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 
 	items, err := h.Q.ListOrderItemsByOrder(r.Context(), ord.ID)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load order items", nil)
+		common.WriteError(w, r, err, "load order items")
 		return
 	}
 
@@ -273,20 +273,13 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "order queries not configured", nil)
 		return
 	}
-	userID, ok := common.UserID(r.Context())
-	if !ok || userID == "" {
-		common.JSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required", nil)
+	uID, tID, ok := caller(w, r)
+	if !ok {
 		return
 	}
-	orderID := chi.URLParam(r, "orderId")
-	oID, err := cart.ToUUID(orderID)
-	if err != nil {
+	oID, ok := common.ParseUUID(chi.URLParam(r, "orderId"))
+	if !ok {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid order id", nil)
-		return
-	}
-	uID, err := cart.ToUUID(userID)
-	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid user id", nil)
 		return
 	}
 	if h.Pool == nil {
@@ -296,7 +289,7 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 	// Lock the order and cancel through the status guard so a cancel racing
 	// the payment webhook or the checkout-expiry job can neither overwrite a
 	// PAID/EXPIRED order nor release its stock twice.
-	err = txretry.Run(r.Context(), txretry.DefaultAttempts, func(ctx context.Context) error {
+	err := txretry.Run(r.Context(), txretry.DefaultAttempts, func(ctx context.Context) error {
 		tx, err := h.Pool.BeginTx(ctx, pgx.TxOptions{})
 		if err != nil {
 			return err
@@ -310,7 +303,7 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 			}
 			return err
 		}
-		if !ord.UserID.Valid || ord.UserID != uID {
+		if !ord.UserID.Valid || ord.UserID != uID || ord.TenantID != tID {
 			return errOrderNotFound
 		}
 		// The guard also allows PAID->CANCELLED (admin flow); customers may
@@ -337,7 +330,7 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "INVALID_STATE", "only pending orders can be canceled", nil)
 		return
 	case err != nil:
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to cancel order", nil)
+		common.WriteError(w, r, err, "cancel order")
 		return
 	}
 	if h.Alerts != nil {

@@ -367,7 +367,8 @@ func TestUploadProofRejectsNonPendingOrderIntegration(t *testing.T) {
 	h := &payment.Handler{Q: e.d.Q, Pool: e.d.Pool}
 	r := chi.NewRouter()
 	r.Post("/payments/{orderId}/proof", func(w http.ResponseWriter, req *http.Request) {
-		h.UploadProof(w, req.WithContext(common.WithUserID(req.Context(), fx.UUIDString(e.user))))
+		ctx := tenant.WithTenant(req.Context(), fx.UUIDString(e.tenant))
+		h.UploadProof(w, req.WithContext(common.WithUserID(ctx, fx.UUIDString(e.user))))
 	})
 	upload := func(orderID pgtype.UUID) int {
 		var buf bytes.Buffer

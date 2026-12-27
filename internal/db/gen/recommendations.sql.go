@@ -40,7 +40,7 @@ SELECT
     COALESCE((SELECT COUNT(*) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::int AS review_count,
     COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
 FROM user_product_views upv
-JOIN products p ON p.id = upv.product_id
+JOIN products p ON p.id = upv.product_id AND p.tenant_id = upv.tenant_id
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
 WHERE upv.tenant_id = $1
@@ -146,7 +146,7 @@ FROM order_product_pairs opp
 JOIN products p ON (
     (opp.product_id_a = $2 AND p.id = opp.product_id_b) OR
     (opp.product_id_b = $2 AND p.id = opp.product_id_a)
-)
+) AND p.tenant_id = opp.tenant_id
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
 WHERE opp.tenant_id = $1
@@ -236,14 +236,14 @@ WITH user_views AS (
 user_categories AS (
     SELECT DISTINCT p.category_id
     FROM user_product_views upv
-    JOIN products p ON p.id = upv.product_id
+    JOIN products p ON p.id = upv.product_id AND p.tenant_id = upv.tenant_id
     WHERE upv.tenant_id = $1 AND upv.user_id = $2 AND p.category_id IS NOT NULL
     LIMIT 10
 ),
 user_brands AS (
     SELECT DISTINCT p.brand_id
     FROM user_product_views upv
-    JOIN products p ON p.id = upv.product_id
+    JOIN products p ON p.id = upv.product_id AND p.tenant_id = upv.tenant_id
     WHERE upv.tenant_id = $1 AND upv.user_id = $2 AND p.brand_id IS NOT NULL
     LIMIT 10
 ),

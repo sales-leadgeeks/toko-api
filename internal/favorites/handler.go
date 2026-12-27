@@ -5,11 +5,9 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/noah-isme/backend-toko/internal/common"
-	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
 type Handler struct {
@@ -17,138 +15,88 @@ type Handler struct {
 }
 
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	userIDStr, ok := common.UserID(ctx)
-	if !ok {
-		common.JSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "UNAUTHORIZED", nil)
-		return
-	}
-	userID, err := toUUID(userIDStr)
+	user, tenant, err := caller(r)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INVALID_USER_ID", "invalid user id", err.Error())
+		common.WriteError(w, r, err, "list favorites")
 		return
 	}
-
-	tenantIDStr, ok := tenant.FromContext(ctx)
-	if !ok {
-		common.JSONError(w, http.StatusBadRequest, "MISSING_TENANT", "missing tenant context", nil)
-		return
-	}
-	tenantID, err := toUUID(tenantIDStr)
+	favs, err := h.Svc.List(r.Context(), user, tenant)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INVALID_TENANT_ID", "invalid tenant id", err.Error())
+		common.WriteCodedError(w, r, err, "LIST_FAILED", "list favorites")
 		return
 	}
-
-	favs, err := h.Svc.List(ctx, userID, tenantID)
-	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "LIST_FAILED", "failed to list favorites", err.Error())
-		return
-	}
-
 	common.JSON(w, http.StatusOK, favs)
 }
 
+// Toggle adds the product to the customer's favorites, or removes it.
 func (h *Handler) Toggle(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
 	var req struct {
 		ProductID string `json:"productId"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		common.JSONError(w, http.StatusBadRequest, "INVALID_BODY", "invalid request body", err.Error())
+		common.JSONError(w, http.StatusBadRequest, "INVALID_BODY", "invalid request body", nil)
 		return
 	}
-
-	productID, err := toUUID(req.ProductID)
-	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "INVALID_PRODUCT_ID", "invalid product id", err.Error())
-		return
-	}
-
-	userIDStr, ok := common.UserID(ctx)
+	product, ok := productID(w, req.ProductID)
 	if !ok {
-		common.JSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "UNAUTHORIZED", nil)
 		return
 	}
-	userID, err := toUUID(userIDStr)
+	user, tenant, err := caller(r)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INVALID_USER_ID", "invalid user id", err.Error())
+		common.WriteError(w, r, err, "toggle favorite")
 		return
 	}
-
-	tenantIDStr, ok := tenant.FromContext(ctx)
-	if !ok {
-		common.JSONError(w, http.StatusBadRequest, "MISSING_TENANT", "missing tenant context", nil)
-		return
-	}
-	tenantID, err := toUUID(tenantIDStr)
+	exists, err := h.Svc.Check(r.Context(), user, product, tenant)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INVALID_TENANT_ID", "invalid tenant id", err.Error())
+		common.WriteCodedError(w, r, err, "CHECK_FAILED", "check favorite")
 		return
 	}
-
-	// Check if exists, then toggle
-	exists, _ := h.Svc.Check(ctx, userID, productID, tenantID)
 	if exists {
-		if err := h.Svc.Remove(ctx, userID, productID, tenantID); err != nil {
-			common.JSONError(w, http.StatusInternalServerError, "REMOVE_FAILED", "failed to remove favorite", err.Error())
+		if err := h.Svc.Remove(r.Context(), user, product, tenant); err != nil {
+			common.WriteCodedError(w, r, err, "REMOVE_FAILED", "remove favorite")
 			return
 		}
-	} else {
-		if err := h.Svc.Add(ctx, userID, productID, tenantID); err != nil {
-			common.JSONError(w, http.StatusInternalServerError, "ADD_FAILED", "failed to add favorite", err.Error())
-			return
-		}
+	} else if err := h.Svc.Add(r.Context(), user, product, tenant); err != nil {
+		common.WriteCodedError(w, r, err, "ADD_FAILED", "add favorite")
+		return
 	}
-
 	common.JSON(w, http.StatusOK, map[string]bool{"favorited": !exists})
 }
 
 func (h *Handler) Check(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	productIDStr := chi.URLParam(r, "id")
-	productID, err := toUUID(productIDStr)
-	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "INVALID_PRODUCT_ID", "invalid product id", err.Error())
-		return
-	}
-
-	userIDStr, ok := common.UserID(ctx)
+	product, ok := productID(w, chi.URLParam(r, "id"))
 	if !ok {
-		// If not logged in, return false
-		common.JSON(w, http.StatusOK, map[string]bool{"favorited": false})
 		return
 	}
-	userID, err := toUUID(userIDStr)
+	user, tenant, err := caller(r)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INVALID_USER_ID", "invalid user id", err.Error())
+		common.WriteError(w, r, err, "check favorite")
 		return
 	}
-
-	tenantIDStr, ok := tenant.FromContext(ctx)
-	if !ok {
-		common.JSONError(w, http.StatusBadRequest, "MISSING_TENANT", "missing tenant context", nil)
-		return
-	}
-	tenantID, err := toUUID(tenantIDStr)
+	exists, err := h.Svc.Check(r.Context(), user, product, tenant)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INVALID_TENANT_ID", "invalid tenant id", err.Error())
+		common.WriteCodedError(w, r, err, "CHECK_FAILED", "check favorite")
 		return
 	}
-
-	exists, err := h.Svc.Check(ctx, userID, productID, tenantID)
-	if err != nil && err != pgx.ErrNoRows {
-		common.JSONError(w, http.StatusInternalServerError, "CHECK_FAILED", "failed to check favorite", err.Error())
-		return
-	}
-
 	common.JSON(w, http.StatusOK, map[string]bool{"favorited": exists})
 }
 
-func toUUID(value string) (pgtype.UUID, error) {
-	parsed, err := uuid.Parse(value)
-	if err != nil {
-		return pgtype.UUID{}, err
+func caller(r *http.Request) (user, tenant pgtype.UUID, err error) {
+	user, ok := common.UserUUID(r)
+	if !ok {
+		return user, tenant, common.ErrUnauthorized()
 	}
-	return pgtype.UUID{Bytes: parsed, Valid: true}, nil
+	tenant, ok = common.TenantUUID(r)
+	if !ok {
+		return user, tenant, common.ErrMissingTenant()
+	}
+	return user, tenant, nil
+}
+
+func productID(w http.ResponseWriter, raw string) (pgtype.UUID, bool) {
+	id, ok := common.ParseUUID(raw)
+	if !ok {
+		common.JSONError(w, http.StatusBadRequest, "INVALID_PRODUCT_ID", "invalid product id", nil)
+	}
+	return id, ok
 }

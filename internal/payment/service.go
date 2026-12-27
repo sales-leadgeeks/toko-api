@@ -255,7 +255,7 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 	existing, err := s.Q.GetLatestPaymentByOrder(ctx, orderUUID)
 	if err == nil {
 		if existing.Status == dbgen.PaymentStatusPAID {
-			return zero, errors.New("order already paid")
+			return zero, errNotPayable(dbgen.OrderStatusPAID)
 		}
 		if existing.Status == dbgen.PaymentStatusPENDING {
 			if !existing.ExpiresAt.Valid || existing.ExpiresAt.Time.After(time.Now()) {
