@@ -44,9 +44,7 @@ Orders without a customer account, also after the account was deleted, get no ma
 refund the payment gateway refused sends none either: staff see it and try again.
 
 All endpoints require a Bearer token and are tenant-scoped: a user only ever
-sees notifications belonging to their own account within the active tenant.
-
-Base path: `/api/v1/notifications`
+sees the notifications of their own account in the store of the request.
 
 ## Notification object
 
@@ -66,7 +64,7 @@ Base path: `/api/v1/notifications`
 | Field       | Type             | Description                                              |
 |-------------|------------------|----------------------------------------------------------|
 | `id`        | string (uuid)    | Notification identifier.                                  |
-| `type`      | string           | Machine-readable kind (see table below).                 |
+| `type`      | string           | Kind, see the table below. New kinds can be added, so show an unknown one by its `title` and `body`. |
 | `title`     | string           | Short headline, safe to display as-is.                   |
 | `body`      | string           | Longer message body.                                     |
 | `data`      | object           | Arbitrary JSON context; always present (`{}` if empty).  |
@@ -87,6 +85,8 @@ Base path: `/api/v1/notifications`
 | `shipment_delivered`       | A shipment is delivered.              |
 | `cart.reminder`            | A cart was left (only for customers who switched reminders on); `data: {cartId, topic}`, link to `/cart`. |
 | `back_in_stock`            | A product/variant the user subscribed to is sellable again (see [Product Alerts](alerts.md)). |
+| `saved_search.match`       | New products match a saved search with its alert on (see [Search](search.md#alerts)). |
+| `inventory.low_stock`      | For staff with `inventory:write`: a variant is low or out of stock. |
 | `loyalty_points_earned`    | A delivered order gave points. `data`: `{orderId, points}` (see [Loyalty](loyalty.md)). |
 | `loyalty_referral_reward`  | A referral was rewarded. `data`: `{points}`. |
 | `price_drop`               | A subscribed product/variant price fell below the price at subscribe time (see [Product Alerts](alerts.md)). |
@@ -107,7 +107,7 @@ Returns the user's notifications, most recent first.
 | Name    | Default | Notes                          |
 |---------|---------|--------------------------------|
 | `page`  | `1`     | 1-based page number.           |
-| `limit` | `20`    | Page size, clamped to `100`.   |
+| `limit` | `20`    | At most `100` rows are returned, and `perPage` repeats the number of the request. Do not ask for more than 100.   |
 
 **Response:** `200 OK`
 ```json
@@ -157,9 +157,8 @@ POST /api/v1/notifications/{id}/read
 Authorization: Bearer <token>
 ```
 
-Idempotent: marking an already-read, non-existent, or another user's
-notification returns `200 OK` without error (nothing is leaked and repeated
-calls are safe).
+The answer is the same for a notification that is already read, unknown or
+somebody else's.
 
 **Response:** `200 OK`
 ```json
@@ -189,8 +188,3 @@ Marks every unread notification for the user as read.
 | `400`  | `MISSING_TENANT`   | Tenant context could not be resolved.  |
 | `400`  | `INVALID_ID`       | Notification id is not a valid UUID.   |
 | `500`  | `LIST_FAILED` / `COUNT_FAILED` / `MARK_FAILED` | Unexpected persistence error. |
-
-Errors use the canonical envelope:
-```json
-{ "error": { "code": "UNAUTHORIZED", "message": "UNAUTHORIZED" } }
-```

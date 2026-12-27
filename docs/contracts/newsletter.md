@@ -21,7 +21,7 @@ whether new subscribers have to confirm their address.
 
 | Flag | `status` | Mail |
 |---|---|---|
-| off | `SUBSCRIBED` | a welcome mail |
+| off | `SUBSCRIBED` | a welcome mail, again for each request |
 | on, address not subscribed | `PENDING` | a confirmation link; each request replaces the link of the one before |
 | on, address already subscribed | `PENDING` | "you are already subscribed" |
 
@@ -60,6 +60,7 @@ Confirming and unsubscribing work whether the flag is on or off.
 
 | Status | Code | When |
 |---|---|---|
+| 400 | `INVALID_BODY` | the body is not valid JSON |
 | 400 | `VALIDATION_ERROR` | `details.field` is `email`, `locale` or `token` |
 | 400 | `TOKEN_INVALID` | the token is unknown or, for `confirm`, older than 7 days, replaced or used before an unsubscribe |
 | 429 | `RATE_LIMIT_EXCEEDED` | more than 30 requests in 5 minutes from one client, or 5 subscriptions of one address in an hour |
@@ -67,6 +68,7 @@ Confirming and unsubscribing work whether the flag is on or off.
 ## Staff
 
 `GET /api/v1/admin/newsletter/subscribers` (`customers:read`) lists all addresses,
-newest first, with `status` `PENDING`, `SUBSCRIBED` or `UNSUBSCRIBED`. `meta.total`
+newest first, with `status` `PENDING`, `SUBSCRIBED` or `UNSUBSCRIBED`. `limit` (default 20) and `offset`
+(default 0) select a part of the list. `meta.total`
 counts the subscribed ones, which are the only ones that may receive the newsletter.
 Addresses nobody confirmed are deleted a week after their link expired.
