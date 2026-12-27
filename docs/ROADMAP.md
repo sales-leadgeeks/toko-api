@@ -22,7 +22,7 @@ Nothing here is planned.
 
 | Idea | When it would make sense |
 |---|---|
-| Search engine (Meilisearch, Elasticsearch) | When search in PostgreSQL gets too slow. Its limits are in the [runbook](ops/RUNBOOK.md#search-scaling-limits-get-apiv1productsq). |
+| Search engine (Meilisearch, Elasticsearch) | When search in PostgreSQL gets too slow. Its limits are in the [runbook](ops/RUNBOOK.md#search-scaling-limits). |
 | Trained model for recommendations | When counting orders and views is not good enough |
 | Several sellers in one store | Needs seller accounts and commissions |
 | Several currencies | One installation has one currency today (`CURRENCY_CODE`), and mail, PDF files and payment expect rupiah |

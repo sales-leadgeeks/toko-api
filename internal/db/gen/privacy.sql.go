@@ -15,7 +15,10 @@ const countDeletionBlockers = `-- name: CountDeletionBlockers :one
 SELECT
   (SELECT count(*) FROM orders o
    WHERE o.user_id = $1::uuid
-     AND o.status IN ('PENDING_PAYMENT', 'PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY')) AS orders,
+     AND (o.status IN ('PENDING_PAYMENT', 'PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY')
+          -- The money still has to go back, and staff need to reach the customer.
+          OR o.status IN ('CANCELLED', 'EXPIRED')
+             AND EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')))) AS orders,
   (SELECT count(*) FROM returns r
    WHERE r.user_id = $1::uuid
      AND (r.status IN ('REQUESTED', 'APPROVED', 'RECEIVED')

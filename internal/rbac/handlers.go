@@ -91,7 +91,7 @@ var (
 	errUserNotFound  = newStaffError(http.StatusNotFound, "USER_NOT_FOUND", "no member of this tenant has that email")
 	// errEmailNotVerified: anybody can register an address and wait for its owner to
 	// be made staff.
-	errEmailNotVerified = newStaffError(http.StatusConflict, "EMAIL_NOT_VERIFIED", "this person has not confirmed the email address yet; the link is in the confirmation mail, and signing in with a new password after \"forgot password\" confirms it too")
+	errEmailNotVerified = newStaffError(http.StatusConflict, "EMAIL_NOT_VERIFIED", "this person has not confirmed the email address yet; they can ask for a new confirmation mail on the page /verify-email")
 	errStaffExists      = newStaffError(http.StatusConflict, "STAFF_EXISTS", "user is already staff; change the role instead")
 	errOwnerRequired    = newStaffError(http.StatusForbidden, "OWNER_REQUIRED", "only an owner can grant or change the owner role")
 	errLastOwner        = newStaffError(http.StatusConflict, "LAST_OWNER", "the tenant must keep at least one active owner")

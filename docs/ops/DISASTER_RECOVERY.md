@@ -46,7 +46,7 @@ Secrets that cannot be recreated without consequences:
 ## Backup
 
 ```sh
-BACKUP_DIR=/var/backups/toko scripts/ops/backup.sh
+BACKUP_DIR=/var/backups/toko /opt/toko-api/ops/backup.sh
 ```
 
 `backup.sh` reads `DATABASE_URL`, or takes it from the file `ENV_FILE` (`/opt/toko-api/.env`). It writes
@@ -130,7 +130,7 @@ Into a new, empty database:
 
 ```sh
 createdb toko_restored
-TARGET_DATABASE_URL=postgres://.../toko_restored scripts/ops/restore.sh toko-<time>.dump
+TARGET_DATABASE_URL=postgres://.../toko_restored /opt/toko-api/ops/restore.sh toko-<time>.dump
 ```
 
 `restore.sh` checks the checksum, refuses a database that has tables, restores in
@@ -141,8 +141,8 @@ To replace a damaged database in place, name it:
 
 ```sh
 sudo systemctl stop toko-api toko-worker
-scripts/ops/backup.sh                       # keep what is there, damaged or not
-TARGET_DATABASE_URL=postgres://.../toko scripts/ops/restore.sh --replace=toko toko-<time>.dump
+/opt/toko-api/ops/backup.sh                       # keep what is there, damaged or not
+TARGET_DATABASE_URL=postgres://.../toko /opt/toko-api/ops/restore.sh --replace=toko toko-<time>.dump
 ```
 
 `--replace` drops the schema `public`. The better way, when there is room, is a new
@@ -164,7 +164,7 @@ Do these in order. Step 3 is about money.
 3. Find the payments made after the time of the backup in the provider's dashboard
    (Midtrans: Transactions, Xendit: Invoices). For each one:
    - the order exists here: send the notification again from the dashboard, or
-     confirm it with `POST /api/v1/admin/orders/{id}/confirm-payment`;
+     confirm it with `POST /api/v1/admin/orders/{id}/confirm-payment` and `{"method": "gateway"}`;
    - the order does not exist here: contact the customer, then create the order again
      or refund the payment at the provider.
 4. Compare stock with reality for products sold after the backup.
@@ -201,7 +201,9 @@ What the API does while Redis is away is in the [runbook](RUNBOOK.md#redis-outag
    deploy user.
 3. Restore the database (above), or point `DATABASE_URL` to the one that survived.
 4. Set `DEPLOY_HOST`, `DEPLOY_USER` and `DEPLOY_PORT` (and `DEPLOY_KNOWN_HOSTS`, when it is
-   used) in the GitHub environment `production` and run "Deploy Production" again.
+   used) in the GitHub environment `production` and run "Deploy Production" again. GitHub can repeat
+   a run for 30 days; later push an empty commit to `main`:
+   `git commit --allow-empty -m "chore: deploy to the new host"`.
 5. Move the DNS records. Payment providers and couriers call the public name, so
    nothing changes for them.
 6. Continue with "After a restore".

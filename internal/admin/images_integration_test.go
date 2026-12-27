@@ -201,7 +201,7 @@ func TestReplacingImagesByAddressKeepsUploadsIntegration(t *testing.T) {
 	kept := e.d.Str(`SELECT url FROM product_images WHERE product_id = $1 AND alt_text = 'keep'`, e.product)
 	ctx := tenant.WithTenant(context.Background(), fx.UUIDString(e.staff.Tenant))
 	payload := productPayload{Images: []string{"https://img.example.test/x.jpg", " " + kept + " ", ""}, fieldsPresent: map[string]bool{"images": true}}
-	require.NoError(t, writeChildRows(ctx, e.d.Q, e.product, payload, false))
+	require.NoError(t, writeChildRows(ctx, e.d.Q, e.product, payload, false, 0))
 	require.Equal(t, " keep", e.order())
 	require.Equal(t, 3, e.d.Int(`SELECT count(*) FROM media_deletions`))
 	rows, err := e.d.Q.ListImagesByProduct(ctx, e.product)

@@ -17,6 +17,7 @@ package platform
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -86,6 +87,7 @@ type refundAttempt struct {
 	paymentID      pgtype.UUID
 	provider       string
 	paymentRef     string
+	providerOrder  string // payments.provider_reference
 	amount         int64
 	reason         string
 	attempt        int32
@@ -93,6 +95,17 @@ type refundAttempt struct {
 	providerStatus string
 	status         string
 	gateway        payment.RefundProvider // nil for a manual refund
+}
+
+func (a refundAttempt) request() payment.RefundRequest {
+	return payment.RefundRequest{
+		OrderID:    cmp.Or(a.providerOrder, cart.UUIDString(a.orderID)),
+		PaymentRef: a.paymentRef,
+		RefundKey:  a.key(),
+		Amount:     a.amount,
+		Currency:   "IDR",
+		Reason:     a.reason,
+	}
 }
 
 func (a refundAttempt) key() string {
@@ -364,20 +377,20 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 	// payment captured for the same order is returned through the refund-needed
 	// list, so it is used only when nothing else is left.
 	var paid, refunded int64
-	paymentQuery := `SELECT p.id, COALESCE(p.provider,''), COALESCE(p.intent_token,''), COALESCE(p.amount, o.pricing_total), p.refunded_amount
+	paymentQuery := `SELECT p.id, COALESCE(p.provider,''), COALESCE(p.intent_token,''), COALESCE(p.provider_reference,''), COALESCE(p.amount, o.pricing_total), p.refunded_amount
 	   FROM payments p JOIN orders o ON o.id=p.order_id AND o.tenant_id=p.tenant_id
 	  WHERE p.order_id=$1 AND p.tenant_id=$2 AND p.status IN ('PAID','PARTIALLY_REFUNDED')
 	  ORDER BY EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id=p.id AND e.payload->>'event'=$3), p.created_at DESC
 	  LIMIT 1 FOR UPDATE OF p`
 	paymentArgs := []any{att.orderID, tenantID, payment.DuplicateCaptureEvent}
 	if hasRow && rowPaymentID.Valid {
-		paymentQuery = `SELECT p.id, COALESCE(p.provider,''), COALESCE(p.intent_token,''), COALESCE(p.amount, o.pricing_total), p.refunded_amount
+		paymentQuery = `SELECT p.id, COALESCE(p.provider,''), COALESCE(p.intent_token,''), COALESCE(p.provider_reference,''), COALESCE(p.amount, o.pricing_total), p.refunded_amount
 		   FROM payments p JOIN orders o ON o.id=p.order_id AND o.tenant_id=p.tenant_id
 		  WHERE p.id=$1 AND p.order_id=$2 AND p.tenant_id=$3 AND p.status IN ('PAID','PARTIALLY_REFUNDED')
 		  FOR UPDATE OF p`
 		paymentArgs = []any{rowPaymentID, att.orderID, tenantID}
 	}
-	if err := tx.QueryRow(ctx, paymentQuery, paymentArgs...).Scan(&att.paymentID, &att.provider, &att.paymentRef, &paid, &refunded); err != nil {
+	if err := tx.QueryRow(ctx, paymentQuery, paymentArgs...).Scan(&att.paymentID, &att.provider, &att.paymentRef, &att.providerOrder, &paid, &refunded); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return att, &apiError{status: 409, code: "PAYMENT_NOT_REFUNDABLE", message: "order has no paid payment to refund"}
 		}
@@ -477,14 +490,7 @@ func reservedRefunds(ctx context.Context, tx pgx.Tx, att refundAttempt) (int64, 
 func (h *Handler) callRefundGateway(r *http.Request, att refundAttempt) (payment.RefundResult, error) {
 	ctx, cancel := detachedContext(r, refundGatewayTimeout)
 	defer cancel()
-	req := payment.RefundRequest{
-		OrderID:    cart.UUIDString(att.orderID),
-		PaymentRef: att.paymentRef,
-		RefundKey:  att.key(),
-		Amount:     att.amount,
-		Currency:   "IDR",
-		Reason:     att.reason,
-	}
+	req := att.request()
 	if att.mode != refundModeRetrySameKey {
 		return att.gateway.Refund(ctx, req)
 	}

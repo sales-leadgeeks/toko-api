@@ -144,3 +144,19 @@ func (q *Queries) LockOrderForProof(ctx context.Context, arg LockOrderForProofPa
 	err := row.Scan(&status)
 	return status, err
 }
+
+const summarizePaymentProofs = `-- name: SummarizePaymentProofs :one
+SELECT count(*)::int AS count, min(created_at)::timestamptz AS first_at FROM payment_proofs WHERE order_id = $1
+`
+
+type SummarizePaymentProofsRow struct {
+	Count   int32              `json:"count"`
+	FirstAt pgtype.Timestamptz `json:"first_at"`
+}
+
+func (q *Queries) SummarizePaymentProofs(ctx context.Context, orderID pgtype.UUID) (SummarizePaymentProofsRow, error) {
+	row := q.db.QueryRow(ctx, summarizePaymentProofs, orderID)
+	var i SummarizePaymentProofsRow
+	err := row.Scan(&i.Count, &i.FirstAt)
+	return i, err
+}

@@ -43,6 +43,7 @@ func (w *wiring) alertRunners() (find, send *alerts.Runner) {
 	alertsDispatcher := &alerts.Dispatcher{
 		Pool:     w.Pool,
 		Q:        w.queries,
+		Home:     w.defaultTenant,
 		Mailer:   alertsMailRunner,
 		Currency: w.Config.CurrencyCode,
 		PerWeek:  w.Config.MarketingPerWeek(),

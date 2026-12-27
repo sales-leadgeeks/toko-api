@@ -9,6 +9,9 @@ FOR UPDATE;
 -- see the proofs of the request the lock waited for.
 SELECT count(*) FROM payment_proofs WHERE order_id = $1;
 
+-- name: SummarizePaymentProofs :one
+SELECT count(*)::int AS count, min(created_at)::timestamptz AS first_at FROM payment_proofs WHERE order_id = $1;
+
 -- name: CreatePaymentProof :one
 INSERT INTO payment_proofs (order_id, user_id, filename, content_type, content)
 VALUES ($1, $2, $3, $4, $5)

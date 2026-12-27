@@ -17,8 +17,8 @@
    `cartId` of the answer.
 2. **After the login:** call `POST /carts/merge` with that `cartId`. Use the `cartId` of the answer from now
    on and send the token with every cart request.
-3. **After a reload:** `GET /carts` returns the id of the active cart of the customer, or of
-   `?anonId=...` for a guest.
+3. **After a reload:** `GET /carts?owner=me` with the token returns the id of the customer's active cart, `GET
+   /carts?anonId=...` that of a guest. Do not create a guest cart for a customer who is signed in.
 4. Show `priceChanges` of the cart to the shopper before the checkout.
 
 ## Errors

@@ -1,6 +1,9 @@
 package admin
 
 import (
+	"bytes"
+	"encoding/csv"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -22,10 +25,8 @@ type ListExporter struct {
 	Now  func() time.Time
 }
 
-const flushEveryRows = 500
-
-// stream writes the rows of a query. The first row is read before anything is
-// sent, so a query that fails is still an error answer.
+// stream answers with the rows of a query. All are read before anything is sent, so a
+// slow download holds no database connection, and a query that fails is an error answer.
 func (h *ListExporter) stream(w http.ResponseWriter, r *http.Request, name string, columns []string, sql string, args []any, record func(pgx.Rows) ([]string, error)) {
 	ctx := r.Context()
 	rows, err := h.Pool.Query(ctx, sql, args...)
@@ -33,9 +34,18 @@ func (h *ListExporter) stream(w http.ResponseWriter, r *http.Request, name strin
 		common.WriteError(w, r, err, "export "+name)
 		return
 	}
-	defer rows.Close()
-	more := rows.Next()
-	if err := rows.Err(); err != nil {
+	var file bytes.Buffer
+	lines := csv.NewWriter(&file)
+	lines.UseCRLF = true
+	for err == nil && rows.Next() {
+		var cells []string
+		if cells, err = record(rows); err == nil {
+			err = lines.Write(cells)
+		}
+	}
+	rows.Close()
+	lines.Flush()
+	if err = errors.Join(err, rows.Err(), lines.Error()); err != nil {
 		common.WriteError(w, r, err, "export "+name)
 		return
 	}
@@ -44,21 +54,11 @@ func (h *ListExporter) stream(w http.ResponseWriter, r *http.Request, name strin
 		now = h.Now
 	}
 	out, err := newCSVStream(w, fmt.Sprintf("%s-%s.csv", name, now().UTC().Format(exportFileTimeLayout)), columns)
-	for count := 1; err == nil && more; count++ {
-		var cells []string
-		if cells, err = record(rows); err == nil {
-			err = out.write(cells)
+	for err == nil {
+		if err = out.flush(); err != nil || file.Len() == 0 {
+			break
 		}
-		if err == nil && count%flushEveryRows == 0 {
-			err = out.flush()
-		}
-		more = rows.Next()
-	}
-	if err == nil {
-		err = rows.Err()
-	}
-	if err == nil {
-		err = out.flush()
+		_, err = w.Write(file.Next(256 << 10))
 	}
 	if err != nil { // the status is sent: the file is cut off
 		zerolog.Ctx(ctx).Error().Err(err).Str("export", name).Msg("csv export truncated")

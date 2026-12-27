@@ -109,9 +109,9 @@ SET value = $2,
     usage_limit = $6,
     valid_from = $7,
     valid_to = $8,
-    product_ids = $9,
-    category_ids = $10,
-    brand_ids = $11,
+    product_ids = CASE WHEN $16::boolean THEN $9 ELSE product_ids END,
+    category_ids = CASE WHEN $17::boolean THEN $10 ELSE category_ids END,
+    brand_ids = CASE WHEN $18::boolean THEN $11 ELSE brand_ids END,
     combinable = $12,
     priority = $13,
     per_user_limit = $14,
@@ -122,23 +122,28 @@ RETURNING id, code, value, min_spend, usage_limit, used_count, valid_from, valid
 `
 
 type UpdateVoucherParams struct {
-	Code         string             `json:"code"`
-	Value        int64              `json:"value"`
-	Kind         DiscountKind       `json:"kind"`
-	PercentBps   pgtype.Int4        `json:"percent_bps"`
-	MinSpend     int64              `json:"min_spend"`
-	UsageLimit   pgtype.Int4        `json:"usage_limit"`
-	ValidFrom    pgtype.Timestamptz `json:"valid_from"`
-	ValidTo      pgtype.Timestamptz `json:"valid_to"`
-	ProductIds   []pgtype.UUID      `json:"product_ids"`
-	CategoryIds  []pgtype.UUID      `json:"category_ids"`
-	BrandIds     []pgtype.UUID      `json:"brand_ids"`
-	Combinable   bool               `json:"combinable"`
-	Priority     int32              `json:"priority"`
-	PerUserLimit pgtype.Int4        `json:"per_user_limit"`
-	TenantID     pgtype.UUID        `json:"tenant_id"`
+	Code          string             `json:"code"`
+	Value         int64              `json:"value"`
+	Kind          DiscountKind       `json:"kind"`
+	PercentBps    pgtype.Int4        `json:"percent_bps"`
+	MinSpend      int64              `json:"min_spend"`
+	UsageLimit    pgtype.Int4        `json:"usage_limit"`
+	ValidFrom     pgtype.Timestamptz `json:"valid_from"`
+	ValidTo       pgtype.Timestamptz `json:"valid_to"`
+	ProductIds    []pgtype.UUID      `json:"product_ids"`
+	CategoryIds   []pgtype.UUID      `json:"category_ids"`
+	BrandIds      []pgtype.UUID      `json:"brand_ids"`
+	Combinable    bool               `json:"combinable"`
+	Priority      int32              `json:"priority"`
+	PerUserLimit  pgtype.Int4        `json:"per_user_limit"`
+	TenantID      pgtype.UUID        `json:"tenant_id"`
+	SetProducts   bool               `json:"set_products"`
+	SetCategories bool               `json:"set_categories"`
+	SetBrands     bool               `json:"set_brands"`
 }
 
+// The lists stay unless they are sent: a form that does not show them must not turn a
+// voucher for some products into one for all.
 func (q *Queries) UpdateVoucher(ctx context.Context, arg UpdateVoucherParams) (Voucher, error) {
 	row := q.db.QueryRow(ctx, updateVoucher,
 		arg.Code,
@@ -156,6 +161,9 @@ func (q *Queries) UpdateVoucher(ctx context.Context, arg UpdateVoucherParams) (V
 		arg.Priority,
 		arg.PerUserLimit,
 		arg.TenantID,
+		arg.SetProducts,
+		arg.SetCategories,
+		arg.SetBrands,
 	)
 	var i Voucher
 	err := row.Scan(

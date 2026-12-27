@@ -2,6 +2,7 @@ package payment
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha512"
 	"crypto/subtle"
@@ -17,6 +18,14 @@ import (
 	"strings"
 	"time"
 )
+
+const uuidLength = 36
+
+// nextReference is the id of a further payment of an order at the provider. Midtrans
+// allows 50 characters.
+func nextReference(orderID string, now time.Time) string {
+	return orderID + "-" + strconv.FormatInt(now.UnixMilli(), 36)
+}
 
 // Midtrans implements the Provider interface for Midtrans SNAP/Payment Intent style integrations.
 type Midtrans struct {
@@ -44,7 +53,7 @@ func (m Midtrans) CreateIntent(ctx context.Context, req IntentRequest) (IntentRe
 	}
 	payload := map[string]any{
 		"transaction_details": map[string]any{
-			"order_id":     req.OrderID,
+			"order_id":     cmp.Or(req.Reference, req.OrderID),
 			"gross_amount": req.Amount,
 		},
 	}
@@ -114,7 +123,7 @@ func (m Midtrans) CreateIntent(ctx context.Context, req IntentRequest) (IntentRe
 	if minutes > 0 {
 		expiresAt = start.Add(time.Duration(minutes) * time.Minute)
 	}
-	return IntentResponse{Provider: "midtrans", Token: result.Token, RedirectURL: result.RedirectURL, ExpiresAt: expiresAt.Unix(), ExpirySynced: minutes > 0}, nil
+	return IntentResponse{Provider: "midtrans", Reference: req.Reference, Token: result.Token, RedirectURL: result.RedirectURL, ExpiresAt: expiresAt.Unix(), ExpirySynced: minutes > 0}, nil
 }
 
 // snapExpiryWindow returns the Snap expiry start (whole seconds, as Midtrans
@@ -139,10 +148,11 @@ func midtransZone() *time.Location {
 }
 
 func (m Midtrans) stubIntent(req IntentRequest) IntentResponse {
-	token := fmt.Sprintf("SNAP-%s", req.OrderID)
+	token := fmt.Sprintf("SNAP-%s", cmp.Or(req.Reference, req.OrderID))
 	expiresAt := time.Now().Add(time.Duration(req.ExpiresAtSec) * time.Second)
 	return IntentResponse{
 		Provider:    "midtrans",
+		Reference:   req.Reference,
 		Token:       token,
 		RedirectURL: fmt.Sprintf("%s/snap/v2/vtweb/%s", strings.TrimRight(m.snapHost(), "/"), token),
 		ExpiresAt:   expiresAt.Unix(),
@@ -389,9 +399,15 @@ func (m Midtrans) VerifyWebhook(_ *http.Request, body []byte) (WebhookVerifyResu
 
 	status := normaliseMidtransStatus(payload.TransactionStatus, payload.FraudStatus)
 
+	orderID, reference := payload.OrderID, ""
+	if len(orderID) > uuidLength && orderID[uuidLength] == '-' {
+		orderID, reference = orderID[:uuidLength], orderID
+	}
 	return WebhookVerifyResult{
 		Valid:           true,
-		OrderID:         payload.OrderID,
+		OrderID:         orderID,
+		Reference:       reference,
+		UnderReview:     strings.EqualFold(strings.TrimSpace(payload.FraudStatus), "challenge") && status == "PENDING",
 		Amount:          amount,
 		Status:          status,
 		ProviderPayload: body,
@@ -444,7 +460,7 @@ func normaliseMidtransStatus(status, fraudStatus string) string {
 		}
 	case "pending":
 		return "PENDING"
-	case "deny", "cancel", "failure":
+	case "deny", "cancel", "failure", "chargeback":
 		return "FAILED"
 	case "expire":
 		return "EXPIRED"

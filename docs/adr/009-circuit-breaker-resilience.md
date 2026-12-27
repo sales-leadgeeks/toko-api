@@ -34,3 +34,4 @@ Configuration via environment:
   have breakers too: `payment-midtrans`, `payment-xendit`, `shipping-rates`, `shipping-track`, `media-storage`,
   `redis`. Settings: `CB_PAYMENT_*` and `CB_SHIPPING_*`. Payment intents and refunds are not repeated by the client,
   because the gateway may have done them.
+- 2026-12: Every webhook endpoint has a breaker of its own, so that one receiver that is down does not stop the others.

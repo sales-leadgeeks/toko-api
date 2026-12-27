@@ -109,13 +109,43 @@ type productDetailDTO struct {
 }
 
 type variantPayload struct {
-	ID         *string         `json:"id"`
-	SKU        *string         `json:"sku"`
-	Price      *int64          `json:"price"`
-	Stock      *int32          `json:"stock"`
-	Attributes json.RawMessage `json:"attributes"`
+	ID    *string `json:"id"`
+	SKU   *string `json:"sku"`
+	Price *int64  `json:"price"`
+	Stock *int32  `json:"stock"`
+	// StockBaseline is the stock the sender saw. Without it the server has to guess
+	// whether a stock is meant or only repeated from a form (keepsSales).
+	StockBaseline *int32          `json:"stockBaseline"`
+	Attributes    json.RawMessage `json:"attributes"`
 	// WeightGram: null clears it, a missing key leaves it unchanged.
 	WeightGram weightField `json:"weightGram"`
+}
+
+// validateVariants refuses prices and stocks below zero.
+func (p productPayload) validateVariants() error {
+	for i, v := range p.Variants {
+		if v.Price != nil && *v.Price < 0 {
+			return common.ErrValidation(fmt.Sprintf("variants.%d.price", i), "price must be zero or greater")
+		}
+		if v.Stock != nil && *v.Stock < 0 {
+			return common.ErrValidation(fmt.Sprintf("variants.%d.stock", i), "stock must be zero or greater")
+		}
+	}
+	return nil
+}
+
+// dropRepeatedPrices forgets the prices of variants that cost what the product did and
+// were sent unchanged: the product form always sends them. They follow the product.
+func (p productPayload) dropRepeatedPrices(before []dbgen.ProductVariant, oldPrice int64) {
+	for i, v := range p.Variants {
+		if v.ID == nil || v.Price == nil || *v.Price != oldPrice {
+			continue
+		}
+		id, _ := common.ParseUUID(*v.ID)
+		if slices.ContainsFunc(before, func(b dbgen.ProductVariant) bool { return b.ID == id && b.Price == oldPrice }) {
+			p.Variants[i].Price = nil
+		}
+	}
 }
 
 func (v variantPayload) lockOrder() string {
@@ -246,7 +276,7 @@ func (h *CatalogHandler) ListProducts(w http.ResponseWriter, r *http.Request) {
 			BrandID:      nullableUUID(row.BrandID),
 			BrandName:    nullableString(row.BrandName),
 			VariantCount: row.VariantCount,
-			SKU:          nullableString(row.PrimarySku),
+			SKU:          nullableString(pgtype.Text{String: row.PrimarySku, Valid: row.PrimarySku != ""}),
 			StockStatus:  row.StockStatus,
 
 			LowStockThreshold: nullableInt32(row.LowStockThreshold),
@@ -412,6 +442,10 @@ func (h *CatalogHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "read product")
 		return
 	}
+	if err := payload.validateVariants(); err != nil {
+		common.WriteError(w, r, err, "read product")
+		return
+	}
 
 	ctx := r.Context()
 	tenantID := tenantIDFromContext(ctx)
@@ -427,7 +461,7 @@ func (h *CatalogHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 		CompareAt:   optionalInt64(payload.CompareAt),
 		InStock:     inStock,
 		Thumbnail:   optionalText(payload.Thumbnail),
-		Badges:      payload.Badges,
+		Badges:      normalizeBadges(payload.Badges),
 		Description: optionalText(payload.Description),
 		TenantID:    tenantID,
 		Status:      status,
@@ -440,7 +474,7 @@ func (h *CatalogHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 		if id, err = q.AdminCreateProduct(ctx, created); err != nil {
 			return productWriteError(err)
 		}
-		return writeChildRows(ctx, q, id, payload, true)
+		return writeChildRows(ctx, q, id, payload, true, created.Price)
 	})
 	if err != nil {
 		common.WriteError(w, r, err, "create product")
@@ -508,6 +542,10 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "read product")
 		return
 	}
+	if err := payload.validateVariants(); err != nil {
+		common.WriteError(w, r, err, "read product")
+		return
+	}
 	if payload.Price != nil && *payload.Price < 0 {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "price must be zero or greater", nil)
 		return
@@ -545,7 +583,7 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 		SetThumbnail:   payload.has("thumbnail"),
 		Thumbnail:      optionalText(payload.Thumbnail),
 		SetBadges:      payload.has("badges"),
-		Badges:         payload.Badges,
+		Badges:         normalizeBadges(payload.Badges),
 		SetDescription: payload.has("description"),
 		Description:    optionalText(payload.Description),
 		Status:         status,
@@ -557,18 +595,31 @@ func (h *CatalogHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 		SetWeightGram:        payload.WeightGram.set,
 		WeightGram:           payload.WeightGram.value,
 	}
+	price := existing.Price
+	if payload.Price != nil {
+		price = *payload.Price
+	}
+	repriced := price != existing.Price
 	var oldVariants, newVariants []dbgen.ProductVariant
-	if len(payload.Variants) > 0 {
+	if len(payload.Variants) > 0 || repriced {
 		if oldVariants, err = h.Q.ListVariantsByProduct(ctx, id); err != nil {
 			common.WriteError(w, r, err, "load variants")
 			return
 		}
 	}
+	if repriced {
+		payload.dropRepeatedPrices(oldVariants, existing.Price)
+	}
 	err = h.inTx(ctx, func(q dbgen.Querier) error {
 		if _, err := q.AdminUpdateProduct(ctx, params); err != nil {
 			return productWriteError(err)
 		}
-		if err := writeChildRows(ctx, q, id, payload, false); err != nil || len(oldVariants) == 0 {
+		if repriced {
+			if err := q.AdminFollowProductPrice(ctx, dbgen.AdminFollowProductPriceParams{ProductID: id, TenantID: tenantID, OldPrice: existing.Price, NewPrice: price}); err != nil {
+				return fmt.Errorf("update variant prices: %w", err)
+			}
+		}
+		if err := writeChildRows(ctx, q, id, payload, false, price); err != nil || len(oldVariants) == 0 {
 			return err
 		}
 		newVariants, err = q.ListVariantsByProduct(ctx, id)
@@ -769,8 +820,9 @@ func (h *CatalogHandler) resolveProductID(ctx context.Context, raw string) (pgty
 
 // writeChildRows replaces images/specs and upserts variants when the payload
 // includes them. On create the caller passes replaceAll so absent collections
-// still produce a consistent (empty) child set.
-func writeChildRows(ctx context.Context, q dbgen.Querier, id pgtype.UUID, payload productPayload, isCreate bool) error {
+// still produce a consistent (empty) child set. A new variant without a price costs
+// what the product does.
+func writeChildRows(ctx context.Context, q dbgen.Querier, id pgtype.UUID, payload productPayload, isCreate bool, productPrice int64) error {
 	tenantID := tenantIDFromContext(ctx)
 	if payload.has("images") || (isCreate && len(payload.Images) > 0) {
 		urls := make([]string, 0, len(payload.Images))
@@ -826,10 +878,14 @@ func writeChildRows(ctx context.Context, q dbgen.Querier, id pgtype.UUID, payloa
 			if err != nil {
 				return common.ErrBadRequest("invalid variant id")
 			}
+			stock, err := stockToSet(ctx, q, tenantID, id, variantID, variant)
+			if err != nil {
+				return variantWriteError(err)
+			}
 			if _, err := q.AdminUpdateProductVariant(ctx, dbgen.AdminUpdateProductVariantParams{
 				Sku:        optionalText(variant.SKU),
 				Price:      optionalInt64(variant.Price),
-				Stock:      optionalInt32(variant.Stock),
+				Stock:      stock,
 				Attributes: variant.Attributes, // left out: they stay
 				ID:         variantID,
 				ProductID:  id,
@@ -842,7 +898,7 @@ func writeChildRows(ctx context.Context, q dbgen.Querier, id pgtype.UUID, payloa
 			}
 			continue
 		}
-		price := int64(0)
+		price := productPrice
 		if variant.Price != nil {
 			price = *variant.Price
 		}
@@ -867,6 +923,40 @@ func writeChildRows(ctx context.Context, q dbgen.Querier, id pgtype.UUID, payloa
 		}
 	}
 	return nil
+}
+
+// stockToSet is the stock to store for a variant that was sent, or nothing when it stays.
+// Pieces that were sold while staff had the product open must not come back.
+func stockToSet(ctx context.Context, q dbgen.Querier, tenantID, productID, variantID pgtype.UUID, sent variantPayload) (pgtype.Int4, error) {
+	if sent.Stock == nil {
+		return pgtype.Int4{}, nil
+	}
+	want := pgtype.Int4{Int32: *sent.Stock, Valid: true}
+	stock, err := q.AdminLockVariantStock(ctx, dbgen.AdminLockVariantStockParams{ID: variantID, ProductID: productID, TenantID: tenantID})
+	if err != nil || stock == *sent.Stock {
+		return want, err
+	}
+	if sent.StockBaseline != nil {
+		switch *sent.StockBaseline {
+		case *sent.Stock:
+			return pgtype.Int4{}, nil
+		case stock:
+			return want, nil
+		}
+		return want, &common.AppError{
+			HTTPStatus: http.StatusConflict, Code: "STOCK_CHANGED", Message: "the stock changed in the meantime, please check it",
+			Details: map[string]any{"variantId": uuidString(variantID), "stock": stock, "stockBaseline": *sent.StockBaseline},
+		}
+	}
+	// The product form sends every variant with the stock it was opened with. When that
+	// is what orders have taken since, nobody meant to change it.
+	if *sent.Stock > stock {
+		sold, err := q.AdminSoldSince(ctx, dbgen.AdminSoldSinceParams{TenantID: tenantID, VariantID: variantID, Qty: int64(*sent.Stock) - int64(stock)})
+		if err != nil || sold {
+			return pgtype.Int4{}, err
+		}
+	}
+	return want, nil
 }
 
 // inTx runs f in one transaction, so a product is saved with all its parts or not

@@ -70,7 +70,8 @@ func TestCartOwnership(t *testing.T) {
 	t.Run("adding to a line keeps its quantity in range", func(t *testing.T) {
 		c := c.with(t)
 		other := c.cart(item)
-		most := obj{"productId": item.id, "qty": 1_000_000}
+		c.exec(`UPDATE product_variants SET stock = 3000000 WHERE id = $1`, item.variant)
+		most := obj{"productId": item.id, "qty": 600_000}
 		c.call(request{op: "POST /api/v1/carts/{id}/items", path: []string{other}, body: most, want: 200})
 		c.call(request{op: "POST /api/v1/carts/{id}/items", path: []string{other}, body: most, want: 400})
 	})

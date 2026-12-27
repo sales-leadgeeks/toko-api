@@ -254,7 +254,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '409':
-          description: '`TWO_FACTOR_ALREADY_ENABLED`'
+          description: '`TWO_FACTOR_ALREADY_ENABLED`, or `EMAIL_NOT_VERIFIED`: confirm the mail address first'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -2488,7 +2488,8 @@ paths:
       summary: Add an item to the cart
       description: >-
         A product that is already in the cart gets `qty` more. With `campaignId` the line has the price of
-        that running flash sale. The change and the answer are one transaction: after an error the cart is
+        that running flash sale. Without a `variantId` the product's only variant is taken; a product with several
+        answers `400 VARIANT_REQUIRED`. The change and the answer are one transaction: after an error the cart is
         as it was.
       requestBody:
         required: true
@@ -2760,6 +2761,11 @@ paths:
           description: Cart not found
         '409':
           $ref: '#/components/responses/IdempotentReplay'
+        '429':
+          description: '`RATE_LIMIT_EXCEEDED`: too many quotes from one customer or address'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '502':
           description: "`SHIPPING_ERROR`: the shipping provider failed"
         '503':
@@ -3322,7 +3328,7 @@ paths:
         '404':
           description: Order not found (or it belongs to another tenant)
         '409':
-          description: '`INVALID_STATE`: the order is not PAID or PACKED; `ALREADY_EXISTS`: it has a shipment'
+          description: '`INVALID_STATE`: the order is not PAID or PACKED; `ALREADY_EXISTS`: it has a shipment; `ORDER_REFUNDED`: it was refunded in full, cancel it instead'
         '500':
           description: Server error
   /api/v1/admin/orders/{id}/status:
@@ -3361,7 +3367,7 @@ paths:
         '404':
           description: Order not found (or it belongs to another tenant)
         '409':
-          description: Invalid state transition (INVALID_STATE) or the order's status changed during cancellation (ORDER_STATUS_CHANGED)
+          description: Invalid state transition (INVALID_STATE) or the order's status changed during cancellation (ORDER_STATUS_CHANGED), or packing an order that was refunded in full (ORDER_REFUNDED); cancel it instead
         '500':
           description: Server error
   /api/v1/admin/orders/{id}/confirm-payment:
@@ -3401,7 +3407,7 @@ paths:
                   data:
                     $ref: '#/components/schemas/AdminConfirmPaymentResponse'
         '400':
-          description: BAD_REQUEST (invalid id or payload), VALIDATION_ERROR (note too long) or TENANT_REQUIRED
+          description: BAD_REQUEST (invalid id or payload), VALIDATION_ERROR (note too long, unknown method or paymentId) or TENANT_REQUIRED
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -3413,7 +3419,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '409':
-          description: INVALID_STATE - the order is not PENDING_PAYMENT (paid, cancelled or expired), its latest payment was refunded, or one of its payments was partially refunded
+          description: 'INVALID_STATE - the order is not PENDING_PAYMENT (paid, cancelled or expired), its latest payment was refunded, or one of its payments was partially refunded; PAYMENT_AMBIGUOUS - with `gateway` the order has several payments at the provider, details `{payments: [{paymentId, provider, reference, status, createdAt}]}`, send the `paymentId` of the one that was paid'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -3491,8 +3497,7 @@ paths:
       x-permission: promotions:write
       summary: Delete voucher (admin)
       description: >-
-        Deletes an unused voucher. The code is looked up in upper case, so a voucher whose code has lower-case
-        letters is not found.
+        Deletes a voucher that no order has used. The code is looked up as given, then in upper case.
       security:
         - bearerAuth: []
       parameters:
@@ -3510,7 +3515,8 @@ paths:
       summary: Update voucher
       description: >-
         Replaces the voucher identified by its code: omitted fields get the same defaults as on create, and the
-        discount is validated the same way.
+        discount is validated the same way. `productIds`, `categoryIds` and `brandIds` stay when they are omitted;
+        an empty list removes the restriction.
       security:
         - bearerAuth: []
       parameters:
@@ -3760,7 +3766,8 @@ paths:
           in: query
           schema:
             type: string
-          description: '`PENDING`, `DELIVERING`, `DELIVERED`, `FAILED` or `DLQ`'
+            enum: [PENDING, DELIVERING, DELIVERED, FAILED, DLQ, SUCCESS, DEAD]
+          description: '`SUCCESS` and `DEAD` are older names of `DELIVERED` and `DLQ`. Another value is `400 BAD_REQUEST`.'
         - name: limit
           in: query
           schema:
@@ -3776,6 +3783,11 @@ paths:
             minimum: 0
           description: Items to skip
       responses:
+        '400':
+          description: '`BAD_REQUEST`: unknown `status`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
         '200':
           description: Deliveries and total count
           content:
@@ -5578,7 +5590,7 @@ paths:
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
         '404': { description: Product not found }
-        '409': { description: "This tenant already has another product with this slug, or a variant with one of the given SKUs (CONFLICT). Slugs and SKUs are unique per tenant; another tenant's values never conflict." }
+        '409': { description: "This tenant already has another product with this slug, or a variant with one of the given SKUs (CONFLICT). Slugs and SKUs are unique per tenant; another tenant's values never conflict. Or a stock changed since `stockBaseline` (STOCK_CHANGED, details `{variantId, stock, stockBaseline}`; nothing is saved)." }
         '500': { description: Server error }
     delete:
       x-permission: catalog:write
@@ -6540,7 +6552,7 @@ paths:
         '400': { description: Missing name or invalid slug }
         '401': { description: Unauthorized }
         '403': { $ref: '#/components/responses/TenantForbidden' }
-        '409': { description: '`TENANT_EXISTS`: the slug is already in use' }
+        '409': { description: '`TENANT_EXISTS`: the slug is already in use; `LIMIT_REACHED`: the account owns ten stores' }
   /api/v1/orders/{orderId}/returns:
     post:
       summary: Request a return for an order
@@ -8492,8 +8504,14 @@ components:
       properties:
         id: { type: string, format: uuid }
         sku: { type: [string, "null"] }
-        price: { type: integer }
-        stock: { type: integer }
+        price: { type: integer, minimum: 0, description: A new variant without a price costs what the product does }
+        stock: { type: integer, minimum: 0 }
+        stockBaseline:
+          type: integer
+          description: >-
+            The stock the form was opened with. Equal to `stock`, the stock stays as it is; when the
+            stock changed since, the answer is `409 STOCK_CHANGED`. Without it, a `stock` that only
+            repeats the one before the latest sales (12 hours) is ignored.
         attributes: { type: object, additionalProperties: true }
         weightGram: { type: [integer, "null"], minimum: 1, maximum: 100000, description: null clears it; a missing key leaves it unchanged }
     AdminProductCreateRequest:
@@ -11043,6 +11061,10 @@ components:
             `transfer` records money that arrived on the bank account, as a payment of its own.
             `gateway` records that the payment provider has the money, on the provider's payment,
             so that a refund goes through the provider.
+        paymentId:
+          type: string
+          format: uuid
+          description: Only with `gateway`, and required when the order has several payments at the provider
     AdminConfirmPaymentResponse:
       type: object
       required: [orderId, orderStatus, paymentId, paymentStatus]

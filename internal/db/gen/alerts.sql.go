@@ -369,8 +369,9 @@ SELECT s.id,
        s.user_id,
        s.product_id,
        s.variant_id,
-       -- Mail goes to confirmed addresses only; the others see the alert in the app.
-       (CASE WHEN u.email_verified_at IS NULL THEN '' ELSE u.email END)::text AS user_email,
+       -- Anybody can open a store and register a stranger's address there. Mail about
+       -- products of such a store needs a confirmed address; the app shows the alert.
+       (CASE WHEN u.email_verified_at IS NULL AND s.tenant_id IS DISTINCT FROM $1 THEN '' ELSE u.email END)::text AS user_email,
        u.name AS user_name,
        p.title AS product_title,
        p.slug AS product_slug,
@@ -379,8 +380,8 @@ FROM product_alert_subscriptions s
 JOIN users u ON u.id = s.user_id
 JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id
 LEFT JOIN product_variants v ON v.id = s.variant_id AND v.product_id = s.product_id
-WHERE s.tenant_id = $1
-  AND s.product_id = $2
+WHERE s.tenant_id = $2
+  AND s.product_id = $3
   AND s.alert_type = 'BACK_IN_STOCK'
   AND s.notified_at IS NULL
   AND (
@@ -388,11 +389,12 @@ WHERE s.tenant_id = $1
      OR (s.variant_id IS NULL AND p.in_stock)
   )
 ORDER BY s.created_at, s.id
-LIMIT $3
+LIMIT $4
 FOR UPDATE OF s SKIP LOCKED
 `
 
 type ListPendingBackInStockSubscriptionsParams struct {
+	Home      pgtype.UUID `json:"home"`
 	TenantID  pgtype.UUID `json:"tenant_id"`
 	ProductID pgtype.UUID `json:"product_id"`
 	MaxRows   int32       `json:"max_rows"`
@@ -419,7 +421,12 @@ type ListPendingBackInStockSubscriptionsRow struct {
 // stock > 0 (products.in_stock is not consulted); a product-level line needs
 // products.in_stock.
 func (q *Queries) ListPendingBackInStockSubscriptions(ctx context.Context, arg ListPendingBackInStockSubscriptionsParams) ([]ListPendingBackInStockSubscriptionsRow, error) {
-	rows, err := q.db.Query(ctx, listPendingBackInStockSubscriptions, arg.TenantID, arg.ProductID, arg.MaxRows)
+	rows, err := q.db.Query(ctx, listPendingBackInStockSubscriptions,
+		arg.Home,
+		arg.TenantID,
+		arg.ProductID,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -456,8 +463,9 @@ SELECT s.id,
        s.product_id,
        s.variant_id,
        s.price_at_subscribe,
-       -- Mail goes to confirmed addresses only; the others see the alert in the app.
-       (CASE WHEN u.email_verified_at IS NULL THEN '' ELSE u.email END)::text AS user_email,
+       -- Anybody can open a store and register a stranger's address there. Mail about
+       -- products of such a store needs a confirmed address; the app shows the alert.
+       (CASE WHEN u.email_verified_at IS NULL AND s.tenant_id IS DISTINCT FROM $1 THEN '' ELSE u.email END)::text AS user_email,
        u.name AS user_name,
        p.title AS product_title,
        p.slug AS product_slug,
@@ -466,18 +474,19 @@ FROM product_alert_subscriptions s
 JOIN users u ON u.id = s.user_id
 JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id
 LEFT JOIN product_variants v ON v.id = s.variant_id AND v.product_id = s.product_id
-WHERE s.tenant_id = $1
-  AND s.product_id = $2
+WHERE s.tenant_id = $2
+  AND s.product_id = $3
   AND s.alert_type = 'PRICE_DROP'
   AND s.notified_at IS NULL
   AND s.price_at_subscribe IS NOT NULL
   AND (CASE WHEN s.variant_id IS NULL THEN p.price ELSE v.price END) < s.price_at_subscribe
 ORDER BY s.created_at, s.id
-LIMIT $3
+LIMIT $4
 FOR UPDATE OF s SKIP LOCKED
 `
 
 type ListPendingPriceDropSubscriptionsParams struct {
+	Home      pgtype.UUID `json:"home"`
 	TenantID  pgtype.UUID `json:"tenant_id"`
 	ProductID pgtype.UUID `json:"product_id"`
 	MaxRows   int32       `json:"max_rows"`
@@ -500,7 +509,12 @@ type ListPendingPriceDropSubscriptionsRow struct {
 // Returns ONLY actionable rows (current effective price below the price at
 // subscribe time); see ListPendingBackInStockSubscriptions for why.
 func (q *Queries) ListPendingPriceDropSubscriptions(ctx context.Context, arg ListPendingPriceDropSubscriptionsParams) ([]ListPendingPriceDropSubscriptionsRow, error) {
-	rows, err := q.db.Query(ctx, listPendingPriceDropSubscriptions, arg.TenantID, arg.ProductID, arg.MaxRows)
+	rows, err := q.db.Query(ctx, listPendingPriceDropSubscriptions,
+		arg.Home,
+		arg.TenantID,
+		arg.ProductID,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}

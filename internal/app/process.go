@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/extra/redisotel/v9"
 	redis "github.com/redis/go-redis/v9"
@@ -90,6 +91,13 @@ func OpenDatabase(ctx context.Context, cfg *config.Config, name string, maxOpen,
 	}
 	if pc.HealthCheckPeriod <= 0 {
 		pc.HealthCheckPeriod = time.Minute
+	}
+	// Statements are prepared once per connection. After five uses Postgres may keep one
+	// plan for all values, which knows nothing about the store: the product list then took
+	// ten times as long. A pooler that refuses the setting is no reason to refuse work.
+	pc.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, _ = conn.Exec(ctx, "SET plan_cache_mode = force_custom_plan")
+		return nil
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, pc)
 	if err != nil {

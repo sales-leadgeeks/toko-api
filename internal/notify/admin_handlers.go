@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -181,6 +182,10 @@ func (h *AdminHandler) DeleteEndpoint(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+var deliveryStatuses = []dbgen.DeliveryStatus{
+	dbgen.DeliveryStatusPENDING, dbgen.DeliveryStatusDELIVERING, dbgen.DeliveryStatusDELIVERED, dbgen.DeliveryStatusFAILED, dbgen.DeliveryStatusDLQ,
+}
+
 // ListDeliveries returns webhook delivery attempts with optional filtering.
 func (h *AdminHandler) ListDeliveries(w http.ResponseWriter, r *http.Request) {
 	if h == nil || h.Store == nil {
@@ -189,7 +194,17 @@ func (h *AdminHandler) ListDeliveries(w http.ResponseWriter, r *http.Request) {
 	}
 	endpointID, _ := parseUUIDOptional(r.URL.Query().Get("endpointId"))
 	eventID, _ := parseUUIDOptional(r.URL.Query().Get("eventId"))
-	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	status := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
+	switch status {
+	case "SUCCESS": // the names today's webhook page uses
+		status = string(dbgen.DeliveryStatusDELIVERED)
+	case "DEAD":
+		status = string(dbgen.DeliveryStatusDLQ)
+	}
+	if status != "" && !slices.Contains(deliveryStatuses, dbgen.DeliveryStatus(status)) {
+		common.WriteError(w, r, common.ErrBadRequest("unknown status"), "list webhook deliveries")
+		return
+	}
 	limit, offset := pagination(r)
 	rows, err := h.Store.ListWebhookDeliveries(r.Context(), dbgen.ListWebhookDeliveriesParams{
 		EndpointID: endpointID,

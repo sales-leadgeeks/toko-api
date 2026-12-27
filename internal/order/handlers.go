@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/rs/zerolog"
 
 	"github.com/noah-isme/backend-toko/internal/cart"
 	"github.com/noah-isme/backend-toko/internal/common"
@@ -295,7 +297,7 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 	// Lock the order and cancel through the status guard so a cancel racing
 	// the payment webhook or the checkout-expiry job can neither overwrite a
 	// PAID/EXPIRED order nor release its stock twice.
-	var canceled dbgen.DomainEvent
+	var canceled, unreviewed dbgen.DomainEvent
 	err := txretry.Run(r.Context(), txretry.DefaultAttempts, func(ctx context.Context) error {
 		tx, err := h.Pool.BeginTx(ctx, pgx.TxOptions{})
 		if err != nil {
@@ -333,6 +335,9 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 		if canceled, err = recordCanceled(ctx, h.Events, qtx, ord, "customer"); err != nil {
 			return err
 		}
+		if unreviewed, err = recordUnreviewedProof(ctx, h.Events, qtx, ord); err != nil {
+			return err
+		}
 		return tx.Commit(ctx)
 	})
 	switch {
@@ -350,8 +355,36 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 		// Released stock may re-arm back-in-stock alerts.
 		h.Alerts.Kick()
 	}
-	h.Events.DispatchLogged(r.Context(), canceled)
+	evs := []dbgen.DomainEvent{canceled}
+	if unreviewed.ID.Valid {
+		evs = append(evs, unreviewed)
+		zerolog.Ctx(r.Context()).Warn().Str("order_id", cart.UUIDString(oID)).Str("tenant_id", cart.UUIDString(tID)).
+			Msg("payment.proof_unreviewed: customer cancelled an order with an unconfirmed transfer proof; review the transfer and refund if received")
+	}
+	h.Events.DispatchLogged(r.Context(), evs...)
 	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{"status": "cancelled"}})
+}
+
+// recordUnreviewedProof tells staff about an order that ends although the customer said
+// to have paid by transfer. It records nothing for an order without a proof. The payload
+// is that of the checkout-expiry job, and as there it names no mail address.
+func recordUnreviewedProof(ctx context.Context, bus *events.Bus, q *dbgen.Queries, ord dbgen.Order) (dbgen.DomainEvent, error) {
+	if bus == nil {
+		return dbgen.DomainEvent{}, nil
+	}
+	proofs, err := q.SummarizePaymentProofs(ctx, ord.ID)
+	if err != nil || proofs.Count == 0 {
+		return dbgen.DomainEvent{}, err
+	}
+	payload := map[string]any{
+		"orderId": cart.UUIDString(ord.ID), "tenantId": cart.UUIDString(ord.TenantID), "userId": cart.UUIDString(ord.UserID),
+		"status": string(dbgen.OrderStatusCANCELLED), "source": "customer",
+		"firstProofAt": proofs.FirstAt.Time.UTC().Format(time.RFC3339), "proofCount": proofs.Count,
+	}
+	if ord.OrderNumber.Valid {
+		payload["orderNumber"] = ord.OrderNumber.String
+	}
+	return bus.Record(ctx, q, ord.TenantID, events.TopicPaymentProofUnreviewed, ord.ID, payload)
 }
 
 // recordCanceled stores order.canceled in the transaction that cancels the order.

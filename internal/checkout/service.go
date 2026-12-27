@@ -349,6 +349,9 @@ var errCartChanged = &common.AppError{
 	Details:    map[string]any{"retryable": true},
 }
 
+// The checkout page shows this text as it is.
+const priceChangedMessage = "harga berubah, muat ulang halaman ini untuk melihat total terbaru"
+
 // errPriceChanged asks the shopper to look at the new prices, which reading the cart or
 // the draft shows. A price that fell is simply charged.
 func errPriceChanged(changes cart.Changes) error {
@@ -358,7 +361,7 @@ func errPriceChanged(changes cart.Changes) error {
 	}
 	return &common.AppError{
 		HTTPStatus: http.StatusConflict, Code: "PRICE_CHANGED",
-		Message: "prices in the cart have changed, please check the new total",
+		Message: priceChangedMessage,
 		Details: details,
 	}
 }
@@ -368,7 +371,7 @@ func errPriceChanged(changes cart.Changes) error {
 func errTotalRose(total int64) error {
 	return &common.AppError{
 		HTTPStatus: http.StatusConflict, Code: "PRICE_CHANGED",
-		Message: "the total has changed, please check it",
+		Message: priceChangedMessage,
 		Details: map[string]any{"items": []cart.PriceChange{}, "total": total, "retryable": true},
 	}
 }

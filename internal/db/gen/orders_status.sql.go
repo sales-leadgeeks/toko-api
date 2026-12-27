@@ -22,6 +22,19 @@ func (q *Queries) GetOrderStatus(ctx context.Context, id pgtype.UUID) (OrderStat
 	return status, err
 }
 
+const isOrderRefunded = `-- name: IsOrderRefunded :one
+SELECT (EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status = 'REFUNDED')
+    AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')))::boolean AS refunded
+`
+
+// Everything the customer paid was returned.
+func (q *Queries) IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, isOrderRefunded, orderID)
+	var refunded bool
+	err := row.Scan(&refunded)
+	return refunded, err
+}
+
 const updateOrderStatusIfAllowed = `-- name: UpdateOrderStatusIfAllowed :one
 UPDATE orders
 SET status = $1::order_status,

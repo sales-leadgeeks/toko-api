@@ -74,6 +74,7 @@ type webhookError struct {
 	status  int
 	code    string
 	message string
+	details map[string]any
 }
 
 func (e *webhookError) Error() string { return e.code + ": " + e.message }
@@ -99,6 +100,8 @@ type settlementResult struct {
 	superseded       bool
 	slugs            []string
 	notCommittedRows int
+	// reversed: the provider took a captured payment back. Staff decide about the order.
+	reversed bool
 	// events are stored with the change and dispatched after the commit.
 	events []dbgen.DomainEvent
 }
@@ -188,7 +191,7 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 	w = rec
 	if h.Replay != nil && h.ReplayTTL > 0 {
 		key := fmt.Sprintf("wh:%s:%s", providerKey, common.Sha256Hex(string(body)))
-		ok, err := h.Replay.SetNX(r.Context(), key, "1", h.ReplayTTL).Result()
+		ok, err := h.Replay.SetNX(r.Context(), key, "1", min(h.ReplayTTL, replayPending)).Result()
 		if err != nil {
 			span.RecordError(err)
 			h.logger().Error().Err(err).Str("provider", providerLabel).Msg("payment callback replay store unavailable")
@@ -205,6 +208,8 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec.status < 200 || rec.status >= 300 {
 				_ = h.Replay.Del(context.Background(), key).Err()
+			} else {
+				_ = h.Replay.Expire(context.Background(), key, h.ReplayTTL).Err()
 			}
 		}()
 	}
@@ -278,14 +283,14 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 // with ref at that provider, or the provider's latest one when it only names
 // the order. A payment without a provider counts as anybody's; a transfer that
 // staff confirmed ("manual") is nobody's. payments is ordered newest first.
-func callbackPayment(payments []dbgen.Payment, provider, ref string) (dbgen.Payment, bool) {
+func callbackPayment(payments []dbgen.Payment, provider, ref, reference string) (dbgen.Payment, bool) {
 	for _, p := range payments {
-		if p.Provider.String == provider && (ref == "" || p.IntentToken.String == ref) {
+		if p.Provider.String == provider && p.ProviderReference.String == reference && (ref == "" || p.IntentToken.String == ref) {
 			return p, true
 		}
 	}
 	for _, p := range payments {
-		if ref == "" && p.Provider.String == "" {
+		if ref == "" && reference == "" && p.Provider.String == "" {
 			return p, true
 		}
 	}
@@ -338,7 +343,7 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 	if err != nil {
 		return res, fmt.Errorf("load payments: %w", err)
 	}
-	payment, ok := callbackPayment(payments, providerKey, result.PaymentRef)
+	payment, ok := callbackPayment(payments, providerKey, result.PaymentRef, result.Reference)
 	if !ok {
 		return res, fail(http.StatusNotFound, "PAYMENT_NOT_FOUND", "payment not found")
 	}
@@ -372,6 +377,20 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 			}
 		}
 		return res, nil
+	}
+	held := result.UnderReview && payment.Status == dbgen.PaymentStatusPENDING
+	res.reversed = newStatus == dbgen.PaymentStatusFAILED && payment.Status == dbgen.PaymentStatusPAID
+	if held || res.reversed {
+		if held {
+			until := pgtype.Timestamptz{Time: time.Now().Add(reviewHold), Valid: true}
+			if err := q.HoldPaymentForReview(ctx, dbgen.HoldPaymentForReviewParams{ID: payment.ID, Until: until}); err != nil {
+				return res, fmt.Errorf("hold payment: %w", err)
+			}
+		}
+		// The payment and the order stay; the event tells staff what happened.
+		if err := q.InsertPaymentEvent(ctx, dbgen.InsertPaymentEventParams{PaymentID: payment.ID, Status: newStatus, Payload: result.ProviderPayload}); err != nil {
+			return res, fmt.Errorf("insert payment event: %w", err)
+		}
 	}
 	if paymentTransitionAllowed(payment.Status, newStatus) {
 		if err := q.UpdatePaymentStatus(ctx, dbgen.UpdatePaymentStatusParams{
@@ -622,8 +641,25 @@ func (h Webhook) announce(ctx context.Context, providerLabel string, res settlem
 			Str("provider", providerLabel).
 			Msg("payment.late: payment captured for an order that is no longer payable; refund required")
 	}
+	if res.reversed {
+		logger.Warn().
+			Str("order_id", cart.UUIDString(order.ID)).
+			Str("payment_id", cart.UUIDString(res.payment.ID)).
+			Str("tenant_id", cart.UUIDString(order.TenantID)).
+			Str("order_status", string(order.Status)).
+			Str("provider", providerLabel).
+			Msg("payment.reversed: the provider cancelled a payment that was already captured; do not ship before it is clear")
+	}
 	h.Events.DispatchLogged(ctx, res.events...)
 }
+
+// reviewHold is how long an order waits for the provider's decision about a card.
+// Midtrans decides by the next day.
+const reviewHold = 48 * time.Hour
+
+// replayPending is how long a callback that is being handled keeps its repetition away.
+// When the process dies meanwhile, the provider's next try must come through.
+const replayPending = 2 * time.Minute
 
 // paymentTransitionAllowed decides whether a callback changes the payment.
 // PAID is applied unless the payment is already PAID, PARTIALLY_REFUNDED or

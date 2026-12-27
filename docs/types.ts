@@ -408,6 +408,8 @@ export interface CheckoutRequest {
   paymentMethod: PaymentMethod;
   /** At most 500 characters. */
   notes?: string;
+  /** The total the shopper saw. A higher one is 409 PRICE_CHANGED. */
+  expectedTotal?: number;
 }
 
 export interface CheckoutResponse {

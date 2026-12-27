@@ -193,6 +193,32 @@ func (q *Queries) ListProductImages(ctx context.Context, arg ListProductImagesPa
 	return items, nil
 }
 
+const listUsedMediaURLs = `-- name: ListUsedMediaURLs :many
+SELECT i.url FROM product_images i WHERE i.url = ANY($1::text[])
+UNION SELECT r.url FROM review_photos r WHERE r.url = ANY($1::text[])
+UNION SELECT p.thumbnail FROM products p WHERE p.thumbnail = ANY($1::text[])
+`
+
+func (q *Queries) ListUsedMediaURLs(ctx context.Context, urls []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listUsedMediaURLs, urls)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var url string
+		if err := rows.Scan(&url); err != nil {
+			return nil, err
+		}
+		items = append(items, url)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockProductForImages = `-- name: LockProductForImages :one
 SELECT id, slug, thumbnail FROM products WHERE id = $1 AND tenant_id = $2 FOR UPDATE
 `

@@ -29,10 +29,14 @@ WITH base AS (
            b.id   AS brand_id,
            b.name AS brand_name,
            b.slug AS brand_slug,
-           COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS total_stock,
-           COALESCE((SELECT COUNT(*) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS variant_count,
-           (SELECT v.sku FROM product_variants v WHERE v.product_id = p.id ORDER BY v.sku NULLS LAST LIMIT 1) AS primary_sku
+           COALESCE(v.total_stock, 0)::int AS total_stock,
+           COALESCE(v.variant_count, 0)::int AS variant_count,
+           COALESCE(v.primary_sku, '')::text AS primary_sku
     FROM products p
+    LEFT JOIN (
+        SELECT x.product_id, SUM(x.stock) AS total_stock, COUNT(*) AS variant_count, MIN(x.sku)::text AS primary_sku
+        FROM product_variants x WHERE x.tenant_id = sqlc.arg(tenant_id) GROUP BY x.product_id
+    ) v ON v.product_id = p.id
     LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
     LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
     WHERE p.tenant_id = sqlc.arg(tenant_id)
@@ -79,10 +83,14 @@ WITH base AS (
            b.id   AS brand_id,
            b.name AS brand_name,
            b.slug AS brand_slug,
-           COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS total_stock,
-           COALESCE((SELECT COUNT(*) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS variant_count,
-           (SELECT v.sku FROM product_variants v WHERE v.product_id = p.id ORDER BY v.sku NULLS LAST LIMIT 1) AS primary_sku
+           COALESCE(v.total_stock, 0)::int AS total_stock,
+           COALESCE(v.variant_count, 0)::int AS variant_count,
+           COALESCE(v.primary_sku, '')::text AS primary_sku
     FROM products p
+    LEFT JOIN (
+        SELECT x.product_id, SUM(x.stock) AS total_stock, COUNT(*) AS variant_count, MIN(x.sku)::text AS primary_sku
+        FROM product_variants x WHERE x.tenant_id = sqlc.arg(tenant_id) GROUP BY x.product_id
+    ) v ON v.product_id = p.id
     LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
     LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
     WHERE p.tenant_id = sqlc.arg(tenant_id)
@@ -334,6 +342,35 @@ INSERT INTO product_variants (product_id, sku, price, stock, attributes, weight_
 SELECT sqlc.arg(product_id), sqlc.narg(sku), sqlc.arg(price), sqlc.arg(stock), sqlc.arg(attributes), sqlc.narg(weight_gram)::int
 WHERE EXISTS (SELECT 1 FROM products WHERE products.id = sqlc.arg(product_id) AND products.tenant_id = sqlc.arg(tenant_id))
 RETURNING id;
+
+-- name: AdminFollowProductPrice :exec
+-- Gives the variants that cost what the product did the new price of the product. The
+-- cart charges the price of the variant.
+UPDATE product_variants v SET price = sqlc.arg(new_price)
+FROM (
+  SELECT x.id FROM product_variants x
+  WHERE x.product_id = sqlc.arg(product_id) AND x.tenant_id = sqlc.arg(tenant_id) AND x.price = sqlc.arg(old_price)
+  ORDER BY x.id FOR NO KEY UPDATE
+) same
+WHERE v.id = same.id;
+
+-- name: AdminLockVariantStock :one
+SELECT stock FROM product_variants
+WHERE id = sqlc.arg(id) AND product_id = sqlc.arg(product_id) AND tenant_id = sqlc.arg(tenant_id)
+FOR NO KEY UPDATE;
+
+-- name: AdminSoldSince :one
+-- Whether orders of the last 12 hours, counted back from the newest, took exactly qty
+-- pieces of a variant. Then its stock was qty higher when somebody opened a form.
+SELECT EXISTS (
+  SELECT 1 FROM (
+    SELECT sum(r.qty) OVER (ORDER BY r.created_at DESC, r.id DESC) AS sold
+    FROM inventory_reservations r
+    WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.variant_id = sqlc.arg(variant_id)
+      AND r.status IN ('RESERVED', 'COMMITTED') AND r.created_at > now() - interval '12 hours'
+  ) newest
+  WHERE newest.sold = sqlc.arg(qty)::bigint
+)::boolean AS sold;
 
 -- name: AdminUpdateProductVariant :one
 UPDATE product_variants

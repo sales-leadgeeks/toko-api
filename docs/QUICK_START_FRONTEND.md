@@ -148,7 +148,7 @@ export async function mergeCart(guestCartId: string) {
 - Changing and removing a line answers with the whole cart, so replace your copy with the answer.
 - `POST /carts/{id}/apply-voucher` with `{code}` answers `400` with `VOUCHER_INVALID`, `VOUCHER_MIN_SPEND` or
   `VOUCHER_ALREADY_USED`. A cart has one voucher.
-- Once a cart belongs to a customer, changes need that customer's token.
+- Send the token with every cart request of a signed-in customer. A token that is no longer valid is `401`: refresh it.
 
 ## 5. Checkout
 

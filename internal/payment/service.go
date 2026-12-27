@@ -252,8 +252,10 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 	if amount > 0 && amount != expectedAmount {
 		return zero, fmt.Errorf("amount mismatch: got %d expected %d", amount, expectedAmount)
 	}
+	reference := ""
 	existing, err := s.Q.GetLatestPaymentByOrder(ctx, orderUUID)
 	if err == nil {
+		reference = nextReference(orderID, time.Now())
 		if existing.Status == dbgen.PaymentStatusPAID {
 			return zero, errNotPayable(dbgen.OrderStatusPAID)
 		}
@@ -286,6 +288,7 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 
 	req := IntentRequest{
 		OrderID:         orderID,
+		Reference:       reference,
 		Amount:          expectedAmount,
 		Channel:         channel,
 		ExpiresAtSec:    int(ttl.Seconds()),
@@ -326,6 +329,8 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 		Amount:          pgtype.Int8{Int64: expectedAmount, Valid: true},
 		ExpiresAt:       expiresAt,
 		TenantID:        order.TenantID,
+
+		ProviderReference: pgtype.Text{String: resp.Reference, Valid: resp.Reference != ""},
 	}
 	payment, err := s.storePayment(ctx, params, payload)
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -129,17 +130,31 @@ func Keep(ctx context.Context, q *dbgen.Queries, stored ...Stored) error {
 func (s *Service) DeleteLeftovers(ctx context.Context) (deleted int, err error) {
 	const batch = 50
 	for {
-		var done int
+		var done, removed int
 		err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 			q := s.Q.WithTx(tx)
 			keys, err := q.ListDueMediaDeletions(ctx, batch)
 			if err != nil || len(keys) == 0 {
 				return err
 			}
-			for _, key := range keys {
+			urls := make([]string, len(keys))
+			for i, key := range keys {
+				urls[i] = s.Storage.URL(key)
+			}
+			// Releases before the media library save the pictures of a product by deleting
+			// and adding all of them, which lists files that are still shown.
+			used, err := q.ListUsedMediaURLs(ctx, urls)
+			if err != nil {
+				return err
+			}
+			for i, key := range keys {
+				if slices.Contains(used, urls[i]) {
+					continue
+				}
 				if err := s.Storage.Delete(ctx, key); err != nil {
 					return err // the whole batch comes again; deleting twice does no harm
 				}
+				removed++
 			}
 			_, err = q.KeepMediaObjects(ctx, keys)
 			done = len(keys)
@@ -148,7 +163,7 @@ func (s *Service) DeleteLeftovers(ctx context.Context) (deleted int, err error) 
 		if err != nil {
 			return deleted, fmt.Errorf("delete media: %w", err)
 		}
-		deleted += done
+		deleted += removed
 		if done < batch {
 			return deleted, nil
 		}

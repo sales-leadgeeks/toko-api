@@ -434,6 +434,10 @@ func buildUpdateParams(code string, payload voucherPayload, defaultPriority int)
 		Combinable:   params.Combinable,
 		Priority:     params.Priority,
 		PerUserLimit: params.PerUserLimit,
+
+		SetProducts:   payload.ProductIDs != nil,
+		SetCategories: payload.CategoryIDs != nil,
+		SetBrands:     payload.BrandIDs != nil,
 	}, nil
 }
 

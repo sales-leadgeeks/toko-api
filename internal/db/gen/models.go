@@ -725,20 +725,21 @@ type PasswordReset struct {
 }
 
 type Payment struct {
-	ID              pgtype.UUID        `json:"id"`
-	OrderID         pgtype.UUID        `json:"order_id"`
-	Provider        pgtype.Text        `json:"provider"`
-	Status          PaymentStatus      `json:"status"`
-	ProviderPayload []byte             `json:"provider_payload"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
-	Channel         pgtype.Text        `json:"channel"`
-	IntentToken     pgtype.Text        `json:"intent_token"`
-	RedirectUrl     pgtype.Text        `json:"redirect_url"`
-	Amount          pgtype.Int8        `json:"amount"`
-	ExpiresAt       pgtype.Timestamptz `json:"expires_at"`
-	TenantID        pgtype.UUID        `json:"tenant_id"`
-	RefundedAmount  int64              `json:"refunded_amount"`
+	ID                pgtype.UUID        `json:"id"`
+	OrderID           pgtype.UUID        `json:"order_id"`
+	Provider          pgtype.Text        `json:"provider"`
+	Status            PaymentStatus      `json:"status"`
+	ProviderPayload   []byte             `json:"provider_payload"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	Channel           pgtype.Text        `json:"channel"`
+	IntentToken       pgtype.Text        `json:"intent_token"`
+	RedirectUrl       pgtype.Text        `json:"redirect_url"`
+	Amount            pgtype.Int8        `json:"amount"`
+	ExpiresAt         pgtype.Timestamptz `json:"expires_at"`
+	TenantID          pgtype.UUID        `json:"tenant_id"`
+	RefundedAmount    int64              `json:"refunded_amount"`
+	ProviderReference pgtype.Text        `json:"provider_reference"`
 }
 
 type PaymentEvent struct {

@@ -104,6 +104,10 @@ var bestEffort = []struct{ query, on, why string }{
 	{"SELECT c.id,c.name", "/admin/flash-sales/", "the sale has changed; the answer is shorter"},
 	{"AdminGetOrderStatus", "/orders/bulk/", "the answer lists the order as failed"},
 	{"AdminUpdateOrderStatusIfAllowed", "/orders/bulk/", "the answer lists the order as failed"},
+	{"IsOrderRefunded", "/orders/bulk/", "the answer lists the order as failed"},
+	{"GetUserByEmail", "/auth/register", "the confirmation mail; the customer can ask for another"},
+	{"CreateEmailVerification", "/auth/register", "as above"},
+	{"GetStoreForMail", "/auth/register", "the mail is signed with a general name"},
 	{"SELECT id, kind, idem_key", "/queue/dlq/replay", "the answer lists the task as failed"},
 	{"SELECT COUNT(*) FROM queue_dlq", "/queue/stats", "only refreshes a metric"},
 }

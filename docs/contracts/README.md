@@ -43,9 +43,9 @@ explain what it cannot show: rules, limits and the order of steps. Where the two
 
 ### The store
 
-`X-Tenant-ID: <id of the store>` names the store. Send it with every request. Without it the request
-goes to the default store of the server. A value that is not a UUID is `400 MISSING_TENANT` on most public
-endpoints and `401 UNAUTHORIZED` on those for signed-in users. `GET /storefront/config` answers with the id and
+`X-Tenant-ID: <id of the store>` names the store. Send it with every request. Without it, a subdomain of the
+shop's domain selects the store with that slug, and any other host the default store of the server. A value that is not a UUID is `400 MISSING_TENANT` on most public
+endpoints, an empty list on those of products, categories, brands and recommendations, and `401 UNAUTHORIZED` on those for signed-in users. `GET /storefront/config` answers with the id and
 the name of the store in use, or `404` for a store that does not exist.
 
 ### Access token
@@ -189,7 +189,7 @@ The lists of support tickets and the staff lists of customers and inventory answ
 
 | Limit | Requests | Setting |
 |---|---|---|
-| All callers together | 1200 in 60 s | `RATE_LIMIT_GLOBAL` |
+| All guests together | 1200 in 60 s | `RATE_LIMIT_GLOBAL` |
 | One IP address | 240 in 60 s | `RATE_LIMIT_IP` |
 | One signed-in user, or one address of guests | 120 in 60 s | `RATE_LIMIT_USER` |
 | Login, password reset, email resend and two-factor together, per address | 10 in 300 s | `RATE_LIMIT_LOGIN` |
@@ -200,12 +200,13 @@ The lists of support tickets and the staff lists of customers and inventory answ
 | Newsletter subscription, per email address | 5 in 3600 s | `RATE_LIMIT_NEWSLETTER_ADDRESS` |
 | Test push, per user | 5 in 60 s | `RATE_LIMIT_PUSH_TEST` |
 | Helpful votes, per user | 30 in 60 s | `RATE_LIMIT_VOTE` |
+| Shipping quotes, per user or address | 30 in 60 s | `RATE_LIMIT_SHIPPING_QUOTE` |
 | Product views, per user or address | 60 in 60 s | `RATE_LIMIT_PRODUCT_VIEW` |
 | Experiment exposures, per user or address | 60 in 60 s | `RATE_LIMIT_EXPOSURE` |
 | Callbacks of payment providers and couriers, per address | 3000 in 60 s | `RATE_LIMIT_CALLBACK` |
 
 These are the defaults. `<setting>_MAX` and `<setting>_WINDOW_SEC` change them. Every request except the callbacks counts
-towards the first three. Admin endpoints have no limit of their own. Without Redis nothing is limited.
+towards the first three, a refused one towards none. One address can have 8 uploads under way. Admin endpoints have no limit of their own. Without Redis nothing is limited.
 
 The headers `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (Unix seconds) describe the
 last limit that was checked. A browser on another origin can read them and `Retry-After`.

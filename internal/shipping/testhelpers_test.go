@@ -80,6 +80,8 @@ func (m *mockQueries) GetOrderByTenant(ctx context.Context, arg dbgen.GetOrderBy
 	return dbgen.GetOrderByTenantRow{ID: order.ID, UserID: order.UserID, Status: order.Status, CreatedAt: order.CreatedAt}, nil
 }
 
+func (m *mockQueries) IsOrderRefunded(context.Context, pgtype.UUID) (bool, error) { return false, nil }
+
 func (m *mockQueries) GetShipmentByOrder(ctx context.Context, orderID pgtype.UUID) (dbgen.GetShipmentByOrderRow, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -15,6 +15,7 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/db/txretry"
 	"github.com/noah-isme/backend-toko/internal/mail"
 )
 
@@ -93,8 +94,8 @@ func (s *Service) Save(ctx context.Context, user pgtype.UUID, p Preferences) err
 // its last owner.
 func (s *Service) Delete(ctx context.Context, user pgtype.UUID) error {
 	var account dbgen.LockUserForDeletionRow
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		q := s.Q.WithTx(tx)
+	// Two people who reviewed the same products can meet in their ratings.
+	err := s.inTx(ctx, func(q *dbgen.Queries) error {
 		var err error
 		account, err = q.LockUserForDeletion(ctx, user)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -184,4 +185,11 @@ func (s *Service) Export(ctx context.Context, user pgtype.UUID) (map[string]any,
 		return nil, common.ErrNotFound("user not found")
 	}
 	return data, err
+}
+
+// inTx runs f in one transaction, and again after a deadlock.
+func (s *Service) inTx(ctx context.Context, f func(*dbgen.Queries) error) error {
+	return txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
+		return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error { return f(s.Q.WithTx(tx)) })
+	})
 }

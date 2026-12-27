@@ -126,8 +126,9 @@ SELECT s.id,
        s.user_id,
        s.product_id,
        s.variant_id,
-       -- Mail goes to confirmed addresses only; the others see the alert in the app.
-       (CASE WHEN u.email_verified_at IS NULL THEN '' ELSE u.email END)::text AS user_email,
+       -- Anybody can open a store and register a stranger's address there. Mail about
+       -- products of such a store needs a confirmed address; the app shows the alert.
+       (CASE WHEN u.email_verified_at IS NULL AND s.tenant_id IS DISTINCT FROM sqlc.arg(home) THEN '' ELSE u.email END)::text AS user_email,
        u.name AS user_name,
        p.title AS product_title,
        p.slug AS product_slug,
@@ -157,8 +158,9 @@ SELECT s.id,
        s.product_id,
        s.variant_id,
        s.price_at_subscribe,
-       -- Mail goes to confirmed addresses only; the others see the alert in the app.
-       (CASE WHEN u.email_verified_at IS NULL THEN '' ELSE u.email END)::text AS user_email,
+       -- Anybody can open a store and register a stranger's address there. Mail about
+       -- products of such a store needs a confirmed address; the app shows the alert.
+       (CASE WHEN u.email_verified_at IS NULL AND s.tenant_id IS DISTINCT FROM sqlc.arg(home) THEN '' ELSE u.email END)::text AS user_email,
        u.name AS user_name,
        p.title AS product_title,
        p.slug AS product_slug,

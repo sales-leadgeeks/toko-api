@@ -56,6 +56,8 @@ type TxBeginner interface {
 type Dispatcher struct {
 	Pool TxBeginner
 	Q    *dbgen.Queries
+	// Home is the operator's own store.
+	Home pgtype.UUID
 	// Mailer, when set, is kicked after a Flush commits queued emails.
 	Mailer Kicker
 	// OnError receives non-fatal errors (retention pruning failures).
@@ -243,6 +245,7 @@ func (d *Dispatcher) Flush(ctx context.Context) (Result, error) {
 				TenantID:  ev.TenantID,
 				ProductID: ev.ProductID,
 				MaxRows:   int32(limit + 1),
+				Home:      d.Home,
 			})
 			if err != nil {
 				return Result{}, fmt.Errorf("alerts: list back-in-stock subscriptions: %w", err)
@@ -253,6 +256,7 @@ func (d *Dispatcher) Flush(ctx context.Context) (Result, error) {
 				TenantID:  ev.TenantID,
 				ProductID: ev.ProductID,
 				MaxRows:   int32(limit + 1),
+				Home:      d.Home,
 			})
 			if err != nil {
 				return Result{}, fmt.Errorf("alerts: list price-drop subscriptions: %w", err)

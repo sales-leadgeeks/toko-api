@@ -217,7 +217,7 @@ GET /api/v1/products/{slug}/related
 ```
 
 **Response:** `200 OK` with up to 8 products of the same category, newest first, without the product itself. The
-fields are those of 2.3, but `stock`, `rating` and `reviewCount` are always 0 here, and category and brand are left out.
+fields are those of 2.3, without category and brand.
 An unknown product is `404 NOT_FOUND`.
 
 ---

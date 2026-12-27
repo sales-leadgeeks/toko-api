@@ -14,11 +14,12 @@ and Redis 7.
 | Logs, one JSON object per line | `journalctl -u toko-api -o cat`, `journalctl -u toko-worker -o cat` |
 | Health | `GET /health/ready` and `/health/live` on the API, `/health/live` on the worker's port 8081 |
 
-The commands below use `DATABASE_URL`. To set it on the host:
+The commands below use `DATABASE_URL` and `REDIS_URL`. To set them on the host:
 
 ```sh
 cd /opt/toko-api
 export DATABASE_URL=$(sed -n 's/^DATABASE_URL=//p' .env | tail -n 1 | tr -d "\"'")
+export REDIS_URL=$(sed -n 's/^REDIS_URL=//p' .env | tail -n 1 | tr -d "\"'")
 ```
 
 `<tenant>` in a query is the id of the store: `SELECT id, slug FROM tenants;`. Requests to
@@ -106,7 +107,7 @@ A breaker stops calls to a service that fails and lets one through now and then.
 | `payment-midtrans`, `payment-xendit` | [Payment provider outage](#payment-provider-outage) | |
 | `shipping-rates` | Shipping quotes fail unless they are cached, so customers cannot check out | RajaOngkir, `RAJAONGKIR_API_KEY` |
 | `shipping-track` | The worker does not poll parcels; it goes on afterwards | RajaOngkir |
-| `webhook-delivery` | Outbound webhooks to **all** endpoints fail and are tried again, also when only one endpoint is down | Failed deliveries by `endpointId`; switch the broken endpoint off with `PUT /api/v1/admin/webhooks/{id}` |
+| `webhook-delivery` | Outbound webhooks to the endpoint that is down fail and are tried again; the others go on. Every endpoint has a breaker of its own, and the metric is that of the endpoint called last | Failed deliveries by `endpointId`; switch the broken endpoint off with `PUT /api/v1/admin/webhooks/{id}` |
 | `media-storage` | Image uploads fail | The bucket and its keys |
 
 An open breaker closes by itself. A state that does not change may also mean that nobody calls
@@ -169,16 +170,16 @@ Alerts: `HighQueueFailureRate`, `DLQSizeHighWarn`, `DLQSizeHighCrit`, `WebhookP9
 outbound webhooks (`webhook-delivery`) from queues in Redis.
 
 **Mail and pushes.** A task that failed `QUEUE_MAX_ATTEMPTS` (8) times becomes a dead letter in
-the table `queue_dlq`. The attempts take about half a minute, so even a short outage of the mail
+the table `queue_dlq`. The attempts take about half an hour, so a longer outage of the mail
 server leaves dead letters.
 
 1. `GET /api/v1/admin/queue/dlq?kind=email-delivery` shows them with a short `lastError`. The full
    error is in the worker's log; search for the `event_id`.
 2. Remove the cause. `GET /api/v1/admin/queue/stats?kind=email-delivery` shows how much waits.
 3. Send them again: `POST /api/v1/admin/queue/dlq/replay` with `{"kind": "email-delivery", "limit": 50}`
-   or `{"ids": ["..."]}`. A replayed task has one attempt; when it fails it is a dead letter
-   again. The text and the recipient are read again from the event, so nobody else gets the mail.
-4. Nothing deletes dead letters by itself. Delete those that are no longer useful:
+   or `{"ids": ["..."]}`. A replayed task gets all its attempts again; when they fail it is a
+   dead letter again. The text and the recipient are read again from the event, so nobody else gets the mail.
+4. The job `housekeeping` deletes dead letters after `QUEUE_DLQ_RETENTION_DAYS` (90). To delete some earlier:
    `DELETE FROM queue_dlq WHERE kind = 'email-delivery' AND created_at < now() - interval '7 days';`
 
 What is not repeated and only logged as a warning: mail to an address the server refuses, pushes
@@ -231,10 +232,17 @@ for b in api worker migrate; do cp -p bin/$b.prev bin/$b.tmp && mv bin/$b.tmp bi
 sudo systemctl restart toko-api toko-worker
 curl -fsS -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$(sed -n 's/^PORT=//p' .env | tail -1 | grep . || echo 8080)/health/ready"
 ```
-Then revert the commit on `main`, or the next push releases it again.
+Then bring `main` in line, or the next push releases it again. Keep the migrations, the deploy script and the workflow:
+the schema stays, and an older `migrate` that does not know its version stops the deploy.
+```sh
+git revert --no-commit -m 1 <merge commit>
+git checkout HEAD -- migrations deploy .github
+go test ./... && git commit && git push
+```
 
 After a rollback to the release that ended with migration 000070, links in password reset and confirmation mails of the newer release stop
-working: customers ask for a new mail. Order numbers go on in the older, lower range of the day.
+working: customers ask for a new mail. A payment through the second or a later Midtrans link of an order is refused by the
+older release (`400 INVALID_ORDER_ID` in the provider's dashboard): confirm it by hand. Order numbers go on in the older, lower range of the day.
 
 **Settings** (GitHub environment `production`): `DEPLOY_HEALTH_PORT` when the API's port is not `PORT` of `/opt/toko-api/.env` (default 8080); `DEPLOY_KNOWN_HOSTS` with the host's public keys (`ssh-keyscan -p <port> <host>`, compared with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host). The deploy user needs `sudo systemctl restart` and `is-active` for both services, and `curl` or `wget` on the host.
 
@@ -246,7 +254,8 @@ The running release keeps serving. On the host:
    `Dirty database version N` names the file that failed. Every later `up` refuses to run until
    this is resolved.
 2. **`canceling statement due to lock timeout`:** another transaction held a table for more than
-   5 seconds. Nothing of file N was applied. `./bin/migrate.new force <N-1>`.
+   5 seconds, six times in a row with pauses of 10 seconds. `./bin/migrate.new force <N-1>`. A file with several
+   transactions (000077, 000095, 000101) may be applied in part; running it again is safe.
 3. **An index was being built** (`CREATE INDEX CONCURRENTLY`): an unfinished index may remain,
    and a second run would keep it. Find and drop it, then `./bin/migrate.new force <N-1>`:
    ```sql
@@ -284,6 +293,7 @@ Alerts: `PeriodicJobStalled`, `PeriodicJobFailing`, `PeriodicJobsMissing`, `Peri
 | `cart_reminders` | 10 min | Reminds customers of carts; needs `CART_REMINDERS_ENABLED` |
 | `loyalty` | 5 min | Gives and takes back points; needs `LOYALTY_PROGRAM_ENABLED` |
 | `recommendation_pairs` | 1 h | Counts products bought and looked at together; needs `RECOMMENDATIONS_V2_ENABLED` |
+| `refunds` | 1 h | Asks the payment providers about [refunds that are under way](#refunds-that-fail-later) |
 | `housekeeping` | 1 h | Deletes data whose period has ended ([DATA_PROTECTION.md](DATA_PROTECTION.md)) |
 | `product_sales_refresh` | 5 min | [Popularity](#popularity-refresh-job-product_sales) |
 | `outbox_relay` | 15 s | [Outbox relay](#outbox-relay) |
@@ -362,6 +372,26 @@ by provider and the provider's dashboard.
 ## Cancelled paid orders
 Cancelling a `PAID` order (`PATCH /api/v1/admin/orders/{id}/status` with `CANCELLED`) returns its stock and flash-sale quota in the same transaction and never calls the payment provider. The captured payment stays `PAID` until staff have refunded it.
 Refund and record it as for a [late payment](#late-payments).
+
+A transfer proof can also be left behind when the customer cancels: the log line and the event `payment.proof_unreviewed`
+(`source: customer`) name the order. Check the bank statement and send the money back if it arrived.
+
+## Refunds that fail later
+A provider can accept a refund (`PENDING`) and give it up days later, for example because the account is closed. The refund
+is recorded at once; the worker job `refunds` asks the provider every hour (`JOB_REFUNDS_INTERVAL_SEC`) for up to 60 days. When it failed:
+- The return is `APPROVED` again with a failed refund, and the payment has the amount back. Staff with `refunds:write` get
+  the notification `refund.failed`, the log has `refund.failed`, and the alert `PaymentRefundNeeded` fires with the reason `refund_failed`.
+- Repeat the refund on the return, or pay the customer by hand and send `{"method": "manual"}`. The customer was told that the
+  money is on its way, so write to them.
+- `refund follow-up: the gateway did not tell` for days: look the refund up in the provider's dashboard.
+
+## Payments under review or taken back
+- **Under review:** Midtrans has the money of a card but its fraud check asks somebody to decide (`capture` with `challenge`). The
+  order waits up to 48 hours instead of expiring. Accept or deny the payment in the Midtrans dashboard; the next
+  notification settles or ends the order.
+- **Taken back:** the log line `payment.reversed` means that a captured payment was cancelled or charged back at the provider.
+  Nothing changes by itself. Do not ship the order before it is clear; cancel it with
+  `PATCH /api/v1/admin/orders/{id}/status` if the money is gone.
 
 ## Payment amount mismatch
 Alert `PaymentAmountMismatch` (`toko_payment_amount_mismatch_total{provider}`): a `PAID` callback with a valid signature was refused with `400 AMOUNT_MISMATCH`, because its amount is missing or is not the amount the payment was created with. Nothing was changed: the order is still unpaid here and expires as usual. The counter increases on every delivery, and providers retry a refused callback, so one payment can count several times.
@@ -539,7 +569,7 @@ similar titles 100 to 120 ms; both grow with the number of products.
 
 ## Migrations
 
-### Migrations 000071-000099 (vouchers to order indexes)
+### Migrations 000071-000104 (vouchers to order indexes)
 
 All of them only add to the schema and are compatible with the previous binaries.
 
@@ -560,7 +590,9 @@ All of them only add to the schema and are compatible with the previous binaries
 | 000089, 000092 | nullable or constant-default columns on `support_tickets`, `user_privacy_preferences` and `carts`, new table `marketing_messages` | ACCESS EXCLUSIVE on the three tables, milliseconds |
 | 000090, 000091, 000094, 000095 | new tables for recommendations, experiments, loyalty programs and bundles | their foreign keys lock the tables they point to (`tenants`, `users`, `products`, `product_variants`, `orders`, `carts`) against writes, milliseconds; 000095 one table at a time |
 | 000100 | nullable `bundles.deleted_at` | ACCESS EXCLUSIVE on `bundles`, milliseconds |
-| 000101 | new table `product_ratings`, filled from `reviews` and kept by a trigger | `reviews` against writes while the ratings are added up: about 0.4 s for 230 000 reviews |
+| 000101 | new table `product_ratings`, filled from `reviews` and kept by a trigger | `reviews` against writes while the ratings are added up: 1 to 3 s for 230 000 reviews |
+| 000103 | index on `domain_events` for the events that hold a customer's mail address | built `CONCURRENTLY`; writes continue |
+| 000104 | nullable `payments.provider_reference` | ACCESS EXCLUSIVE on `payments`, milliseconds |
 | 000072, 000074, 000076, 000079, 000080, 000084, 000093, 000096-000099, 000102 | indexes on `voucher_usages`, `orders`, `loyalty_transactions`, `payments`, `refunds`, `domain_events`, `carts`, `shipments`, `payment_events` and `reviews` | built `CONCURRENTLY`; writes continue |
 
 After 000086 the worker writes the search text of all products once, 500 at a time, together with the popularity refresh (`PRODUCT_SALES_REFRESH_SEC`; not when that is `0`). Until then the search finds older products by title and description only. Progress: `SELECT count(*) FROM products WHERE search_version IS NULL`.

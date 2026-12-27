@@ -261,6 +261,20 @@ func (s *Service) addItem(ctx context.Context, cartID string, productID string, 
 		}
 	}
 	return s.edit(ctx, cartID, strict, func(s *Service, cart dbgen.Cart) error {
+		if !vID.Valid {
+			// Product cards and flash sales add a product without naming a variant, but
+			// an order needs one.
+			variants, err := s.Q.ListVariantsByProduct(ctx, pID)
+			if err != nil {
+				return fmt.Errorf("list variants: %w", err)
+			}
+			if len(variants) > 1 {
+				return &common.AppError{HTTPStatus: http.StatusBadRequest, Code: "VARIANT_REQUIRED", Message: "pilih varian di halaman produk terlebih dahulu"}
+			}
+			if len(variants) == 1 {
+				vID = variants[0].ID
+			}
+		}
 		return s.addLine(ctx, cart, pID, vID, qty, campaignID)
 	})
 }
@@ -501,8 +515,8 @@ func (s *Service) Merge(ctx context.Context, guestCartID string, userID string) 
 			return err
 		}
 		merged = uuidString(userCart.ID)
-		if guestCart.ID == userCart.ID {
-			return nil
+		if guestCart.ID == userCart.ID || guestCart.UserID.Valid && !guestCart.ExpiresAt.Time.After(s.now()) {
+			return nil // merged before
 		}
 		return s.merge(ctx, guestCart, userCart, uID)
 	})

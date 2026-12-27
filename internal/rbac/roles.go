@@ -176,3 +176,14 @@ func (r Role) Rank() int {
 	}
 	return len(AllRoles())
 }
+
+// RolesWith returns the database names of the roles that hold p.
+func RolesWith(p Permission) []string {
+	var roles []string
+	for _, role := range AllRoles() {
+		if role.Has(p) {
+			roles = append(roles, role.DB())
+		}
+	}
+	return roles
+}

@@ -14,6 +14,11 @@ ORDER BY delete_after
 LIMIT sqlc.arg(batch)
 FOR UPDATE SKIP LOCKED;
 
+-- name: ListUsedMediaURLs :many
+SELECT i.url FROM product_images i WHERE i.url = ANY(sqlc.arg(urls)::text[])
+UNION SELECT r.url FROM review_photos r WHERE r.url = ANY(sqlc.arg(urls)::text[])
+UNION SELECT p.thumbnail FROM products p WHERE p.thumbnail = ANY(sqlc.arg(urls)::text[]);
+
 -- name: AddReviewPhoto :exec
 -- The review was created in the same transaction.
 INSERT INTO review_photos (review_id, position, url, width, height, variants, storage_files)

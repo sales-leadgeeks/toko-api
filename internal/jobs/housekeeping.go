@@ -98,11 +98,11 @@ func (j *HousekeepingJob) Run(ctx context.Context) (Result, error) {
 		}
 		res.Add("failed_tasks_deleted", int(deleted))
 	}
-	deleted, err = j.Q.DeleteOldGuestCarts(ctx, at(now.Add(-guestCartRetention)))
+	deleted, err = j.Q.DeleteOldGuestCartLines(ctx, at(now.Add(-guestCartRetention)))
 	if err != nil {
 		return res, fmt.Errorf("housekeeping: guest carts: %w", err)
 	}
-	res.Add("guest_carts_deleted", int(deleted))
+	res.Add("guest_cart_lines_deleted", int(deleted))
 	if j.Media != nil {
 		deleted, err := j.Media.DeleteLeftovers(ctx)
 		res.Add("media_files_deleted", deleted)

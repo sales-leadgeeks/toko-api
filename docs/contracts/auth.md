@@ -100,7 +100,8 @@ Content-Type: application/json
 
 **Errors:** `401 INVALID_CREDENTIALS`; `401 TWO_FACTOR_REQUIRED` for an account
 with two-factor sign-in (see 1.13); `429 RATE_LIMIT_EXCEEDED` (10 attempts in
-5 minutes from one address, or 20 in 15 minutes for one account).
+5 minutes from one address, or 50 wrong passwords in 15 minutes for one account;
+an address where the account is signed in already is not stopped by the second).
 
 Login checks only the account, not the store: a user who is not a member of the store can sign in, and
 then gets `403 TENANT_FORBIDDEN` from the endpoints of the store.

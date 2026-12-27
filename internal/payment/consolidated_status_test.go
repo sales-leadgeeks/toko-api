@@ -55,7 +55,7 @@ func TestConsolidatedStatusRefundPending(t *testing.T) {
 
 // The reasons are label values of an alerting metric: pin their spelling.
 func TestRefundNeededReasons(t *testing.T) {
-	want := []string{"order_not_payable", "order_cancelled"}
+	want := []string{"order_not_payable", "order_cancelled", "refund_failed"}
 	if !slices.Equal(obs.RefundNeededReasons, want) {
 		t.Fatalf("obs.RefundNeededReasons = %v, want %v", obs.RefundNeededReasons, want)
 	}

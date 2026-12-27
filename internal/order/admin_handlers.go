@@ -29,6 +29,7 @@ import (
 type AdminOrderStore interface {
 	AdminGetOrderStatus(ctx context.Context, arg dbgen.AdminGetOrderStatusParams) (dbgen.OrderStatus, error)
 	AdminUpdateOrderStatusIfAllowed(ctx context.Context, arg dbgen.AdminUpdateOrderStatusIfAllowedParams) (pgtype.UUID, error)
+	IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (bool, error)
 }
 
 // AdminHandler provides administrative order management endpoints.
@@ -102,6 +103,11 @@ func (h *AdminHandler) changeStatus(ctx context.Context, tenantID, orderID pgtyp
 	}
 	if !isAllowedTransition(current, target) {
 		return common.NewAppError("INVALID_STATE", "cannot transition to equal or previous state", http.StatusConflict, nil)
+	}
+	if target == dbgen.OrderStatusPACKED {
+		if err := reservation.NotRefunded(ctx, h.Q, orderID); err != nil {
+			return err
+		}
 	}
 	if h.Shipments != nil {
 		if moved, err := h.Shipments.Advance(ctx, orderID, target); err != nil {

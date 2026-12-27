@@ -92,13 +92,6 @@ func optionalInt64(value *int64) pgtype.Int8 {
 	return pgtype.Int8{Int64: *value, Valid: true}
 }
 
-func optionalInt32(value *int32) pgtype.Int4 {
-	if value == nil {
-		return pgtype.Int4{}
-	}
-	return pgtype.Int4{Int32: *value, Valid: true}
-}
-
 func optionalBool(value *bool) pgtype.Bool {
 	if value == nil {
 		return pgtype.Bool{}

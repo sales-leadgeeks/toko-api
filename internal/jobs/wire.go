@@ -14,6 +14,8 @@ import (
 	"github.com/noah-isme/backend-toko/internal/loyalty"
 	"github.com/noah-isme/backend-toko/internal/marketing"
 	"github.com/noah-isme/backend-toko/internal/media"
+	"github.com/noah-isme/backend-toko/internal/payment"
+	"github.com/noah-isme/backend-toko/internal/platform"
 	"github.com/noah-isme/backend-toko/internal/recommendations"
 	"github.com/noah-isme/backend-toko/internal/resilience"
 	"github.com/noah-isme/backend-toko/internal/search"
@@ -39,7 +41,7 @@ const trackingJitter = 0.2
 
 // Names lists the jobs New schedules.
 func Names() []string {
-	return []string{CheckoutExpiryJobName, ShipmentTrackingJobName, SearchAlertsJobName, LowStockJobName, CartRemindersJobName, LoyaltyJobName, RecommendationPairsJobName, HousekeepingJobName}
+	return []string{CheckoutExpiryJobName, ShipmentTrackingJobName, SearchAlertsJobName, LowStockJobName, CartRemindersJobName, LoyaltyJobName, RecommendationPairsJobName, RefundsJobName, HousekeepingJobName}
 }
 
 // New builds the periodic job runner with the jobs of Names.
@@ -111,6 +113,7 @@ func New(d Deps) (*Runner, error) {
 			{Job: &RecommendationPairsJob{
 				Pairs: &recommendations.Pairs{Pool: d.Pool, Q: d.Queries}, Enabled: cfg.Features.RecommendationsV2,
 			}, Interval: cfg.JobRecommendationsInterval},
+			{Job: &RefundsJob{FollowUp: &platform.RefundFollowUp{Pool: d.Pool, Providers: payment.NewProviders(cfg, *logger), Logger: logger}}, Interval: cfg.JobRefundsInterval},
 			{Job: &HousekeepingJob{Q: d.Queries, AuditRetention: cfg.AuditLogRetention, FailedTaskRetention: cfg.QueueDLQRetention, Media: media.New(cfg, d.Pool, d.Queries)}, Interval: cfg.JobHousekeepingInterval},
 		},
 	}, nil

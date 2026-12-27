@@ -28,7 +28,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 |---|---|---|---|
 | W0-1 | Contract plan for the storefront | done | `docs/WEB_HANDOFF.md` |
 | W0-2 | Baseline gates | done | `1eb1c9d`; lint job in CI; build, vet, lint, unit, tenant guard and integration pass |
-| W0-3 | Contract check in CI | done | `cmd/api/contract_*_test.go`, `internal/testutil/openapitest`; no known mismatch left |
+| W0-3 | Contract check in CI | done | `internal/app/contract_*_test.go`, `internal/testutil/openapitest`; no known mismatch left |
 | M1a | Voucher evaluation, errors and release | done | migrations 000071-000072; `internal/voucher/evaluate_test.go`, `internal/checkout/voucher_test.go`, `internal/reservation/voucher_integration_test.go`, `TestCheckoutExpiryIntegration_ReservedVoucherReleased` |
 | M1b | Voucher reservation behind a flag, drift report | done | `VOUCHER_RESERVE_AT_CHECKOUT` (off); `TestConcurrentReservationsStayWithinTheLimit`; drift report; OP-04, OP-05 |
 | M2 | One order per checkout attempt | done | migrations 000073-000074; `internal/checkout/attempt_test.go`; OP-06 |
@@ -42,7 +42,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | C2 | Review helpful vote | done | migration 000078; `internal/reviews/reviews_test.go` |
 | C3 | Search: saved, suggestions, trending | done | migration 000081; `internal/search/search_test.go`; worker job `search_alerts` |
 | C4 | Storefront schemas compared with real responses | done | contract check without known mismatch; storefront real-API E2E 13 of 13 at `f336d39` |
-| S1 | Authorization and tenancy tests on every route | done | `cmd/api/access_matrix_test.go` with one entry per route in `access_routes_test.go`, `TestCartOwnership`; `tenant_guard` checks customer queries too |
+| S1 | Authorization and tenancy tests on every route | done | `internal/app/access_matrix_test.go` with one entry per route in `access_routes_test.go`, `TestCartOwnership`; `tenant_guard` checks customer queries too |
 | S2 | Session, reset, CSRF, CORS, limits, uploads, webhooks | done | `internal/auth/auth_integration_test.go`, `internal/security/*_test.go`, `internal/payment/proof_test.go`, `TestUploadProofIntegration`, `TestHttpClientTargets`; OP-10, OP-11, OP-12 |
 | S3 | Two-factor sign-in for staff | done | `STAFF_2FA_ENABLED` (off); migration 000082; `TestTwoFactorIntegration`, RFC 6238 vectors, contract scenario; OP-09 |
 | S4 | Error responses | done | `TestErrorAnswers`, `TestErrorAnswersHoldNoErrorText` |

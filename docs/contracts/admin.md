@@ -396,7 +396,7 @@ Content-Type: application/json
 Authorization: Bearer <admin_token>
 ```
 
-Replaces the voucher identified by its `code`. The request body uses the same shape as creation: a field that is left out gets the same default as on create, and the discount is validated as in 6.5 (`400 VALIDATION_ERROR` with `details.field`). The body needs a `code` too, but the one in the path counts; it cannot be changed.
+Replaces the voucher identified by its `code`. The request body uses the same shape as creation: a field that is left out gets the same default as on create, except `productIds`, `categoryIds` and `brandIds`, which stay (an empty list removes the restriction), and the discount is validated as in 6.5 (`400 VALIDATION_ERROR` with `details.field`). The body needs a `code` too, but the one in the path counts; it cannot be changed.
 
 **Response:** `200 OK`
 
@@ -560,6 +560,9 @@ audit-logged like other admin routes. Only orders of the caller's tenant can be 
 - `note`: optional, at most 500 characters, stored on the payment event.
 - `method`: optional, `transfer` (default) or `gateway`. It decides how a refund goes: money that came by transfer is
   returned by hand and recorded with `method: "manual"`, the rest goes through the provider.
+- `paymentId`: with `gateway`, the payment that was paid. Required when the order has several at the provider: without it
+  the answer is `409 PAYMENT_AMBIGUOUS` with `details.payments` (`paymentId`, `provider`, `reference`, `status`,
+  `createdAt`).
 
 **Response:** `200 OK`
 
@@ -1336,6 +1339,7 @@ enrolled into the tenant by this call. There is no invitation flow. A
 - `403 TENANT_FORBIDDEN`: the caller's own membership stopped being ACTIVE.
 - `404 USER_NOT_FOUND`: no member of this tenant has that email.
 - `409 STAFF_EXISTS`: the user is already staff; use 6.33.
+- `409 EMAIL_NOT_VERIFIED`: the person has not confirmed the mail address yet; ask them to do so first.
 
 ---
 
@@ -1560,6 +1564,12 @@ FEATURE_DISABLED` while `LOYALTY_PROGRAM_ENABLED` is off and for stores that
 - `PATCH` changes only the fields that are sent; `null` clears a field that may be empty.
 - `images` and `specs` replace the whole list. `variants` does not: an entry with an `id` changes that variant, one without
   adds a new variant, and the variants that are not listed stay. No endpoint deletes a single variant.
+- A new variant without a `price` costs what the product does. The cart charges the price of the variant: when `price` of the
+  product changes, the variants that cost the same as the product before get the new price too. A variant with a price of
+  its own keeps it.
+- Send `stockBaseline` with the `stock` of a variant: the stock the form was opened with. When both are equal the stock
+  stays; when the stock changed since, the answer is `409 STOCK_CHANGED` (`details: {variantId, stock, stockBaseline}`) and
+  nothing is saved. Without it, a `stock` that only repeats the one before the sales of the last 12 hours is ignored.
 - `PATCH .../stock` with `{"stock"}` sets the stock of the first variant, and creates it when the product has none.
   `{"inStock"}` sets the flag of the product. For one certain variant use `PATCH /admin/inventory/{variantId}`.
 
@@ -1577,7 +1587,7 @@ weightGram}` as quoted at the checkout) and `notes`. Statuses are in capitals he
 - `GET /api/v1/admin/vouchers` takes `search` (part of the code), `kind`, `page` and `limit`.
 - `GET /api/v1/admin/vouchers/stats` answers `{"data": {"totalVouchers", "activeVouchers", "totalUsage"}}`.
 - `DELETE /api/v1/admin/vouchers/{code}` answers `204`, or `409 CONFLICT` for a voucher that was used: set its `validTo`
-  instead. It looks for the code in upper case, so it does not find a code with lower-case letters.
+  instead. It looks for the code as given, then in upper case.
 
 ## 6.48 Customers, Inventory and Settings
 

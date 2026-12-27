@@ -139,7 +139,9 @@ Content-Type: application/json
 }
 ```
 
-- Send a `variantId`. A line without one can be in a cart, but [checkout](checkout.md) refuses it.
+- Send a `variantId`. Without one the product's only variant is taken; a product with several answers `400
+  VARIANT_REQUIRED`, whose message can be shown. A product without variants cannot be ordered yet
+  ([checkout](checkout.md) refuses it).
 - `campaignId` is optional: the flash sale whose price the line gets ([promotions.md](promotions.md)).
 - When the cart already has the product, variant and sale, `qty` is added to that line.
 
@@ -308,8 +310,8 @@ POST /api/v1/carts/{cartId}/quote/tax
 }
 ```
 
-The rate is `PRICING_TAX_RATE_BPS`, 1100 (11%) by default. The quote is made after the bundle discounts and before
-the voucher. `pricing.tax` of the cart also takes the voucher into account, so prefer it.
+The rate is `PRICING_TAX_RATE_BPS`, 1100 (11%) by default. It is taken on the lines after the discounts of
+bundles and voucher, like `pricing.tax` of the cart.
 
 ---
 

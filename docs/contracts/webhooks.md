@@ -99,7 +99,7 @@ Processing rules:
   `order.canceled`. `FAILED`: order `CANCELLED`, stock released, `payment.failed` + `order.canceled`.
   Stock is released only when this callback terminated the order.
 - `EXPIRED` and `FAILED` end the order only when the callback concerns the order's latest payment and
-  no other payment of the order is `PENDING` or paid. Otherwise only that payment changes, and the
+  no other payment of the order is `PENDING` or paid, and the customer uploaded no transfer proof. Otherwise only that payment changes, and the
   checkout-expiry job ends the order once the deadlines of all its payments have passed. For a
   payment that is not the latest one, or for a paid order, nothing is emitted: the customer is not
   told about an invoice they no longer need.
@@ -171,7 +171,9 @@ Check the signature over the bytes you received, before you read them. Refuse an
 **Answer** with any `2xx`. Anything else, a redirect or no answer within 5 seconds (`WEBHOOK_REQUEST_TIMEOUT_MS`) is a
 failure. The next attempt follows after 5 seconds, then the wait doubles each time (`WEBHOOK_BACKOFF_BASE_SEC`). After 6
 attempts (`WEBHOOK_DEFAULT_MAX_ATTEMPTS`) the delivery waits for a [replay](admin.md#615-replay-webhook-delivery) by
-hand. An event can arrive twice and out of order: remember the `eventId`.
+hand. When your server answers `5xx` or not at all, one attempt sends up to 5 requests within about 3 seconds
+(`RETRY_MAX_ATTEMPTS`); after 5 failures in a row nothing is sent for 30 seconds, and the attempts of that time count as
+failed. An event can arrive twice and out of order: remember the `eventId`.
 
 ---
 

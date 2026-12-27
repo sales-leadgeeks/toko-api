@@ -475,15 +475,20 @@ is needed, except for `GET /carts`; the list is here so that the mocks can follo
 - `GET /recommendations/personalized` recognises the signed-in shopper.
 - `GET /carts?owner=me` with the token answers the cart of the signed-in shopper.
   Without `owner=me` it answers for `anonId` only, as today, also with a token. **UI:**
-  use `owner=me` after sign-in to find the cart on another device. When the browser
-  still has a guest cart with items, call `POST /carts/merge` first, or its items stay
-  behind.
+  use `owner=me` on every page load with a session, and do not create a guest cart then.
+  Today the stored `cartId` is replaced by a new guest cart after a reload, because the
+  merge clears `anonId`: the shopper's cart looks empty although the server still has it.
+  When the browser still has a guest cart with items, call `POST /carts/merge` first, or
+  its items stay behind.
 - `429` answers have the usual error body with `RATE_LIMIT_EXCEEDED` and
   `details.retryAfter` in seconds.
 
-After the release, run `pnpm api:sync` and `pnpm api:generate`. Two generated types
-change, so `conformance.ts` needs an update: `CartItem` has the required
-`baseUnitPrice`, and the refund status of an admin order has more values (WEB-35).
+After the release, run `pnpm api:sync` and `pnpm api:generate`. Four generated types
+change, so five checks in `conformance.ts` need an update: `CartItem` has the required
+`baseUnitPrice`, `CheckoutRequest` the optional `expectedTotal`, `Address` may lack
+`country`, `province`, `city` and `postalCode`, and `orderStatus` of
+`AdminRefundNeededPayment` has more values. `GET /payments/{orderId}/status` can answer
+`PARTIALLY_REFUNDED`, which `src/entities/payment/schemas.ts` does not know yet.
 
 ---
 
@@ -602,7 +607,7 @@ shopper:
 | Status | Code | When |
 |---|---|---|
 | 401 | `UNAUTHORIZED` | items or quotes of a shopper's cart with a token that is no longer valid: refresh and repeat |
-| 404 | `NOT_FOUND` | the cart belongs to somebody else: forget the stored cart id |
+| 404 | `NOT_FOUND` | the cart belongs to somebody else or does not exist: forget the stored `cartId` and `anonId`, and create a new cart |
 | 404 | `NOT_FOUND` | unknown product or variant (was `400`) |
 
 `POST /checkout` answers `400 OUT_OF_STOCK` with `details` `{"productId", "slug"}` when
@@ -611,7 +616,12 @@ answers `404` for a product that is not in the store.
 
 A request without a token is served as today.
 
-**UI:** when the refresh after a `401` fails, the session is over: forget the stored cart
+A line needs a variant to be ordered. `POST /carts/{id}/items` without a `variantId` now takes
+the product's only variant. For a product with several it answers `400 VARIANT_REQUIRED`; before,
+the line was added and the checkout refused it. Product cards, the quick view, flash sales,
+"saved for later" and "order again" send no variant today.
+
+**UI:** on `VARIANT_REQUIRED` open the product page to let the shopper choose. When the refresh after a `401` fails, the session is over: forget the stored cart
 id and create a guest cart. Send the token with `GET /carts/{id}`, `apply-voucher` and `DELETE voucher` as
 well when the shopper is signed in (`requiresAuth: true`).
 
@@ -700,6 +710,13 @@ Errors: `400 VALIDATION_ERROR`, `409 LIMIT_REACHED`, `413 PAYLOAD_TOO_LARGE`,
 `PATCH /admin/products/{id}` with `images` replaces the list, and `thumbnail` the picture in
 lists. Leave both out of the product form once pictures are uploaded here, or saving the form
 removes uploads.
+
+The same form sends every variant with the stock and price it was opened with. Send
+`stockBaseline`, the stock when the form was opened, next to `stock` in each variant. The
+stock then stays when nobody changed it, and `409 STOCK_CHANGED` (`details: {"variantId",
+"stock", "stockBaseline"}`) says that it changed while staff wanted to change it too: show the
+new number and ask again. When the price of the product changes, the variants that cost the same
+follow; leave `price` out of the variants staff did not edit.
 
 **UI:** show the upload only while `features.mediaUploads` (WEB-47) is `true`; otherwise it
 answers `503`. Add an upload area with drag to reorder and an alt text field. Prefer
@@ -1200,7 +1217,9 @@ New notification types: `loyalty_points_earned` (`data: {"orderId", "points"}`) 
 
 **UI:** replace `TIER_BENEFITS` thresholds and `REWARD_CATALOG` costs with this
 data, and send the reward's `id` as `reward_id`. The history then shows the reward's name.
-Redeeming takes the points and records it; staff hand out the reward (`GET /loyalty/history`). Keep `ref` from the URL until
+Redeeming takes the points and records it; staff hand out the reward. No
+endpoint lists the redeemed rewards for staff yet; customers see theirs in `GET
+/loyalty/transactions`, so let them show it. Keep `ref` from the URL until
 registration. Add a "Share" card on the loyalty page that names the conditions, and a
 settings page for staff.
 Show the earning rules only while `enabled` is `true`: the feature switch is per
@@ -1290,6 +1309,8 @@ Unknown features must be read as `false`.
 
 **UI:** load it in the root layout on the server, use the values with today's
 constants as the fallback, and use `features` to show or hide Wave 5 features.
+Cache it there for 60 seconds (`next: { revalidate: 60 }`): without that every page render of
+the server is one more request from one address, and guests of one address have a limit (OP-28).
 
 ### WEB-48 Money that staff record by hand
 
@@ -1308,6 +1329,18 @@ Both requests take an optional `method`. Today's requests keep working without i
 | `refund` | `gateway` (default) | through the payment provider. `409 REFUND_UNSUPPORTED` when it cannot, for example for a bank transfer |
 | | `manual` | staff already paid the customer back; nothing is sent to a provider |
 
+With `gateway`, an order that has several payments at the provider answers `409
+PAYMENT_AMBIGUOUS` with `details.payments` (`paymentId`, `provider`, `reference`, `status`,
+`createdAt`). Let staff choose the one that was paid and send it as `paymentId`.
+
+A provider can give up a refund days after it accepted it. The return is then `APPROVED` again,
+its refund `FAILED`, and staff with `refunds:write` get a notification of type `refund.failed` with
+`data: {"returnId", "orderId", "refundId", "amount", "code"}`. Link it to the return.
+
+An order that was refunded in full before it was packed cannot be packed any more: `409
+ORDER_REFUNDED` from `PATCH /admin/orders/{id}/status` and `POST /admin/orders/{id}/shipment`.
+Offer to cancel it, which returns its stock.
+
 The conversion report has `expiredOrders`: orders that were never paid in time. They
 used to be missing; `cancelledOrders` are the cancelled ones only.
 
@@ -1322,6 +1355,15 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
 
 - `POST /auth/register`, `/auth/password/forgot` and `/auth/email/resend` can answer
   `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. At most five mails an hour go to one address.
+- Registration now sends the mail that confirms the address; `/verify-email` stays as it is.
+- `POST /auth/2fa/setup` answers `409 EMAIL_NOT_VERIFIED` until the address is confirmed.
+- A password has 8 to 200 characters, the subject of a support ticket at most 200 and a message
+  at most 10000. `POST /onboarding` takes a name of at most 100 characters, and answers `409
+  LIMIT_REACHED` for an account that owns ten stores.
+- `POST /carts/{id}/quote/shipping` answers `429` after 30 quotes in a minute, and an upload
+  `429` while eight others from the same address are under way.
+- `DELETE /users/me` answers `409 ACCOUNT_HAS_OPEN_ORDERS` also while the money of a cancelled
+  order was not returned.
 - Links to reset a password or to confirm an address work once. A new password ends the other
   reset links.
 - `POST /admin/staff` answers `409 EMAIL_NOT_VERIFIED` for a user who has not confirmed the
@@ -1329,6 +1371,12 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
 - `PATCH /push/preferences` changes only the values that are sent.
 - `GET /orders/{orderId}`: `shipping.service` and `shipping.shippedAt` are filled.
   `voucher.discount` is that of the voucher alone.
+- `PUT /admin/vouchers/{code}` keeps `productIds`, `categoryIds` and `brandIds` when they are
+  missing; `[]` removes them. **UI:** show them in the form, because staff cannot see today that a
+  voucher is limited. A voucher that was used answers `409` to `DELETE`.
+- `GET /admin/webhook-deliveries?status=` knows `PENDING`, `DELIVERING`, `DELIVERED`, `FAILED` and
+  `DLQ`. `SUCCESS` and `DEAD`, which today's page sends, are read as `DELIVERED` and `DLQ` and
+  will be removed; any other value is `400`. **UI:** send the new names.
 - Related products have `stock`, `rating` and `reviewCount`.
 - A browser can read `X-RateLimit-Limit`, `-Remaining` and `-Reset`.
 - Without `X-Tenant-ID`, the subdomain of the API host selects the store by its slug. The

@@ -63,10 +63,13 @@ func TestHousekeepingIntegration(t *testing.T) {
 			store, kind, days, user)
 		require.NoError(t, err)
 	}
+	_, err = d.Pool.Exec(ctx, `INSERT INTO cart_items(cart_id, product_id, title, slug, qty, unit_price, subtotal) SELECT id, $2, 'x', 'x', 1, 1, 1 FROM carts WHERE tenant_id = $1`, store, seen)
+	require.NoError(t, err)
 	_, err = (&HousekeepingJob{Q: d.Q, AuditRetention: 365 * 24 * time.Hour, FailedTaskRetention: 90 * 24 * time.Hour}).Run(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 2, count("audit_logs", "actor_user_id"))
 	require.Equal(t, 1, d.Int(`SELECT count(*) FROM queue_dlq WHERE kind = $1`, kind))
-	require.Equal(t, "1 2", d.Str(`SELECT count(*) FILTER (WHERE user_id IS NULL) || ' ' || count(user_id) FROM carts WHERE tenant_id = $1`, store), "carts of customers stay")
+	require.Equal(t, "1 2", d.Str(`SELECT count(*) FILTER (WHERE c.user_id IS NULL) || ' ' || count(c.user_id) FROM carts c JOIN cart_items i ON i.cart_id = c.id WHERE c.tenant_id = $1`, store), "carts of customers stay")
+	require.Equal(t, 4, d.Int(`SELECT count(*) FROM carts WHERE tenant_id = $1`, store), "a browser cannot replace a cart it knows")
 	_, _ = d.Pool.Exec(ctx, `DELETE FROM queue_dlq WHERE kind = $1`, kind)
 }

@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/noah-isme/backend-toko/internal/alerts"
+	"github.com/noah-isme/backend-toko/internal/common"
 )
 
 // from sends a JSON request from a network address, without checking the document.
@@ -175,21 +177,27 @@ func TestGuestsCannotLockCustomersOut(t *testing.T) {
 }
 
 // Anybody can open a store, choose its texts, and register the address of a stranger there.
-func TestAlertsGoToConfirmedAddressesOnly(t *testing.T) {
+// The operator's own store has no such texts.
+func TestAlertsOfOtherStoresGoToConfirmedAddressesOnly(t *testing.T) {
 	c := newContract(t)
-	item := c.seedCatalog("alert")
-	mailed := map[string]string{}
-	for _, confirmed := range []string{"now()", "NULL"} {
-		a := c.register("alert-" + strings.ToLower(confirmed[:3]))
-		c.exec(`UPDATE users SET email_verified_at = `+confirmed+` WHERE id = $1`, a.id)
-		c.call(request{op: "POST /api/v1/alerts", as: a, want: 201, body: obj{"productId": item.id, "type": "PRICE_DROP"}})
-		mailed[a.id] = map[bool]string{true: a.email}[confirmed != "NULL"]
-	}
-	c.call(request{op: "PATCH /api/v1/admin/products/{id}", path: []string{item.id}, as: c.owner, want: 204, body: obj{"price": 90000}})
-	_, err := (&alerts.Dispatcher{Pool: c.db.Pool, Q: c.db.Q}).Flush(context.Background())
-	require.NoError(t, err)
-	for id, email := range mailed {
-		require.Equal(t, email, c.db.Str(`SELECT coalesce(payload->>'email', '') FROM domain_events WHERE topic = 'alert.price_drop' AND payload->>'userId' = $1`, id))
+	own, _ := common.ParseUUID(c.tenant)
+	for _, home := range []pgtype.UUID{own, {}} {
+		item := c.seedCatalog(fmt.Sprintf("alert-%t", home.Valid))
+		var people []account
+		for _, confirmed := range []string{"now()", "NULL"} {
+			a := c.register(strings.ToLower(fmt.Sprintf("alert-%t-%.3s", home.Valid, confirmed)))
+			c.exec(`UPDATE users SET email_verified_at = `+confirmed+` WHERE id = $1`, a.id)
+			c.call(request{op: "POST /api/v1/alerts", as: a, want: 201, body: obj{"productId": item.id, "type": "PRICE_DROP"}})
+			people = append(people, a)
+		}
+		c.call(request{op: "PATCH /api/v1/admin/products/{id}", path: []string{item.id}, as: c.owner, want: 204, body: obj{"price": 90000}})
+		_, err := (&alerts.Dispatcher{Pool: c.db.Pool, Q: c.db.Q, Home: home}).Flush(context.Background())
+		require.NoError(t, err)
+		mailed := func(a account) string {
+			return c.db.Str(`SELECT coalesce(payload->>'email', '') FROM domain_events WHERE topic = 'alert.price_drop' AND payload->>'userId' = $1`, a.id)
+		}
+		require.Equal(t, people[0].email, mailed(people[0]))
+		require.Equal(t, map[bool]string{true: people[1].email}[home.Valid], mailed(people[1]))
 	}
 }
 

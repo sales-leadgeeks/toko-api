@@ -225,15 +225,14 @@ Definitions:
 - `paidOrders`: revenue orders (includes partially refunded ones)
 - `pendingOrders`: `PENDING_PAYMENT`; `cancelledOrders`: `CANCELLED`
 - `refundedOrders`: revenue-status orders that are **fully** refunded
-- Expired orders count in `checkoutsStarted` and have no counter of their own:
-  `checkoutsStarted - paidOrders - pendingOrders - cancelledOrders - refundedOrders`
+- `expiredOrders`: orders that were not paid in time
 - `paidRevenue`: net revenue of `paidOrders`
 - `refundedAmount`: `PENDING` + `SUCCEEDED` refunds recorded against orders created in range
 - `checkoutRate = checkoutsStarted / cartsCreated`, `paymentRate = paidOrders / checkoutsStarted`, `conversionRate = paidOrders / cartsCreated`; `0` when the denominator is `0`
 
 This is an approximation: a cart can be checked out several times (rates above 1 are possible), and carts that were abandoned before checkout are included.
 
-CSV: one data row, `from,to,timezone,carts_created,checkouts_started,paid_orders,pending_orders,cancelled_orders,refunded_orders,paid_revenue,refunded_amount,checkout_rate,payment_rate,conversion_rate`.
+CSV: one data row, `from,to,timezone,carts_created,checkouts_started,paid_orders,pending_orders,cancelled_orders,refunded_orders,paid_revenue,refunded_amount,checkout_rate,payment_rate,conversion_rate,expired_orders`.
 
 ### 9.8 Customers (new vs returning)
 

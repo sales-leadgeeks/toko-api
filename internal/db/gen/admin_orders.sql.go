@@ -153,6 +153,8 @@ const adminDeleteVoucher = `-- name: AdminDeleteVoucher :execrows
 DELETE FROM vouchers v
 WHERE v.tenant_id = $1
   AND v.code = COALESCE((SELECT e.code FROM vouchers e WHERE e.code = $2 AND e.tenant_id = $1), upper($2))
+  -- Its uses would go with it, and with them the limit per customer.
+  AND NOT EXISTS (SELECT 1 FROM voucher_usages u WHERE u.voucher_id = v.id)
 `
 
 type AdminDeleteVoucherParams struct {
@@ -814,6 +816,22 @@ func (q *Queries) AdminTopProductsByRevenue(ctx context.Context, arg AdminTopPro
 		return nil, err
 	}
 	return items, nil
+}
+
+const adminVoucherExists = `-- name: AdminVoucherExists :one
+SELECT EXISTS (SELECT 1 FROM vouchers WHERE tenant_id = $1 AND code IN ($2, upper($2)))
+`
+
+type AdminVoucherExistsParams struct {
+	TenantID pgtype.UUID `json:"tenant_id"`
+	Code     string      `json:"code"`
+}
+
+func (q *Queries) AdminVoucherExists(ctx context.Context, arg AdminVoucherExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, adminVoucherExists, arg.TenantID, arg.Code)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const adminVoucherStats = `-- name: AdminVoucherStats :one

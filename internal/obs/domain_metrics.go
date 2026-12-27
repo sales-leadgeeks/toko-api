@@ -48,6 +48,8 @@ const (
 	RefundReasonOrderNotPayable = "order_not_payable"
 	// RefundReasonOrderCancelled: an admin cancelled a paid order.
 	RefundReasonOrderCancelled = "order_cancelled"
+	// RefundReasonRefundFailed: a gateway gave up a refund it had accepted.
+	RefundReasonRefundFailed = "refund_failed"
 )
 
 // RefundNeededProviders and RefundNeededReasons are the label values
@@ -56,7 +58,7 @@ const (
 // confirmed for an order without a payment.
 var (
 	RefundNeededProviders = []string{"midtrans", "xendit", "stub", "manual"}
-	RefundNeededReasons   = []string{RefundReasonOrderNotPayable, RefundReasonOrderCancelled}
+	RefundNeededReasons   = []string{RefundReasonOrderNotPayable, RefundReasonOrderCancelled, RefundReasonRefundFailed}
 )
 
 // AmountMismatchProviders are the pre-initialised label values of

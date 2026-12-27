@@ -33,6 +33,10 @@ func newFakeShipQueries() *fakeShipQueries {
 	return &fakeShipQueries{orders: map[pgtype.UUID]dbgen.Order{}, shipments: map[pgtype.UUID]dbgen.Shipment{}}
 }
 
+func (*fakeShipQueries) IsOrderRefunded(context.Context, pgtype.UUID) (bool, error) {
+	return false, nil
+}
+
 func (f *fakeShipQueries) GetOrderByID(_ context.Context, id pgtype.UUID) (dbgen.Order, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

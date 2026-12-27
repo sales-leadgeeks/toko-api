@@ -11,7 +11,10 @@ import (
 
 // IntentRequest captures the information required to open a payment intent with a provider.
 type IntentRequest struct {
-	OrderID         string
+	OrderID string
+	// Reference is a new id for a further payment of an order, for a provider that takes
+	// each id once.
+	Reference       string `json:",omitempty"`
 	Amount          int64
 	Channel         string
 	ExpiresAtSec    int
@@ -23,7 +26,9 @@ type IntentRequest struct {
 
 // IntentResponse represents the minimal information returned by a provider when creating an intent.
 type IntentResponse struct {
-	Provider    string
+	Provider string
+	// Reference is IntentRequest.Reference when the provider knows the payment by it.
+	Reference   string `json:",omitempty"`
 	Token       string
 	RedirectURL string
 	ExpiresAt   int64
@@ -43,6 +48,10 @@ type WebhookVerifyResult struct {
 	// stored in payments.intent_token. When set, the callback applies to exactly
 	// that payment of the order; when empty, to the order's latest payment.
 	PaymentRef string
+	// Reference is payments.provider_reference of the payment, if it has one.
+	Reference string
+	// UnderReview: the provider has the money but has not decided to take it yet.
+	UnderReview bool
 	// Amount is 0 when the callback has no amount in whole rupiah.
 	Amount          int64
 	Status          string
@@ -61,7 +70,7 @@ type Provider interface {
 // retry of the same attempt can never move money twice. Callers must send a
 // byte-identical request (same amount, reason) when they retry with the same key.
 type RefundRequest struct {
-	OrderID    string
+	OrderID    string // the id at the provider: payments.provider_reference, or that of the order
 	PaymentRef string // provider token stored on the payment (e.g. Xendit invoice id)
 	RefundKey  string
 	Amount     int64

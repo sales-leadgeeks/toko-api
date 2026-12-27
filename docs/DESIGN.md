@@ -92,8 +92,8 @@ and the one-click unsubscribe of mail programs need none, because they carry a s
 
 The store of a request is the id in `X-Tenant-ID`. Without the header:
 
-- When the API's host is a subdomain of the host in `PUBLIC_BASE_URL`, the subdomain is taken as the id. A slug, or a
-  name like `api`, is no id and finds no store. So send the header when the API runs on `api.` of the shop's domain.
+- When the API's host is a subdomain of the host in `PUBLIC_BASE_URL`, the subdomain selects the store with that slug.
+  An unknown one selects the default store. Names such as `api` and `www` cannot be a slug.
 - Otherwise it is the default store (`TENANT_DEFAULT_ID`, or the store with the slug `default`).
 
 Who may do what:
@@ -125,7 +125,7 @@ Without the header a request is handled normally.
 2. `POST /checkout/draft` calculates everything and saves nothing.
 3. `POST /checkout` locks the lines of the cart, checks prices, stock and voucher, and creates the order and its
    reservations in one transaction. The customer never pays more than the cart showed: a higher price is refused
-   once with `PRICE_CHANGED`.
+   with `PRICE_CHANGED` until the cart or the draft was read again.
 4. The payment link is made after the transaction. When the provider fails, the order stays and
    `paymentUrl` is empty; `POST /payments/intent` tries again.
 5. An order that is not paid in time becomes `expired` and gives back its stock. The worker does this
@@ -147,18 +147,22 @@ their consent.
 
 | Limit | Default | Counted per |
 |---|---|---|
-| `RATE_LIMIT_GLOBAL` | 1200 in 60 s | installation |
+| `RATE_LIMIT_GLOBAL` | 1200 in 60 s | installation, over all guests |
 | `RATE_LIMIT_IP` | 240 in 60 s | address |
 | `RATE_LIMIT_USER` | 120 in 60 s | user, or address of a guest |
 | `RATE_LIMIT_LOGIN` | 10 in 300 s | address, over sign-in, password, verification mail and two-factor |
-| `RATE_LIMIT_LOGIN_ACCOUNT` | 20 in 900 s | account that somebody signs in to |
+| `RATE_LIMIT_LOGIN_ACCOUNT` | 50 in 900 s | account, wrong passwords only; not from an address that is signed in |
+| `RATE_LIMIT_REGISTER` | 60 in 300 s | address |
+| `RATE_LIMIT_ACCOUNT_MAIL` | 5 in 3600 s | mail address, over password reset and confirmation mail |
 | `RATE_LIMIT_NEWSLETTER` | 30 in 300 s | address |
 | `RATE_LIMIT_NEWSLETTER_ADDRESS` | 5 in 3600 s | mail address |
 | `RATE_LIMIT_PUSH_TEST` | 5 in 60 s | user |
 | `RATE_LIMIT_VOTE` | 30 in 60 s | user |
+| `RATE_LIMIT_SHIPPING_QUOTE` | 30 in 60 s | user, or address of a guest |
 | `RATE_LIMIT_PRODUCT_VIEW`, `RATE_LIMIT_EXPOSURE` | 60 in 60 s | user, or address of a guest |
+| `RATE_LIMIT_CALLBACK` | 3000 in 60 s | address, for payment providers and couriers |
 
-Each is set by `<name>_MAX` and `<name>_WINDOW_SEC`. The first three apply to every request below `/api/v1`. Above a limit
+Each is set by `<name>_MAX` and `<name>_WINDOW_SEC`. The first three apply to every request below `/api/v1` except the callbacks. A refused request does not count. Above a limit
 the answer is `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. The windows slide and are counted in Redis; without
 Redis nothing is limited.
 

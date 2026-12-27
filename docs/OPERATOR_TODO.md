@@ -62,16 +62,27 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 - **Before:** OP-16 (at least one backup), OP-15, OP-03 and OP-12. On the host,
   `cd /opt/toko-api && ./bin/migrate version` prints `current schema: version 70`. With a lower number
   read [Migrations 000040-000070](ops/RUNBOOK.md#migrations-000040-000070-older-databases) first; the
-  release applies 000071 to 000102. Do not release during the nightly backup: `pg_dump` holds locks
-  that make a migration give up after 5 seconds.
+  release applies 000071 to 000104. Do not release during the nightly backup: `pg_dump` holds locks
+  that make a migration give up.
+  1. Build one index before, while the shop is open. Without it the order list of the running
+     release holds tables for seconds and can stop the migrations:
+     `psql "$DATABASE_URL" -c 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_shipments_order ON shipments (order_id)'`
+  2. A subdomain now selects the store with that slug. This must return nothing; give such a store
+     another slug first:
+     `SELECT id, slug, name FROM tenants WHERE slug IN ('admin','api','app','assets','cdn','mail','media','smtp','static','www');`
+  3. If the periodic jobs are on already, the new job `housekeeping` starts right after the release. It deletes
+     expired sessions, what is in guest carts 90 days after they expired, and failed tasks older than
+     `QUEUE_DLQ_RETENTION_DAYS` (90). A value of that variable in an old `.env` was ignored before and
+     counts now.
 - **How:** open a pull request from the branch of the fork, wait for CI, and merge it at a quiet time.
 - **Verify:** the run "Deploy Production" is green and its log ends with `Released`.
   `curl -fsS https://<api-host>/health/ready` answers `{"db":"ok","redis":"ok"}`. Place an order.
 - **Afterwards:** change the released entries in [WEB_HANDOFF.md](WEB_HANDOFF.md) from `planned` to
   `live`.
 - **Roll back:** the deploy puts the previous release back by itself when the new one does not start.
-  Later: `git revert -m 1 <merge-commit>` and push, or by hand as in
-  [Release and rollback](ops/RUNBOOK.md#release-and-rollback). The new migrations only add to the
+  Later: first by hand on the host, which is the only quick way, then on `main`. Both are in
+  [Release and rollback](ops/RUNBOOK.md#release-and-rollback). A plain `git revert` cannot be deployed: it
+  removes migrations the database has. The new migrations only add to the
   schema, so they stay. Mails with a reset or confirmation link sent by the new release no longer work then.
 
 ## OP-02 Keep periodic jobs switched on
@@ -498,13 +509,16 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 
 ## OP-28 Set the request limits for the real traffic
 
-- **What:** `RATE_LIMIT_GLOBAL_MAX` for `toko-api`: how many requests all visitors together may send per
-  minute. The default is 1200, that is 20 per second.
+- **What:** `RATE_LIMIT_GLOBAL_MAX` for `toko-api`: how many requests all guests together may send per
+  minute. Signed-in customers and staff have only their own limits. The default is 1200, that is 20 per second.
 - **Why:** a page of the shop sends several requests. In a busy hour customers would get `429`.
 - **How:** look at the busiest minute of a normal week and set about five times that number, for
   example `RATE_LIMIT_GLOBAL_MAX=12000`, and run `sudo systemctl restart toko-api`. The limits for one
-  address (`RATE_LIMIT_IP_MAX`, 240) and one user (`RATE_LIMIT_USER_MAX`, 120) can stay when OP-10 is
-  right. In Prometheus: `max_over_time(sum(rate(toko_http_requests_total[1m]))[7d:1m]) * 60`.
+  address (`RATE_LIMIT_IP_MAX`, 240) and one user or guest address (`RATE_LIMIT_USER_MAX`, 120) can stay
+  when OP-10 is right and the storefront's server does not render product pages from one address. It
+  does today, without a token: at more than about 60 product pages a minute they come without title
+  and description. Set both limits above what that server sends, for example 3000.
+  Limits do not stop an attack from many addresses; that needs a proxy or CDN in front. In Prometheus: `max_over_time(sum(rate(toko_http_requests_total[5m]))[7d:1m]) * 60`.
 - **Verify:** `sum(increase(toko_http_requests_total{status="429"}[1d]))` stays close to 0.
 - **Roll back:** remove the variable and restart.
 

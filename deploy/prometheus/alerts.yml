@@ -146,7 +146,7 @@ groups:
           severity: warning
         annotations:
           summary: "Payment needs a manual refund"
-          description: "The money of a {{ $labels.provider }} payment must be returned (reason {{ $labels.reason }}: order_not_payable = late or second payment, order_cancelled = a paid order was cancelled). List them with GET /api/v1/admin/payments/refund-needed."
+          description: "The money of a {{ $labels.provider }} payment must be returned (reason {{ $labels.reason }}: order_not_payable = late or second payment, order_cancelled = a paid order was cancelled; refund_failed = the provider gave up a refund, see the open returns). List the first two with GET /api/v1/admin/payments/refund-needed."
           runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#late-payments"
       - alert: PaymentAmountMismatch
         expr: increase(toko_payment_amount_mismatch_total[1h]) > 0

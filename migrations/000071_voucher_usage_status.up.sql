@@ -14,4 +14,5 @@ ALTER TABLE voucher_usages
 -- NOT VALID: new writes are checked at once, existing rows are not scanned. They
 -- all carry the default, so VALIDATE can run at any later time.
 ALTER TABLE voucher_usages
+  DROP CONSTRAINT IF EXISTS voucher_usages_status_check,
   ADD CONSTRAINT voucher_usages_status_check CHECK (status IN ('RESERVED', 'USED', 'RELEASED')) NOT VALID;

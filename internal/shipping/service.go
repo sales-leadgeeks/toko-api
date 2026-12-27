@@ -15,6 +15,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
+	"github.com/noah-isme/backend-toko/internal/reservation"
 )
 
 var (
@@ -30,6 +31,7 @@ type queryProvider interface {
 	GetOrderByID(ctx context.Context, id pgtype.UUID) (dbgen.Order, error)
 	GetOrderByTenant(ctx context.Context, arg dbgen.GetOrderByTenantParams) (dbgen.GetOrderByTenantRow, error)
 	GetShipmentByOrder(ctx context.Context, orderID pgtype.UUID) (dbgen.GetShipmentByOrderRow, error)
+	IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (bool, error)
 	CreateShipment(ctx context.Context, arg dbgen.CreateShipmentParams) (dbgen.CreateShipmentRow, error)
 	UpdateOrderStatusIfAllowed(ctx context.Context, arg dbgen.UpdateOrderStatusIfAllowedParams) (pgtype.UUID, error)
 	InsertShipmentEvent(ctx context.Context, arg dbgen.InsertShipmentEventParams) (dbgen.ShipmentEvent, error)
@@ -84,6 +86,9 @@ func create(ctx context.Context, q queryProvider, tenantID, orderID pgtype.UUID,
 	}
 	if order.Status != dbgen.OrderStatusPAID && order.Status != dbgen.OrderStatusPACKED {
 		return dbgen.Shipment{}, ErrOrderNotEligible
+	}
+	if err := reservation.NotRefunded(ctx, q, orderID); err != nil {
+		return dbgen.Shipment{}, err
 	}
 	if _, err := q.GetShipmentByOrder(ctx, orderID); err == nil {
 		return dbgen.Shipment{}, ErrShipmentAlreadyExists

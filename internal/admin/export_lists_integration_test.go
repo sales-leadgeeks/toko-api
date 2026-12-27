@@ -45,11 +45,14 @@ func TestListExportsIntegration(t *testing.T) {
 	_, rows = get(h.Customers, other)
 	require.Len(t, rows, 1, "only the header")
 
-	for range flushEveryRows + 1 {
-		d.Variant(store, 2)
+	const variants = 10
+	for range variants {
+		product, _ := d.Variant(store, 2)
+		_, err := d.Pool.Exec(t.Context(), `UPDATE products SET title = repeat('x', 100000) WHERE id = $1`, product)
+		require.NoError(t, err)
 	}
-	_, rows = get(h.Inventory, store)
-	require.Len(t, rows, flushEveryRows+2)
+	_, rows = get(h.Inventory, store) // more than one chunk
+	require.Len(t, rows, variants+1)
 	require.Equal(t, []string{"2", "5", "low"}, rows[1][6:9])
 	_, rows = get(h.Inventory, other)
 	require.Len(t, rows, 1)

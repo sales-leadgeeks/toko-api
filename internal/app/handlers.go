@@ -324,17 +324,7 @@ func (w *wiring) shipping() (*shipping.Quoter, shipping.Provider, error) {
 // checkouts still create orders then, but no payment link.
 func (w *wiring) paymentProviders() (map[string]payment.Provider, payment.Provider) {
 	cfg := w.Config
-	client := func(target string) *http.Client {
-		return payment.NewHTTPClient(resilience.NewBreaker(cfg.CircuitPaymentMinReq, cfg.CircuitPaymentFailureRate, cfg.CircuitPaymentOpenFor).
-			WithTarget(target).WithLogger(w.Logger))
-	}
-	providers := map[string]payment.Provider{
-		"midtrans": payment.Midtrans{ServerKey: cfg.MidtransServerKey, BaseURL: cfg.MidtransBaseURL, Sandbox: cfg.PaymentSandbox, HTTPClient: client("payment-midtrans")},
-		"xendit": payment.Xendit{
-			SecretKey: cfg.XenditSecretKey, BaseURL: cfg.XenditBaseURL, CallbackToken: cfg.XenditCallbackToken, HTTPClient: client("payment-xendit"),
-		},
-		"stub": payment.Midtrans{Stub: true, Sandbox: true},
-	}
+	providers := payment.NewProviders(cfg, w.Logger)
 	name := cfg.PaymentProvider
 	if providers[name] == nil {
 		w.Logger.Warn().Str("paymentProvider", name).Msg("unrecognised PAYMENT_PROVIDER, falling back to midtrans")

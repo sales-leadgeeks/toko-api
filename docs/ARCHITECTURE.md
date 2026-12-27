@@ -67,9 +67,9 @@ sequenceDiagram
 ```
 
 Every request passes, in this order: request id, recovery from panics, client address behind proxies,
-limit of requests at once, tracing, metrics, access log, recovery again (so that metrics and log see the
-`500`), security headers, CORS, body limit, CSRF. Below `/api/v1` follow the rate limits (all, address,
-user) and the store. Sign-in, membership, permission, feature switch and `Idempotency-Key` are set per
+tracing, metrics, access log, recovery again (so that metrics and log see the `500`), security headers,
+CORS, body limit, limit of requests at once (uploads have their own), CSRF. Below `/api/v1` follow the rate
+limits (address, user, all guests) and the store. Sign-in, membership, permission, feature switch and `Idempotency-Key` are set per
 route. The access matrix in `internal/app/access_routes_test.go` lists who may call each route, and
 `TestAccessMatrix` proves it.
 
@@ -113,7 +113,7 @@ Queued tasks are the only data that Redis alone holds, so let it save to disk
 | Shipping quotes | `shipping:quote:v1:{store}:{origin}:{courier}:{weight}:{city}` |
 | `Idempotency-Key` | `idem:{sha256 of store, user, method, path and key}` |
 | Payment callback seen | `wh:{provider}:{sha256 of the body}` |
-| Courier callback seen | `shwh:{courier}:{sha256 of the body}` |
+| Courier callback seen | `shwh:{courier}:{sha256 of query and body}` |
 | Webhook sent | `wh:{endpoint}:{event}` |
 | Locks | `lock:delivery:{delivery}`, `lock:payment-intent:{store}:{order}`, `lock:outbox:relay`, `lock:job:{job}` |
 | Queues | `{q}:queue:{kind}`, `{q}:{kind}:processing`, `{q}:dedup:{kind}:{key}` |
@@ -167,7 +167,8 @@ The periodic jobs run only with `WORKER_JOBS_ENABLED=true`. It is `false` by def
 | `cart_reminders` | 10 min | Reminds customers of carts; needs `CART_REMINDERS_ENABLED` |
 | `loyalty` | 5 min | Gives and takes back points; needs `LOYALTY_PROGRAM_ENABLED` |
 | `recommendation_pairs` | 1 h | Counts products bought and viewed together; needs `RECOMMENDATIONS_V2_ENABLED` |
-| `housekeeping` | 1 h | Deletes expired sign-in data, old views and files of deleted images |
+| `refunds` | 1 h | Asks the gateways about refunds they accepted but had not paid out; opens the return again when one failed |
+| `housekeeping` | 1 h | Deletes expired sign-in data, old views, lines of old guest carts, old failed tasks and files of deleted images |
 
 `internal/jobs.Runner` takes the Redis lock `lock:job:{job}` for each run, so one worker at a time runs a job.
 Every job can be repeated without harm. Two more always run in the worker: the outbox relay (15 s) and

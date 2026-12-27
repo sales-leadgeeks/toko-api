@@ -16,3 +16,8 @@ WHERE id = sqlc.arg(id)
         (status = 'OUT_FOR_DELIVERY' AND sqlc.arg(status)::order_status = 'DELIVERED')
       )
 RETURNING id;
+
+-- name: IsOrderRefunded :one
+-- Everything the customer paid was returned.
+SELECT (EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status = 'REFUNDED')
+    AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')))::boolean AS refunded;

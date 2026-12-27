@@ -434,11 +434,14 @@ func (c *contract) shopping() {
 }
 
 // midtransCallback is a signed Midtrans notification for the order's payment.
-func (c *contract) midtransCallback(order, status string) obj {
+// midtransCallback is a signed notification. reference is the id at Midtrans; of is the
+// order when that is another one.
+func (c *contract) midtransCallback(reference, status string, of ...string) obj {
 	c.t.Helper()
+	order := append(of, reference)[0]
 	amount := fmt.Sprintf("%d.00", c.db.Int(`SELECT amount FROM payments WHERE order_id = $1 ORDER BY created_at DESC LIMIT 1`, order))
-	sum := sha512.Sum512([]byte(order + "200" + amount + "contract"))
-	return obj{"order_id": order, "status_code": "200", "gross_amount": amount, "transaction_status": status, "signature_key": hex.EncodeToString(sum[:])}
+	sum := sha512.Sum512([]byte(reference + "200" + amount + "contract"))
+	return obj{"order_id": reference, "status_code": "200", "gross_amount": amount, "transaction_status": status, "signature_key": hex.EncodeToString(sum[:])}
 }
 
 // multipartBody is a form with one file. Writing to memory cannot fail.

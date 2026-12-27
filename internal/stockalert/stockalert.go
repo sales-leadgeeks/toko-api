@@ -71,7 +71,7 @@ func (a *Alerts) store(ctx context.Context, tenantID pgtype.UUID, threshold int3
 				return err
 			}
 			sent, err := q.NotifyStaff(ctx, dbgen.NotifyStaffParams{
-				Type: Type, Title: message.title, Body: message.body, Data: data, TenantID: tenantID, Roles: recipients(),
+				Type: Type, Title: message.title, Body: message.body, Data: data, TenantID: tenantID, Roles: rbac.RolesWith(rbac.PermInventoryRead),
 			})
 			if err != nil {
 				return err
@@ -108,15 +108,4 @@ func messages(low []dbgen.ClaimLowStockVariantsRow) []message {
 		}})
 	}
 	return out
-}
-
-// recipients are the roles, as stored, that may see the inventory.
-func recipients() []string {
-	var roles []string
-	for _, role := range rbac.AllRoles() {
-		if role.Has(rbac.PermInventoryRead) {
-			roles = append(roles, role.DB())
-		}
-	}
-	return roles
 }

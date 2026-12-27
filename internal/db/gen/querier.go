@@ -311,8 +311,10 @@ type Querier interface {
 	DeleteOldCustomerViews(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	DeleteOldExposures(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	DeleteOldFailedTasks(ctx context.Context, before pgtype.Timestamptz) (int64, error)
-	// Carts nobody signed in for and nobody can open any more, a batch per run.
-	DeleteOldGuestCarts(ctx context.Context, before pgtype.Timestamptz) (int64, error)
+	// Empties carts nobody signed in for and nobody can open any more, a batch per run. The
+	// cart itself stays: the browser of a guest who comes back still has its id and cannot
+	// get another one.
+	DeleteOldGuestCartLines(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	DeleteOldGuestViews(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	DeleteOrderedCartItems(ctx context.Context, arg DeleteOrderedCartItemsParams) error
 	DeletePriceTiers(ctx context.Context, arg DeletePriceTiersParams) error
@@ -514,6 +516,9 @@ type Querier interface {
 	HasReviewed(ctx context.Context, arg HasReviewedParams) (bool, error)
 	// Whether the account is signed in from this address.
 	HasSessionFrom(ctx context.Context, arg HasSessionFromParams) (bool, error)
+	// The provider has the money and decides whether to take it. The order must not expire
+	// before that.
+	HoldPaymentForReview(ctx context.Context, arg HoldPaymentForReviewParams) error
 	// Records a use that has already happened (the order is paid), so it is not
 	// bounded by usage_limit: used_count always equals the uses on record.
 	IncreaseVoucherUsedCount(ctx context.Context, id pgtype.UUID) error
@@ -539,6 +544,8 @@ type Querier interface {
 	IsDefaultStore(ctx context.Context, tenantID pgtype.UUID) (bool, error)
 	// Whether this token confirmed an address that is still subscribed.
 	IsNewsletterConfirmed(ctx context.Context, arg IsNewsletterConfirmedParams) (bool, error)
+	// Everything the customer paid was returned.
+	IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (bool, error)
 	KeepMediaObjects(ctx context.Context, objectKeys []string) (int64, error)
 	// System-level mailer (cross-tenant on purpose; each row carries tenant_id
 	// and follow-up writes filter by it). Leases a bounded batch of due rows by
@@ -707,6 +714,7 @@ type Querier interface {
 	ListUndispatchedDomainEvents(ctx context.Context, arg ListUndispatchedDomainEventsParams) ([]DomainEvent, error)
 	// The saved addresses of a customer and the ones of their orders in this store.
 	ListUsedAddresses(ctx context.Context, arg ListUsedAddressesParams) ([]ListUsedAddressesRow, error)
+	ListUsedMediaURLs(ctx context.Context, urls []string) ([]string, error)
 	ListVariantsByProduct(ctx context.Context, productID pgtype.UUID) ([]ProductVariant, error)
 	ListWebhookDeliveries(ctx context.Context, arg ListWebhookDeliveriesParams) ([]ListWebhookDeliveriesRow, error)
 	ListWebhookEndpoints(ctx context.Context, arg ListWebhookEndpointsParams) ([]WebhookEndpoint, error)
@@ -922,6 +930,7 @@ type Querier interface {
 	// Titles that start with the text first, then by units sold.
 	SuggestProducts(ctx context.Context, arg SuggestProductsParams) ([]SuggestProductsRow, error)
 	SumOrderBundleDiscount(ctx context.Context, orderID pgtype.UUID) (int64, error)
+	SummarizePaymentProofs(ctx context.Context, orderID pgtype.UUID) (SummarizePaymentProofsRow, error)
 	SupportMessageExists(ctx context.Context, arg SupportMessageExistsParams) (bool, error)
 	// What the event streams watch. The streams checked who may read these tickets.
 	SupportTicketStates(ctx context.Context, ids []pgtype.UUID) ([]SupportTicketStatesRow, error)
@@ -956,6 +965,8 @@ type Querier interface {
 	UpdateShipmentTrackingPoll(ctx context.Context, arg UpdateShipmentTrackingPollParams) error
 	UpdateTenantMembershipRole(ctx context.Context, arg UpdateTenantMembershipRoleParams) (TenantMembership, error)
 	UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (UpdateUserProfileRow, error)
+	// The lists stay unless they are sent: a form that does not show them must not turn a
+	// voucher for some products into one for all.
 	UpdateVoucher(ctx context.Context, arg UpdateVoucherParams) (Voucher, error)
 	UpdateWebhookEndpoint(ctx context.Context, arg UpdateWebhookEndpointParams) (WebhookEndpoint, error)
 	// Product alert subscriptions (back-in-stock / price-drop).

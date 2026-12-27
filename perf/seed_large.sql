@@ -93,5 +93,9 @@ INSERT INTO cart_items(cart_id, product_id, variant_id, title, slug, qty, unit_p
 INSERT INTO favorites(tenant_id, user_id, product_id) SELECT DISTINCT p.tenant_id, u.id, p.product_id FROM usr u JOIN total t ON t.tenant_id = pg_temp.store_of(u.n::int) JOIN prd p ON p.tenant_id = t.tenant_id AND p.n = 1 + (u.n * 13) % t.total ON CONFLICT DO NOTHING;
 INSERT INTO user_privacy_preferences(user_id, cart_reminders) SELECT id, n % 4 = 0 FROM usr;
 
+-- The trigger that keeps them was off.
+INSERT INTO product_ratings(product_id, tenant_id, reviews, stars)
+SELECT r.product_id, p.tenant_id, count(*), sum(r.rating) FROM reviews r JOIN products p ON p.id = r.product_id GROUP BY 1, 2;
+
 SET session_replication_role = DEFAULT;
 VACUUM ANALYZE;

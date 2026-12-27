@@ -68,9 +68,9 @@ the API and the worker. [OPERATOR_TODO.md](docs/OPERATOR_TODO.md) says what to d
 | `CHECKOUT_REQUIRE_IDEMPOTENCY_KEY` | `POST /checkout` refuses requests without an `Idempotency-Key` |
 | `WORKER_JOBS_ENABLED` | The periodic jobs of the worker. **Switch it on in production:** without it, unpaid orders keep their stock and shipments are not tracked. |
 
-The first eleven are also in `features` of `GET /api/v1/storefront/config`, so the storefront can
+The first twelve are also in `features` of `GET /api/v1/storefront/config`, so the storefront can
 hide what is off. An endpoint that belongs to one of them answers `404 FEATURE_DISABLED` while it is
-off. Web push is off until its keys are set, and mail until `SMTP_HOST` is set.
+off, an image upload `503 STORAGE_UNAVAILABLE`. Web push is off until its keys are set, and mail until `SMTP_HOST` is set.
 
 ## Configuration
 

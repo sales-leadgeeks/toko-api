@@ -11,7 +11,7 @@ It is not legal advice: have a lawyer confirm the periods and texts below.
 | Account: name, email, phone | `users` | sign-in, contact | the account is deleted |
 | Addresses | `addresses` | delivery | the customer or the account deletion removes them |
 | Orders, items, payments, invoices | `orders`, `order_items`, `payments`, `order_invoices` | the sale and the books | not deleted; user, address and notes are removed with the account |
-| Messages of the payment provider | `payments`, `payment_events` | evidence of payment | not deleted, also not with the account; they can name a bank, a masked card number or the payer's mail address |
+| Messages of the payment provider | `payments`, `payment_events` | evidence of payment | not deleted; name, mail address and phone are removed with the account. They can still name a bank or a masked card number |
 | Parcels | `shipments`, `shipment_events` | delivery | not deleted; tracking number and places, no name |
 | Transfer proofs | `payment_proofs` | evidence of payment | not deleted; the user is removed with the account |
 | Returns and refunds | `returns`, `refunds` | the sale and the books | not deleted; user and notes are removed with the account |
@@ -31,7 +31,7 @@ It is not legal advice: have a lawyer confirm the periods and texts below.
 | Reminders and alert mail: kind and time | `marketing_messages` | the weekly limit of messages | the account is deleted; after a year |
 | Newsletter: address, language, times of confirmation and unsubscribe | `newsletter_subscribers` | marketing; the times are evidence of consent | the account is deleted; an address nobody confirmed: a week after its link expired |
 | Sessions, sign-in tokens | `sessions`, `session_used_tokens`, `password_resets`, `email_verifications` | security | expiry (sessions), 90 days (used tokens, as a hash) or a week after expiry |
-| Carts of guests | `carts`, `cart_items` | the shopping cart | 90 days after they expired |
+| Carts of guests: what is in them | `cart_items` | the shopping cart | 90 days after the cart expired; the empty cart with its random id stays |
 | Tasks that failed for good: can hold a mail address | `queue_dlq` | repeating them | `QUEUE_DLQ_RETENTION_DAYS` (90 days) |
 | Two-factor secrets | `user_two_factor`, `user_recovery_codes` | security | switched off or the account is deleted; encrypted or hashed |
 | Audit log: user, address, browser, action | `audit_logs` | security | `AUDIT_LOG_RETENTION_DAYS`; not removed with the account |

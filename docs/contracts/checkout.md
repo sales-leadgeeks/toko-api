@@ -29,7 +29,8 @@ Authorization: Bearer <token>
 | `shippingService` | string | Yes | Shipping service id `<courier>-<service>` (e.g. `jne-reg`), built from the shipping quote (`courier` + `service`). |
 | `shippingCost` | integer | No | The cost in IDR the shopper was shown. It is never charged. If it differs from the server's rate, the answer is `409 SHIPPING_COST_CHANGED`. Omit it to accept the server's rate. |
 | `paymentMethod` | string (enum) | Yes | One of the payment methods listed below. |
-| `notes` | string | No | Notes for the order, up to 500 characters. The server does not check the length. |
+| `notes` | string | No | Notes for the order, up to 500 characters; more is `400 VALIDATION_ERROR` |
+| `expectedTotal` | integer | No, but recommended | The total the shopper agreed to (`totals.total` of the draft). A higher total is refused with `409 PRICE_CHANGED`. Without it, only the prices of lines and bundles are compared, not a voucher that was changed meanwhile |
 
 **Shipping.** The server asks for the rate again, with the city of the address and the weight of the cart lines, as
 [the shipping quote of the cart](cart.md#38-get-shipping-quote) does, and charges it. It never falls back to the
@@ -120,6 +121,7 @@ total, stock.
 |------|------|-------------|
 | 400 | `BAD_REQUEST` | A field is missing or invalid, the cart is empty, the address has no city, or a cart line has no variant (`details: {productId, slug}`) |
 | 400 | `BAD_REQUEST` | `"cart not found"` or `"shipping address not found"`: also one of another customer |
+| 400 | `VALIDATION_ERROR` | `notes` is too long (`details.field`) |
 | 400 | `SHIPPING_SERVICE_INVALID` | `shippingService` has no courier prefix, or the courier or service is unknown (`details: {shippingService}`) |
 | 400 | `VOUCHER_INVALID` | The cart's voucher does not exist in this store (`details: {voucherCode}`) |
 | 400 | `OUT_OF_STOCK` | A line has more units than there are in stock, or than the flash sale has left (`details: {productId, slug}`) |

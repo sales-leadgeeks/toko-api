@@ -66,10 +66,14 @@ WITH base AS (
            b.id   AS brand_id,
            b.name AS brand_name,
            b.slug AS brand_slug,
-           COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS total_stock,
-           COALESCE((SELECT COUNT(*) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS variant_count,
-           (SELECT v.sku FROM product_variants v WHERE v.product_id = p.id ORDER BY v.sku NULLS LAST LIMIT 1) AS primary_sku
+           COALESCE(v.total_stock, 0)::int AS total_stock,
+           COALESCE(v.variant_count, 0)::int AS variant_count,
+           COALESCE(v.primary_sku, '')::text AS primary_sku
     FROM products p
+    LEFT JOIN (
+        SELECT x.product_id, SUM(x.stock) AS total_stock, COUNT(*) AS variant_count, MIN(x.sku)::text AS primary_sku
+        FROM product_variants x WHERE x.tenant_id = $2 GROUP BY x.product_id
+    ) v ON v.product_id = p.id
     LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
     LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
     WHERE p.tenant_id = $2
@@ -509,6 +513,35 @@ func (q *Queries) AdminExportProductPage(ctx context.Context, arg AdminExportPro
 	return items, nil
 }
 
+const adminFollowProductPrice = `-- name: AdminFollowProductPrice :exec
+UPDATE product_variants v SET price = $1
+FROM (
+  SELECT x.id FROM product_variants x
+  WHERE x.product_id = $2 AND x.tenant_id = $3 AND x.price = $4
+  ORDER BY x.id FOR NO KEY UPDATE
+) same
+WHERE v.id = same.id
+`
+
+type AdminFollowProductPriceParams struct {
+	NewPrice  int64       `json:"new_price"`
+	ProductID pgtype.UUID `json:"product_id"`
+	TenantID  pgtype.UUID `json:"tenant_id"`
+	OldPrice  int64       `json:"old_price"`
+}
+
+// Gives the variants that cost what the product did the new price of the product. The
+// cart charges the price of the variant.
+func (q *Queries) AdminFollowProductPrice(ctx context.Context, arg AdminFollowProductPriceParams) error {
+	_, err := q.db.Exec(ctx, adminFollowProductPrice,
+		arg.NewPrice,
+		arg.ProductID,
+		arg.TenantID,
+		arg.OldPrice,
+	)
+	return err
+}
+
 const adminGetPrimaryVariant = `-- name: AdminGetPrimaryVariant :one
 SELECT id, product_id, sku, price, stock, attributes, tenant_id, weight_gram
 FROM product_variants
@@ -930,10 +963,14 @@ WITH base AS (
            b.id   AS brand_id,
            b.name AS brand_name,
            b.slug AS brand_slug,
-           COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS total_stock,
-           COALESCE((SELECT COUNT(*) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS variant_count,
-           (SELECT v.sku FROM product_variants v WHERE v.product_id = p.id ORDER BY v.sku NULLS LAST LIMIT 1) AS primary_sku
+           COALESCE(v.total_stock, 0)::int AS total_stock,
+           COALESCE(v.variant_count, 0)::int AS variant_count,
+           COALESCE(v.primary_sku, '')::text AS primary_sku
     FROM products p
+    LEFT JOIN (
+        SELECT x.product_id, SUM(x.stock) AS total_stock, COUNT(*) AS variant_count, MIN(x.sku)::text AS primary_sku
+        FROM product_variants x WHERE x.tenant_id = $5 GROUP BY x.product_id
+    ) v ON v.product_id = p.id
     LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
     LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
     WHERE p.tenant_id = $5
@@ -1008,7 +1045,7 @@ type AdminListProductsRow struct {
 	BrandName         pgtype.Text        `json:"brand_name"`
 	TotalStock        int32              `json:"total_stock"`
 	VariantCount      int32              `json:"variant_count"`
-	PrimarySku        pgtype.Text        `json:"primary_sku"`
+	PrimarySku        string             `json:"primary_sku"`
 	StockStatus       string             `json:"stock_status"`
 }
 
@@ -1066,6 +1103,25 @@ func (q *Queries) AdminListProducts(ctx context.Context, arg AdminListProductsPa
 	return items, nil
 }
 
+const adminLockVariantStock = `-- name: AdminLockVariantStock :one
+SELECT stock FROM product_variants
+WHERE id = $1 AND product_id = $2 AND tenant_id = $3
+FOR NO KEY UPDATE
+`
+
+type AdminLockVariantStockParams struct {
+	ID        pgtype.UUID `json:"id"`
+	ProductID pgtype.UUID `json:"product_id"`
+	TenantID  pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) AdminLockVariantStock(ctx context.Context, arg AdminLockVariantStockParams) (int32, error) {
+	row := q.db.QueryRow(ctx, adminLockVariantStock, arg.ID, arg.ProductID, arg.TenantID)
+	var stock int32
+	err := row.Scan(&stock)
+	return stock, err
+}
+
 const adminReplaceProductImages = `-- name: AdminReplaceProductImages :exec
 DELETE FROM product_images WHERE product_id = $1
   AND url <> ALL($2::text[])
@@ -1101,6 +1157,33 @@ type AdminSetProductStockFlagParams struct {
 func (q *Queries) AdminSetProductStockFlag(ctx context.Context, arg AdminSetProductStockFlagParams) error {
 	_, err := q.db.Exec(ctx, adminSetProductStockFlag, arg.InStock, arg.ID, arg.TenantID)
 	return err
+}
+
+const adminSoldSince = `-- name: AdminSoldSince :one
+SELECT EXISTS (
+  SELECT 1 FROM (
+    SELECT sum(r.qty) OVER (ORDER BY r.created_at DESC, r.id DESC) AS sold
+    FROM inventory_reservations r
+    WHERE r.tenant_id = $1 AND r.variant_id = $2
+      AND r.status IN ('RESERVED', 'COMMITTED') AND r.created_at > now() - interval '12 hours'
+  ) newest
+  WHERE newest.sold = $3::bigint
+)::boolean AS sold
+`
+
+type AdminSoldSinceParams struct {
+	TenantID  pgtype.UUID `json:"tenant_id"`
+	VariantID pgtype.UUID `json:"variant_id"`
+	Qty       int64       `json:"qty"`
+}
+
+// Whether orders of the last 12 hours, counted back from the newest, took exactly qty
+// pieces of a variant. Then its stock was qty higher when somebody opened a form.
+func (q *Queries) AdminSoldSince(ctx context.Context, arg AdminSoldSinceParams) (bool, error) {
+	row := q.db.QueryRow(ctx, adminSoldSince, arg.TenantID, arg.VariantID, arg.Qty)
+	var sold bool
+	err := row.Scan(&sold)
+	return sold, err
 }
 
 const adminStockStatusCounts = `-- name: AdminStockStatusCounts :one

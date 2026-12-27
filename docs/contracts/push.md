@@ -157,8 +157,7 @@ Updates the authenticated user's push notification preferences.
 - `types.promo_updates`: reminders of a cart
 - `types.stock_updates`: [product alerts](alerts.md), which come as a notification in the app and as mail
 
-**Always send all four values.** A value that is left out is stored as `true`; it does not keep the choice the user
-made before.
+A value that is left out keeps the choice the user made before.
 
 **Response:** `200 OK` with the stored preferences, `"success": true` and a `message`.
 

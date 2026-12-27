@@ -32,8 +32,10 @@ Authorization: Bearer <token>
 { "name": "Toko Baru", "slug": "toko-baru" }
 ```
 
-`slug` has 2 to 63 letters, digits and hyphens, with no hyphen at either end; it is stored in lower case. The answer is
+`slug` has 2 to 63 letters, digits and hyphens, with no hyphen at either end; it is stored in lower case. `admin`, `api`, `app`,
+`assets`, `cdn`, `mail`, `media`, `smtp`, `static` and `www` are reserved. `name` has at most 100 characters. The answer is
 `201` with `{"data": {"id", "slug", "name", "role": "OWNER"}}`, and the header `X-Tenant-ID` has the id too. The caller
 becomes the owner of the store. The caller must be a member of the store in the request, for example of the default one.
 
-**Errors:** `400 BAD_REQUEST` (no name, or a slug that is not valid), `409 TENANT_EXISTS` (the slug is taken).
+**Errors:** `400 BAD_REQUEST` (no name, or a slug that is not valid), `409 TENANT_EXISTS` (the slug is taken), `409
+LIMIT_REACHED` (an account can own ten stores).

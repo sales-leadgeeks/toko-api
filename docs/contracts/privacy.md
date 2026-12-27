@@ -30,7 +30,7 @@ as `false`. Every saved choice is kept with its time.
   always sent.
 - Mail about the security of the account is always sent, whatever `securityAlerts` says.
 
-`400 BAD_REQUEST` for a malformed body or an unknown `profileVisibility` (`public`,
+`400 BAD_REQUEST` for a malformed body, or a missing or unknown `profileVisibility` (`public`,
 `friends`, `private`).
 
 ## Data export
@@ -49,7 +49,7 @@ books, without the user, address and notes. A last mail confirms the deletion.
 
 | Error | When |
 |---|---|
-| `409 ACCOUNT_HAS_OPEN_ORDERS` | an order is unpaid or on its way, or a return is open; `details`: `{"orders": 1, "returns": 0}` |
+| `409 ACCOUNT_HAS_OPEN_ORDERS` | an order is unpaid or on its way, a return is open, or the money of a cancelled order was not returned yet; `details`: `{"orders": 1, "returns": 0}` |
 | `409 LAST_OWNER` | a store would be left without an owner |
 
 [docs/ops/DATA_PROTECTION.md](../ops/DATA_PROTECTION.md) lists what is stored, why and

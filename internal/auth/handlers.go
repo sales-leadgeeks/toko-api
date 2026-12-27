@@ -86,6 +86,9 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
+	if err := h.Service.SendEmailVerification(r.Context(), user.Email); err != nil {
+		zerolog.Ctx(r.Context()).Warn().Err(err).Msg("send the confirmation mail") // the customer can ask for another
+	}
 	if code, ok := req.ReferralCode.(string); ok && h.RecordReferral != nil {
 		userID, _ := common.ParseUUID(user.ID)
 		h.RecordReferral(r.Context(), tenantID, userID, code)

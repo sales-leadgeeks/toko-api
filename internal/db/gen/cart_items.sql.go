@@ -283,7 +283,7 @@ func (q *Queries) LockCartItems(ctx context.Context, cartID pgtype.UUID) ([]pgty
 const refreshCartPrices = `-- name: RefreshCartPrices :many
 WITH current AS (
   SELECT i.id, i.unit_price AS old_price, i.campaign_id AS old_campaign,
-         sale.campaign_id, GREATEST(COALESCE(sale.price, LEAST(COALESCE(v.price, p.price), tier.unit_price)), 0) AS price
+         sale.campaign_id, GREATEST(LEAST(sale.price, COALESCE(v.price, p.price), tier.unit_price), 0) AS price
   FROM cart_items i
   JOIN carts c ON c.id = i.cart_id
   JOIN products p ON p.id = i.product_id AND p.tenant_id = c.tenant_id
@@ -336,7 +336,8 @@ type RefreshCartPricesRow struct {
 // Gives every line its current price and returns the lines that changed. This is
 // the only place that decides what a line costs: a flash-sale line the sale price
 // while the sale runs and has enough left, any other line the price of its variant
-// or product, or the price for its quantity when that is lower (with_tiers). A
+// or product, or the price for its quantity when that is lower (with_tiers). A sale
+// never makes a cheaper variant dearer. A
 // flash-sale line whose sale is over becomes an ordinary line. item_id limits it to
 // one line.
 func (q *Queries) RefreshCartPrices(ctx context.Context, arg RefreshCartPricesParams) ([]RefreshCartPricesRow, error) {

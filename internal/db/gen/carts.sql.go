@@ -59,17 +59,19 @@ func (q *Queries) CreateCart(ctx context.Context, arg CreateCartParams) (Cart, e
 	return i, err
 }
 
-const deleteOldGuestCarts = `-- name: DeleteOldGuestCarts :execrows
-DELETE FROM carts WHERE id IN (
-  SELECT c.id FROM carts c
+const deleteOldGuestCartLines = `-- name: DeleteOldGuestCartLines :execrows
+DELETE FROM cart_items WHERE id IN (
+  SELECT i.id FROM cart_items i JOIN carts c ON c.id = i.cart_id
   WHERE c.user_id IS NULL AND c.expires_at < $1
-  ORDER BY c.expires_at LIMIT 5000
+  LIMIT 5000
 )
 `
 
-// Carts nobody signed in for and nobody can open any more, a batch per run.
-func (q *Queries) DeleteOldGuestCarts(ctx context.Context, before pgtype.Timestamptz) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteOldGuestCarts, before)
+// Empties carts nobody signed in for and nobody can open any more, a batch per run. The
+// cart itself stays: the browser of a guest who comes back still has its id and cannot
+// get another one.
+func (q *Queries) DeleteOldGuestCartLines(ctx context.Context, before pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldGuestCartLines, before)
 	if err != nil {
 		return 0, err
 	}

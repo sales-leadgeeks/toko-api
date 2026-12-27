@@ -18,11 +18,14 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/golang-migrate/migrate/v4"
+	"github.com/golang-migrate/migrate/v4/database"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/joho/godotenv"
+	"github.com/lib/pq"
 
 	toko "github.com/noah-isme/backend-toko"
 )
@@ -64,7 +67,10 @@ func run(args []string) error {
 
 	switch command {
 	case "up":
-		if err := migrator.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+		if newer, err := schemaIsNewer(migrator); err != nil || newer {
+			return err
+		}
+		if err := up(migrator); err != nil && !errors.Is(err, migrate.ErrNoChange) {
 			return fmt.Errorf("up: %w", err)
 		}
 		return reportVersion(migrator, "migrations applied")
@@ -90,6 +96,61 @@ func run(args []string) error {
 	default:
 		return fmt.Errorf("unknown command %q (want up, down, version or force)", command)
 	}
+}
+
+const upAttempts = 6
+
+var upPause = 10 * time.Second // shorter in the test
+
+// up applies the pending migrations. A migration gives up when a query of the running
+// release holds a table for longer than its lock_timeout. Every file that sets one can run
+// again, so up waits and repeats it.
+func up(migrator *migrate.Migrate) error {
+	for attempt := 1; ; attempt++ {
+		err := migrator.Up()
+		var failed database.Error
+		var cause *pq.Error
+		if attempt == upAttempts || !errors.As(err, &failed) || !errors.As(failed.OrigErr, &cause) || cause.Code != "55P03" {
+			return err
+		}
+		version, _, versionErr := migrator.Version()
+		if versionErr != nil {
+			return errors.Join(err, versionErr)
+		}
+		// The failed version is marked as half done; go back to the one before.
+		if forceErr := migrator.Force(int(version) - 1); forceErr != nil {
+			return errors.Join(err, forceErr)
+		}
+		fmt.Printf("migration %d waited too long for a table; trying again in %s\n", version, upPause)
+		time.Sleep(upPause)
+	}
+}
+
+// schemaIsNewer reports a schema that a later release has migrated already. Migrations
+// only add to it, so an older release has nothing to do and can be deployed.
+func schemaIsNewer(migrator *migrate.Migrate) (bool, error) {
+	version, dirty, err := migrator.Version()
+	if errors.Is(err, migrate.ErrNilVersion) || err == nil && dirty {
+		return false, nil // Up tells what is wrong
+	}
+	if err != nil {
+		return false, fmt.Errorf("read version: %w", err)
+	}
+	files, err := toko.Migrations.ReadDir("migrations")
+	if err != nil {
+		return false, fmt.Errorf("read embedded migrations: %w", err)
+	}
+	latest := uint64(0)
+	for _, file := range files {
+		number, _, _ := strings.Cut(file.Name(), "_")
+		n, _ := strconv.ParseUint(number, 10, 32)
+		latest = max(latest, n)
+	}
+	if uint64(version) <= latest {
+		return false, nil
+	}
+	fmt.Printf("the schema (version %d) is newer than this release (version %d); nothing to apply\n", version, latest)
+	return true, nil
 }
 
 func reportVersion(migrator *migrate.Migrate, label string) error {

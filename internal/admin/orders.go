@@ -389,7 +389,15 @@ func (h *OrdersHandler) DeleteVoucher(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if affected == 0 {
-		common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "voucher not found", nil)
+		used, err := h.Q.AdminVoucherExists(r.Context(), dbgen.AdminVoucherExistsParams{Code: code, TenantID: tenantIDFromContext(r.Context())})
+		switch {
+		case err != nil:
+			common.WriteError(w, r, err, "look for the voucher")
+		case used:
+			common.JSONError(w, http.StatusConflict, "CONFLICT", "voucher has been used and cannot be deleted", nil)
+		default:
+			common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "voucher not found", nil)
+		}
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
