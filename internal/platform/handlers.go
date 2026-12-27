@@ -35,7 +35,8 @@ type Handler struct {
 	Providers map[string]payment.Provider
 	// Cache, when set, is invalidated after inventory writes.
 	Cache *catalog.Cache
-	// Events, when set, receives product.stock_changed events from InventoryUpdate.
+	// Events, when set, receives return.* events, and product.stock_changed events
+	// from InventoryUpdate.
 	Events *events.Bus
 	// Alerts, when set, is kicked after inventory writes so the alerts runner
 	// drains the outbox promptly. Kick never blocks.
@@ -178,6 +179,7 @@ func (h *Handler) ReturnCreate(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "create return")
 		return
 	}
+	h.emitReturn(r.Context(), tenantID, id, events.TopicReturnRequested, status, nil)
 	common.JSON(w, http.StatusCreated, map[string]any{"data": map[string]any{"id": cart.UUIDString(id), "orderId": cart.UUIDString(orderID), "status": status, "reason": input.Reason, "createdAt": created}})
 }
 

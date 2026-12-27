@@ -43,6 +43,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/invoice"
 	"github.com/noah-isme/backend-toko/internal/lock"
 	"github.com/noah-isme/backend-toko/internal/loyalty"
+	"github.com/noah-isme/backend-toko/internal/mail"
 	"github.com/noah-isme/backend-toko/internal/media"
 	"github.com/noah-isme/backend-toko/internal/newsletter"
 	"github.com/noah-isme/backend-toko/internal/notifications"
@@ -304,6 +305,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	recommendationsHandler := recommendations.NewHandler(recommendations.HandlerConfig{Service: recommendationsService})
 
 	background := &common.Background{Logger: logger}
+	requestMail := &mail.Mailer{Sender: mailer, Stores: queries, BaseURL: cfg.PublicBaseURL, Background: background.Go}
 	twoFactorKey, _ := cfg.TwoFactorKey() // ValidateAPI refuses a wrong key
 	authService, err := auth.NewService(auth.Config{
 		Queries:         queries,
@@ -315,20 +317,18 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		Audience:        cfg.JWTAudience,
 		ClockSkew:       cfg.JWTClockSkew,
 		TwoFactor:       auth.TwoFactorConfig{Enabled: cfg.StaffTwoFactorEnabled, Key: twoFactorKey, Issuer: cfg.TwoFactorIssuer},
-		Background:      background.Go,
+		Mail:            requestMail,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialise auth service: %w", err)
 	}
 	authHandler := &auth.Handler{
 		Service:               authService,
-		Mailer:                mailer,
 		MembershipPool:        pool,
 		RefreshCookieName:     cfg.RefreshCookieName,
 		RefreshCookieDomain:   cfg.RefreshCookieDomain,
 		RefreshCookieSecure:   cfg.RefreshCookieSecure,
 		RefreshCookieSameSite: cfg.RefreshCookieSameSite,
-		PublicBaseURL:         cfg.PublicBaseURL,
 	}
 	authMiddleware := auth.Middleware{Service: authService}
 
@@ -515,7 +515,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	alertsHandler := &alerts.Handler{Svc: &alerts.Service{Q: queries, Alerts: alertsRunner}}
 	invoiceHandler := &invoice.Handler{Svc: &invoice.Service{Q: queries, Pool: pool, Renderer: invoice.NewRenderer()}}
 
-	orderHandler := &order.Handler{Q: queries, Pool: pool, Alerts: alertsRunner}
+	orderHandler := &order.Handler{Q: queries, Pool: pool, Alerts: alertsRunner, Events: bus}
 	orderAdmin := &order.AdminHandler{Q: queries, Pool: pool, Events: bus}
 	notifyAdmin := &notify.AdminHandler{Store: notifyStore, Disp: dispatcher}
 	queueAdmin := &queue.AdminHandler{
@@ -662,7 +662,7 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	qaSvc := &qa.Service{Q: queries, Pool: pool}
 	qaHandler := &qa.Handler{Svc: qaSvc}
 
-	privacySvc := &privacy.Service{Pool: pool, Q: queries}
+	privacySvc := &privacy.Service{Pool: pool, Q: queries, Mail: requestMail}
 	privacyHandler := &privacy.Handler{Svc: privacySvc}
 	searchHandler := &search.Handler{Svc: &search.Service{Q: queries, VisitorKey: []byte("search-visitor:" + cfg.JWTSecret), Consent: privacySvc.AllowsAnalytics}}
 
@@ -672,8 +672,13 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 	favoritesSvc := &favorites.Service{Q: queries}
 	favoritesHandler := &favorites.Handler{Svc: favoritesSvc}
 
-	newsletterSvc := newsletter.NewService(queries, mailer, cfg.PublicBaseURL, logger)
-	newsletterHandler := newsletter.NewHandler(newsletterSvc)
+	newsletterHandler := &newsletter.Handler{Svc: &newsletter.Service{
+		Q:           queries,
+		Mail:        requestMail,
+		DoubleOptIn: cfg.NewsletterDoubleOptIn,
+		Key:         newsletter.UnsubscribeKey(cfg.JWTSecret),
+		APIBaseURL:  cfg.APIPublicBaseURL,
+	}}
 
 	auditSample := envFloat("AUDIT_SAMPLING_RATE", 1.0)
 	if auditSample < 0 {
@@ -845,6 +850,34 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		return accountLimiter.Allow(w, r, "login-account:"+common.Fingerprint(strings.ToLower(strings.TrimSpace(email))))
 	}
 
+	newsletterLimiter := ratelimit.Handler{
+		Limiter: limiter,
+		Config: ratelimit.Config{
+			Key: func(r *http.Request) string {
+				ip := common.ClientIP(r)
+				if ip == "" {
+					ip = "unknown"
+				}
+				return "newsletter:" + ip
+			},
+			Window: time.Duration(envInt("RATE_LIMIT_NEWSLETTER_WINDOW_SEC", 300)) * time.Second,
+			Max:    envInt("RATE_LIMIT_NEWSLETTER_MAX", 30),
+		},
+		OnError: rateLimitErr,
+	}.Middleware
+	// Filling one person's inbox from many addresses.
+	newsletterAddressLimiter := ratelimit.Handler{
+		Limiter: limiter,
+		Config: ratelimit.Config{
+			Window: time.Duration(envInt("RATE_LIMIT_NEWSLETTER_ADDRESS_WINDOW_SEC", 3600)) * time.Second,
+			Max:    envInt("RATE_LIMIT_NEWSLETTER_ADDRESS_MAX", 5),
+		},
+		OnError: rateLimitErr,
+	}
+	newsletterHandler.AddressAttempts = func(w http.ResponseWriter, r *http.Request, email string) bool {
+		return newsletterAddressLimiter.Allow(w, r, "newsletter-address:"+common.Fingerprint(strings.ToLower(strings.TrimSpace(email))))
+	}
+
 	var httpMetrics *obs.HTTPMetrics
 	if metricsEnabled {
 		buckets := obs.ParseBucketsCSV(envOrDefault("OBS_METRICS_BUCKETS_MS", ""))
@@ -935,7 +968,12 @@ func newAPI(ctx context.Context, d apiDeps) (*api, error) {
 		v.Get("/vouchers", voucherHandler.PublicList)
 		v.Get("/flash-sales", campaignHandler.Public)
 		v.Get("/storefront/config", storefrontHandler.Config)
-		v.Post("/newsletter/subscribe", newsletterHandler.Subscribe)
+		v.Group(func(n chi.Router) {
+			n.Use(newsletterLimiter)
+			n.Post("/newsletter/subscribe", newsletterHandler.Subscribe)
+			n.Post("/newsletter/confirm", newsletterHandler.Confirm)
+			n.Post("/newsletter/unsubscribe", newsletterHandler.Unsubscribe)
+		})
 
 		// Recommendations
 		v.With(authMiddleware.Authenticate).Get("/recommendations/personalized", recommendationsHandler.Personalized)

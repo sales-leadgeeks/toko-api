@@ -36,6 +36,7 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/cart"
 	"github.com/noah-isme/backend-toko/internal/common"
+	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/payment"
 )
 
@@ -212,6 +213,9 @@ func (h *Handler) AdminRefund(w http.ResponseWriter, r *http.Request) {
 			map[string]any{"refundId": cart.UUIDString(att.refundID), "providerRef": att.providerRef})
 		return
 	}
+	h.emitReturn(r.Context(), att.tenantID, att.returnID, events.TopicReturnRefunded, "REFUNDED", map[string]any{
+		"refundId": cart.UUIDString(att.refundID), "refundAmount": att.amount, "refundStatus": att.status,
+	})
 	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{
 		"id":               cart.UUIDString(att.refundID),
 		"returnId":         cart.UUIDString(att.returnID),
@@ -648,8 +652,8 @@ func (h *Handler) AdminReturnStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := strings.ToUpper(strings.TrimSpace(input.Status))
-	allowed := map[string]bool{"APPROVED": true, "REJECTED": true, "RECEIVED": true, "CANCELLED": true}
-	if !allowed[status] {
+	topic, allowed := returnTopics[status]
+	if !allowed {
 		common.JSONError(w, 400, "BAD_REQUEST", "unsupported return status", nil)
 		return
 	}
@@ -697,6 +701,9 @@ func (h *Handler) AdminReturnStatus(w http.ResponseWriter, r *http.Request) {
 	if err := tx.Commit(ctx); err != nil {
 		common.WriteError(w, r, err, "update return")
 		return
+	}
+	if status != current {
+		h.emitReturn(ctx, tenantID, id, topic, status, nil)
 	}
 	common.JSON(w, 200, map[string]any{"data": map[string]any{"id": cart.UUIDString(id), "status": status, "updatedAt": updated}})
 }

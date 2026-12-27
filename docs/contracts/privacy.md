@@ -20,6 +20,11 @@ as `false`. Every saved choice is kept with its time.
 - `analyticsTracking`: the customer's searches count towards the popular searches.
   Without it they appear only in the customer's own recent searches.
 
+- `orderUpdates`: mail about the parcel (shipped, out for delivery, delivered). Mail
+  about the order, its payment, a return and its refund is part of the sale and is
+  always sent.
+- Mail about the security of the account is always sent, whatever `securityAlerts` says.
+
 `400 BAD_REQUEST` for a malformed body or an unknown `profileVisibility` (`public`,
 `friends`, `private`).
 
@@ -35,7 +40,7 @@ it.
 
 `DELETE /api/v1/users/me` answers `204 No Content`. The account and the data about the
 person are deleted. Orders, payments, transfer proofs, returns and refunds stay for the
-books, without the user, address and notes.
+books, without the user, address and notes. A last mail confirms the deletion.
 
 | Error | When |
 |---|---|

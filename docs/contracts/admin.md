@@ -1549,6 +1549,12 @@ type `inventory.low_stock` with `data` `{productId, variantId, sku, stock, thres
 follows after the variant was above the threshold. More than 10 variants in one check share a
 notification with `data` `{count}`. Settings replace the whole `inventory` object.
 
+## 6.42 Reviews
+
+`GET /api/v1/admin/reviews` (`productId`, `rating`, `withPhotos`, `page`, `limit`) lists reviews
+newest first with product, customer and photos. `DELETE /api/v1/admin/reviews/{id}` takes one down
+with its photos and votes; it is audit-logged.
+
 ## 6.43 Branding, Contact and Social Links
 
 `PATCH /api/v1/admin/settings` with any of these keys changes what the public
@@ -1560,12 +1566,6 @@ notification with `data` `{count}`. Settings replace the whole `inventory` objec
 | `branding` | `logoUrl`, `faviconUrl` (https), `primaryColor` (`#rrggbb`), `tagline` (at most 160 characters) |
 | `contact` | `email`, `phone`, `whatsapp`, `address` (at most 500 characters) |
 | `social` | `instagram`, `facebook`, `tiktok` (https) |
-
-## 6.42 Reviews
-
-`GET /api/v1/admin/reviews` (`productId`, `rating`, `withPhotos`, `page`, `limit`) lists reviews
-newest first with product, customer and photos. `DELETE /api/v1/admin/reviews/{id}` takes one down
-with its photos and votes; it is audit-logged.
 
 ---
 

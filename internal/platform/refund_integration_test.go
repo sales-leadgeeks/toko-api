@@ -238,6 +238,7 @@ func newRTest(t *testing.T) *rtest {
 	r.Post("/admin/returns/{returnId}/refund", e.handler.AdminRefund)
 	r.Get("/returns/{returnId}", e.handler.ReturnGet)
 	r.Get("/returns", e.handler.ReturnList)
+	r.Post("/orders/{orderId}/returns", e.handler.ReturnCreate)
 	e.router = r
 	return e
 }

@@ -39,6 +39,35 @@ func (c *contract) seedCatalog(name string) catalogItem {
 	return item
 }
 
+// newsletter covers subscribing with a confirmation, and both ways to unsubscribe.
+func (c *contract) newsletter() {
+	reader := account{email: "news-" + c.run + "@example.test"}
+	subscribe := request{op: "POST /api/v1/newsletter/subscribe", want: 200, body: obj{"email": reader.email, "locale": "en"}}
+	require.Equal(c.t, "PENDING", c.call(subscribe).str("data.status"))
+	confirm := request{op: "POST /api/v1/newsletter/confirm", want: 200, body: obj{"token": c.mailedToken(reader)}}
+	c.call(confirm)
+	c.call(confirm)
+	c.call(request{op: "POST /api/v1/newsletter/confirm", want: 400, body: obj{"token": "unknown"}})
+
+	token := c.mailedToken(reader) // the welcome mail has only the unsubscribe link
+	c.call(request{op: "POST /api/v1/newsletter/unsubscribe", want: 200, body: obj{"token": token}})
+	c.call(request{
+		op: "POST /api/v1/newsletter/unsubscribe", want: 200, query: "token=" + token,
+		raw: []byte("List-Unsubscribe=One-Click"), contentType: "application/x-www-form-urlencoded",
+	})
+	c.call(request{op: "POST /api/v1/newsletter/unsubscribe", want: 400, body: obj{"token": "unknown"}})
+
+	subscribe.body, subscribe.want = obj{"email": "x"}, 400
+	c.call(subscribe)
+	// One address gets only so many mails, whether it is known or not.
+	subscribe.body, subscribe.want = obj{"email": "full-" + c.run + "@example.test"}, 200
+	for range 5 {
+		c.call(subscribe)
+	}
+	subscribe.want = 429
+	c.call(subscribe)
+}
+
 // storefront covers the public catalog and everything a customer attaches to
 // a product: reviews, questions, favorites and alerts.
 func (c *contract) storefront() {
@@ -59,8 +88,7 @@ func (c *contract) storefront() {
 	c.call(request{op: "GET /api/v1/products/{id}/frequently-bought-together", path: []string{item.id}, want: 200})
 	c.call(request{op: "GET /api/v1/products/{id}/also-viewed", path: []string{item.id}, want: 200})
 
-	c.call(request{op: "POST /api/v1/newsletter/subscribe", want: 200, body: obj{"email": "news-" + c.run + "@example.test"}})
-	c.call(request{op: "POST /api/v1/newsletter/subscribe", want: 400, body: obj{"email": "x"}})
+	c.newsletter()
 
 	c.call(request{op: "POST /api/v1/products/{id}/reviews", path: []string{item.id}, as: c.customer, want: 201, body: obj{"rating": 5, "comment": "Bagus"}})
 	c.call(request{op: "GET /api/v1/products/{id}/reviews", path: []string{item.id}, want: 200})

@@ -14,6 +14,7 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/mail"
 	"github.com/noah-isme/backend-toko/internal/testutil/pgfixture"
 )
 
@@ -35,15 +36,17 @@ type authFixture struct {
 func newAuthFixture(t *testing.T) *authFixture {
 	t.Helper()
 	db := pgfixture.Open(t)
+	outbox := &common.InMemoryEmail{}
 	svc, err := NewService(Config{
 		Queries: db.Q, Secret: "integration-secret",
+		Mail:      &mail.Mailer{Sender: outbox, Stores: db.Q, BaseURL: "https://shop.example"},
 		TwoFactor: TwoFactorConfig{Enabled: true, Key: []byte("0123456789abcdef0123456789abcdef"), Issuer: "Toko"},
 	})
 	require.NoError(t, err)
-	f := &authFixture{T: t, db: db, svc: svc, mail: &common.InMemoryEmail{}, now: time.Now().UTC().Truncate(time.Second)}
+	f := &authFixture{T: t, db: db, svc: svc, mail: outbox, now: time.Now().UTC().Truncate(time.Second)}
 	svc.WithNow(func() time.Time { return f.now })
 	f.email = "auth-" + pgfixture.RandSuffix() + "@example.test"
-	user, err := svc.Register(context.Background(), "Auth", f.email, testPassword)
+	user, err := svc.Register(context.Background(), "Auth", f.email, testPassword, nil)
 	require.NoError(t, err)
 	f.id = user.ID
 	f.user, err = pgUUIDFromString(user.ID)
@@ -182,15 +185,61 @@ func (f *authFixture) lastMailToken() string {
 	return match[1]
 }
 
+// lastMail returns the subject of the last mail and requires that it went to the
+// account.
+func (f *authFixture) lastMail() string {
+	f.Helper()
+	require.NotEmpty(f, f.mail.Outbox)
+	last := f.mail.Outbox[len(f.mail.Outbox)-1]
+	require.Equal(f, f.email, last.To)
+	return last.Subject
+}
+
+func TestMailLanguageIntegration(t *testing.T) {
+	ctx := context.Background()
+	f := newAuthFixture(t)
+	me, err := f.svc.Me(ctx, f.id)
+	require.NoError(t, err)
+	require.Equal(t, "id", me.Locale, "the default")
+	require.NoError(t, f.svc.Forgot(ctx, f.email))
+	require.Equal(t, "Atur ulang kata sandi Anda", f.lastMail())
+
+	english := "en"
+	updated, err := f.svc.UpdateProfile(ctx, f.id, nil, nil, &english)
+	require.NoError(t, err)
+	require.Equal(t, "en", updated.Locale)
+	name := "Renamed"
+	updated, err = f.svc.UpdateProfile(ctx, f.id, &name, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, "en", updated.Locale, "a field that is not sent stays")
+	require.NoError(t, f.svc.Forgot(ctx, f.email))
+	require.Equal(t, "Reset your password", f.lastMail())
+	require.Equal(t, "en", f.login().User.Locale)
+
+	require.NoError(t, f.svc.Reset(ctx, f.lastMailToken(), testPassword))
+	require.Equal(t, "Your password was changed", f.lastMail())
+
+	unknown := "fr"
+	_, err = f.svc.UpdateProfile(ctx, f.id, nil, nil, &unknown)
+	requireCode(t, err, "VALIDATION_ERROR")
+	email := "auth-" + pgfixture.RandSuffix() + "@example.test"
+	_, err = f.svc.Register(ctx, "Auth", email, testPassword, &unknown)
+	requireCode(t, err, "VALIDATION_ERROR")
+	second, err := f.svc.Register(ctx, "Auth", email, testPassword, &english)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = f.db.Pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, second.ID) })
+	require.Equal(t, "en", second.Locale)
+}
+
 func TestMailedTokensIntegration(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("a reset token works once, however many try", func(t *testing.T) {
 		f := newAuthFixture(t)
 		session := f.login()
-		require.NoError(t, f.svc.Forgot(ctx, f.email, "https://shop.example", f.mail))
+		require.NoError(t, f.svc.Forgot(ctx, f.email))
 		unused := f.lastMailToken()
-		require.NoError(t, f.svc.Forgot(ctx, f.email, "https://shop.example", f.mail))
+		require.NoError(t, f.svc.Forgot(ctx, f.email))
 		token := f.lastMailToken()
 		require.Zero(t, f.count(`SELECT count(*) FROM password_resets WHERE token = $1`, token), "only its hash is stored")
 
@@ -220,7 +269,7 @@ func TestMailedTokensIntegration(t *testing.T) {
 
 	t.Run("a leaked table row is not a token", func(t *testing.T) {
 		f := newAuthFixture(t)
-		require.NoError(t, f.svc.Forgot(ctx, f.email, "https://shop.example", f.mail))
+		require.NoError(t, f.svc.Forgot(ctx, f.email))
 		requireCode(t, f.svc.Reset(ctx, hashToken(f.lastMailToken()), "Brand-new-pass-1"), "INVALID_TOKEN")
 	})
 
@@ -235,14 +284,14 @@ func TestMailedTokensIntegration(t *testing.T) {
 
 	t.Run("expired", func(t *testing.T) {
 		f := newAuthFixture(t)
-		require.NoError(t, f.svc.Forgot(ctx, f.email, "https://shop.example", f.mail))
+		require.NoError(t, f.svc.Forgot(ctx, f.email))
 		f.now = f.now.Add(defaultResetTTL + time.Second)
 		requireCode(t, f.svc.Reset(ctx, f.lastMailToken(), "Brand-new-pass-1"), "INVALID_TOKEN")
 	})
 
 	t.Run("a verification token works once", func(t *testing.T) {
 		f := newAuthFixture(t)
-		require.NoError(t, f.svc.SendEmailVerification(ctx, f.email, "https://shop.example", f.mail))
+		require.NoError(t, f.svc.SendEmailVerification(ctx, f.email))
 		user, err := f.svc.VerifyEmail(ctx, f.lastMailToken())
 		require.NoError(t, err)
 		require.True(t, user.EmailVerified)
@@ -393,7 +442,9 @@ func TestTwoFactorIntegration(t *testing.T) {
 		secret, codes := f.enableTwoFactor()
 		requireCode(t, f.svc.DisableTwoFactor(ctx, f.id, "wrong", codes[0]), "PASSWORD_INVALID")
 		requireCode(t, f.svc.DisableTwoFactor(ctx, f.id, testPassword, "wrong"), "TWO_FACTOR_CODE_INVALID")
+		require.Equal(t, "Verifikasi dua langkah aktif", f.lastMail())
 		require.NoError(t, f.svc.DisableTwoFactor(ctx, f.id, testPassword, f.code(secret)))
+		require.Equal(t, "Verifikasi dua langkah dimatikan", f.lastMail())
 		require.Zero(t, f.count(`SELECT count(*) FROM user_recovery_codes WHERE user_id = $1`, f.user))
 		f.login()
 		requireCode(t, f.svc.DisableTwoFactor(ctx, f.id, testPassword, "123456"), "TWO_FACTOR_NOT_ENABLED")
@@ -402,7 +453,7 @@ func TestTwoFactorIntegration(t *testing.T) {
 	t.Run("a reset password does not switch it off", func(t *testing.T) {
 		f := newAuthFixture(t)
 		f.enableTwoFactor()
-		require.NoError(t, f.svc.Forgot(ctx, f.email, "https://shop.example", f.mail))
+		require.NoError(t, f.svc.Forgot(ctx, f.email))
 		require.NoError(t, f.svc.Reset(ctx, f.lastMailToken(), "Brand-new-pass-1"))
 		_, err := f.svc.Login(ctx, f.email, "Brand-new-pass-1", "", "")
 		requireCode(t, err, "TWO_FACTOR_REQUIRED")

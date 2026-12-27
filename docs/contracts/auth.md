@@ -14,9 +14,14 @@ Content-Type: application/json
 {
   "name": "John Doe",
   "email": "john@example.com",
-  "password": "SecurePass123!"
+  "password": "SecurePass123!",
+  "locale": "id"
 }
 ```
+
+`locale` is optional: the language of the mail to this person, `id` (default) or `en`.
+Anything else is `400 VALIDATION_ERROR` with `details.field: "locale"`. Change it later
+with `PATCH /users/me`.
 
 **Response:** `201 Created`
 ```json
@@ -25,6 +30,7 @@ Content-Type: application/json
     "id": "uuid-here",
     "name": "John Doe",
     "email": "john@example.com",
+    "locale": "id",
     "createdAt": "2025-12-07T10:00:00Z"
   }
 }
@@ -133,12 +139,14 @@ that tenant (`403 TENANT_FORBIDDEN` otherwise).
     "role": "manager",
     "permissions": ["analytics:read", "catalog:read", "catalog:write", "..."],
     "emailVerified": false,
+    "locale": "id",
     "createdAt": "2025-12-07T10:00:00Z",
     "updatedAt": "2025-12-07T10:00:00Z"
   }
 }
 ```
 
+- `locale` — the language of the user's mail, `id` or `en`.
 - `role` — the caller's role in the resolved tenant: one of `owner`, `admin`,
   `manager`, `catalog`, `fulfillment`, `support`, `analyst`, or `customer` for
   non-staff. Present on this endpoint only (login/register responses omit it).
@@ -185,7 +193,8 @@ Content-Type: application/json
 ```
 
 **Response:** `204 No Content`. Every session of the account ends and its other
-reset links stop working. Two-factor sign-in stays on.
+reset links stop working. Two-factor sign-in stays on. The owner of the account gets a
+mail about the change.
 
 **Errors:** `400 INVALID_TOKEN` (unknown, used or older than `PASSWORD_RESET_TTL`),
 `400 WEAK_PASSWORD` (a password has 8 to 200 characters).

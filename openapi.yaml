@@ -650,7 +650,7 @@ paths:
                   data:
                     $ref: '#/components/schemas/User'
         '400':
-          description: No fields supplied, or name blank
+          description: No fields supplied, name blank, or an unknown locale (`details.field`)
           content:
             application/json:
               schema:
@@ -3912,6 +3912,12 @@ paths:
   /api/v1/newsletter/subscribe:
     post:
       summary: Subscribe to the store newsletter
+      description: >-
+        With `NEWSLETTER_DOUBLE_OPT_IN` the answer is `PENDING` for every address,
+        whether it is subscribed or not, and the address gets a mail with a
+        confirmation link. Asking again sends a new link, which replaces the earlier
+        one. A subscriber gets a mail that says so. Without the flag the address is
+        `SUBSCRIBED` at once.
       requestBody:
         required: true
         content:
@@ -3921,22 +3927,115 @@ paths:
               required: [email]
               properties:
                 email: { type: string, format: email }
+                locale: { $ref: '#/components/schemas/Locale' }
       responses:
         '200':
-          description: Subscribed successfully
+          description: Accepted
           content:
             application/json:
               schema:
                 type: object
+                required: [data]
                 properties:
                   data:
                     type: object
+                    required: [message, email, status]
                     properties:
                       message: { type: string }
                       email: { type: string }
-                      status: { type: string }
+                      status: { type: string, enum: [PENDING, SUBSCRIBED] }
         '400':
-          description: Invalid email format or missing body
+          description: "`VALIDATION_ERROR` (`details.field` is `email` or `locale`) or `INVALID_BODY`"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: "`RATE_LIMIT_EXCEEDED`: too many requests from one client or for one mail address"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/newsletter/confirm:
+    post:
+      summary: Confirm a newsletter subscription
+      description: >-
+        Takes the token of the link in the confirmation mail. It works for 7 days.
+        Repeating the request answers the same while the address is subscribed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NewsletterTokenRequest' }
+      responses:
+        '200':
+          description: The address is subscribed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [status]
+                    properties:
+                      status: { type: string, enum: [SUBSCRIBED] }
+        '400':
+          description: >-
+            `TOKEN_INVALID`: the token is unknown, older than 7 days, replaced by a
+            newer one or used before an unsubscribe. `VALIDATION_ERROR`: it is missing
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: Too many requests from one client
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/newsletter/unsubscribe:
+    post:
+      summary: Unsubscribe from the newsletter
+      description: >-
+        Takes the token of the unsubscribe link in any newsletter mail. The token
+        never expires, names the store itself and can be used again. Mail programs
+        post `List-Unsubscribe=One-Click` as a form to the address in the
+        `List-Unsubscribe` header, with the token in the query (RFC 8058). This
+        endpoint needs no CSRF token.
+      parameters:
+        - { name: token, in: query, description: Used instead of the body when present, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NewsletterTokenRequest' }
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                List-Unsubscribe: { type: string, enum: [One-Click] }
+      responses:
+        '200':
+          description: The address is not subscribed any more
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [status]
+                    properties:
+                      status: { type: string, enum: [UNSUBSCRIBED] }
+        '400':
+          description: "`TOKEN_INVALID`: the token is unknown. `VALIDATION_ERROR`: it is missing"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '429':
+          description: Too many requests from one client
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
   /api/v1/admin/newsletter/subscribers:
     get:
       x-permission: customers:read
@@ -7664,9 +7763,17 @@ components:
         id: { type: string, format: uuid }
         tenantId: { type: string, format: uuid }
         email: { type: string }
-        status: { type: string, enum: [SUBSCRIBED, UNSUBSCRIBED] }
+        status:
+          type: string
+          enum: [PENDING, SUBSCRIBED, UNSUBSCRIBED]
+          description: "`PENDING` until the address is confirmed. `meta.total` counts `SUBSCRIBED` only."
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    NewsletterTokenRequest:
+      type: object
+      required: [token]
+      properties:
+        token: { type: string }
     AdminVoucher:
       type: object
       required: [id, code, kind, value, minSpend, usedCount, combinable, priority, productIds, categoryIds, brandIds, createdAt, updatedAt]
@@ -8449,9 +8556,14 @@ components:
       properties:
         favorited:
           type: boolean
+    Locale:
+      type: string
+      enum: [id, en]
+      default: id
+      description: Language of the mail to this person.
     User:
       type: object
-      required: [id, name, email, roles, emailVerified, createdAt, updatedAt]
+      required: [id, name, email, roles, emailVerified, locale, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -8484,6 +8596,7 @@ components:
             containing `admin` is still what grants the platform-admin routes.
         emailVerified:
           type: boolean
+        locale: { $ref: '#/components/schemas/Locale' }
         createdAt:
           type: string
           format: date-time
@@ -8502,6 +8615,7 @@ components:
         password:
           type: string
           minLength: 8
+        locale: { $ref: '#/components/schemas/Locale' }
     LoginRequest:
       type: object
       required: [email, password]
@@ -8544,6 +8658,7 @@ components:
         phone:
           type: string
           description: An empty string clears the stored number.
+        locale: { $ref: '#/components/schemas/Locale' }
     MessageResponse:
       type: object
       required: [message]
@@ -9162,12 +9277,13 @@ components:
       properties:
         profile:
           type: object
-          required: [id, name, email, phone, createdAt, emailVerifiedAt, twoFactorEnabled]
+          required: [id, name, email, phone, locale, createdAt, emailVerifiedAt, twoFactorEnabled]
           properties:
             id: { type: string, format: uuid }
             name: { type: string }
             email: { type: string }
             phone: { type: [string, 'null'] }
+            locale: { $ref: '#/components/schemas/Locale' }
             createdAt: { type: string, format: date-time }
             emailVerifiedAt: { type: [string, 'null'], format: date-time }
             twoFactorEnabled: { type: boolean }

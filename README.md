@@ -133,14 +133,16 @@ PUBLIC_BASE_URL=https://toko.example   # storefront origin used to build the lin
 client can follow them.
 
 ### Background delivery (worker)
-Order, payment and shipment emails and web pushes are not sent by the API. The
+Order, payment, shipment and return emails and web pushes are not sent by the API. The
 API stores each domain event (outbox) and enqueues opaque `email-delivery` /
 `push-delivery` tasks; `cmd/worker` renders and sends them, retrying with
 backoff (`QUEUE_BACKOFF_*`) and parking a task in the dead-letter queue
 (`GET /api/v1/admin/queue/dlq?kind=email-delivery`) after `QUEUE_MAX_ATTEMPTS`.
+Each email has a switch, `NOTIFY_EMAIL_TOPIC_<TOPIC>` (for example
+`NOTIFY_EMAIL_TOPIC_RETURN_APPROVED=false`).
 The worker also runs the outbox relay, which re-dispatches events whose fan-out
-failed (`OUTBOX_RELAY_*`). Run the worker with the same `SMTP_*` and
-`PUSH_VAPID_*` settings as the API, or these messages are never delivered.
+failed (`OUTBOX_RELAY_*`). Run the worker with the same `SMTP_*`,
+`PUBLIC_BASE_URL` and `PUSH_VAPID_*` settings as the API, or these messages are never delivered.
 Password reset and verification mails stay synchronous in the API.
 
 ### Web Push

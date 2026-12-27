@@ -12,15 +12,16 @@ import (
 )
 
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (name, email, password_hash)
-VALUES ($1, $2, $3)
-RETURNING id, name, email, phone, roles, email_verified_at, created_at, updated_at
+INSERT INTO users (name, email, password_hash, locale)
+VALUES ($1, $2, $3, COALESCE($4::text, 'id'))
+RETURNING id, name, email, phone, roles, email_verified_at, locale, created_at, updated_at
 `
 
 type CreateUserParams struct {
-	Name         string `json:"name"`
-	Email        string `json:"email"`
-	PasswordHash string `json:"password_hash"`
+	Name         string      `json:"name"`
+	Email        string      `json:"email"`
+	PasswordHash string      `json:"password_hash"`
+	Locale       pgtype.Text `json:"locale"`
 }
 
 type CreateUserRow struct {
@@ -30,12 +31,18 @@ type CreateUserRow struct {
 	Phone           pgtype.Text        `json:"phone"`
 	Roles           []string           `json:"roles"`
 	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
+	Locale          string             `json:"locale"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (CreateUserRow, error) {
-	row := q.db.QueryRow(ctx, createUser, arg.Name, arg.Email, arg.PasswordHash)
+	row := q.db.QueryRow(ctx, createUser,
+		arg.Name,
+		arg.Email,
+		arg.PasswordHash,
+		arg.Locale,
+	)
 	var i CreateUserRow
 	err := row.Scan(
 		&i.ID,
@@ -44,6 +51,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (CreateU
 		&i.Phone,
 		&i.Roles,
 		&i.EmailVerifiedAt,
+		&i.Locale,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -51,7 +59,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (CreateU
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, name, email, phone, password_hash, roles, email_verified_at, created_at, updated_at
+SELECT id, name, email, phone, password_hash, roles, email_verified_at, locale, created_at, updated_at
 FROM users
 WHERE email = $1
 LIMIT 1
@@ -65,6 +73,7 @@ type GetUserByEmailRow struct {
 	PasswordHash    string             `json:"password_hash"`
 	Roles           []string           `json:"roles"`
 	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
+	Locale          string             `json:"locale"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 }
@@ -80,6 +89,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (GetUserByEm
 		&i.PasswordHash,
 		&i.Roles,
 		&i.EmailVerifiedAt,
+		&i.Locale,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -87,7 +97,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (GetUserByEm
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, name, email, phone, roles, email_verified_at, created_at, updated_at
+SELECT id, name, email, phone, roles, email_verified_at, locale, created_at, updated_at
 FROM users
 WHERE id = $1
 LIMIT 1
@@ -100,6 +110,7 @@ type GetUserByIDRow struct {
 	Phone           pgtype.Text        `json:"phone"`
 	Roles           []string           `json:"roles"`
 	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
+	Locale          string             `json:"locale"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 }
@@ -114,6 +125,7 @@ func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (GetUserByIDR
 		&i.Phone,
 		&i.Roles,
 		&i.EmailVerifiedAt,
+		&i.Locale,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -125,7 +137,7 @@ UPDATE users
 SET email_verified_at = COALESCE(email_verified_at, now()),
     updated_at        = now()
 WHERE id = $1
-RETURNING id, name, email, phone, roles, email_verified_at, created_at, updated_at
+RETURNING id, name, email, phone, roles, email_verified_at, locale, created_at, updated_at
 `
 
 type MarkUserEmailVerifiedRow struct {
@@ -135,6 +147,7 @@ type MarkUserEmailVerifiedRow struct {
 	Phone           pgtype.Text        `json:"phone"`
 	Roles           []string           `json:"roles"`
 	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
+	Locale          string             `json:"locale"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 }
@@ -149,6 +162,7 @@ func (q *Queries) MarkUserEmailVerified(ctx context.Context, id pgtype.UUID) (Ma
 		&i.Phone,
 		&i.Roles,
 		&i.EmailVerifiedAt,
+		&i.Locale,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -160,7 +174,7 @@ UPDATE users
 SET password_hash = $2,
     updated_at    = now()
 WHERE id = $1
-RETURNING id, name, email, phone, roles, email_verified_at, created_at, updated_at
+RETURNING id, name, email, phone, roles, email_verified_at, locale, created_at, updated_at
 `
 
 type UpdateUserPasswordParams struct {
@@ -175,6 +189,7 @@ type UpdateUserPasswordRow struct {
 	Phone           pgtype.Text        `json:"phone"`
 	Roles           []string           `json:"roles"`
 	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
+	Locale          string             `json:"locale"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 }
@@ -189,6 +204,7 @@ func (q *Queries) UpdateUserPassword(ctx context.Context, arg UpdateUserPassword
 		&i.Phone,
 		&i.Roles,
 		&i.EmailVerifiedAt,
+		&i.Locale,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -199,15 +215,17 @@ const updateUserProfile = `-- name: UpdateUserProfile :one
 UPDATE users
 SET name       = COALESCE($1, name),
     phone      = COALESCE($2, phone),
+    locale     = COALESCE($3, locale),
     updated_at = now()
-WHERE id = $3
-RETURNING id, name, email, phone, roles, email_verified_at, created_at, updated_at
+WHERE id = $4
+RETURNING id, name, email, phone, roles, email_verified_at, locale, created_at, updated_at
 `
 
 type UpdateUserProfileParams struct {
-	Name  pgtype.Text `json:"name"`
-	Phone pgtype.Text `json:"phone"`
-	ID    pgtype.UUID `json:"id"`
+	Name   pgtype.Text `json:"name"`
+	Phone  pgtype.Text `json:"phone"`
+	Locale pgtype.Text `json:"locale"`
+	ID     pgtype.UUID `json:"id"`
 }
 
 type UpdateUserProfileRow struct {
@@ -217,12 +235,18 @@ type UpdateUserProfileRow struct {
 	Phone           pgtype.Text        `json:"phone"`
 	Roles           []string           `json:"roles"`
 	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
+	Locale          string             `json:"locale"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 }
 
 func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (UpdateUserProfileRow, error) {
-	row := q.db.QueryRow(ctx, updateUserProfile, arg.Name, arg.Phone, arg.ID)
+	row := q.db.QueryRow(ctx, updateUserProfile,
+		arg.Name,
+		arg.Phone,
+		arg.Locale,
+		arg.ID,
+	)
 	var i UpdateUserProfileRow
 	err := row.Scan(
 		&i.ID,
@@ -231,6 +255,7 @@ func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfilePa
 		&i.Phone,
 		&i.Roles,
 		&i.EmailVerifiedAt,
+		&i.Locale,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)

@@ -9,7 +9,7 @@ var exportSections = []struct {
 	sql    string
 }{
 	{key: "profile", single: true, sql: `
-		SELECT id, name, email::text, phone, created_at AS "createdAt", email_verified_at AS "emailVerifiedAt",
+		SELECT id, name, email::text, phone, locale, created_at AS "createdAt", email_verified_at AS "emailVerifiedAt",
 		       EXISTS (SELECT 1 FROM user_two_factor f WHERE f.user_id = users.id AND f.enabled_at IS NOT NULL) AS "twoFactorEnabled"
 		FROM users WHERE id = $1`},
 	{key: "stores", sql: `
@@ -101,7 +101,8 @@ var exportSections = []struct {
 		SELECT p.title AS product, v.view_count AS views, v.last_viewed_at AS "lastViewedAt" FROM user_product_views v JOIN products p ON p.id = v.product_id
 		WHERE v.user_id = $1 ORDER BY v.last_viewed_at`},
 	{key: "newsletter", sql: `
-		SELECT t.slug::text AS store, n.status, n.created_at AS "createdAt" FROM newsletter_subscribers n JOIN tenants t ON t.id = n.tenant_id
+		SELECT t.slug::text AS store, n.status, n.locale, n.created_at AS "createdAt", n.confirmed_at AS "confirmedAt",
+		       n.unsubscribed_at AS "unsubscribedAt" FROM newsletter_subscribers n JOIN tenants t ON t.id = n.tenant_id
 		WHERE n.email = (SELECT email FROM users WHERE id = $1) ORDER BY n.created_at`},
 	{key: "privacyPreferences", single: true, sql: `
 		SELECT marketing_emails AS "marketingEmails", order_updates AS "orderUpdates", security_alerts AS "securityAlerts",

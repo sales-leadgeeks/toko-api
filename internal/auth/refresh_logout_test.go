@@ -11,7 +11,6 @@ import (
 	"github.com/alexedwards/argon2id"
 	"github.com/google/uuid"
 
-	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 )
 
@@ -59,7 +58,6 @@ func TestRefreshRotateAndLogout(t *testing.T) {
 
 	handler := &Handler{
 		Service:               svc,
-		Mailer:                &common.InMemoryEmail{},
 		RefreshCookieName:     "rt",
 		RefreshCookieSecure:   false,
 		RefreshCookieSameSite: http.SameSiteLaxMode,

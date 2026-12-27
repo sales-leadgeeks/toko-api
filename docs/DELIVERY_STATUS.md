@@ -53,9 +53,9 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | P1 | Product images, review photos | done | `MEDIA_STORAGE_ENABLED` (off); migration 000085; `internal/media`, `internal/admin/images_integration_test.go`, `TestReviewPhotos`; adapter also run against a real S3 gateway; OP-14 |
 | P2 | Search quality | done | migration 000086; `internal/catalog/search_terms_integration_test.go`, `internal/catalog/correction.go` |
 | P3 | Admin operations | done | migration 000088; `internal/stockalert`, `TestBulkStatusIntegration`, `TestListExportsIntegration`, `TestReportPDF`, `TestReturnListsShowTheRefundAndPages`, `TestAdminReviews`, `TestProductIsSavedAsAWholeIntegration`; import and bulk catalog actions existed |
-| P4 | Transactional email templates | todo | |
+| P4 | Transactional email templates | done | `internal/mail` (golden files), `internal/notify/email_content_integration_test.go`, `internal/platform/return_events_integration_test.go`; WEB-37 |
 | P5 | Scheduled promotions, current cart prices | done | `TestIntegrationSalesFollowTheirSchedule`, `internal/checkout/price_test.go` |
-| P6 | Newsletter confirmation | todo | |
+| P6 | Newsletter confirmation | done | `NEWSLETTER_DOUBLE_OPT_IN` (off); `internal/newsletter/newsletter_test.go`; WEB-36, OP-21 |
 | A1 | Live order status | todo | |
 | A2 | Live support chat | todo | |
 | A3 | Recommendations | todo | |
@@ -141,3 +141,8 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
   it, and an outage must not take every instance out of rotation.
 - 2026-12-27: The deploy puts the previous binaries back when the new ones are not
   healthy. Migrations stay, since they only add.
+- 2026-12-27: The `orderUpdates` choice stops only mail about the parcel (shipped, out
+  for delivery, delivered). Mail about the order, its payment and refunds is part of the
+  sale and is always sent.
+- 2026-12-27: Newsletter mail links to the storefront's pages only while
+  `NEWSLETTER_DOUBLE_OPT_IN` is on, so that no mail links to a page that is not live.

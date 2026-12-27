@@ -178,6 +178,8 @@ type Querier interface {
 	ClearCartVoucher(ctx context.Context, id pgtype.UUID) error
 	ClearSearchHistory(ctx context.Context, arg ClearSearchHistoryParams) error
 	CommitFlashSaleReservations(ctx context.Context, orderID pgtype.UUID) error
+	// Uses the token. No row when it is unknown, too old or already used.
+	ConfirmNewsletter(ctx context.Context, arg ConfirmNewsletterParams) (ConfirmNewsletterRow, error)
 	CountAddressesByUser(ctx context.Context, userID pgtype.UUID) (int64, error)
 	CountAlertSubscriptionsForUser(ctx context.Context, arg CountAlertSubscriptionsForUserParams) (int64, error)
 	// Observability only: expired reservations still RESERVED on orders that went
@@ -272,6 +274,8 @@ type Querier interface {
 	DeleteSessionsByUser(ctx context.Context, userID pgtype.UUID) error
 	DeleteStaleProductSalesForTenant(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	DeleteTwoFactor(ctx context.Context, userID pgtype.UUID) error
+	// Addresses nobody confirmed. Their link stopped working before this time.
+	DeleteUnconfirmedSubscribers(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	DeleteUser(ctx context.Context, id pgtype.UUID) error
 	DeleteUserCarts(ctx context.Context, userID pgtype.UUID) error
 	DeleteUserProductViews(ctx context.Context, userID pgtype.UUID) error
@@ -297,7 +301,8 @@ type Querier interface {
 	ForgetAuthorOfSupportMessages(ctx context.Context, authorID pgtype.UUID) error
 	// The next fall of these variants is reported again.
 	ForgetRestockedVariants(ctx context.Context, arg ForgetRestockedVariantsParams) (int64, error)
-	// Order events carry the address the mail went to.
+	// The events of orders, shipments and product alerts carry the address the mail
+	// went to.
 	ForgetUserInEvents(ctx context.Context, userID pgtype.UUID) error
 	ForgetUserInOrders(ctx context.Context, userID pgtype.UUID) error
 	ForgetUserInPaymentProofs(ctx context.Context, userID pgtype.UUID) error
@@ -334,7 +339,7 @@ type Querier interface {
 	GetLoyaltyRedemptionByKey(ctx context.Context, arg GetLoyaltyRedemptionByKeyParams) (GetLoyaltyRedemptionByKeyRow, error)
 	GetLoyaltyTransactionCount(ctx context.Context, arg GetLoyaltyTransactionCountParams) (int64, error)
 	GetLoyaltyTransactions(ctx context.Context, arg GetLoyaltyTransactionsParams) ([]GetLoyaltyTransactionsRow, error)
-	GetNewsletterSubscriber(ctx context.Context, arg GetNewsletterSubscriberParams) (GetNewsletterSubscriberRow, error)
+	GetMailRecipient(ctx context.Context, id pgtype.UUID) (GetMailRecipientRow, error)
 	GetOrderByID(ctx context.Context, id pgtype.UUID) (Order, error)
 	// Settlement writers (payment webhook, admin payment confirmation, checkout
 	// expiry, customer cancel, payment intent creation) lock the order row first;
@@ -353,6 +358,8 @@ type Querier interface {
 	// Order invoices (PDF) and per-tenant invoice numbering.
 	// Tenant-scoped; user_id narrows to the order owner (NULL for admin access).
 	GetOrderForInvoice(ctx context.Context, arg GetOrderForInvoiceParams) (GetOrderForInvoiceRow, error)
+	// No row when the order has no customer (any more).
+	GetOrderForMail(ctx context.Context, arg GetOrderForMailParams) (GetOrderForMailRow, error)
 	GetOrderInvoice(ctx context.Context, arg GetOrderInvoiceParams) (GetOrderInvoiceRow, error)
 	GetOrderStatus(ctx context.Context, id pgtype.UUID) (OrderStatus, error)
 	// Re-reads the order status inside the numbering transaction and holds a
@@ -374,6 +381,7 @@ type Querier interface {
 	GetPushPreferences(ctx context.Context, userID pgtype.UUID) (PushPreference, error)
 	GetPushSubscription(ctx context.Context, arg GetPushSubscriptionParams) (PushSubscription, error)
 	GetPushSubscriptionsByUser(ctx context.Context, userID pgtype.UUID) ([]PushSubscription, error)
+	GetReturnForMail(ctx context.Context, arg GetReturnForMailParams) (GetReturnForMailRow, error)
 	GetReviewStats(ctx context.Context, arg GetReviewStatsParams) (GetReviewStatsRow, error)
 	// Revenue rule (docs/contracts/analytics.md "Revenue rule"), shared by every
 	// analytics/admin revenue query:
@@ -383,6 +391,10 @@ type Querier interface {
 	//   order-level revenue = pricing_total - refunded (net).
 	GetSalesDailyRange(ctx context.Context, arg GetSalesDailyRangeParams) ([]GetSalesDailyRangeRow, error)
 	GetShipmentByOrder(ctx context.Context, orderID pgtype.UUID) (GetShipmentByOrderRow, error)
+	GetShipmentForMail(ctx context.Context, arg GetShipmentForMailParams) (GetShipmentForMailRow, error)
+	// What a mail shows. The queries about an order name the store of the event.
+	// The name and address staff saved in the settings, or those of the tenant.
+	GetStoreForMail(ctx context.Context, tenantID pgtype.UUID) (GetStoreForMailRow, error)
 	GetStorefrontTenant(ctx context.Context, id pgtype.UUID) (GetStorefrontTenantRow, error)
 	// Resolves an email to a user only when that user already has a membership in
 	// the tenant, so staff assignment cannot probe or enrol accounts platform-wide.
@@ -435,6 +447,8 @@ type Querier interface {
 	InsertShipmentEvent(ctx context.Context, arg InsertShipmentEventParams) (ShipmentEvent, error)
 	InsertVoucherUsage(ctx context.Context, arg InsertVoucherUsageParams) error
 	InsertWebhookDlq(ctx context.Context, arg InsertWebhookDlqParams) (WebhookDlq, error)
+	// Whether this token confirmed an address that is still subscribed.
+	IsNewsletterConfirmed(ctx context.Context, arg IsNewsletterConfirmedParams) (bool, error)
 	KeepMediaObjects(ctx context.Context, objectKeys []string) (int64, error)
 	// System-level mailer (cross-tenant on purpose; each row carries tenant_id
 	// and follow-up writes filter by it). Leases a bounded batch of due rows by
@@ -586,7 +600,7 @@ type Querier interface {
 	LockStaffOfOwnedStores(ctx context.Context, userID pgtype.UUID) error
 	// Transaction-scoped advisory lock serializing staff mutations per tenant.
 	LockTenantStaff(ctx context.Context, tenantID pgtype.UUID) error
-	LockUserForDeletion(ctx context.Context, id pgtype.UUID) (string, error)
+	LockUserForDeletion(ctx context.Context, id pgtype.UUID) (LockUserForDeletionRow, error)
 	// Locks, in ascending id, the vouchers the orders hold a reservation on. Vouchers
 	// come last in the lock order of internal/reservation.
 	LockVouchersReservedByOrders(ctx context.Context, orderIds []pgtype.UUID) ([]pgtype.UUID, error)
@@ -655,6 +669,10 @@ type Querier interface {
 	// once, however often this runs. Call LockVouchersReservedByOrders first.
 	ReleaseVoucherReservations(ctx context.Context, orderIds []pgtype.UUID) (int64, error)
 	RemoveFavorite(ctx context.Context, arg RemoveFavoriteParams) error
+	// A subscriber stays as it is. Everybody else becomes PENDING with a new token,
+	// which replaces an earlier one. It is one statement, so that known and unknown
+	// addresses take the same work.
+	RequestNewsletterConfirmation(ctx context.Context, arg RequestNewsletterConfirmationParams) (RequestNewsletterConfirmationRow, error)
 	// Reserve flash-sale quota at checkout. sold_count includes active order
 	// reservations; the update predicate is the concurrency guard.
 	ReserveFlashSaleItem(ctx context.Context, arg ReserveFlashSaleItemParams) (FlashSaleOrderItem, error)
@@ -688,6 +706,7 @@ type Querier interface {
 	StartTwoFactorSetup(ctx context.Context, arg StartTwoFactorSetupParams) (pgtype.UUID, error)
 	// Stops polling shipments whose last carrier event is older than the max age.
 	StopTrackingStaleShipments(ctx context.Context, arg StopTrackingStaleShipmentsParams) (int64, error)
+	// Without confirmation (NEWSLETTER_DOUBLE_OPT_IN is off).
 	SubscribeNewsletter(ctx context.Context, arg SubscribeNewsletterParams) (SubscribeNewsletterRow, error)
 	SuggestBrands(ctx context.Context, arg SuggestBrandsParams) ([]SuggestBrandsRow, error)
 	SuggestCategories(ctx context.Context, arg SuggestCategoriesParams) ([]SuggestCategoriesRow, error)
@@ -711,6 +730,7 @@ type Querier interface {
 	// Transaction-scoped advisory lock so only one refresher works on a tenant at a time.
 	TryLockProductSalesTenant(ctx context.Context, tenantID pgtype.UUID) (bool, error)
 	UnsetDefaultAddresses(ctx context.Context, arg UnsetDefaultAddressesParams) error
+	// An open confirmation link stops working too.
 	UnsubscribeNewsletter(ctx context.Context, arg UnsubscribeNewsletterParams) error
 	UnvoteQuestion(ctx context.Context, arg UnvoteQuestionParams) error
 	UnvoteReview(ctx context.Context, arg UnvoteReviewParams) error

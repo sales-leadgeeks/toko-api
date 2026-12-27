@@ -5,33 +5,42 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/noah-isme/backend-toko/internal/common"
 	"github.com/noah-isme/backend-toko/internal/events"
+	"github.com/noah-isme/backend-toko/internal/mail"
 	"github.com/noah-isme/backend-toko/internal/notify"
 )
 
-func TestRenderEmailAlertTopics(t *testing.T) {
-	cases := []struct {
-		topic   string
-		subject string
-	}{
-		{events.TopicAlertBackInStock, "Stok kembali tersedia"},
-		{events.TopicAlertPriceDrop, "Harga turun"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.topic, func(t *testing.T) {
-			ev := orderEvent(tc.topic, `{"email":"buyer@example.com","message":"Kaos Hitam sudah tersedia kembali."}`)
-			to, subject, body, ok := notify.RenderEmail(ev)
-			if !ok {
-				t.Fatal("expected an alert email to render")
+func TestAlertEmails(t *testing.T) {
+	for topic, subject := range map[string]string{
+		events.TopicAlertBackInStock: "Kaos Hitam tersedia lagi",
+		events.TopicAlertPriceDrop:   "Harga Kaos Hitam turun",
+	} {
+		t.Run(topic, func(t *testing.T) {
+			ev := orderEvent(topic, `{"email":"buyer@example.com"}`)
+			outbox := &common.InMemoryEmail{}
+			w := &notify.EmailWorker{
+				Events: stubEventLoader{event: ev},
+				Content: stubContent{ok: true, content: notify.Content{Data: mail.Data{
+					Product: &mail.Product{Title: "Kaos Hitam", Price: 75000, PreviousPrice: 99000},
+				}}},
+				Mail: outbox, Enabled: true,
 			}
-			if to != "buyer@example.com" {
-				t.Errorf("recipient = %q", to)
+			if err := w.Handle(context.Background(), taskPayload(t, ev)); err != nil {
+				t.Fatalf("handle: %v", err)
 			}
-			if subject != tc.subject {
-				t.Errorf("subject = %q, want %q", subject, tc.subject)
+			if len(outbox.Outbox) != 1 {
+				t.Fatalf("expected one email, got %d", len(outbox.Outbox))
 			}
-			if !strings.Contains(body, "Kaos Hitam sudah tersedia kembali.") {
-				t.Errorf("body missing message: %q", body)
+			sent := outbox.Outbox[0]
+			if sent.To != "buyer@example.com" {
+				t.Errorf("recipient = %q", sent.To)
+			}
+			if sent.Subject != subject {
+				t.Errorf("subject = %q, want %q", sent.Subject, subject)
+			}
+			if !strings.Contains(sent.HTML, "Rp75.000") {
+				t.Errorf("body misses the price: %q", sent.HTML)
 			}
 
 			enq := &stubEmailEnqueuer{}
@@ -39,8 +48,8 @@ func TestRenderEmailAlertTopics(t *testing.T) {
 			if err := n.Notify(context.Background(), ev); err != nil {
 				t.Fatalf("notify: %v", err)
 			}
-			if len(enq.tasks) != 1 || enq.tasks[0].Topic != tc.topic {
-				t.Fatalf("expected one queued %s email, got %v", tc.topic, enq.tasks)
+			if len(enq.tasks) != 1 || enq.tasks[0].Topic != topic {
+				t.Fatalf("expected one queued %s email, got %v", topic, enq.tasks)
 			}
 		})
 	}

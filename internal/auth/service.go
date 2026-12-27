@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -21,10 +20,10 @@ import (
 	"github.com/lestrrat-go/jwx/v2/jwa"
 	"github.com/lestrrat-go/jwx/v2/jws"
 	"github.com/lestrrat-go/jwx/v2/jwt"
-	"github.com/rs/zerolog"
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	db "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/mail"
 )
 
 const (
@@ -80,7 +79,7 @@ type Service struct {
 	audience   string
 	clockSkew  time.Duration
 	twoFactor  TwoFactorConfig
-	background func(func())
+	mail       *mail.Mailer
 }
 
 // Config configures the auth service.
@@ -94,10 +93,8 @@ type Config struct {
 	Audience        string
 	ClockSkew       time.Duration
 	TwoFactor       TwoFactorConfig
-	// Background runs work the answer must not wait for, such as sending mail: the
-	// time an answer takes must not tell whether an account exists. Nil runs it
-	// inline.
-	Background func(func())
+	// Mail sends account mail. Nil sends none.
+	Mail *mail.Mailer
 }
 
 // User represents a safe subset of the user model returned to clients.
@@ -112,8 +109,10 @@ type User struct {
 	Role          string    `json:"role,omitempty"`
 	Permissions   *[]string `json:"permissions,omitempty"`
 	EmailVerified bool      `json:"emailVerified"`
-	CreatedAt     time.Time `json:"createdAt"`
-	UpdatedAt     time.Time `json:"updatedAt"`
+	// Locale is the language of the user's mail: "id" or "en".
+	Locale    string    `json:"locale"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // LoginResult bundles token material returned after a successful login.
@@ -178,11 +177,6 @@ func NewService(cfg Config) (*Service, error) {
 		clockSkew = 0
 	}
 
-	background := cfg.Background
-	if background == nil {
-		background = func(work func()) { work() }
-	}
-
 	return &Service{
 		queries:    cfg.Queries,
 		secret:     []byte(secret),
@@ -197,11 +191,11 @@ func NewService(cfg Config) (*Service, error) {
 			ClockSkew: clockSkew,
 			Algorithm: jwa.HS256,
 		},
-		issuer:     issuer,
-		audience:   audience,
-		clockSkew:  clockSkew,
-		twoFactor:  cfg.TwoFactor,
-		background: background,
+		issuer:    issuer,
+		audience:  audience,
+		clockSkew: clockSkew,
+		twoFactor: cfg.TwoFactor,
+		mail:      cfg.Mail,
 	}, nil
 }
 
@@ -212,8 +206,9 @@ func (s *Service) WithNow(now func() time.Time) {
 	}
 }
 
-// Register creates a new user with the supplied credentials.
-func (s *Service) Register(ctx context.Context, name, email, password string) (User, error) {
+// Register creates a new user with the supplied credentials. locale is the
+// language of the user's mail; nil means the default.
+func (s *Service) Register(ctx context.Context, name, email, password string, locale *string) (User, error) {
 	if strings.TrimSpace(name) == "" {
 		return User{}, common.NewAppError("VALIDATION_ERROR", "name is required", httpStatusBadRequest, nil)
 	}
@@ -223,6 +218,10 @@ func (s *Service) Register(ctx context.Context, name, email, password string) (U
 	}
 	if len(password) < minPasswordLen || len(password) > maxPasswordLen {
 		return User{}, common.NewAppError("VALIDATION_ERROR", passwordLengthMessage, httpStatusBadRequest, nil)
+	}
+	mailLocale, err := optionalLocale(locale)
+	if err != nil {
+		return User{}, err
 	}
 
 	hash, err := argon2id.CreateHash(password, argon2id.DefaultParams)
@@ -234,6 +233,7 @@ func (s *Service) Register(ctx context.Context, name, email, password string) (U
 		Name:         strings.TrimSpace(name),
 		Email:        normalizedEmail,
 		PasswordHash: hash,
+		Locale:       mailLocale,
 	})
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -343,9 +343,16 @@ func (s *Service) Me(ctx context.Context, userID string) (User, error) {
 	return convertUserFromGet(dbUser), nil
 }
 
+func optionalLocale(locale *string) (pgtype.Text, error) {
+	if locale == nil {
+		return pgtype.Text{}, nil
+	}
+	return pgtype.Text{String: *locale, Valid: true}, mail.CheckLocale(*locale)
+}
+
 // UpdateProfile applies partial edits to the caller's own profile. Nil fields
 // are left untouched so a client can send just the field it changed.
-func (s *Service) UpdateProfile(ctx context.Context, userID string, name, phone *string) (User, error) {
+func (s *Service) UpdateProfile(ctx context.Context, userID string, name, phone, locale *string) (User, error) {
 	if strings.TrimSpace(userID) == "" {
 		return User{}, common.NewAppError("UNAUTHORIZED", "unauthorized", httpStatusUnauthorized, nil)
 	}
@@ -366,6 +373,9 @@ func (s *Service) UpdateProfile(ctx context.Context, userID string, name, phone 
 		// An empty string is a deliberate "clear my phone number".
 		params.Phone = pgtype.Text{String: strings.TrimSpace(*phone), Valid: true}
 	}
+	if params.Locale, err = optionalLocale(locale); err != nil {
+		return User{}, err
+	}
 
 	updated, err := s.queries.UpdateUserProfile(ctx, params)
 	if err != nil {
@@ -376,7 +386,7 @@ func (s *Service) UpdateProfile(ctx context.Context, userID string, name, phone 
 
 // SendEmailVerification issues a single-use verification token and mails it.
 // It never reveals whether the address belongs to a registered account.
-func (s *Service) SendEmailVerification(ctx context.Context, email, baseURL string, sender common.EmailSender) error {
+func (s *Service) SendEmailVerification(ctx context.Context, email string) error {
 	normalizedEmail := strings.TrimSpace(strings.ToLower(email))
 	if normalizedEmail == "" {
 		return nil
@@ -404,12 +414,9 @@ func (s *Service) SendEmailVerification(ctx context.Context, email, baseURL stri
 		return fmt.Errorf("create email verification: %w", err)
 	}
 
-	if sender == nil {
-		return nil
-	}
-
-	link := buildEmailLink(baseURL, "/verify-email", token)
-	s.mail(ctx, sender, user.Email, "Verifikasi Email", "Klik tautan untuk verifikasi: "+link)
+	s.mail.Send(ctx, user.Email, user.Locale, mail.VerifyEmail, mail.Data{
+		Name: user.Name, Link: s.mail.TokenLink("/verify-email", token), ValidFor: emailVerificationTTL,
+	})
 	return nil
 }
 
@@ -436,8 +443,8 @@ func (s *Service) VerifyEmail(ctx context.Context, token string) (User, error) {
 	return convertMarkVerifiedRow(updated), nil
 }
 
-// Forgot creates a password reset token and dispatches it via the provided sender.
-func (s *Service) Forgot(ctx context.Context, email, baseURL string, sender common.EmailSender) error {
+// Forgot creates a password reset token and mails it.
+func (s *Service) Forgot(ctx context.Context, email string) error {
 	normalizedEmail := strings.TrimSpace(strings.ToLower(email))
 	if normalizedEmail == "" {
 		return nil
@@ -463,27 +470,18 @@ func (s *Service) Forgot(ctx context.Context, email, baseURL string, sender comm
 		return fmt.Errorf("create password reset: %w", err)
 	}
 
-	if sender == nil {
-		return nil
-	}
-
 	// The storefront route is /reset-password; /reset does not exist and would
 	// land the recipient on a 404.
-	link := buildEmailLink(baseURL, "/reset-password", token)
-
-	s.mail(ctx, sender, user.Email, "Reset Password", "Klik tautan untuk reset: "+link)
+	s.mail.Send(ctx, user.Email, user.Locale, mail.ResetPassword, mail.Data{
+		Name: user.Name, Link: s.mail.TokenLink("/reset-password", token), ValidFor: s.resetTTL,
+	})
 	return nil
 }
 
-// mail sends in the background. A failure is logged and never reaches the
-// caller: it would tell that the account exists.
-func (s *Service) mail(ctx context.Context, sender common.EmailSender, to, subject, body string) {
-	logger := zerolog.Ctx(ctx).With().Str("subject", subject).Logger()
-	s.background(func() {
-		if err := sender.Send(to, subject, body); err != nil {
-			logger.Error().Err(err).Msg("auth: email not sent")
-		}
-	})
+// securityNotice tells the owner of an account about a change that matters for its
+// security. It is always sent; no preference switches it off.
+func (s *Service) securityNotice(ctx context.Context, name, to, locale, notice string) {
+	s.mail.Send(ctx, to, locale, notice, mail.Data{Name: name, At: s.now(), Link: s.mail.Page("/forgot-password")})
 }
 
 // Reset validates the provided token and updates the user's password.
@@ -509,9 +507,11 @@ func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 		return fmt.Errorf("claim password reset: %w", err)
 	}
 
-	if _, err := s.queries.UpdateUserPassword(ctx, db.UpdateUserPasswordParams{ID: userID, PasswordHash: hash}); err != nil {
+	user, err := s.queries.UpdateUserPassword(ctx, db.UpdateUserPasswordParams{ID: userID, PasswordHash: hash})
+	if err != nil {
 		return fmt.Errorf("update password: %w", err)
 	}
+	s.securityNotice(ctx, user.Name, user.Email, user.Locale, mail.PasswordChanged)
 	if err := s.queries.DeleteSessionsByUser(ctx, userID); err != nil {
 		return fmt.Errorf("delete sessions: %w", err)
 	}
@@ -652,15 +652,6 @@ func storedToken(token string) (hash, raw string) {
 	return hashToken(token), raw
 }
 
-// buildEmailLink renders an absolute link into the storefront. The token is
-// query-escaped because it is emitted straight into a URL that lands in a mail
-// client. A relative link is returned only when no base URL is configured —
-// that is unusable in an email, which is why startup warns about it.
-func buildEmailLink(baseURL, path, token string) string {
-	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	return fmt.Sprintf("%s%s?token=%s", base, path, url.QueryEscape(token))
-}
-
 // newUser builds the API user model from the columns every user-returning query
 // selects. sqlc emits a distinct row struct per query, so the shared assembly
 // lives here rather than being repeated per converter.
@@ -669,6 +660,7 @@ func newUser(
 	name, email string,
 	phone pgtype.Text,
 	roles []string,
+	locale string,
 	emailVerifiedAt, createdAt, updatedAt pgtype.Timestamptz,
 ) User {
 	return User{
@@ -678,29 +670,30 @@ func newUser(
 		Phone:         phone.String,
 		Roles:         roles,
 		EmailVerified: emailVerifiedAt.Valid,
+		Locale:        locale,
 		CreatedAt:     toTime(createdAt),
 		UpdatedAt:     toTime(updatedAt),
 	}
 }
 
 func convertCreateUserRow(u db.CreateUserRow) User {
-	return newUser(u.ID, u.Name, u.Email, u.Phone, u.Roles, u.EmailVerifiedAt, u.CreatedAt, u.UpdatedAt)
+	return newUser(u.ID, u.Name, u.Email, u.Phone, u.Roles, u.Locale, u.EmailVerifiedAt, u.CreatedAt, u.UpdatedAt)
 }
 
 func convertUserModel(u db.GetUserByEmailRow) User {
-	return newUser(u.ID, u.Name, u.Email, u.Phone, u.Roles, u.EmailVerifiedAt, u.CreatedAt, u.UpdatedAt)
+	return newUser(u.ID, u.Name, u.Email, u.Phone, u.Roles, u.Locale, u.EmailVerifiedAt, u.CreatedAt, u.UpdatedAt)
 }
 
 func convertUserFromGet(u db.GetUserByIDRow) User {
-	return newUser(u.ID, u.Name, u.Email, u.Phone, u.Roles, u.EmailVerifiedAt, u.CreatedAt, u.UpdatedAt)
+	return newUser(u.ID, u.Name, u.Email, u.Phone, u.Roles, u.Locale, u.EmailVerifiedAt, u.CreatedAt, u.UpdatedAt)
 }
 
 func convertUpdateProfileRow(u db.UpdateUserProfileRow) User {
-	return newUser(u.ID, u.Name, u.Email, u.Phone, u.Roles, u.EmailVerifiedAt, u.CreatedAt, u.UpdatedAt)
+	return newUser(u.ID, u.Name, u.Email, u.Phone, u.Roles, u.Locale, u.EmailVerifiedAt, u.CreatedAt, u.UpdatedAt)
 }
 
 func convertMarkVerifiedRow(u db.MarkUserEmailVerifiedRow) User {
-	return newUser(u.ID, u.Name, u.Email, u.Phone, u.Roles, u.EmailVerifiedAt, u.CreatedAt, u.UpdatedAt)
+	return newUser(u.ID, u.Name, u.Email, u.Phone, u.Roles, u.Locale, u.EmailVerifiedAt, u.CreatedAt, u.UpdatedAt)
 }
 
 func pgUUIDFromString(value string) (pgtype.UUID, error) {

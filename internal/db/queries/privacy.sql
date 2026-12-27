@@ -23,7 +23,7 @@ SELECT saved.user_id, jsonb_build_object(
 FROM saved;
 
 -- name: LockUserForDeletion :one
-SELECT email FROM users WHERE id = $1 FOR UPDATE;
+SELECT name, email, locale FROM users WHERE id = $1 FOR UPDATE;
 
 -- name: LockStaffOfOwnedStores :exec
 -- The lock of LockTenantStaff for every store the user owns, always in the same
@@ -52,10 +52,16 @@ SELECT
                        AND other.role = 'OWNER' AND other.status = 'ACTIVE')) AS stores;
 
 -- name: ForgetUserInEvents :exec
--- Order events carry the address the mail went to.
+-- The events of orders, shipments and product alerts carry the address the mail
+-- went to.
 UPDATE domain_events e
 SET payload = e.payload - 'email'
-WHERE e.aggregate_id IN (SELECT o.id FROM orders o WHERE o.user_id = $1)
+WHERE e.aggregate_id IN (
+    SELECT o.id FROM orders o WHERE o.user_id = $1
+    UNION ALL
+    SELECT s.id FROM shipments s JOIN orders o ON o.id = s.order_id WHERE o.user_id = $1
+    UNION ALL
+    SELECT a.id FROM product_alert_subscriptions a WHERE a.user_id = $1)
   AND e.payload ? 'email';
 
 -- name: ForgetUserInOrders :exec

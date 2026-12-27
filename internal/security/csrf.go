@@ -40,7 +40,7 @@ func (c CSRF) Middleware(next http.Handler) http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isInboundWebhook(r.URL.Path) {
+		if isInboundWebhook(r.URL.Path) || r.URL.Path == oneClickUnsubscribe {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -100,6 +100,10 @@ func (c CSRF) Middleware(next http.Handler) http.Handler {
 func csrfError(w http.ResponseWriter, message string) {
 	common.JSONError(w, http.StatusForbidden, "CSRF_FAILED", message, nil)
 }
+
+// oneClickUnsubscribe is called by mail programs, which have no CSRF token (RFC
+// 8058). It reads no cookie: the signed token in the request says what to do.
+const oneClickUnsubscribe = "/api/v1/newsletter/unsubscribe"
 
 func isInboundWebhook(path string) bool {
 	const webhookPrefix = "/api/v1/webhooks/"

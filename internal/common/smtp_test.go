@@ -19,6 +19,8 @@ type fakeSMTPServer struct {
 	// advertiseSTARTTLS controls whether EHLO offers the extension. The sender
 	// must not attempt an upgrade the server never announced.
 	advertiseSTARTTLS bool
+	// hangUpOnQuit closes the connection instead of answering QUIT.
+	hangUpOnQuit bool
 }
 
 func newFakeSMTPServer(t *testing.T, advertiseSTARTTLS bool) *fakeSMTPServer {
@@ -93,7 +95,9 @@ func (s *fakeSMTPServer) serve() {
 			inData = true
 			write("354 End data with <CR><LF>.<CR><LF>")
 		case trimmed == "QUIT":
-			write("221 Bye")
+			if !s.hangUpOnQuit {
+				write("221 Bye")
+			}
 			return
 		default:
 			write("250 OK")

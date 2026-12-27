@@ -1,0 +1,34 @@
+{{label "greeting"}}{{with .Name}} {{.}}{{end}},
+{{range .Paragraphs}}
+{{.}}
+{{end}}
+{{- with .Order}}
+{{label "order"}} {{.Number}}{{if not .PlacedAt.IsZero}}, {{date .PlacedAt}}{{end}}
+{{- if .Items}}
+{{range .Items}}
+{{.Qty}} x {{.Title}}: {{rupiah .Subtotal}}{{end}}
+
+{{label "subtotal"}}: {{rupiah .Subtotal}}
+{{- if .Discount}}
+{{label "discount"}}: -{{rupiah .Discount}}{{end}}
+{{label "shipping"}}: {{rupiah .Shipping}}
+{{- if .Tax}}
+{{label "tax"}}: {{rupiah .Tax}}{{end}}
+{{label "total"}}: {{rupiah .Total}}
+{{- end}}
+{{if .Address}}
+{{label "address"}}:{{range .Address}}
+{{.}}{{end}}
+{{end}}{{end}}
+{{- with .Shipment}}{{with .Courier}}
+{{label "courier"}}: {{.}}{{end}}{{with .TrackingNumber}}
+{{label "tracking"}}: {{.}}{{end}}
+{{end}}
+{{- if .Button}}
+{{.Button}}:
+{{.Link}}
+{{end}}
+--
+{{label "sentby"}} {{.Store}}.{{with .Contact}} {{label "questions"}} {{.}}{{end}}
+{{- with .Unsubscribe}}
+{{label "unsubscribe"}}: {{.}}{{end}}

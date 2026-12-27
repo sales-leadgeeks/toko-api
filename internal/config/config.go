@@ -99,6 +99,8 @@ type Config struct {
 	RefreshCookieSecure       bool
 	RefreshCookieSameSite     http.SameSite
 	PublicBaseURL             string
+	APIPublicBaseURL          string // API_PUBLIC_BASE_URL, where mail programs reach this API
+	NewsletterDoubleOptIn     bool   // NEWSLETTER_DOUBLE_OPT_IN, new subscribers confirm their address
 	CatalogDefaultPage        int
 	CatalogDefaultLimit       int
 	CatalogMaxLimit           int
@@ -275,6 +277,8 @@ func Load() (*Config, error) {
 			Bundles:           parseBool(k.String("BUNDLES_ENABLED")),
 			QuantityPricing:   parseBool(k.String("QUANTITY_PRICING_ENABLED")),
 			StaffTwoFactor:    parseBool(k.String("STAFF_2FA_ENABLED")),
+
+			NewsletterDoubleOptIn: parseBool(k.String("NEWSLETTER_DOUBLE_OPT_IN")),
 		},
 		MidtransServerKey:        k.String("MIDTRANS_SERVER_KEY"),
 		MidtransClientKey:        k.String("MIDTRANS_CLIENT_KEY"),
@@ -308,6 +312,8 @@ func Load() (*Config, error) {
 		RefreshCookieSecure:      parseBool(k.String("REFRESH_COOKIE_SECURE")),
 		RefreshCookieSameSite:    parseSameSite(k.String("REFRESH_COOKIE_SAMESITE")),
 		PublicBaseURL:            strings.TrimSpace(k.String("PUBLIC_BASE_URL")),
+		APIPublicBaseURL:         strings.TrimRight(strings.TrimSpace(k.String("API_PUBLIC_BASE_URL")), "/"),
+		NewsletterDoubleOptIn:    parseBoolWithDefault(k.String("NEWSLETTER_DOUBLE_OPT_IN"), false),
 		CatalogDefaultPage:       parsePositiveInt(k.String("CATALOG_DEFAULT_PAGE"), 1),
 		CatalogDefaultLimit:      parsePositiveInt(k.String("CATALOG_DEFAULT_LIMIT"), 20),
 		CatalogMaxLimit:          parsePositiveInt(k.String("CATALOG_MAX_LIMIT"), 100),

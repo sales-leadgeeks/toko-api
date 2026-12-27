@@ -17,6 +17,7 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/mail"
 	"github.com/noah-isme/backend-toko/internal/rbac"
 	fx "github.com/noah-isme/backend-toko/internal/testutil/pgfixture"
 	"github.com/noah-isme/backend-toko/internal/testutil/web"
@@ -28,17 +29,19 @@ type env struct {
 	svc    *Service
 	h      http.Handler
 	tenant pgtype.UUID
+	mail   *common.InMemoryEmail
 }
 
 func newEnv(t *testing.T) env {
 	d := fx.Open(t)
-	svc := &Service{Pool: d.Pool, Q: d.Q}
+	outbox := &common.InMemoryEmail{}
+	svc := &Service{Pool: d.Pool, Q: d.Q, Mail: &mail.Mailer{Sender: outbox, Stores: d.Q}}
 	h, r := &Handler{Svc: svc}, chi.NewRouter()
 	r.Get("/privacy", h.Get)
 	r.Put("/privacy", h.Update)
 	r.Get("/export", h.Export)
 	r.Delete("/me", h.Delete)
-	return env{T: t, d: d, svc: svc, h: r, tenant: d.Tenant()}
+	return env{T: t, d: d, svc: svc, h: r, tenant: d.Tenant(), mail: outbox}
 }
 
 func (e env) exec(sql string, args ...any) {
@@ -203,8 +206,27 @@ func TestDelete(t *testing.T) {
 	user := e.member("CUSTOMER")
 	email := e.d.Str(`SELECT email::text FROM users WHERE id = $1`, user)
 	order, returnID := e.fill(user)
+	e.exec(`UPDATE users SET locale = 'en' WHERE id = $1`, user)
+	e.exec(`UPDATE tenants SET name = 'Toko Kopi' WHERE id = $1`, e.tenant)
+
+	// Events about a parcel and an alert carry the address too. Those of others stay.
+	other := e.member("CUSTOMER")
+	otherOrder := e.d.Order(fx.OrderOpts{TenantID: e.tenant, UserID: other, Status: dbgen.OrderStatusDELIVERED})
+	shipment := func(order fx.Order) string {
+		return e.d.Str(`INSERT INTO shipments(order_id, tenant_id, status) VALUES ($1, $2, 'DELIVERED') RETURNING id::text`, order.ID, e.tenant)
+	}
+	alert := e.d.Str(`SELECT id::text FROM product_alert_subscriptions WHERE user_id = $1`, user)
+	for _, aggregate := range []string{shipment(order), alert, shipment(otherOrder)} {
+		e.exec(`INSERT INTO domain_events(tenant_id, topic, aggregate_id, payload) VALUES ($1, 'test', $2, '{"email":"budi@example.test"}')`, e.tenant, aggregate)
+	}
+	e.Cleanup(func() { e.exec(`DELETE FROM domain_events WHERE tenant_id = $1 AND topic = 'test'`, e.tenant) })
 
 	require.Equal(t, http.StatusNoContent, e.do(user, http.MethodDelete, "/me", "").Status)
+	require.Equal(t, 1, e.d.Int(`SELECT count(*) FROM domain_events WHERE tenant_id = $1 AND topic = 'test' AND payload ? 'email'`, e.tenant))
+	require.Len(t, e.mail.Outbox, 1)
+	require.Equal(t, email, e.mail.Outbox[0].To)
+	require.Equal(t, "Your account was deleted", e.mail.Outbox[0].Subject)
+	require.Contains(t, e.mail.Outbox[0].Text, "Toko Kopi")
 
 	// The books are complete, without the person.
 	require.Equal(t, 1, e.d.Int(`SELECT count(*) FROM orders WHERE id = $1 AND user_id IS NULL AND shipping_address IS NULL AND notes IS NULL`, order.ID))
@@ -232,6 +254,7 @@ func TestDelete(t *testing.T) {
 		require.Zero(t, e.d.Int(`SELECT count(*) FROM `+c[0]+` WHERE `+c[1]+` = $1`, user), "%s.%s", c[0], c[1])
 	}
 	require.Equal(t, http.StatusUnauthorized, e.do(user, http.MethodDelete, "/me", "").Status)
+	require.Len(t, e.mail.Outbox, 1, "no second mail")
 	require.Equal(t, http.StatusNotFound, e.do(user, http.MethodGet, "/export", "").Status)
 }
 

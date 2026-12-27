@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	redis "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/jobs"
 	"github.com/noah-isme/backend-toko/internal/notify"
@@ -129,8 +129,11 @@ func TestWorkerProcessFinishesTheTaskUnderWay(t *testing.T) {
 	})
 	ctx := context.Background()
 	var event string
-	require.NoError(t, w.db.Pool.QueryRow(ctx, `INSERT INTO domain_events (topic, aggregate_id, payload, dispatched_at)
-		VALUES ($1, $2, '{"email":"buyer@example.test","orderId":"A-1"}', now()) RETURNING id::text`, events.TopicOrderPaid, uuid.New()).Scan(&event))
+	store := w.db.Tenant()
+	buyer, _ := w.db.User()
+	order := w.db.Order(pgfixture.OrderOpts{TenantID: store, UserID: buyer, Status: dbgen.OrderStatusPAID})
+	require.NoError(t, w.db.Pool.QueryRow(ctx, `INSERT INTO domain_events (tenant_id, topic, aggregate_id, payload, dispatched_at)
+		VALUES ($1, $2, $3, '{"email":"buyer@example.test"}', now()) RETURNING id::text`, store, events.TopicOrderPaid, order.ID).Scan(&event))
 	t.Cleanup(func() { _, _ = w.db.Pool.Exec(ctx, `DELETE FROM domain_events WHERE id = $1`, event) })
 	enqueue := func(key string) {
 		require.NoError(t, queue.Enqueuer{R: w.redis, Prefix: w.prefix}.Enqueue(ctx, queue.Task{

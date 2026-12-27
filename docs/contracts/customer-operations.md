@@ -69,6 +69,9 @@ Body `{"status": "APPROVED" | "REJECTED" | "RECEIVED" | "CANCELLED"}`. New refus
 
 A `FAILED` refund does not block status changes.
 
+The customer gets a mail when a return is requested, changes its status or is refunded
+([notifications](notifications.md)). Saving the status it already has sends nothing.
+
 ## Refunds
 
 ### `POST /api/v1/admin/returns/{returnId}/refund`

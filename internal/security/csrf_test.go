@@ -164,3 +164,24 @@ func TestCSRFMiddlewareSkipsBearer(t *testing.T) {
 		t.Fatalf("expected 202 for bearer request, got %d", rr.Code)
 	}
 }
+
+// Mail programs unsubscribe with a plain POST. Every other address still needs the
+// token.
+func TestCSRFMiddlewareAllowsOneClickUnsubscribe(t *testing.T) {
+	handler := CSRF{}.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for path, want := range map[string]int{
+		"/api/v1/newsletter/unsubscribe?token=x": http.StatusOK,
+		"/api/v1/newsletter/unsubscribe/x":       http.StatusForbidden,
+		"/api/v1/newsletter/confirm":             http.StatusForbidden,
+	} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("List-Unsubscribe=One-Click"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if rr.Code != want {
+			t.Errorf("%s: got %d, want %d", path, rr.Code, want)
+		}
+	}
+}

@@ -22,8 +22,8 @@ const (
 )
 
 // HousekeepingJob deletes data whose purpose has ended: expired sessions,
-// password reset and verification tokens a week after they expired, and audit
-// logs past their retention. docs/ops/DATA_PROTECTION.md lists the periods.
+// password reset and verification tokens and unconfirmed newsletter addresses a
+// week after they expired, and audit logs past their retention. docs/ops/DATA_PROTECTION.md lists the periods.
 type HousekeepingJob struct {
 	Q *dbgen.Queries
 	// AuditRetention keeps audit logs this long; zero keeps them.
@@ -39,14 +39,21 @@ func (j *HousekeepingJob) Name() string { return HousekeepingJobName }
 func (j *HousekeepingJob) Run(ctx context.Context) (Result, error) {
 	now := time.Now()
 	at := func(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
+	weekAgo := at(now.AddDate(0, 0, -7))
 	res := Result{}
 	deleted, err := j.Q.PruneExpiredAuth(ctx, dbgen.PruneExpiredAuthParams{
-		Now: at(now), UsedBefore: at(now.Add(-usedTokenRetention)), TokensBefore: at(now.AddDate(0, 0, -7)),
+		Now: at(now), UsedBefore: at(now.Add(-usedTokenRetention)), TokensBefore: weekAgo,
 	})
 	if err != nil {
 		return res, fmt.Errorf("housekeeping: sign-in data: %w", err)
 	}
 	res.Add("auth_rows_deleted", int(deleted))
+
+	deleted, err = j.Q.DeleteUnconfirmedSubscribers(ctx, weekAgo)
+	if err != nil {
+		return res, fmt.Errorf("housekeeping: newsletter: %w", err)
+	}
+	res.Add("newsletter_rows_deleted", int(deleted))
 
 	for j.AuditRetention > 0 {
 		deleted, err := j.Q.DeleteOldAuditLogs(ctx, dbgen.DeleteOldAuditLogsParams{Before: at(now.Add(-j.AuditRetention)), Batch: auditBatchSize})

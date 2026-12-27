@@ -824,7 +824,7 @@ button with a confirmation.
 
 ### WEB-36 Newsletter confirmation and unsubscribe
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Role:** public
 - **Flag:** `NEWSLETTER_DOUBLE_OPT_IN`
 
@@ -837,10 +837,14 @@ button with a confirmation.
 With the flag on, `subscribe` answers `status: "PENDING"` and sends a confirmation
 email. The answer is the same whether or not the address is already subscribed.
 The email links to `{PUBLIC_BASE_URL}/newsletter/confirm?token=...`, and every
-newsletter email links to `{PUBLIC_BASE_URL}/newsletter/unsubscribe?token=...`.
+newsletter email links to `{PUBLIC_BASE_URL}/newsletter/unsubscribe?token=...`. With the
+flag off no email links to these pages.
 
-Errors: `400 VALIDATION_ERROR`, `400 TOKEN_INVALID` (unknown, used or older than
-7 days).
+Both endpoints work whether the flag is on or off. A repeated `confirm` or `unsubscribe` with the
+same token answers `200` again, so a second press of the button needs no special case.
+
+Errors: `400 VALIDATION_ERROR`, `400 TOKEN_INVALID` (unknown, older than 7 days,
+replaced by a newer link, or used before an unsubscribe), `429 RATE_LIMIT_EXCEEDED`.
 
 **UI:** add the pages `/newsletter/confirm` and `/newsletter/unsubscribe`. Each
 reads `token` and calls the endpoint when the visitor presses a button, because
@@ -849,13 +853,14 @@ The operator switches the flag on after these pages are released.
 
 ### WEB-37 Language preference
 
-- **State:** planned
+- **State:** planned. **Built**, waits for its release.
 - **Endpoints:** `POST /auth/register`, `PATCH /users/me`, `GET /auth/me`
 - **Role:** as today
 - **Flag:** none
 
 An optional `locale` (`"id"` or `"en"`, default `"id"`) decides the language of
-transactional email. `GET /auth/me` returns it.
+transactional email. `GET /auth/me` returns it, and so does every other answer with a
+user. Any other value is `400 VALIDATION_ERROR` with `details.field: "locale"`.
 
 **UI:** send the current language at registration, and `PATCH /users/me` with
 `{"locale": "en"}` when a signed-in shopper changes language.

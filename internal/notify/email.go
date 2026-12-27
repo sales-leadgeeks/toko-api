@@ -4,12 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
-	"time"
 
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
+	"github.com/noah-isme/backend-toko/internal/mail"
 )
 
 // EmailNotifier turns domain events into email-delivery tasks. It never sends
@@ -35,8 +34,8 @@ func (n EmailNotifier) Notify(ctx context.Context, event dbgen.DomainEvent) erro
 	if !topicEnabled(n.TopicToggles, event.Topic) {
 		return nil
 	}
-	if _, _, _, ok := RenderEmail(event); !ok {
-		// No recipient in the payload: nothing to deliver.
+	if !mail.Has(event.Topic) || recipientOf(event) == "" {
+		// No mail for this topic, or nobody to send it to.
 		return nil
 	}
 	eventID := uuidFrom(event.ID)
@@ -46,20 +45,14 @@ func (n EmailNotifier) Notify(ctx context.Context, event dbgen.DomainEvent) erro
 	return n.Queue.EnqueueEmail(ctx, EmailTask{EventID: eventID, Topic: event.Topic}, "email:"+eventID)
 }
 
-// RenderEmail builds the transactional email for an event. ok is false when the
-// payload names no recipient (or cannot be decoded).
-func RenderEmail(event dbgen.DomainEvent) (to, subject, body string, ok bool) {
-	payload := map[string]any{}
-	if len(event.Payload) > 0 {
-		if err := json.Unmarshal(event.Payload, &payload); err != nil {
-			return "", "", "", false
-		}
+// recipientOf returns the address in the payload of an event, or "" when it names
+// none or cannot be decoded.
+func recipientOf(event dbgen.DomainEvent) string {
+	var payload map[string]any
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		return ""
 	}
-	to = extractRecipient(payload)
-	if to == "" {
-		return "", "", "", false
-	}
-	return to, subjectFor(event.Topic), bodyFor(event.Topic, payload, event.OccurredAt.Time), true
+	return extractRecipient(payload)
 }
 
 // MergeShipmentToggles folds the NOTIFY_ON_* shipment flags into the per-topic
@@ -103,56 +96,4 @@ func extractRecipient(payload map[string]any) string {
 		}
 	}
 	return ""
-}
-
-func subjectFor(topic string) string {
-	switch topic {
-	case events.TopicOrderCreated:
-		return "Pesanan diterima"
-	case events.TopicOrderPaid:
-		return "Pembayaran berhasil"
-	case events.TopicOrderCanceled:
-		return "Pesanan dibatalkan"
-	case events.TopicPaymentFailed:
-		return "Pembayaran gagal"
-	case events.TopicPaymentExpired:
-		return "Pembayaran kedaluwarsa"
-	case events.TopicShipmentShipped:
-		return "Pesanan dikirim"
-	case events.TopicShipmentOutForDelivery:
-		return "Pesanan dalam perjalanan"
-	case events.TopicShipmentDelivered:
-		return "Pesanan telah diterima"
-	case events.TopicAlertBackInStock:
-		return "Stok kembali tersedia"
-	case events.TopicAlertPriceDrop:
-		return "Harga turun"
-	default:
-		return fmt.Sprintf("Notifikasi %s", topic)
-	}
-}
-
-// shipmentLead is the customer-facing first line for shipment emails (the copy
-// previously sent inline by the shipping service).
-var shipmentLead = map[string]string{
-	events.TopicShipmentShipped:        "Pesanan Anda telah dikirim.",
-	events.TopicShipmentOutForDelivery: "Pesanan Anda sedang dalam perjalanan.",
-	events.TopicShipmentDelivered:      "Pesanan Anda telah diterima.",
-}
-
-func bodyFor(topic string, payload map[string]any, occurred time.Time) string {
-	summary := fmt.Sprintf("Event %s terjadi pada %s.", topic, occurred.Format(time.RFC3339))
-	if lead, ok := shipmentLead[topic]; ok {
-		summary = lead + "\n" + summary
-	}
-	if orderID, ok := payload["orderId"].(string); ok && orderID != "" {
-		summary += fmt.Sprintf("\nID Pesanan: %s", orderID)
-	}
-	if shipmentID, ok := payload["shipmentId"].(string); ok && shipmentID != "" {
-		summary += fmt.Sprintf("\nID Pengiriman: %s", shipmentID)
-	}
-	if note, ok := payload["message"].(string); ok && note != "" {
-		summary += "\n" + note
-	}
-	return summary
 }

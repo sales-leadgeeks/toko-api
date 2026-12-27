@@ -13,6 +13,7 @@ import (
 func TestHousekeepingIntegration(t *testing.T) {
 	d, ctx := fx.Open(t), context.Background()
 	user, _ := d.User()
+	store := d.Tenant()
 	exec := func(sql string) {
 		t.Helper()
 		_, err := d.Pool.Exec(ctx, sql, user)
@@ -25,12 +26,18 @@ func TestHousekeepingIntegration(t *testing.T) {
 		exec(`INSERT INTO email_verifications(user_id, token, expires_at) VALUES ($1::uuid, $1::text || '` + age + `', now() - interval '` + age + `')`)
 		exec(`INSERT INTO audit_logs(actor_kind, actor_user_id, action, resource_type, method, path, status, created_at) VALUES ('user', $1, 'x', 'auth', 'GET', '/x', 200, now() - interval '` + age + `')`)
 	}
+	_, err := d.Pool.Exec(ctx, `INSERT INTO newsletter_subscribers(tenant_id, email, status, confirm_expires_at) VALUES
+		($1, 'new@example.test', 'PENDING', now() + interval '1 day'), ($1, 'late@example.test', 'PENDING', now() - interval '1 day'),
+		($1, 'forgotten@example.test', 'PENDING', now() - interval '8 days'), ($1, 'reader@example.test', 'SUBSCRIBED', now() - interval '8 days')`, store)
+	require.NoError(t, err)
 	count := func(table, column string) int {
 		return d.Int(`SELECT count(*) FROM `+table+` WHERE `+column+` = $1`, user)
 	}
 
-	_, err := (&HousekeepingJob{Q: d.Q}).Run(ctx)
+	_, err = (&HousekeepingJob{Q: d.Q}).Run(ctx)
 	require.NoError(t, err)
+	require.Equal(t, "late@example.test new@example.test reader@example.test",
+		d.Str(`SELECT string_agg(email::text, ' ' ORDER BY email) FROM newsletter_subscribers WHERE tenant_id = $1`, store))
 	require.Equal(t, 1, count("sessions", "user_id"))
 	require.Equal(t, 1, count("password_resets", "user_id"))
 	require.Equal(t, 1, count("email_verifications", "user_id"))

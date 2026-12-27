@@ -1,0 +1,34 @@
+Subject: You already receive the Toko Kios newsletter
+
+Hello,
+
+This address was just signed up for the Toko Kios newsletter again. You are already subscribed, so there is nothing to do.
+
+--
+This email was sent automatically by Toko Kios. Questions? Write to halo@shop.example
+Unsubscribe: https://shop.example/newsletter/unsubscribe?token=bye
+
+==== HTML ====
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>You already receive the Toko Kios newsletter</title>
+</head>
+<body style="margin:0;padding:0;background:#f4f5f7;color:#1f2933;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.5">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7">
+<tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border:1px solid #d9dee4">
+<tr><td style="padding:20px 24px;border-bottom:1px solid #d9dee4;font-size:18px;font-weight:bold">Toko Kios</td></tr>
+<tr><td style="padding:24px">
+<h1 style="margin:0 0 16px;font-size:20px;line-height:1.3">You already receive the Toko Kios newsletter</h1>
+<p style="margin:0 0 16px">Hello,</p>
+<p style="margin:0 0 16px">This address was just signed up for the Toko Kios newsletter again. You are already subscribed, so there is nothing to do.</p>
+</td></tr>
+<tr><td style="padding:16px 24px;border-top:1px solid #d9dee4;font-size:13px;color:#52606d">This email was sent automatically by Toko Kios. Questions? Write to <a href="mailto:halo@shop.example" style="color:#1d4ed8">halo@shop.example</a>.<br><a href="https://shop.example/newsletter/unsubscribe?token=bye" style="color:#1d4ed8">Unsubscribe</a></td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>

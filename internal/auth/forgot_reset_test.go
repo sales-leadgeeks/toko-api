@@ -14,6 +14,7 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/mail"
 )
 
 func TestForgotResetFlow(t *testing.T) {
@@ -44,6 +45,7 @@ func TestForgotResetFlow(t *testing.T) {
 		AccessTokenTTL:  time.Minute,
 		RefreshTokenTTL: time.Hour,
 		ResetTokenTTL:   time.Hour,
+		Mail:            &mail.Mailer{Sender: mailer, BaseURL: "https://example.com"},
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
@@ -51,11 +53,9 @@ func TestForgotResetFlow(t *testing.T) {
 
 	handler := &Handler{
 		Service:               svc,
-		Mailer:                mailer,
 		RefreshCookieName:     "rt",
 		RefreshCookieSecure:   false,
 		RefreshCookieSameSite: http.SameSiteLaxMode,
-		PublicBaseURL:         "https://example.com",
 	}
 
 	// Seed a session that should be revoked after password reset.
@@ -90,8 +90,8 @@ func TestForgotResetFlow(t *testing.T) {
 		t.Fatalf("expected email sent, got %d", len(mailer.Outbox))
 	}
 	token := extractTokenFromEmail(mailer.Outbox[0].HTML)
-	if token == "" {
-		t.Fatalf("expected reset token in email body")
+	if token == "" || token != extractTokenFromEmail(mailer.Outbox[0].Text) {
+		t.Fatalf("expected the reset token in both parts of the mail")
 	}
 
 	// Complete reset with the token.
@@ -114,6 +114,11 @@ func TestForgotResetFlow(t *testing.T) {
 	}
 	if len(queries.sessionsByToken) != 0 {
 		t.Fatalf("expected sessions revoked after reset")
+	}
+
+	// The owner of the account learns about it.
+	if len(mailer.Outbox) != 2 || mailer.Outbox[1].To != "reset@example.com" || mailer.Outbox[1].Subject != "Kata sandi Anda sudah diganti" {
+		t.Fatalf("expected a notice about the new password, got %+v", mailer.Outbox[1:])
 	}
 
 	// Token reuse should fail.
@@ -145,11 +150,8 @@ func extractTokenFromEmail(body string) string {
 		return ""
 	}
 	token := body[idx+len("token="):]
-	if i := strings.Index(token, "&"); i >= 0 {
+	if i := strings.IndexAny(token, "& \"<\n"); i >= 0 { // the end of the link in both parts of a mail
 		token = token[:i]
 	}
-	if i := strings.Index(token, " "); i >= 0 {
-		token = token[:i]
-	}
-	return strings.TrimSpace(token)
+	return token
 }
