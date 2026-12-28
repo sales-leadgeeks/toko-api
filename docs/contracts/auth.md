@@ -2,9 +2,9 @@
 
 > **Last Updated:** 2026-12-27
 
-`POST /auth/login`, `/password/forgot`, `/password/reset`, `/email/resend` and the `POST`
-requests under `/2fa` share one rate limit: 10 requests in 5 minutes from one address, then
-`429 RATE_LIMIT_EXCEEDED`. Requests without a bearer token need a
+`POST /auth/password/forgot`, `/password/reset`, `/email/resend`, the `POST` requests under `/2fa` and wrong
+passwords share one rate limit: 10 in 5 minutes from one address, then `429 RATE_LIMIT_EXCEEDED`. `POST /auth/login`
+itself may be sent 60 times in 5 minutes. Requests without a bearer token need a
 [CSRF token](README.md#csrf-token). A malformed body is `400 BAD_REQUEST` (`INVALID_BODY` under `/2fa`).
 
 ## 1.1 Register
@@ -99,7 +99,7 @@ Content-Type: application/json
 `REFRESH_COOKIE_NAME`).
 
 **Errors:** `401 INVALID_CREDENTIALS`; `401 TWO_FACTOR_REQUIRED` for an account
-with two-factor sign-in (see 1.13); `429 RATE_LIMIT_EXCEEDED` (10 attempts in
+with two-factor sign-in (see 1.13); `429 RATE_LIMIT_EXCEEDED` (60 attempts or 10 wrong passwords in
 5 minutes from one address, or 50 wrong passwords in 15 minutes for one account;
 an address where the account is signed in already is not stopped by the second).
 
@@ -432,4 +432,4 @@ Send the challenge token with a code to `verify` within five minutes.
 PASSWORD_INVALID`, `401 TWO_FACTOR_CHALLENGE_EXPIRED` (also a challenge token that is not valid), `403 FORBIDDEN` (setup by a
 customer account), `409 EMAIL_NOT_VERIFIED` (setup before the address is confirmed), `409 TWO_FACTOR_ALREADY_ENABLED`, `409 TWO_FACTOR_NOT_ENABLED`,
 `409 TWO_FACTOR_SETUP_REQUIRED`, `429 RATE_LIMIT_EXCEEDED` (10 wrong codes in 15
-minutes for one account, or 10 requests in 5 minutes from one address).
+minutes for one account, or 10 requests in 5 minutes from one address, wrong passwords and password resets included).

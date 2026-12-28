@@ -811,7 +811,7 @@ func noteOutsideRefund(ctx context.Context, q *dbgen.Queries, order dbgen.Order,
 }
 
 // recordOnReturn is how a refund from the dashboard gets into orders, reports and points.
-const recordOnReturn = "Jika ada pengajuan retur, catat pengembalian ini di sana dengan metode manual, bukan lewat gateway."
+const recordOnReturn = "Jika ada pengajuan retur, catat pengembalian ini pada retur itu dengan metode manual, bukan lewat gateway; bila pilihan itu tidak ada, minta pengelola sistem mencatatnya."
 
 // learnTransaction remembers which try was paid when staff had confirmed the payment before
 // the provider told. Something that happened to another try may have looked like a reversal.

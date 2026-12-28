@@ -41,7 +41,7 @@ func (w *wiring) router(h *handlers) (chi.Router, error) {
 	})
 	r.Route("/api/v1", func(v chi.Router) {
 		// The global limit comes last: what one address may not send does not use it up.
-		v.Use(w.limits.ip, w.limits.user, w.limits.global, w.tenant)
+		v.Use(w.limits.ip, w.limits.user, w.limits.staff, w.limits.global, w.tenant)
 		w.storeRoutes(v, h)
 		w.accountRoutes(v, h)
 		w.buyingRoutes(v, h)

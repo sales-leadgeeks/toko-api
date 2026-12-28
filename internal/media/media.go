@@ -171,5 +171,5 @@ func (s *Service) DeleteLeftovers(ctx context.Context) (deleted int, err error) 
 }
 
 func unavailable(err error) error {
-	return &common.AppError{HTTPStatus: http.StatusServiceUnavailable, Code: "STORAGE_UNAVAILABLE", Message: "images cannot be stored right now", Err: err}
+	return &common.AppError{HTTPStatus: http.StatusServiceUnavailable, Code: "STORAGE_UNAVAILABLE", Message: "images cannot be stored right now; remove them and send it again", Err: err}
 }

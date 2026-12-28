@@ -294,6 +294,19 @@ func TestOwnServersAreNotLimitedAsGuests(t *testing.T) {
 	}
 }
 
+// The support page sends a request per ticket. That must not sign staff out.
+func TestStaffHaveALimitOfTheirOwn(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_IP_MAX=2", "RATE_LIMIT_USER_MAX=2", "RATE_LIMIT_STAFF_MAX=4", "RATE_LIMIT_EXEMPT_ADDRESSES=192.0.2.1") // sends the requests of c.call
+	for i, want := range []int{200, 200, 200, 200, 429} {
+		require.Equal(t, want, c.from("198.51.100.9", http.MethodGet, "/api/v1/admin/categories", "", "X-Tenant-ID", c.tenant, "Authorization", "Bearer "+c.owner.token).Code, i)
+	}
+	me := c.from("198.51.100.9", http.MethodGet, "/api/v1/auth/me", "", "X-Tenant-ID", c.tenant, "Authorization", "Bearer "+c.owner.token)
+	require.Equal(t, 200, me.Code)
+	for i, want := range []int{401, 429} { // without a token the path gives nothing; one of two is used
+		require.Equal(t, want, c.from("198.51.100.9", http.MethodGet, "/api/v1/admin/categories", "", "X-Tenant-ID", c.tenant).Code, i)
+	}
+}
+
 // The path, the query and the name of the browser are up to the client.
 func TestAuditEntriesStaySmall(t *testing.T) {
 	c := newContract(t)

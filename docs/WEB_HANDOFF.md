@@ -277,7 +277,7 @@ payment is still in progress and offer a refresh.
 
 **UI:** show `paymentReversed` as a warning in the list and on the order: nobody pays the customer. While the
 order is `PAID` or `PACKED`, nothing may be sent, so offer to cancel it. One that was sent cannot be cancelled;
-there it is only a hint for the books and stays `true`, so offer no button. Before cancelling a paid order, warn that the customer must be refunded by hand, unless
+there it is only a hint for the books, so offer no button. It becomes `false` when staff record the refund on a return. Before cancelling a paid order, warn that the customer must be refunded by hand, unless
 `paymentReversed` is `true`, and link to the refund list (WEB-48) afterwards. Validate the voucher form with
 the same limits.
 
@@ -437,6 +437,8 @@ they saved. Build one that lists the searches, deletes them and switches their a
 `src/entities/search/hooks.ts`: `useSavedSearchesQuery`, `useDeleteSavedSearchMutation`,
 `useToggleSavedSearchAlertMutation`); until then customers cannot stop an alert. Handle `409 LIMIT_REACHED`. Link a
 `saved_search.match` notification to `/products` with the filters of `data.savedSearchId`.
+Put the id of the user into the query key (`['search', 'saved', userId]`): signing out does not clear it, and the
+next account in the same tab would see the searches of the one before.
 
 ### WEB-13 Search suggestions and trending
 
@@ -912,7 +914,9 @@ both nothing changes.
 - `status` filters tickets, for example `PENDING_AGENT`. An unknown one is
   `400 VALIDATION_ERROR`.
 
-**UI:** ask for pages, and let the server search and filter instead of the browser.
+**UI:** ask for pages, and let the server search and filter instead of the browser. The support page
+(`src/app/(admin)/admin/support/page.tsx`) loads the messages of every ticket in the list: load them when a ticket is
+opened. Requests to `/admin` have a limit of 1200 a minute for one user.
 Once this is live in the storefront, the full lists without `page` and `limit` can go.
 
 ### WEB-29 Review moderation
@@ -1395,7 +1399,8 @@ refunded in full or the provider took its payment back.
 
 Two more notifications for staff with `refunds:write`: `payment.proof_uploaded` (`data:
 {"adminOrderId", "orderNumber"}`), the first transfer proof of an order, and `payment.reversed`
-(`data: {"adminOrderId", "orderNumber", "paymentId"}`), a captured payment the provider took back, or a part of it. Show the text of the notification: it says what
+(`data: {"adminOrderId", "orderNumber", "paymentId"}`), a captured payment the provider took back, or a part of it, or that somebody refunded in the
+provider's dashboard. Show the text of the notification: it says what
 to do. Only `paymentReversed` of the order tells whether it is blocked.
 Link both to the order in the admin area (`/admin/orders`). The key is not `orderId`, because
 `src/entities/notifications/href.ts` turns that into the customer's order page, which staff cannot
@@ -1459,7 +1464,7 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
 - A customer can have 200 product alerts in a store (`409 LIMIT_REACHED` from `POST /alerts`), and gets at most ten
   alert mails in a week; the app shows all of them.
 - `POST /checkout` and `POST /payments/{orderId}/proof` answer `429` after 400 orders and 100 proofs from one
-  address in a day, over all its accounts. So do `POST /search/saved` after 300, and tickets, messages, questions and
+  address in a day, over all its accounts, and shipping quotes after 600 that the courier service had to answer. So do `POST /search/saved` after 300, and tickets, messages, questions and
   reviews after 600 together.
 - A cart has at most 100 lines: `409 CART_FULL` from `POST /carts/{id}/items` and `/bundles`, and from the
   checkout for an older cart. `POST /checkout` answers `409 TOO_MANY_ORDERS` after 20 orders in 24 hours.

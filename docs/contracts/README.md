@@ -194,6 +194,8 @@ the last 1000. With one of them they use a default of 50, a maximum of 200, and 
 | All guests together, except under `/auth` | 12000 in 60 s | `RATE_LIMIT_GLOBAL` |
 | One IP address | 240 in 60 s | `RATE_LIMIT_IP` |
 | One signed-in user, or one address of guests | 120 in 60 s | `RATE_LIMIT_USER` |
+| `/api/v1/admin/`, which the three above do not count: one signed-in user | 1200 in 60 s | `RATE_LIMIT_STAFF` |
+| The same, one IP address | 2400 in 60 s | `RATE_LIMIT_STAFF_ADDRESS` |
 | Support tickets, their messages, product questions and reviews of one customer | 60 in 3600 s | `RATE_LIMIT_WRITING` |
 | Failed logins, password reset, email resend and two-factor together, per address | 10 in 300 s | `RATE_LIMIT_LOGIN` |
 | Logins, per address | 60 in 300 s | `RATE_LIMIT_SIGN_IN` |

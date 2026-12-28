@@ -159,6 +159,8 @@ func newContract(t *testing.T, overrides ...string) *contract {
 		"RATE_LIMIT_GLOBAL_MAX":         "100000",
 		"RATE_LIMIT_IP_MAX":             "100000",
 		"RATE_LIMIT_USER_MAX":           "100000",
+		"RATE_LIMIT_STAFF_MAX":          "100000",
+		"RATE_LIMIT_STAFF_ADDRESS_MAX":  "100000",
 		"RATE_LIMIT_LOGIN_MAX":          "100000",
 		"RATE_LIMIT_REGISTER_MAX":       "100000",
 		"RATE_LIMIT_ACCOUNT_MAIL_MAX":   "100000",

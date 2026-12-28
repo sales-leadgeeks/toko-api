@@ -48,6 +48,9 @@ The storefront sends it once per search a visitor makes, with the token when the
 
 `name` has 1 to 100 characters. `filters` is the storefront's filter state, stored and returned as sent (at most 4 KB). A customer can save 50 searches per store.
 
+An alert needs a text, a category, a brand or a price in the filters; without one every new product would match, and the
+answer is `400 VALIDATION_ERROR` with a message for the customer.
+
 **Errors:** `400 VALIDATION_ERROR` (`details.field`), `404 NOT_FOUND`, `409 LIMIT_REACHED` (`details.limit`).
 
 ### Alerts

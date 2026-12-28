@@ -1747,7 +1747,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SavedSearch' }
         '400':
-          description: '`INVALID_BODY` or `VALIDATION_ERROR` (`details.field`)'
+          description: '`INVALID_BODY` or `VALIDATION_ERROR` (`details.field`), also for an alert on filters without a text, category, brand or price'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -1803,7 +1803,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SavedSearch' }
         '400':
-          description: '`INVALID_BODY` or `VALIDATION_ERROR`'
+          description: '`INVALID_BODY` or `VALIDATION_ERROR`, also when the filters have no text, category, brand or price'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -3616,7 +3616,7 @@ paths:
                   data:
                     $ref: '#/components/schemas/AdminVoucherPreviewResponse'
         '400':
-          description: Invalid request
+          description: '`BAD_REQUEST`, or `NOT_ELIGIBLE`: the voucher does not apply to this cart'
         '401':
           description: Unauthorized
         '403':
@@ -4994,7 +4994,8 @@ paths:
         only for the order's latest payment and when no other payment of the order is
         PENDING or paid, and without a transfer proof. Refund notifications, and any
         notification for a payment already (partially) refunded, are recorded as payment
-        events only and change nothing else, except that staff are told when it is taken back (`REFUNDED` is terminal; it is set by the admin
+        events only. Staff are told when it is taken back; when the whole of it was, or was refunded in the
+        provider's dashboard, the order cannot be packed or shipped any more (`REFUNDED` is terminal; it is set by the admin
         refund flow or `POST /api/v1/admin/payments/{id}/mark-refunded`). The voucher is
         settled in the same transaction. The replay key is kept only for successful (2xx)
         requests.
@@ -7068,7 +7069,7 @@ paths:
                           required: [orderId, code, message]
                           properties:
                             orderId: { type: string }
-                            code: { type: string, description: '`NOT_FOUND`, `INVALID_STATE` or `INTERNAL`' }
+                            code: { type: string, description: '`NOT_FOUND`, `INVALID_STATE`, `ORDER_STATUS_CHANGED`, `ORDER_REFUNDED`, `PAYMENT_REVERSED`, `REFUND_IN_PROGRESS` or `INTERNAL`' }
                             message: { type: string }
         '400':
           description: '`VALIDATION_ERROR` (`details.field`) or `INVALID_BODY`'
@@ -7525,7 +7526,7 @@ paths:
       summary: Read tenant store configuration
       description: |
         Free-form per-key settings. Key `inventory` holds
-        `{"lowStockThreshold": n}`, the tenant default low-stock threshold
+        `{"lowStockThreshold": n, "lowStockAlerts": true}`: the tenant default low-stock threshold
         (absent means 5).
       security: [{ bearerAuth: [] }]
       responses:
@@ -7549,7 +7550,8 @@ paths:
         `branding`, `contact` and `social` are shown by `GET /storefront/config` and
         take only its fields: links are https, `primaryColor` is `#rrggbb`. Each key is
         replaced as a whole.
-        Example: `{"inventory": {"lowStockThreshold": 10}}`.
+        `inventory.lowStockAlerts` (a boolean, off by default) notifies staff of variants at or below it.
+        Example: `{"inventory": {"lowStockThreshold": 10, "lowStockAlerts": true}}`.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -10920,7 +10922,7 @@ components:
           type: string
         discount:
           type: integer
-          description: The whole discount of the order, with that of its bundles (`pricing.discount`)
+          description: The discount of the voucher alone. `pricing.discount` also has that of the bundles
     OrderShipping:
       type: object
       description: A short form; `GET /orders/{orderId}/shipment` has the service, the delivery time and the tracking.
@@ -11201,9 +11203,6 @@ components:
             - CANCELLED
     AdminShipmentCreateRequest:
       type: object
-      required:
-        - courier
-        - trackingNumber
       properties:
         courier:
           type: string

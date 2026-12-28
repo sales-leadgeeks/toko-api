@@ -107,7 +107,7 @@ see [customer-operations.md](customer-operations.md#refunds)) owns `status` and 
 Once a payment is `PARTIALLY_REFUNDED` or `REFUNDED`, every later webhook for it (for example a
 re-delivered `settlement`) is likewise recorded as an event only: it never moves the payment back
 to `PAID` or re-settles the order. When a `PARTIALLY_REFUNDED` one is taken back, staff are told. A payment that was taken back cannot be refunded any
-more (`409 PAYMENT_REVERSED`).
+more (`409 PAYMENT_REVERSED`), except to record a refund from the dashboard on a return with `method: "manual"`.
 
 **Errors:** `400 BAD_REQUEST` (invalid order id), `401 UNAUTHORIZED`, `403 TENANT_FORBIDDEN`, `404 NOT_FOUND`,
 `500 STATUS_ERROR` (the status could not be read; ask again).

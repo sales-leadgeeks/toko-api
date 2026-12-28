@@ -20,7 +20,7 @@ Paths below start after `/api/v1`. Send:
 |---|---|
 | `credentials: 'include'` | Always. The refresh token is an `HttpOnly` cookie. |
 | `Authorization: Bearer <accessToken>` | When somebody is signed in, on cart requests too. |
-| `X-CSRF-Token` with the value of the cookie `X-CSRF-Token` | On `POST`, `PUT`, `PATCH` and `DELETE` without a bearer token: register, sign in, refresh, guest carts. Any `GET` sets the cookie. |
+| `X-CSRF-Token` with the value of the cookie `X-CSRF-Token` | On `POST`, `PUT`, `PATCH` and `DELETE` without a bearer token: register, sign in, refresh, guest carts. Any `GET` sets the cookie, except those of `/storefront/config` and `/loyalty/program`, which are cached. |
 | `X-Tenant-ID: <store id>` | In production always ([why](DESIGN.md#stores)). On `localhost` the default store answers without it. |
 
 The origin of the shop must be in `CORS_ALLOWED_ORIGINS`. When shop and API run on different
@@ -56,7 +56,7 @@ async function send(method: string, path: string, body?: unknown, extra?: Record
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   } else if (method !== 'GET') {
-    if (!csrfToken()) await fetch(`${API}/storefront/config`, { credentials: 'include', cache: 'no-store' });
+    if (!csrfToken()) await fetch(`${API}/categories`, { credentials: 'include', cache: 'no-store' });
     headers['X-CSRF-Token'] = csrfToken();
   }
   return fetch(API + path, {
@@ -198,7 +198,7 @@ you do not know like its HTTP status.
 | Code | What to do |
 |---|---|
 | `UNAUTHORIZED` (401) | Refresh once, then show the sign-in |
-| `CSRF_FAILED` (403) | Send any `GET`, read the cookie again and repeat the request |
+| `CSRF_FAILED` (403) | Send `GET /categories`, read the cookie again and repeat the request |
 | `TENANT_FORBIDDEN` (403) | The account is no member of this store |
 | `FEATURE_DISABLED` (404) | Hide the feature |
 | `RATE_LIMIT_EXCEEDED` (429) | Wait for the seconds in `Retry-After` |

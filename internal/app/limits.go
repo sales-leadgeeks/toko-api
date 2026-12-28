@@ -46,6 +46,7 @@ type limits struct {
 	orders middleware // checkouts
 	proofs middleware // transfer proofs
 	saved  middleware // searches that are saved
+	staff  middleware // the staff area
 
 	// Guessing one account's password from many addresses. More than one address may
 	// try, so that nobody can lock an account from a single one.
@@ -209,6 +210,13 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 		}
 	}
 	loginOf := func(r *http.Request) string { return "login:" + address(r) }
+	// staffID is the user of a request to the staff area, who may turn out to be no staff.
+	staffID := func(r *http.Request) string {
+		if !strings.HasPrefix(r.URL.Path, "/api/v1/admin/") {
+			return ""
+		}
+		return caller.CallerID(r)
+	}
 	return limits{
 		own: known,
 		// Guests only: many addresses together must not lock customers and staff out, who
@@ -220,12 +228,15 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 			return "global"
 		}).Middleware,
 		ip: limit("RATE_LIMIT_IP", 240, 60, func(r *http.Request) string {
-			if known(r) {
+			if known(r) || staffID(r) != "" {
 				return ""
 			}
 			return "ip:" + address(r)
 		}).Middleware,
 		user: limit("RATE_LIMIT_USER", 120, 60, func(r *http.Request) string {
+			if staffID(r) != "" {
+				return ""
+			}
 			// This limiter runs before the routes check the token.
 			if userID := caller.CallerID(r); userID != "" {
 				return "user:" + userID
@@ -235,6 +246,22 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 			}
 			return "anon:" + address(r)
 		}).Middleware,
+		// Pages of staff send a request per row, and must not use up what signing in needs.
+		staff: chain(
+			limit("RATE_LIMIT_STAFF_ADDRESS", 2400, 60, func(r *http.Request) string {
+				if staffID(r) == "" {
+					return ""
+				}
+				return "staff-address:" + address(r)
+			}).Middleware,
+			limit("RATE_LIMIT_STAFF", 1200, 60, func(r *http.Request) string {
+				id := staffID(r)
+				if id == "" {
+					return ""
+				}
+				return "staff:" + id
+			}).Middleware,
+		),
 
 		callback: limit("RATE_LIMIT_CALLBACK", 3000, 60, func(r *http.Request) string { return "callback:" + address(r) }).Middleware,
 		login:    limit("RATE_LIMIT_LOGIN", 10, 300, loginOf).Middleware,
