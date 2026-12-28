@@ -26,7 +26,8 @@ SELECT p.id AS product_id,
 FROM products p
 LEFT JOIN product_variants v ON v.id = sqlc.narg(variant_id)::uuid AND v.product_id = p.id
 WHERE p.id = sqlc.arg(product_id)
-  AND p.tenant_id = sqlc.arg(tenant_id);
+  AND p.tenant_id = sqlc.arg(tenant_id)
+  AND p.status = 'published';
 
 -- name: ListAlertSubscriptionsForUser :many
 SELECT s.id,
@@ -141,7 +142,7 @@ SELECT s.id,
        (CASE WHEN s.variant_id IS NULL THEN p.price ELSE v.price END)::bigint AS current_price
 FROM product_alert_subscriptions s
 JOIN users u ON u.id = s.user_id
-JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id
+JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id AND p.status = 'published' -- the link leads there
 LEFT JOIN product_variants v ON v.id = s.variant_id AND v.product_id = s.product_id
 WHERE s.tenant_id = sqlc.arg(tenant_id)
   AND s.product_id = sqlc.arg(product_id)
@@ -173,7 +174,7 @@ SELECT s.id,
        (CASE WHEN s.variant_id IS NULL THEN p.price ELSE v.price END)::bigint AS current_price
 FROM product_alert_subscriptions s
 JOIN users u ON u.id = s.user_id
-JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id
+JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id AND p.status = 'published' -- the link leads there
 LEFT JOIN product_variants v ON v.id = s.variant_id AND v.product_id = s.product_id
 WHERE s.tenant_id = sqlc.arg(tenant_id)
   AND s.product_id = sqlc.arg(product_id)

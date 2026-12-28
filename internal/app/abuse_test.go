@@ -312,7 +312,7 @@ func TestStaffHaveALimitOfTheirOwn(t *testing.T) {
 }
 
 // Every photo is decoded and stored in three sizes, so a review with photos has a limit
-// that counts it also when something fails later.
+// that counts it before the first is read.
 func TestReviewsWithPhotosAreLimited(t *testing.T) {
 	c := newContract(t, "RATE_LIMIT_REVIEW_PHOTOS_MAX=2", "RATE_LIMIT_REVIEW_PHOTOS_ADDRESS_MAX=3")
 	products := 0
@@ -322,12 +322,12 @@ func TestReviewsWithPhotosAreLimited(t *testing.T) {
 		c.call(request{op: "POST /api/v1/products/{id}/reviews", path: []string{c.seedCatalog(fmt.Sprintf("rp%d", products)).id}, as: who, raw: body, contentType: form, want: want})
 	}
 	photo, first, second := mediafixture.JPEG(60, 40), c.register("first"), c.register("second")
-	review(first, []byte("no photo"), 415) // costs nothing
 	review(first, photo, 201)
-	review(first, photo, 201)
+	review(first, []byte("no photo"), 415) // it was sent, so it counts
 	review(first, photo, 429)
 	review(second, photo, 201)
 	review(second, photo, 429)
+	c.call(request{op: "POST /api/v1/products/{id}/reviews", path: []string{c.seedCatalog("rp0").id}, as: second, want: 201, body: obj{"rating": 5, "comment": "without"}})
 }
 
 // The path, the query and the name of the browser are up to the client.

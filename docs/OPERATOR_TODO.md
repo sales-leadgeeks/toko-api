@@ -66,7 +66,7 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 - **Before:** OP-30, OP-16 (at least one backup), OP-15, OP-10, OP-03 and OP-12. On the host,
   `cd /opt/toko-api && ./bin/migrate version` prints `current schema: version 70`. With a lower number
   read [Migrations 000040-000070](ops/RUNBOOK.md#migrations-000040-000070-older-databases) first; the
-  release applies 000071 to 000108. Do not release during the nightly backup: `pg_dump` holds locks
+  release applies 000071 to 000110. Do not release during the nightly backup: `pg_dump` holds locks
   that make a migration give up.
   1. Build one index before, while the shop is open. Without it the order list of the running
      release holds tables for seconds and can stop the migrations:

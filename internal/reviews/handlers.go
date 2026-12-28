@@ -80,7 +80,12 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		err = h.Svc.CanReview(r.Context(), scope, user)
 	}
 	if err == nil {
-		err = req.read(r, h.Svc.Media)
+		err = req.read(r, h.Svc.Media, func() error {
+			if h.PhotoLimit == nil {
+				return nil
+			}
+			return h.PhotoLimit(w, r)
+		})
 	}
 	req.Comment = strings.TrimSpace(req.Comment)
 	switch {
@@ -89,12 +94,6 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		err = common.ErrValidation("rating", "rating must be between 1 and 5")
 	case utf8.RuneCountInString(req.Comment) > maxCommentLen:
 		err = common.ErrValidation("comment", "comment is too long")
-	}
-	for i := 0; i < len(req.photos) && err == nil; i++ {
-		err = h.Svc.Media.Check(req.photos[i])
-	}
-	if err == nil && len(req.photos) > 0 && h.PhotoLimit != nil {
-		err = h.PhotoLimit(w, r)
 	}
 	if err != nil {
 		common.WriteError(w, r, err, "create review")
@@ -189,8 +188,9 @@ func isForm(r *http.Request) bool {
 	return kind == "multipart/form-data"
 }
 
-// read reads the photos only when files can store them.
-func (c *createRequest) read(r *http.Request, files *media.Service) error {
+// read reads the photos only when files can store them, and only after limit agreed. It
+// stops at the first that is no photo: they stay in memory until the review is stored.
+func (c *createRequest) read(r *http.Request, files *media.Service, limit func() error) error {
 	if !isForm(r) {
 		r.Body = http.MaxBytesReader(nil, r.Body, 1<<20) // the route's own limit is for photos
 		return common.DecodeJSON(r, c)
@@ -205,6 +205,11 @@ func (c *createRequest) read(r *http.Request, files *media.Service) error {
 		if part.FormName() == "photos" && files == nil {
 			_, err := files.Upload(r.Context(), "", nil) // the error for switched-off uploads
 			return err
+		}
+		if part.FormName() == "photos" && len(c.photos) == 0 {
+			if err := limit(); err != nil {
+				return err
+			}
 		}
 		var content []byte
 		if content, err = io.ReadAll(io.LimitReader(part, media.MaxFileBytes+1)); err != nil {
@@ -221,6 +226,9 @@ func (c *createRequest) read(r *http.Request, files *media.Service) error {
 		case part.FormName() == "photos" && len(c.photos) == maxPhotos:
 			return common.ErrValidation("photos", "a review can have at most 5 photos")
 		case part.FormName() == "photos":
+			if err := files.Check(content); err != nil {
+				return err
+			}
 			c.photos = append(c.photos, content)
 		}
 	}

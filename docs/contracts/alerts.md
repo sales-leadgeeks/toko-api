@@ -97,7 +97,7 @@ return `{ "data": AlertSubscription }`.
 |--------|--------------------|------|
 | 400    | `BAD_REQUEST`      | Invalid JSON, invalid `productId`/`variantId`, or `type` not `BACK_IN_STOCK`/`PRICE_DROP`. |
 | 401    | `UNAUTHORIZED`     | No/invalid token. |
-| 404    | `NOT_FOUND`        | Product not in this tenant, or `variantId` is not a variant of `productId`. |
+| 404    | `NOT_FOUND`        | Product not in this tenant or not published, or `variantId` is not a variant of `productId`. An alert that exists waits while its product is not published. |
 | 409    | `ALREADY_IN_STOCK` | `BACK_IN_STOCK` requested while the target can already be bought. Hide the "notify me" button when the product or variant is sellable. |
 | 409    | `LIMIT_REACHED`    | The customer has 200 alerts in this store (`details.limit`). |
 

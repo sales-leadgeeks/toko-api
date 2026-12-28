@@ -121,6 +121,7 @@ FROM products p
 LEFT JOIN product_variants v ON v.id = $1::uuid AND v.product_id = p.id
 WHERE p.id = $2
   AND p.tenant_id = $3
+  AND p.status = 'published'
 `
 
 type GetAlertTargetParams struct {
@@ -406,7 +407,7 @@ SELECT s.id,
        (CASE WHEN s.variant_id IS NULL THEN p.price ELSE v.price END)::bigint AS current_price
 FROM product_alert_subscriptions s
 JOIN users u ON u.id = s.user_id
-JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id
+JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id AND p.status = 'published' -- the link leads there
 LEFT JOIN product_variants v ON v.id = s.variant_id AND v.product_id = s.product_id
 WHERE s.tenant_id = $2
   AND s.product_id = $3
@@ -500,7 +501,7 @@ SELECT s.id,
        (CASE WHEN s.variant_id IS NULL THEN p.price ELSE v.price END)::bigint AS current_price
 FROM product_alert_subscriptions s
 JOIN users u ON u.id = s.user_id
-JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id
+JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id AND p.status = 'published' -- the link leads there
 LEFT JOIN product_variants v ON v.id = s.variant_id AND v.product_id = s.product_id
 WHERE s.tenant_id = $2
   AND s.product_id = $3

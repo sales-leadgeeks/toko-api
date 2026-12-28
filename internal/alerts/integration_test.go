@@ -441,6 +441,30 @@ func TestIntegrationPriceDrop(t *testing.T) {
 	require.Equal(t, sub, dm["subscriptionId"])
 }
 
+// The link of an alert leads to the product, so it waits until the product is there.
+func TestIntegrationAlertsWaitForTheirProduct(t *testing.T) {
+	e := newEnv(t)
+	user, _ := e.insertUser()
+	prod := e.insertProduct(e.tenA, "Sepatu Lari", 1000, false)
+	for _, kind := range []string{"PRICE_DROP", "BACK_IN_STOCK"} {
+		code, _ := e.subscribe(e.tenA, user, map[string]any{"productId": prod, "type": kind})
+		require.Equal(t, http.StatusCreated, code)
+	}
+	d := e.dispatcher(0, 0)
+	e.exec(`UPDATE products SET status='draft' WHERE id=$1`, prod)
+	e.exec(`UPDATE products SET price=900, in_stock=true WHERE id=$1`, prod)
+	e.flushAll(d)
+	require.Zero(t, e.notifications(user, alerts.KindPriceDrop)+e.notifications(user, alerts.KindBackInStock))
+	other, _ := e.insertUser()
+	code, _ := e.subscribe(e.tenA, other, map[string]any{"productId": prod, "type": "PRICE_DROP"})
+	require.Equal(t, http.StatusNotFound, code)
+
+	e.exec(`UPDATE products SET status='published' WHERE id=$1`, prod)
+	e.flushAll(d)
+	require.Equal(t, 1, e.notifications(user, alerts.KindPriceDrop))
+	require.Equal(t, 1, e.notifications(user, alerts.KindBackInStock))
+}
+
 func TestIntegrationPreferenceOptOut(t *testing.T) {
 	e := newEnv(t)
 	user, _ := e.insertUser()
