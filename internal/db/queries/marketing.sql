@@ -18,9 +18,10 @@ WHERE (SELECT count(*) FROM marketing_messages m
 SELECT c.id, c.tenant_id, c.user_id, (CASE WHEN u.email_verified_at IS NOT NULL THEN u.email::text ELSE '' END)::text AS verified_email
 FROM carts c
 JOIN users u ON u.id = c.user_id
-JOIN user_privacy_preferences p ON p.user_id = c.user_id AND p.cart_reminders
 JOIN tenants t ON t.id = c.tenant_id AND t.status = 'active'
 WHERE c.user_id IS NOT NULL AND c.reminded_at IS NULL
+  -- As a join, PostgreSQL compares all carts with all customers who said yes.
+  AND (SELECT p.cart_reminders FROM user_privacy_preferences p WHERE p.user_id = c.user_id)
   AND c.updated_at < sqlc.arg(left_before)::timestamptz
   AND c.updated_at > sqlc.arg(left_before)::timestamptz - interval '7 days'
   AND (c.expires_at IS NULL OR c.expires_at > now() + interval '1 day')
