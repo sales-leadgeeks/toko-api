@@ -402,7 +402,7 @@ type Querier interface {
 	ForgetUserInVoucherUsages(ctx context.Context, userID pgtype.UUID) error
 	GetActiveCartByAnon(ctx context.Context, arg GetActiveCartByAnonParams) (Cart, error)
 	// now() is the start of the transaction: a cart that another one has ended since would
-	// still count as active.
+	// still count as active. As a subquery the time can be looked up in the index.
 	GetActiveCartByUser(ctx context.Context, arg GetActiveCartByUserParams) (Cart, error)
 	GetActiveRewards(ctx context.Context) ([]LoyaltyReward, error)
 	GetAddressByID(ctx context.Context, arg GetAddressByIDParams) (Address, error)

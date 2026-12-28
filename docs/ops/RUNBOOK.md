@@ -177,6 +177,8 @@ server leaves dead letters.
 1. `GET /api/v1/admin/queue/dlq?kind=email-delivery` shows them with a short `lastError`. The full
    error is in the worker's log; search for the `event_id`.
 2. Remove the cause. `GET /api/v1/admin/queue/stats?kind=email-delivery` shows how much waits.
+   `too many mails to unconfirmed addresses` is the limit `RATE_LIMIT_UNCONFIRMED_MAIL_MAX` (1000 an hour): somebody uses the
+   shop to send mail to strangers, or it has more orders than that. Look at the accounts of these orders, then raise it.
 3. Send them again: `POST /api/v1/admin/queue/dlq/replay` with `{"kind": "email-delivery", "limit": 50}`
    or `{"ids": ["..."]}`. A replayed task gets all its attempts again; when they fail it is a
    dead letter again. The text and the recipient are read again from the event, so nobody else gets the mail.
@@ -242,7 +244,7 @@ Then bring `main` in line, or the next push releases it again. Keep the migratio
 the schema stays, and an older `migrate` that does not know its version stops the deploy.
 ```sh
 git revert --no-commit -m 1 <merge commit>
-git checkout HEAD -- migrations deploy/release.sh .github/workflows/deploy.yml docs   # also after a conflict
+git checkout HEAD -- migrations deploy/release.sh deploy/release_test.go .github/workflows/deploy.yml docs   # also after a conflict
 go test ./... && git commit && git push
 ```
 

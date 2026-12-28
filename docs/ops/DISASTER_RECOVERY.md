@@ -127,7 +127,8 @@ and a single table can be read from it.
 
 ## Restore
 
-Into a new, empty database:
+Stop both services first (`sudo systemctl stop toko-api toko-worker`), or the shop goes on writing to the
+damaged database. Then, into a new, empty database:
 
 ```sh
 createdb -O <user in DATABASE_URL> toko_restored
@@ -149,7 +150,7 @@ sudo systemctl stop toko-api toko-worker
 TARGET_DATABASE_URL=postgres://.../toko /opt/toko-api/ops/restore.sh --replace=toko toko-<time>.dump
 ```
 
-`--replace` drops the schema `public`. The better way, when there is room, is a new
+`--replace` drops the schema `public`, so the user of the shop has to own it. The better way, when there is room, is a new
 database and a changed `DATABASE_URL`: the damaged one stays for the investigation.
 
 For a database of many gigabytes one transaction is slow. Then use
@@ -158,7 +159,8 @@ For a database of many gigabytes one transaction is slow. Then use
 
 ### After a restore
 
-Do these in order. Step 4 is about money.
+Do these in order. Step 4 is about money. First, set `DATABASE_URL` in `/opt/toko-api/.env` to the restored
+database, when it is a new one: the steps below use it.
 
 1. Run the migrations of the release you start: `./bin/migrate up` in `/opt/toko-api`. A dump can
    be older than the programs.
@@ -181,9 +183,11 @@ Do these in order. Step 4 is about money.
    - the order does not exist here: contact the customer, then create the order again
      or refund the payment at the provider.
 5. Compare stock with reality for products sold after the backup.
-6. Delete again the accounts that were deleted after the backup, as described in
-   [DATA_PROTECTION.md](DATA_PROTECTION.md). The audit log of the replaced database lists
-   them, if it can still be read.
+6. Delete again the accounts that were deleted after the backup. The audit log of the replaced
+   database lists them, if it can still be read:
+   `SELECT DISTINCT actor_user_id FROM audit_logs WHERE method = 'DELETE' AND path = '/api/v1/users/me' AND status = 204 AND created_at > '<time of the backup>';`
+   For each: `cd /opt/toko-api && ./bin/worker forget-account <id>`. It says when an order or a return has to be
+   finished first. **Never** delete from `users` yourself: refunds would go with the account, and addresses would stay.
 7. Empty the caches: `redis-cli --scan --pattern 'cache:*' | xargs -r redis-cli del`.
    Leave the queue; tasks of events that no longer exist are dropped with a log line.
 8. Switch the jobs and the worker on again.

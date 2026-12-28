@@ -249,6 +249,26 @@ func TestEmailWorkerReturnsRedactedErrorWhenSendFails(t *testing.T) {
 	}
 }
 
+// A mail counts when it was sent, so an outage of the mail server uses nothing up. Above the
+// limit it waits, and becomes a dead letter at last.
+func TestEmailWorkerCountsWhatItSends(t *testing.T) {
+	ev := orderEvent(events.TopicOrderPaid, `{"email":"`+recipient+`"}`)
+	may, counted := true, 0
+	w := &notify.EmailWorker{
+		Events: stubEventLoader{event: ev}, Content: anyContent, Mail: failingMailer{err: errors.New("down")}, Enabled: true,
+		MayMail: func(context.Context, string) (bool, func(), error) { return may, func() { counted++ }, nil },
+	}
+	require.Error(t, w.Handle(context.Background(), taskPayload(t, ev)))
+	require.Zero(t, counted)
+	outbox := &common.InMemoryEmail{}
+	w.Mail = outbox
+	require.NoError(t, w.Handle(context.Background(), taskPayload(t, ev)))
+	require.Equal(t, 1, counted)
+	may = false
+	require.ErrorContains(t, w.Handle(context.Background(), taskPayload(t, ev)), "RATE_LIMIT_UNCONFIRMED_MAIL")
+	require.Len(t, outbox.Outbox, 1)
+}
+
 func TestEmailWorkerDropsPermanentRecipientFailures(t *testing.T) {
 	ev := orderEvent(events.TopicOrderPaid, `{"email":"`+recipient+`"}`)
 	for name, sendErr := range map[string]error{

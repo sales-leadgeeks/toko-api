@@ -61,26 +61,38 @@ func chain(first, second middleware) middleware {
 }
 
 // askCourier limits the calls to the courier service, which counts them, for one customer or
-// guest, for all of one address, and for all guests together. Quotes from the cache are free.
+// guest, for all of one address, and for all guests together. Quotes from the cache are free,
+// and so are calls without an answer.
 func askCourier(each, addresses, guests ratelimit.Handler, own func(*http.Request) bool) middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := shipping.WithAsker(r.Context(), func() error {
-				from := customerOrAddress(r)
-				if err := each.Try(w, r, "courier:"+from); err != nil {
-					return err
-				}
-				if !own(r) {
-					if err := addresses.Try(w, r, "courier-address:"+address(r)); err != nil {
-						return err
+			from := customerOrAddress(r)
+			type counted struct {
+				ratelimit.Handler
+				key string
+			}
+			limits := []counted{{each, "courier:" + from}}
+			if !own(r) {
+				limits = append(limits, counted{addresses, "courier-address:" + address(r)})
+			}
+			if !strings.HasPrefix(from, "user:") {
+				limits = append(limits, counted{guests, "courier-guests"})
+			}
+			next.ServeHTTP(w, r.WithContext(shipping.WithAsker(r.Context(), shipping.Asker{
+				May: func() error {
+					for _, l := range limits {
+						if _, full := l.Reached(r, l.key); full {
+							return l.Try(w, r, l.key) // refuses, and counts nothing
+						}
 					}
-				}
-				if strings.HasPrefix(from, "user:") {
 					return nil
-				}
-				return guests.Try(w, r, "courier-guests")
-			})
-			next.ServeHTTP(w, r.WithContext(ctx))
+				},
+				Answered: func() {
+					for _, l := range limits {
+						l.Count(r, l.key)
+					}
+				},
+			})))
 		})
 	}
 }

@@ -15,12 +15,12 @@ LIMIT 1;
 
 -- name: GetActiveCartByUser :one
 -- now() is the start of the transaction: a cart that another one has ended since would
--- still count as active.
+-- still count as active. As a subquery the time can be looked up in the index.
 SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 FROM carts
 WHERE user_id = sqlc.arg(user_id)
   AND tenant_id = sqlc.arg(tenant_id)
-  AND (expires_at IS NULL OR expires_at > clock_timestamp())
+  AND (expires_at IS NULL OR expires_at > (SELECT clock_timestamp()))
 ORDER BY updated_at DESC
 LIMIT 1;
 

@@ -79,7 +79,8 @@ in neither the data export nor its list of exceptions.
   rules), and write both into the privacy notice. See OP-13 in
   [OPERATOR_TODO.md](../OPERATOR_TODO.md).
 - After a restore from a backup, delete again the accounts that were deleted since that
-  backup. The audit log lists them: `method = 'DELETE' AND path = '/api/v1/users/me'`.
+  backup, with `./bin/worker forget-account <id>` ([step 6](DISASTER_RECOVERY.md#after-a-restore) has the query).
+  The same command deletes the account of somebody who asks by mail or chat.
 - Failure of protection (Pasal 46): notify the affected people and the agency in
   writing within 3 x 24 hours. Prepare the text and the list of contacts beforehand.
   The audit log, `sessions` and the provider dashboards help to find who is affected.

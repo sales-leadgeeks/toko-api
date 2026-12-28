@@ -65,10 +65,16 @@ const refusedFor = 10 * time.Minute
 
 type askerKey struct{}
 
-// WithAsker sets what is asked before the courier service is called, because it counts
-// calls. Rates that are cached cost nothing.
-func WithAsker(ctx context.Context, may func() error) context.Context {
-	return context.WithValue(ctx, askerKey{}, may)
+// Asker limits the calls to the courier service, because it counts them. Rates that are
+// cached cost nothing.
+type Asker struct {
+	May      func() error // before a call
+	Answered func()       // after one that the service answered, also with a refusal
+}
+
+// WithAsker sets who asks.
+func WithAsker(ctx context.Context, asker Asker) context.Context {
+	return context.WithValue(ctx, askerKey{}, asker)
 }
 
 // Quoter prices shipping on the server. The quote endpoint, the checkout
@@ -168,14 +174,18 @@ func (q *Quoter) Rates(ctx context.Context, tenantID, destination, courier strin
 		return rates, nil
 	}
 	common.LeaveTurn(ctx)
-	if may, ok := ctx.Value(askerKey{}).(func() error); ok {
-		if err := may(); err != nil {
+	asker, limited := ctx.Value(askerKey{}).(Asker)
+	if limited {
+		if err := asker.May(); err != nil {
 			return nil, err
 		}
 	}
 	raw, err := q.Client.Rates(ctx, RateReq{Origin: q.Origin, Destination: dest, WeightGram: weight, Courier: c})
+	var refused *RefusedError
+	if limited && (err == nil || errors.As(err, &refused)) {
+		asker.Answered()
+	}
 	if err != nil {
-		var refused *RefusedError
 		if errors.As(err, &refused) {
 			q.store(ctx, key, []Rate{}, min(refusedFor, q.CacheTTL))
 		}

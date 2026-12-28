@@ -97,8 +97,8 @@ func (w *EmailWorker) Handle(ctx context.Context, payload []byte) error {
 		if ok, sent, err = w.MayMail(ctx, to); err != nil {
 			return fmt.Errorf("email worker: %w", err)
 		} else if !ok {
-			logger.Warn().Msg("email dropped: too many mails to unconfirmed addresses in this hour (RATE_LIMIT_UNCONFIRMED_MAIL)")
-			return nil
+			// Tried again, and then a dead letter, which staff can send later.
+			return errors.New("too many mails to unconfirmed addresses in this hour (RATE_LIMIT_UNCONFIRMED_MAIL)")
 		}
 	}
 	msg, err := mail.Render(event.Topic, content.Locale, content.Data)

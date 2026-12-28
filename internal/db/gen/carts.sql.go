@@ -156,7 +156,7 @@ SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expir
 FROM carts
 WHERE user_id = $1
   AND tenant_id = $2
-  AND (expires_at IS NULL OR expires_at > clock_timestamp())
+  AND (expires_at IS NULL OR expires_at > (SELECT clock_timestamp()))
 ORDER BY updated_at DESC
 LIMIT 1
 `
@@ -167,7 +167,7 @@ type GetActiveCartByUserParams struct {
 }
 
 // now() is the start of the transaction: a cart that another one has ended since would
-// still count as active.
+// still count as active. As a subquery the time can be looked up in the index.
 func (q *Queries) GetActiveCartByUser(ctx context.Context, arg GetActiveCartByUserParams) (Cart, error) {
 	row := q.db.QueryRow(ctx, getActiveCartByUser, arg.UserID, arg.TenantID)
 	var i Cart

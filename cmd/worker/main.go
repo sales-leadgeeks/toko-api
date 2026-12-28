@@ -62,6 +62,14 @@ func main() {
 	if err != nil {
 		logger.Fatal().Err(err).Msg("open database")
 	}
+	if len(os.Args) > 1 {
+		if err := forgetAccount(ctx, pool, os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "worker:", err)
+			os.Exit(1)
+		}
+		fmt.Println("the account is deleted")
+		return
+	}
 	queries := dbgen.New(pool)
 	defer func() {
 		if !httpserver.CloseWithin(5*time.Second, pool.Close) {

@@ -155,7 +155,7 @@ their consent.
 | `RATE_LIMIT_REGISTER` | 60 in 300 s | address |
 | `RATE_LIMIT_ACCOUNT_MAIL` | 5 in 3600 s | mail address, each for password reset and confirmation mail |
 | `RATE_LIMIT_STRANGER_MAIL` | 500 in 3600 s | installation, over the mail for registrations and newsletter subscriptions |
-| `RATE_LIMIT_UNCONFIRMED_MAIL` | 1000 in 3600 s | installation, in the worker: mail about orders and alerts to addresses that nobody has confirmed. More are dropped with a warning |
+| `RATE_LIMIT_UNCONFIRMED_MAIL` | 1000 in 3600 s | installation, in the worker: mail about orders and alerts to addresses that nobody has confirmed. More are tried again and become dead letters |
 | `RATE_LIMIT_WRITING` | 60 in 3600 s | user, over support tickets, their messages, product questions and reviews |
 | `RATE_LIMIT_NEWSLETTER` | 30 in 300 s | address |
 | `RATE_LIMIT_NEWSLETTER_ADDRESS` | 5 in 3600 s | mail address |

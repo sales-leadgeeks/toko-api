@@ -1,0 +1,31 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/noah-isme/backend-toko/internal/common"
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/privacy"
+)
+
+// forgetAccount deletes the account of a customer as DELETE /users/me does, without a mail:
+// after a restore, or for somebody who asks by another way.
+func forgetAccount(ctx context.Context, pool *pgxpool.Pool, args []string) error {
+	if len(args) != 2 || args[0] != "forget-account" {
+		return errors.New("usage: worker forget-account <user id>; without arguments the worker runs")
+	}
+	user, ok := common.ParseUUID(args[1])
+	if !ok {
+		return fmt.Errorf("%q is not the id of a user", args[1])
+	}
+	err := (&privacy.Service{Pool: pool, Q: dbgen.New(pool)}).Delete(ctx, user)
+	var refused *common.AppError
+	if errors.As(err, &refused) && refused.Code == "UNAUTHORIZED" {
+		return errors.New("there is no such account")
+	}
+	return err
+}

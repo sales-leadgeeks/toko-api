@@ -21,8 +21,8 @@ From `deploy/prometheus/alerts*.yml`. The numbers are fixed in the rules; no var
 
 | Alert | Severity | Condition |
 |---|---|---|
-| `HighErrorRateWarning` / `Critical` | warning / critical | 5xx above 1 % for 5 min / above 3 % for 3 min |
-| `HighLatencyP95Warning` / `Critical` | warning / critical | p95 of a shop route above 250 ms for 5 min / above 350 ms for 3 min, with at least 15 requests in 5 min |
+| `HighErrorRateWarning` / `Critical` | warning / critical | 5xx above 1 % for 5 min / above 3 % and more than 5 in 5 min, for 3 min |
+| `HighLatencyP95Warning` / `Critical` | warning / critical | p95 of a shop route above 250 ms for 5 min / above 350 ms for 3 min, with at least 15 requests and more than 5 slow ones in 5 min. Not checkout, payment and shipping quotes, which wait for other services |
 | `WebhookP99Slow` | warning | p99 above 1.5 s for 10 min |
 | `WebhookDeliveryGivenUp` | warning | a delivery failed in all attempts within the last hour |
 | `InFlightSaturationWarning` / `Critical` | warning / critical | more than 320 for 2 min / 380 for 1 min, of 400 requests at once |
