@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"mime/multipart"
+	"net/http"
 	"net/textproto"
 	"strings"
 	"time"
@@ -401,6 +402,10 @@ func (c *contract) shopping() {
 	c.call(request{op: "POST /api/v1/admin/orders/{id}/shipment", path: []string{manual}, as: c.owner, want: 409, body: obj{"courier": "jne", "trackingNumber": "JNE" + c.run}})
 	secret := map[string]string{"X-Webhook-Secret": "contract"}
 	c.call(request{op: "POST /api/v1/webhooks/shipping/{courier}", path: []string{"jne"}, header: secret, want: 204, body: obj{"orderId": manual, "externalStatus": "in_transit", "description": "Berangkat", "location": "Jakarta", "occurredAt": time.Now().UTC().Format(time.RFC3339)}})
+	for _, body := range []string{"", "status=in_transit"} { // couriers that send everything in the query
+		sent := c.from("192.0.2.1", http.MethodPost, "/api/v1/webhooks/shipping/jne?status=in_transit&location=Bandung&orderId="+manual, body, "X-Webhook-Secret", "contract")
+		require.Equal(c.t, 204, sent.Code, sent.Body)
+	}
 	c.call(request{op: "POST /api/v1/webhooks/shipping/{courier}", path: []string{"jne"}, header: secret, want: 204, body: obj{"orderId": manual, "externalStatus": "delivered"}})
 	c.call(request{op: "POST /api/v1/webhooks/shipping/{courier}", path: []string{"jne"}, header: secret, want: 404, body: obj{"orderId": unknownID, "externalStatus": "delivered", "description": c.run}})
 	c.call(request{op: "POST /api/v1/webhooks/shipping/{courier}", path: []string{"jne"}, want: 401, body: obj{"orderId": manual, "externalStatus": "delivered"}})

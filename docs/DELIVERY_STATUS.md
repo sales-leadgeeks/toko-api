@@ -67,7 +67,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | Q1 | Performance evidence | done | `docs/ops/QUERY_TUNING.md`, `perf/seed_large.sql`, `perf/k6/store_mix.js`, `perf/k6/mixed_checkout.js`; migrations 96-99; WEB-27 |
 | Q2 | Test coverage targets | done | Statements covered by the tests of all packages: checkout 86 %, payment 85 %, order 86 %, voucher 84 %, refunds and returns (`internal/platform`) 87 %, auth 82 %. `TestDatabaseFaults` fails every query of every route once; what it found is fixed: a change happens completely or not at all, and domain events are stored in the transaction of their change. |
 | Q3 | Wiring in `internal/app`, dead code, docs | done | `cmd/api/main.go` only starts and stops the server; `internal/app` puts the services, limits and routes together and has the tests of the whole API. Unused packages, queries, settings and three dependencies are gone. Every document was compared with the code |
-| Q4 | Two clean audits in a row | doing | Rounds 1 to 12 (security, money, tenancy, contract, performance, documentation) are worked in; two clean rounds are still to come; migrations 100-106; WEB-48, WEB-49; `internal/app/abuse_test.go`, `internal/app/money_test.go`, `internal/app/malformed_test.go` |
+| Q4 | Two clean audits in a row | doing | Rounds 1 to 13 (security, money, tenancy, contract, performance, documentation) are worked in; two clean rounds are still to come; migrations 100-106; WEB-48, WEB-49; `internal/app/abuse_test.go`, `internal/app/money_test.go`, `internal/app/malformed_test.go` |
 
 ## Decision log
 

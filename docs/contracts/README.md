@@ -132,7 +132,7 @@ digits or `._:/+=-`, and generates one otherwise. A `5xx` answer repeats it as
 an error.
 
 `message` of a `5xx` is general, except for `502 SHIPPING_ERROR` and `502 SHIPPING_UNAVAILABLE` with
-`details.retryable: false`, which name the city as the reason. The cause is only in the server log.
+`details.retryable: false`, which name the city or the parcel as the reason. The cause is only in the server log.
 
 ### Resources of others
 
@@ -215,6 +215,7 @@ the last 1000. With one of them they use a default of 50, a maximum of 200, and 
 | Those of them that the courier service has to answer, per user or address | 200 in 86400 s | `RATE_LIMIT_COURIER` |
 | The same for all guests together | 600 in 3600 s | `RATE_LIMIT_COURIER_GUESTS` |
 | Searches of one visitor that are remembered; the answer to more is the same | 200 in 86400 s | `RATE_LIMIT_SEARCH_EVENT` |
+| The same from one address, over all visitors | 1000 in 86400 s | `RATE_LIMIT_SEARCH_EVENT_ADDRESS` |
 | Tickets, messages, questions and reviews from one address, over all accounts | 600 in 86400 s | `RATE_LIMIT_WRITING_ADDRESS` |
 | Saved searches from one address, over all accounts | 300 in 86400 s | `RATE_LIMIT_SAVED_SEARCH_ADDRESS` |
 | Orders from one address, over all accounts | 400 in 86400 s | `RATE_LIMIT_ORDER_ADDRESS` |
@@ -228,10 +229,10 @@ the last 1000. With one of them they use a default of 50, a maximum of 200, and 
 Of one address, 4 requests run at once (`HTTP_MAX_PER_ADDRESS`). The next 100 wait for their turn, for up to 30
 seconds; the answer to more is `429 RATE_LIMIT_EXCEEDED`, too.
 
-These are the defaults. `<setting>_MAX` and `<setting>_WINDOW_SEC` change them. Every request except the callbacks counts
+These are the defaults. `<setting>_MAX` and `<setting>_WINDOW_SEC` change them. Every request except the callbacks and `/admin` counts
 towards the address, then the user, then all guests (only without a token). A refused one does not count towards the limit
 that refused it, nor the ones after. One address can have 8 uploads and downloads of more than 256 KB under way; more
-answer `429`, too. Admin endpoints have no limit of their own. Without Redis nothing is limited.
+answer `429`, too. Without Redis nothing is limited.
 
 The headers `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (Unix seconds) describe the
 last limit that was checked. A browser on another origin can read them and `Retry-After`.

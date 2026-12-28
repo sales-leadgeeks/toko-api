@@ -142,7 +142,7 @@ customer's orders, products, voucher, total, stock.
 | 409 | `CONFLICT` | The cart kept changing, or another request held the same rows for too long. Send the request again (`details: {retryable: true}`) |
 | 422 | `IDEMPOTENCY_KEY_REUSED` | See [Idempotency-Key](#idempotency-key) |
 | 500 | `INTERNAL` | An unexpected failure (`details: {requestId}`). Repeat the request with the same `Idempotency-Key` |
-| 502 | `SHIPPING_UNAVAILABLE` | The shipping provider failed. Send the request again while `details.retryable` is `true`; `false` means that the courier does not deliver to the city |
+| 502 | `SHIPPING_UNAVAILABLE` | The shipping provider failed. Send the request again while `details.retryable` is `true`; `false` means that the courier does not take the parcel to the city: no service there, or too heavy |
 | 503 | `UNAVAILABLE` | No shipping provider is configured |
 
 ### Voucher

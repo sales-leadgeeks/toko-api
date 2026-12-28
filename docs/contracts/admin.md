@@ -616,7 +616,7 @@ Both fields are optional.
 }
 ```
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_FOUND`, `INVALID_STATE` (order not eligible), `ALREADY_EXISTS`, `ORDER_REFUNDED` and `PAYMENT_REVERSED` (refunded in full, or the provider took the payment back: cancel it instead), `INTERNAL`.
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_FOUND`, `INVALID_STATE` (order not eligible), `ALREADY_EXISTS`, `ORDER_REFUNDED` and `PAYMENT_REVERSED` (refunded in full, or the provider took the payment back: cancel it instead), `REFUND_IN_PROGRESS` (a refund of the order is not finished), `INTERNAL`.
 
 ---
 
@@ -1431,7 +1431,7 @@ back. With `refundInProgress: true` the refund of a return is not finished: fini
 }
 ```
 
-`amount` is what is still to be refunded: the paid amount less what return refunds already gave back. `orderNumber` and `customerEmail` are omitted when unknown. `paidAt` is the payment's last update time (when it became `PAID`).
+`reference` is the id of the payment in the provider's dashboard; an order that was paid twice has two. `amount` is what is still to be refunded: the paid amount less what return refunds already gave back. `orderNumber` and `customerEmail` are omitted when unknown. `paidAt` is the payment's last update time (when it became `PAID`).
 
 Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `INTERNAL`.
 

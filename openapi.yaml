@@ -607,6 +607,7 @@ paths:
             schema:
               $ref: '#/components/schemas/ResetPasswordRequest'
       responses:
+        '429': { description: '`RATE_LIMIT_EXCEEDED`: too many attempts from one address' }
         '204':
           description: Password updated; all sessions and the other reset links of the account end
         '400':
@@ -1351,7 +1352,7 @@ paths:
                   description: Up to 5 images of at most 5 MB each
                   items: { type: string, format: binary }
       responses:
-        '429': { description: '`RATE_LIMIT_EXCEEDED`: too many reviews, questions and support messages in an hour' }
+        '429': { description: '`RATE_LIMIT_EXCEEDED`: too many reviews, questions and support messages of one customer in an hour, or of one address in a day' }
         '201':
           description: Created review
           content:
@@ -1740,7 +1741,7 @@ paths:
                 filters: { $ref: '#/components/schemas/SearchFilters', description: At most 4 KB }
                 alertEnabled: { type: boolean, default: false }
       responses:
-        '429': { description: '`RATE_LIMIT_EXCEEDED`: too many of one customer in an hour, or of one address in a day' }
+        '429': { description: '`RATE_LIMIT_EXCEEDED`: too many of one address in a day' }
         '201':
           description: Saved search
           content:
@@ -2776,7 +2777,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '502':
-          description: "`SHIPPING_ERROR`: the shipping provider failed. `details.retryable` is `false` when the courier does not deliver to the city; show the message"
+          description: "`SHIPPING_ERROR`: the shipping provider failed. `details.retryable` is `false` when the courier does not take the parcel to the city; show the message"
         '503':
           description: "`UNAVAILABLE`: no shipping provider is configured"
   /api/v1/carts/{id}/quote/tax:
@@ -2877,7 +2878,7 @@ paths:
               $ref: '#/components/schemas/CheckoutRequest'
       responses:
         '429':
-          description: '`RATE_LIMIT_EXCEEDED`: too many shipping rates asked for by one customer'
+          description: '`RATE_LIMIT_EXCEEDED`: too many shipping rates asked for by one customer; or 400 orders or 600 quotes that the courier had to answer from one address in a day'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -2995,7 +2996,7 @@ paths:
           description: |
             `SHIPPING_UNAVAILABLE`: the shipping provider failed. There is no
             fallback to the client's value. Send it again while `details.retryable` is `true`; `false` means that the
-            courier does not deliver to the city of the address.
+            courier does not take the parcel to the city of the address.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -3032,7 +3033,7 @@ paths:
               $ref: '#/components/schemas/CheckoutRequest'
       responses:
         '429':
-          description: '`RATE_LIMIT_EXCEEDED`: too many shipping rates asked for by one customer'
+          description: '`RATE_LIMIT_EXCEEDED`: too many shipping rates asked for by one customer; or 600 quotes that the courier had to answer from one address in a day'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -3054,7 +3055,7 @@ paths:
                     $ref: '#/components/schemas/CheckoutDraft'
         '400': { description: "`SHIPPING_SERVICE_INVALID`, or `BAD_REQUEST`: missing fields, an empty cart, an address with an empty city, or a cart or address that does not exist or is not the customer's" }
         '401': { description: Authentication required }
-        '502': { description: "`SHIPPING_UNAVAILABLE`: the shipping provider failed. `details.retryable` is `false` when the courier does not deliver to the city" }
+        '502': { description: "`SHIPPING_UNAVAILABLE`: the shipping provider failed. `details.retryable` is `false` when the courier does not take the parcel to the city" }
         '503': { description: "`UNAVAILABLE`: no shipping provider is configured" }
   /api/v1/orders:
     get:
@@ -6499,7 +6500,7 @@ paths:
               schema:
                 type: string
                 description: >-
-                  One data row. Columns: from,to,timezone,carts_created,checkouts_started,paid_orders,pending_orders,cancelled_orders,refunded_orders,paid_revenue,refunded_amount,checkout_rate,payment_rate,conversion_rate. UTF-8 with BOM, RFC 4180 quoting; text cells starting with = + - @ TAB or CR
+                  One data row. Columns: from,to,timezone,carts_created,checkouts_started,paid_orders,pending_orders,cancelled_orders,refunded_orders,paid_revenue,refunded_amount,checkout_rate,payment_rate,conversion_rate,expired_orders. UTF-8 with BOM, RFC 4180 quoting; text cells starting with = + - @ TAB or CR
                   are prefixed with a single quote.
             application/pdf:
               schema: { type: string, format: binary, description: The report as a printed table }
@@ -11473,7 +11474,7 @@ components:
       properties:
         orderId:
           type: string
-          description: Order UUID or order number
+          description: The id of the order, not its number
         trackingNumber:
           type: [string, 'null']
         externalStatus:
@@ -11486,7 +11487,7 @@ components:
         occurredAt:
           type: [string, 'null']
           format: date-time
-      description: Payload may also be supplied as query parameters with the same field names.
+      description: The payload may also come as query parameters with the same names, except `status` for `externalStatus` and `tracking` for `trackingNumber`.
     PaymentWebhookPayload:
       type: object
       additionalProperties: true

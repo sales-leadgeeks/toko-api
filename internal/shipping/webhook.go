@@ -127,6 +127,12 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	span.SetAttributes(attribute.String("shipping.webhook.status", string(status)))
+	if !json.Valid(body) { // the column takes only JSON; everything came in the query
+		if body, err = json.Marshal(payload); err != nil {
+			common.WriteError(w, r, err, "store the courier's callback")
+			return
+		}
+	}
 	if _, _, err := h.Svc.AppendEvent(r.Context(), orderID, status, payload.Description, payload.Location, payload.OccurredAt, body); err != nil {
 		switch {
 		case errors.Is(err, ErrInvalidShipmentTransition):

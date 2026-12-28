@@ -21,8 +21,8 @@ release, so its state stays `planned`.
 ## Conventions
 
 - Base path: `/api/v1`. Every request carries `X-Tenant-ID` as today.
-- JSON is camelCase, except favorites, Q&A rows, review rows and loyalty, which
-  are snake_case.
+- JSON is camelCase, except favorites, Q&A rows, review rows, loyalty, the answers of voucher create and
+  update, `/admin/webhooks`, webhook deliveries and `/analytics/*`, which are snake_case.
 - Money is an integer number of rupiah.
 - Percentages are basis points: `1000` is 10%.
 - Timestamps are RFC 3339 in UTC.
@@ -525,7 +525,7 @@ After the release, run `pnpm api:sync` and `pnpm api:generate`. Four generated t
 change, so five checks in `conformance.ts` need an update: `CartItem` has the required
 `baseUnitPrice`, `CheckoutRequest` the optional `expectedTotal`, `Address` may lack
 `country`, `province`, `city` and `postalCode`, and `orderStatus` of
-`AdminRefundNeededPayment` has more values; it also has the required `reversed`. `GET /payments/{orderId}/status` can answer
+`AdminRefundNeededPayment` has more values; it also has the required `reversed` and `refundInProgress`, and the optional `reference`. `GET /payments/{orderId}/status` can answer
 `PARTIALLY_REFUNDED`, which `src/entities/payment/schemas.ts` does not know yet.
 
 ---
@@ -653,7 +653,7 @@ shopper:
 `POST /checkout` answers `400 OUT_OF_STOCK` with `details` `{"productId", "slug"}` when
 stock is missing, and `500` for a failure of the server (was `400`). `502 SHIPPING_ERROR` of the quote and
 `502 SHIPPING_UNAVAILABLE` of the draft and the checkout have `details.retryable`: `false` means that the courier
-does not deliver to the city, so show the message, which asks to check the address, and no button to try again. `POST /favorites`
+does not take this parcel to the city (no service there, or too heavy), so show the message, which asks to check the address, and no button to try again. `POST /favorites`
 answers `404` for a product that is not in the store.
 
 A request without a token is served as today.
@@ -692,7 +692,9 @@ while the sale runs and has enough left; afterwards it becomes an ordinary line.
   the order would cost more, for example because a voucher was changed, it answers the same
   error with an empty `details.items` and the new total in `details.total`.
 
-**UI:** show `priceChanges` as a notice in the cart. Send `totals.total` of the draft as
+**UI:** show `priceChanges` as a notice in the cart. The storefront reads the cart several times for one page (header,
+drawer, page, `AuthProvider.tsx`), and only the first answer lists a change. So collect them in the client by `itemId`, from every
+answer of the cart and the draft, and show them until the shopper closes the notice. Do not render them from the latest answer. Send `totals.total` of the draft as
 `expectedTotal`. On `PRICE_CHANGED`, load the draft
 again, show the old and new prices, and let the shopper confirm.
 
@@ -1411,7 +1413,8 @@ money back already, or that it pays for goods that were sent: say "do not pay th
 The payments in `GET /admin/payments/refund-needed` have a `reference`, the id in the provider's dashboard: show it, since
 an order that was paid twice has two. With `refundInProgress` offer neither, and link to the returns. The refund of a
 return answers `409 REFUNDED_OUTSIDE` when a part was refunded in the dashboard and `method`, or the `amount` with
-`manual`, is missing. The refund of a return of such an order answers `409 PAYMENT_REVERSED`; show its message, and offer to reject the
+`manual`, is missing. The refund of a return answers `409 PAYMENT_REVERSED` when the provider took the whole payment back, or
+somebody refunded all of it in the dashboard; show its message, and offer to reject the
 return or, after a refund in the provider's dashboard, to record it (`{"method": "manual"}`, with the `amount` when it was a part).
 
 The conversion report has `expiredOrders`: orders that were never paid in time. They
@@ -1419,9 +1422,10 @@ used to be missing; `cancelledOrders` are the cancelled ones only.
 
 **UI:** neither dialog exists today: the admin area never calls `confirm-payment`, and the refund is a
 button that sends no body. Build both, for staff with `refunds:write`. "Confirm payment" belongs to an
-order in `PENDING_PAYMENT` and sends `{"method", "note", "paymentId"}`, all optional; "Refund" sends
-`{"method", "amount"}`, both optional. Ask in both how the money came or went, with the default selected.
-After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund that the shop sends no money.
+order in `PENDING_PAYMENT` and sends `{"method", "note", "paymentId"}`, all optional: ask how the money came, with the
+default selected. "Refund" sends `{"method", "amount", "reason"}`, all optional. Send no `method` until staff chose one, because
+only then the server can ask: after `REFUND_UNSUPPORTED` offer `manual`; after `REFUNDED_OUTSIDE` ask whether to record
+the refund from the dashboard (`manual`, with the `amount` that was refunded there) or to refund more (`gateway`, with an `amount`). Tell them before a `manual` refund that the shop sends no money.
 
 ### WEB-49 Account limits and stores by subdomain
 
