@@ -4,9 +4,13 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 )
 
 // testVAPIDKeys returns a valid key pair encoded like `make vapid-keys` does.
@@ -421,4 +425,128 @@ func TestLoadShippingQuoteOverrides(t *testing.T) {
 	if cfg.ShippingQuoteCacheTTL != 0 {
 		t.Errorf("ShippingQuoteCacheTTL = %v, want 0 (disabled)", cfg.ShippingQuoteCacheTTL)
 	}
+}
+
+// The API verifies Xendit callbacks with XENDIT_CALLBACK_TOKEN, so it does not
+// start without the token when Xendit takes the payments. The worker and the
+// tools load the same environment but receive no callbacks: Load accepts it.
+func TestValidateAPIRequiresXenditCallbackToken(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider, token string
+		wantErr               bool
+	}{
+		{"xendit with token", "xendit", "cb-token", false},
+		{"xendit without token", "xendit", "", true},
+		{"xendit with blank token", "XENDIT", "  ", true},
+		{"midtrans without token", "midtrans", "", false},
+		{"default provider without token", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setProductionEnv(t)
+			t.Setenv("PAYMENT_PROVIDER", tc.provider)
+			t.Setenv("XENDIT_SECRET_KEY", "xendit-key")
+			t.Setenv("XENDIT_CALLBACK_TOKEN", tc.token)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			err = cfg.ValidateAPI()
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("ValidateAPI() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "XENDIT_CALLBACK_TOKEN") || !strings.Contains(err.Error(), "PAYMENT_PROVIDER=xendit") {
+				t.Fatalf("ValidateAPI() error = %v, want it to name XENDIT_CALLBACK_TOKEN and PAYMENT_PROVIDER=xendit", err)
+			}
+		})
+	}
+}
+
+func TestLoadServerTimeouts(t *testing.T) {
+	setProductionEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string][2]time.Duration{
+		"read header": {cfg.HTTPReadHeaderTimeout, 10 * time.Second},
+		"read":        {cfg.HTTPReadTimeout, 60 * time.Second},
+		"write":       {cfg.HTTPWriteTimeout, 90 * time.Second},
+		"idle":        {cfg.HTTPIdleTimeout, 120 * time.Second},
+		"drain":       {cfg.APIShutdownDrain, 5 * time.Second},
+		"grace":       {cfg.APIMaxShutdownGrace, 30 * time.Second},
+	} {
+		if got[0] != got[1] {
+			t.Errorf("%s = %s, want %s", name, got[0], got[1])
+		}
+	}
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("API_MAX_SHUTDOWN_GRACE_SEC", "0")
+	if cfg, err = Load(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.APIShutdownDrain != 0 || cfg.APIMaxShutdownGrace != 30*time.Second {
+		t.Errorf("development: drain %s, grace %s", cfg.APIShutdownDrain, cfg.APIMaxShutdownGrace)
+	}
+}
+
+func TestLoyaltyStores(t *testing.T) {
+	const a, b = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	load := func(env map[string]string) (*Config, error) {
+		env["JWT_SECRET"], env["DATABASE_URL"], env["REDIS_URL"] = "x", "postgres://localhost/x", "redis://localhost"
+		return LoadForTests(env)
+	}
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want []uuid.UUID
+	}{
+		"default store":              {map[string]string{}, nil},
+		"configured default store":   {map[string]string{"TENANT_DEFAULT_ID": a}, []uuid.UUID{uuid.MustParse(a)}},
+		"named stores":               {map[string]string{"LOYALTY_PROGRAM_STORES": a + ", " + b}, []uuid.UUID{uuid.MustParse(a), uuid.MustParse(b)}},
+		"the names replace the rest": {map[string]string{"LOYALTY_PROGRAM_STORES": b, "TENANT_DEFAULT_ID": a}, []uuid.UUID{uuid.MustParse(b)}},
+	} {
+		cfg, err := load(tc.env)
+		require.NoError(t, err, name)
+		require.Equal(t, tc.want, cfg.LoyaltyStores, name)
+	}
+	_, err := load(map[string]string{"LOYALTY_PROGRAM_STORES": "default"})
+	require.ErrorContains(t, err, "LOYALTY_PROGRAM_STORES")
+}
+
+func TestNoTax(t *testing.T) {
+	cfg, err := LoadForTests(map[string]string{
+		"DATABASE_URL": "postgres://user:pass@localhost:5432/app?sslmode=disable", "REDIS_URL": "redis://localhost:6379/0", "JWT_SECRET": "secret", "PRICING_TAX_RATE_BPS": "0",
+	})
+	require.NoError(t, err)
+	require.Zero(t, cfg.PricingTaxRateBPS)
+	require.Empty(t, cfg.Ignored)
+}
+
+func TestValuesThatCannotBeReadAreNamed(t *testing.T) {
+	env := map[string]string{
+		"DATABASE_URL": "postgres://user:pass@localhost:5432/app?sslmode=disable", "REDIS_URL": "redis://localhost:6379/0", "JWT_SECRET": "secret",
+		"PRICING_TAX_RATE_BPS": "12%", "HTTP_MAX_PER_ADDRESS": "eight", "ACCESS_TOKEN_TTL": "15", "WORKER_JOBS_ENABLED": "ture",
+		"HTTP_MAX_INFLIGHT": "200", "SHIPPING_QUOTE_CACHE_TTL": "0",
+	}
+	cfg, err := LoadForTests(env)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"PRICING_TAX_RATE_BPS", "HTTP_MAX_PER_ADDRESS", "ACCESS_TOKEN_TTL", "WORKER_JOBS_ENABLED"}, cfg.Ignored)
+	require.Equal(t, 4, cfg.HTTPMaxPerAddress)
+	require.Equal(t, 200, cfg.HTTPMaxInFlight)
+	require.False(t, cfg.WorkerJobsEnabled)
+}
+
+// One unclosed quote makes the whole file unreadable. The message must not repeat the line.
+func TestAnUnreadableEnvFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, LoadFile(), "no file")
+	require.NoError(t, os.WriteFile(".env", []byte("DATABASE_URL=postgres://x\nSMTP_PASSWORD=\"geheim\n"), 0o600))
+	t.Setenv("DATABASE_URL", "")
+	_, err := Load()
+	require.ErrorContains(t, err, "unclosed quote")
+	require.NotContains(t, err.Error(), "geheim")
+	_, err = LoadForTests(map[string]string{"DATABASE_URL": "postgres://user:pass@localhost:5432/app?sslmode=disable", "REDIS_URL": "redis://localhost:6379/0", "JWT_SECRET": "secret"})
+	require.NoError(t, err, "the process has its settings from somewhere else")
 }

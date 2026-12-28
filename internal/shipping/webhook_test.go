@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	miniredis "github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
@@ -23,6 +24,12 @@ type fakeReplayStore struct {
 	results []bool
 	err     error
 	calls   int
+	deleted int
+}
+
+func (f *fakeReplayStore) Del(context.Context, ...string) *redis.IntCmd {
+	f.deleted++
+	return redis.NewIntResult(1, nil)
 }
 
 func (f *fakeReplayStore) SetNX(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.BoolCmd {
@@ -46,11 +53,7 @@ func TestWebhookReplayProtection(t *testing.T) {
 	queries.addOrder(dbgen.Order{ID: toPGUUID(orderID), UserID: toPGUUID(userID), Status: dbgen.OrderStatusPAID}, "buyer@example.com")
 
 	svc := &shipping.Service{
-		Q:                      queries,
-		Mail:                   &recordingMailer{},
-		NotifyOnShipped:        true,
-		NotifyOnOutForDelivery: true,
-		NotifyOnDelivered:      true,
+		Q: queries,
 	}
 
 	_, err := svc.Create(ctx, testTenantID, toPGUUID(orderID), "jne", "TRACK123")
@@ -62,10 +65,30 @@ func TestWebhookReplayProtection(t *testing.T) {
 	rr := callShippingWebhook(t, wh, orderID, testWebhookSecret)
 	require.Equal(t, http.StatusNoContent, rr.Code)
 	require.Len(t, queries.events, 1)
+	require.Zero(t, replay.deleted, "a recorded event stays remembered")
 
 	rr2 := callShippingWebhook(t, wh, orderID, testWebhookSecret)
 	require.Equal(t, http.StatusConflict, rr2.Code)
 	require.Len(t, queries.events, 1)
+}
+
+// A callback that was not recorded is processed when the courier sends it again.
+func TestWebhookRetryAfterFailureIsProcessed(t *testing.T) {
+	t.Parallel()
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	svc, queries, orderID := newWebhookFixture(t)
+	wh := shipping.Webhook{Svc: svc, Replay: client, ReplayTTL: time.Minute, Secret: testWebhookSecret, AppEnv: "production"}
+
+	later := uuid.New()
+	require.Equal(t, http.StatusNotFound, callShippingWebhook(t, wh, later, testWebhookSecret).Code)
+	queries.addOrder(dbgen.Order{ID: toPGUUID(later), UserID: toPGUUID(uuid.New()), Status: dbgen.OrderStatusPAID}, "buyer@example.com")
+	_, err := svc.Create(context.Background(), testTenantID, toPGUUID(later), "jne", "TRACK456")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusNoContent, callShippingWebhook(t, wh, later, testWebhookSecret).Code)
+	require.Equal(t, http.StatusConflict, callShippingWebhook(t, wh, later, testWebhookSecret).Code)
+	require.Equal(t, http.StatusNoContent, callShippingWebhook(t, wh, orderID, testWebhookSecret).Code)
 }
 
 const testWebhookSecret = "courier-shared-secret"

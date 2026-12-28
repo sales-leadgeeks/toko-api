@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -94,7 +93,7 @@ func decodeBulkItems[T any](w http.ResponseWriter, r *http.Request) ([]T, bool) 
 			common.JSONError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "request body exceeds 1 MiB", nil)
 			return nil, false
 		}
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid payload: "+err.Error(), nil)
+		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid payload: "+jsonProblem(err), nil)
 		return nil, false
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
@@ -110,6 +109,25 @@ func decodeBulkItems[T any](w http.ResponseWriter, r *http.Request) ([]T, bool) 
 		return nil, false
 	}
 	return body.Items, true
+}
+
+// jsonProblem says what is wrong with a JSON body in the client's terms.
+func jsonProblem(err error) string {
+	var syntax *json.SyntaxError
+	var typed *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &syntax):
+		return fmt.Sprintf("malformed JSON at byte %d", syntax.Offset)
+	case errors.As(err, &typed) && strings.HasPrefix(typed.Value, "number "):
+		return typed.Field + ": " + common.BodyError(err, "").Message
+	case errors.As(err, &typed) && typed.Field != "":
+		return fmt.Sprintf("%s must not be a %s", typed.Field, typed.Value)
+	}
+	// DisallowUnknownFields has no error type of its own.
+	if field, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+		return "unknown field " + field
+	}
+	return "malformed JSON"
 }
 
 func writeBulkValidation(w http.ResponseWriter, errs bulkErrors) {
@@ -187,9 +205,15 @@ func validateBulkPrice(items []bulkPriceItem) ([]bulkPriceTarget, bulkErrors) {
 		} else if *item.Price < 0 {
 			errs.add(i, "price", codeNegative, "price must be zero or greater")
 			valid = false
+		} else if *item.Price > common.MaxPrice {
+			errs.add(i, "price", codeOutOfRange, "price must be at most 1000000000000")
+			valid = false
 		}
 		if item.CompareAt.Set && item.CompareAt.Value != nil && *item.CompareAt.Value < 0 {
 			errs.add(i, "compareAt", codeNegative, "compareAt must be zero or greater")
+			valid = false
+		} else if item.CompareAt.Set && item.CompareAt.Value != nil && *item.CompareAt.Value > common.MaxPrice {
+			errs.add(i, "compareAt", codeOutOfRange, "compareAt must be at most 1000000000000")
 			valid = false
 		}
 		applyTo := applyToBoth
@@ -273,7 +297,7 @@ func (h *CatalogHandler) BulkPrice(w http.ResponseWriter, r *http.Request) {
 	tenantID := tenantIDFromContext(ctx)
 	tx, err := beginCatalogTx(ctx, h.Pool)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to start bulk update", nil)
+		common.WriteError(w, r, err, "start bulk update")
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
@@ -294,7 +318,7 @@ func (h *CatalogHandler) BulkPrice(w http.ResponseWriter, r *http.Request) {
 	if len(productIDs) > 0 {
 		rows, err := q.AdminGetProductsByIDsForUpdate(ctx, dbgen.AdminGetProductsByIDsForUpdateParams{Ids: productIDs, TenantID: tenantID})
 		if err != nil {
-			writeTxError(w, err, "failed to lock products")
+			writeTxError(w, r, err, "lock products")
 			return
 		}
 		for _, row := range rows {
@@ -306,7 +330,7 @@ func (h *CatalogHandler) BulkPrice(w http.ResponseWriter, r *http.Request) {
 	if len(variantIDs) > 0 || len(cascadeProductIDs) > 0 {
 		rows, err := q.AdminLockVariantsByIDsOrProducts(ctx, dbgen.AdminLockVariantsByIDsOrProductsParams{Ids: variantIDs, ProductIds: cascadeProductIDs, TenantID: tenantID})
 		if err != nil {
-			writeTxError(w, err, "failed to lock variants")
+			writeTxError(w, r, err, "lock variants")
 			return
 		}
 		for _, row := range rows {
@@ -363,7 +387,7 @@ func (h *CatalogHandler) BulkPrice(w http.ResponseWriter, r *http.Request) {
 					if _, err := q.AdminBulkUpdateProductPrice(ctx, dbgen.AdminBulkUpdateProductPriceParams{
 						Price: newPrice, SetCompareAt: t.compareAt.Set, CompareAt: newCompareAt, ID: p.ID, TenantID: tenantID,
 					}); err != nil {
-						writeTxError(w, err, "failed to update product price")
+						writeTxError(w, r, err, "update product price")
 						return
 					}
 				}
@@ -375,7 +399,7 @@ func (h *CatalogHandler) BulkPrice(w http.ResponseWriter, r *http.Request) {
 						continue
 					}
 					if _, err := q.AdminSetVariantPrice(ctx, dbgen.AdminSetVariantPriceParams{Price: t.price, ID: v.ID, TenantID: tenantID}); err != nil {
-						writeTxError(w, err, "failed to update variant price")
+						writeTxError(w, r, err, "update variant price")
 						return
 					}
 					variantsUpdated++
@@ -400,7 +424,7 @@ func (h *CatalogHandler) BulkPrice(w http.ResponseWriter, r *http.Request) {
 		v := variants[t.variantID.Bytes]
 		if v.Price != t.price {
 			if _, err := q.AdminSetVariantPrice(ctx, dbgen.AdminSetVariantPriceParams{Price: t.price, ID: v.ID, TenantID: tenantID}); err != nil {
-				writeTxError(w, err, "failed to update variant price")
+				writeTxError(w, r, err, "update variant price")
 				return
 			}
 			change := catalog.ProductChange{ProductID: v.ProductID, VariantID: v.ID, Slug: v.Slug, SKU: v.Sku.String, Field: catalog.FieldPrice, Old: v.Price, New: t.price}
@@ -422,12 +446,12 @@ func (h *CatalogHandler) commitBulk(w http.ResponseWriter, r *http.Request, tx p
 	if updated > 0 {
 		metadata := map[string]any{"summary": map[string]int{"items": total, "updated": updated}, "items": auditItems}
 		if err := h.recordCatalogAudit(ctx, q, r, action, "catalog_bulk", http.StatusOK, metadata); err != nil {
-			writeTxError(w, err, "failed to write audit log")
+			writeTxError(w, r, err, "write audit log")
 			return
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeTxError(w, err, "failed to commit bulk update")
+		writeTxError(w, r, err, "commit bulk update")
 		return
 	}
 	h.afterProductChanges(ctx, catalog.ChangeSourceBulk, changes)
@@ -482,6 +506,9 @@ func validateBulkStock(items []bulkStockItem) ([]bulkStockTarget, bulkErrors) {
 		case item.Stock != nil && *item.Stock < 0:
 			errs.add(i, "stock", codeNegative, "stock must be zero or greater")
 			valid = false
+		case item.Stock != nil && *item.Stock > common.MaxStock:
+			errs.add(i, "stock", codeOutOfRange, "stock can be at most 1000000000")
+			valid = false
 		}
 		if valid {
 			targets = append(targets, bulkStockTarget{index: i, variantID: variantID, stock: item.Stock, delta: item.Delta})
@@ -509,7 +536,7 @@ func (h *CatalogHandler) BulkStock(w http.ResponseWriter, r *http.Request) {
 	tenantID := tenantIDFromContext(ctx)
 	tx, err := beginCatalogTx(ctx, h.Pool)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to start bulk update", nil)
+		common.WriteError(w, r, err, "start bulk update")
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
@@ -525,7 +552,7 @@ func (h *CatalogHandler) BulkStock(w http.ResponseWriter, r *http.Request) {
 	// check); the product lock is FOR NO KEY UPDATE, which does not conflict
 	// with KEY SHARE, so checkout never waits on it and no cycle forms.
 	if _, err := q.AdminLockProductsOfVariants(ctx, dbgen.AdminLockProductsOfVariantsParams{TenantID: tenantID, Ids: ids}); err != nil {
-		writeTxError(w, err, "failed to lock products")
+		writeTxError(w, r, err, "lock products")
 		return
 	}
 	// Locks every target in id order; a concurrent checkout reservation on one
@@ -533,7 +560,7 @@ func (h *CatalogHandler) BulkStock(w http.ResponseWriter, r *http.Request) {
 	// post-reservation stock, so deltas compose with reservations.
 	rows, err := q.AdminLockVariantsByIDs(ctx, dbgen.AdminLockVariantsByIDsParams{Ids: ids, TenantID: tenantID})
 	if err != nil {
-		writeTxError(w, err, "failed to lock variants")
+		writeTxError(w, r, err, "lock variants")
 		return
 	}
 	locked := make(map[[16]byte]dbgen.AdminLockVariantsByIDsRow, len(rows))
@@ -550,8 +577,8 @@ func (h *CatalogHandler) BulkStock(w http.ResponseWriter, r *http.Request) {
 			switch next := int64(v.Stock) + int64(*t.delta); {
 			case next < 0:
 				errs.add(t.index, "delta", codeNegativeResult, fmt.Sprintf("stock %d %+d would be negative", v.Stock, *t.delta))
-			case next > math.MaxInt32:
-				errs.add(t.index, "delta", codeOutOfRange, fmt.Sprintf("stock %d %+d exceeds %d", v.Stock, *t.delta, math.MaxInt32))
+			case next > common.MaxStock:
+				errs.add(t.index, "delta", codeOutOfRange, fmt.Sprintf("stock %d %+d exceeds %d", v.Stock, *t.delta, common.MaxStock))
 			}
 		}
 	}
@@ -573,7 +600,7 @@ func (h *CatalogHandler) BulkStock(w http.ResponseWriter, r *http.Request) {
 		case t.stock != nil && *t.stock != v.Stock:
 			row, err := q.AdminSetVariantStock(ctx, dbgen.AdminSetVariantStockParams{Stock: *t.stock, ID: v.ID, TenantID: tenantID})
 			if err != nil {
-				writeTxError(w, err, "failed to update stock")
+				writeTxError(w, r, err, "update stock")
 				return
 			}
 			stock = row.Stock
@@ -584,7 +611,7 @@ func (h *CatalogHandler) BulkStock(w http.ResponseWriter, r *http.Request) {
 					writeBulkValidation(w, bulkErrors{{Index: t.index, Field: "delta", Code: codeNegativeResult, Message: "stock would be negative"}})
 					return
 				}
-				writeTxError(w, err, "failed to update stock")
+				writeTxError(w, r, err, "update stock")
 				return
 			}
 			stock = row.Stock
@@ -605,7 +632,7 @@ func (h *CatalogHandler) BulkStock(w http.ResponseWriter, r *http.Request) {
 	for _, productID := range touchedOrder {
 		flag, err := q.AdminRecomputeProductStockFlag(ctx, dbgen.AdminRecomputeProductStockFlagParams{ID: productID, TenantID: tenantID})
 		if err != nil {
-			writeTxError(w, err, "failed to update stock flag")
+			writeTxError(w, r, err, "update stock flag")
 			return
 		}
 		inStock[productID.Bytes] = flag
@@ -689,7 +716,7 @@ func (h *CatalogHandler) BulkStatus(w http.ResponseWriter, r *http.Request) {
 	tenantID := tenantIDFromContext(ctx)
 	tx, err := beginCatalogTx(ctx, h.Pool)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to start bulk update", nil)
+		common.WriteError(w, r, err, "start bulk update")
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
@@ -701,7 +728,7 @@ func (h *CatalogHandler) BulkStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := q.AdminGetProductsByIDsForUpdate(ctx, dbgen.AdminGetProductsByIDsForUpdateParams{Ids: ids, TenantID: tenantID})
 	if err != nil {
-		writeTxError(w, err, "failed to lock products")
+		writeTxError(w, r, err, "lock products")
 		return
 	}
 	products := make(map[[16]byte]dbgen.AdminGetProductsByIDsForUpdateRow, len(rows))
@@ -725,7 +752,7 @@ func (h *CatalogHandler) BulkStatus(w http.ResponseWriter, r *http.Request) {
 		p := products[t.productID.Bytes]
 		if p.Status != t.status {
 			if _, err := q.AdminBulkSetProductStatus(ctx, dbgen.AdminBulkSetProductStatusParams{Status: t.status, ID: p.ID, TenantID: tenantID}); err != nil {
-				writeTxError(w, err, "failed to update status")
+				writeTxError(w, r, err, "update status")
 				return
 			}
 			updated++

@@ -4,7 +4,8 @@ package platform
 //
 //	A. (tx, request context) lock the return and its refunds row, decide the mode,
 //	   reserve the attempt by committing a PENDING refunds row. Its id and attempt
-//	   number form the gateway key "rf-<id>-<attempt>".
+//	   number form the gateway key "rf-<id>-<attempt>". Under the payment row lock,
+//	   the refundable amount excludes what other returns have reserved.
 //	B. (detached context, own budget) call the gateway, or look the key up first
 //	   when a previous call with the same key has an unknown outcome.
 //	C. (tx, fresh detached context) finalise refunds, returns and payments together.
@@ -16,12 +17,14 @@ package platform
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -34,6 +37,8 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/cart"
 	"github.com/noah-isme/backend-toko/internal/common"
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/payment"
 )
 
@@ -57,7 +62,12 @@ const (
 type refundInput struct {
 	Amount *int64  `json:"amount"`
 	Reason *string `json:"reason"`
+	// Method "manual" records a refund that staff paid past the gateway, for a payment
+	// the gateway did not take or cannot return. The default is "gateway".
+	Method string `json:"method"`
 }
+
+const manualRefund = "manual"
 
 type refundMode int
 
@@ -77,13 +87,26 @@ type refundAttempt struct {
 	paymentID      pgtype.UUID
 	provider       string
 	paymentRef     string
+	providerOrder  string // payments.provider_reference
 	amount         int64
 	reason         string
 	attempt        int32
 	providerRef    string
 	providerStatus string
 	status         string
-	gateway        payment.RefundProvider
+	gateway        payment.RefundProvider // nil for a manual refund
+	reversed       bool                   // the provider took the payment back since the attempt
+}
+
+func (a refundAttempt) request() payment.RefundRequest {
+	return payment.RefundRequest{
+		OrderID:    cmp.Or(a.providerOrder, cart.UUIDString(a.orderID)),
+		PaymentRef: a.paymentRef,
+		RefundKey:  a.key(),
+		Amount:     a.amount,
+		Currency:   "IDR",
+		Reason:     a.reason,
+	}
 }
 
 func (a refundAttempt) key() string {
@@ -95,6 +118,7 @@ type refundOutcome struct {
 	paymentStatus    string
 	refundedAmount   int64
 	refundableAmount int64
+	event            dbgen.DomainEvent
 }
 
 var errRefundAlreadySettled = errors.New("refund already settled by a concurrent request")
@@ -110,7 +134,9 @@ func (e *apiError) write(w http.ResponseWriter) {
 	common.JSONError(w, e.status, e.code, e.message, e.details)
 }
 
-func internalError(message string) *apiError {
+// internalError logs err and returns a 500 that does not show it.
+func internalError(ctx context.Context, err error, message string) *apiError {
+	zerolog.Ctx(ctx).Error().Err(err).Msg(message)
 	return &apiError{status: http.StatusInternalServerError, code: "INTERNAL", message: message}
 }
 
@@ -135,6 +161,9 @@ func decodeRefundInput(r *http.Request) (refundInput, *apiError) {
 	}
 	if input.Amount != nil && *input.Amount <= 0 {
 		return input, &apiError{status: 400, code: "BAD_REQUEST", message: "amount must be a positive integer"}
+	}
+	if input.Method != "" && input.Method != "gateway" && input.Method != manualRefund {
+		return input, &apiError{status: 400, code: "BAD_REQUEST", message: "method must be gateway or manual"}
 	}
 	if input.Reason != nil && utf8.RuneCountInString(strings.TrimSpace(*input.Reason)) > maxRefundReasonRunes {
 		return input, &apiError{status: 400, code: "BAD_REQUEST", message: "reason must be at most 500 characters"}
@@ -177,12 +206,16 @@ func (h *Handler) AdminRefund(w http.ResponseWriter, r *http.Request) {
 		Int64("amount", att.amount).
 		Logger()
 
-	if att.mode != refundModeReconcile {
+	switch {
+	case att.mode == refundModeReconcile:
+	case att.gateway == nil:
+		att.providerRef, att.providerStatus, att.status = att.key(), manualRefund, payment.RefundStatusSucceeded
+	default:
 		res, gwErr := h.callRefundGateway(r, att)
 		if gwErr != nil {
 			h.recordGatewayFailure(r, &log, att, gwErr)
 			definite := payment.IsDefiniteRefundFailure(gwErr)
-			common.JSONError(w, http.StatusBadGateway, "REFUND_FAILED", gwErr.Error(),
+			common.JSONError(w, http.StatusBadGateway, "REFUND_FAILED", refundFailureMessage(gwErr),
 				map[string]any{"refundId": cart.UUIDString(att.refundID), "retryable": !definite})
 			return
 		}
@@ -208,6 +241,7 @@ func (h *Handler) AdminRefund(w http.ResponseWriter, r *http.Request) {
 			map[string]any{"refundId": cart.UUIDString(att.refundID), "providerRef": att.providerRef})
 		return
 	}
+	h.Events.DispatchLogged(r.Context(), outcome.event)
 	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{
 		"id":               cart.UUIDString(att.refundID),
 		"returnId":         cart.UUIDString(att.returnID),
@@ -223,13 +257,30 @@ func (h *Handler) AdminRefund(w http.ResponseWriter, r *http.Request) {
 	}})
 }
 
+// gatewayCode is the form of a gateway's error code (INSUFFICIENT_BALANCE, 412).
+var gatewayCode = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+// refundFailureMessage tells staff what became of the refund, with the gateway's
+// error code when it gave one. The gateway's own text is in the log and on the
+// refunds row.
+func refundFailureMessage(err error) string {
+	message := "the payment gateway did not confirm the refund; retry the same request"
+	if payment.IsDefiniteRefundFailure(err) {
+		message = "the payment gateway rejected the refund"
+	}
+	if code := payment.RefundErrorCode(err); gatewayCode.MatchString(code) {
+		message += " (" + code + ")"
+	}
+	return message
+}
+
 // reserveRefund is Phase A. The refunds row is examined before any status check so
 // an accepted-but-unrecorded refund is always reconciled.
 func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.UUID, input refundInput) (refundAttempt, *apiError) {
 	att := refundAttempt{tenantID: tenantID, returnID: returnID}
 	tx, err := h.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return att, internalError("failed to start refund")
+		return att, internalError(ctx, err, "failed to start refund")
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -238,7 +289,7 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 		if errors.Is(err, pgx.ErrNoRows) {
 			return att, &apiError{status: 404, code: "NOT_FOUND", message: "return not found"}
 		}
-		return att, internalError("failed to load return")
+		return att, internalError(ctx, err, "failed to load return")
 	}
 
 	var (
@@ -257,7 +308,7 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 	case errors.Is(err, pgx.ErrNoRows):
 		att.mode = refundModeFresh
 	case err != nil:
-		return att, internalError("failed to load refund")
+		return att, internalError(ctx, err, "failed to load refund")
 	default:
 		hasRow = true
 	}
@@ -279,7 +330,7 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 						return att, &apiError{status: 409, code: "REFUND_IN_PROGRESS", message: "refund state requires reconciliation by an operator",
 							details: map[string]any{"refundId": cart.UUIDString(att.refundID)}}
 					}
-					return att, internalError("failed to load payment")
+					return att, internalError(ctx, err, "failed to load payment")
 				}
 			}
 			att.provider = rowProvider
@@ -293,7 +344,7 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 				att.status = payment.RefundStatusSucceeded
 			}
 			if err := tx.Commit(ctx); err != nil {
-				return att, internalError("failed to start refund")
+				return att, internalError(ctx, err, "failed to start refund")
 			}
 			return att, nil
 		case rowStatus == "PENDING" && providerStatusNull && recent:
@@ -323,38 +374,84 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 		return att, &apiError{status: 409, code: "REFUND_NOT_ALLOWED", message: "return must be approved or received"}
 	}
 
+	// A return is refunded from the payment that settled the order. A second
+	// payment captured for the same order is returned through the refund-needed
+	// list, so it is used only when nothing else is left.
 	var paid, refunded int64
-	paymentQuery := `SELECT p.id, COALESCE(p.provider,''), COALESCE(p.intent_token,''), COALESCE(p.amount, o.pricing_total), p.refunded_amount
+	paymentQuery := `SELECT p.id, COALESCE(p.provider,''), COALESCE(p.intent_token,''), COALESCE(p.provider_reference,''), COALESCE(p.amount, o.pricing_total), p.refunded_amount
 	   FROM payments p JOIN orders o ON o.id=p.order_id AND o.tenant_id=p.tenant_id
 	  WHERE p.order_id=$1 AND p.tenant_id=$2 AND p.status IN ('PAID','PARTIALLY_REFUNDED')
-	  ORDER BY p.created_at DESC LIMIT 1 FOR UPDATE OF p`
-	paymentArgs := []any{att.orderID, tenantID}
+	  ORDER BY EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id=p.id AND e.payload->>'event'=$3), p.created_at DESC
+	  LIMIT 1 FOR UPDATE OF p`
+	paymentArgs := []any{att.orderID, tenantID, payment.DuplicateCaptureEvent}
 	if hasRow && rowPaymentID.Valid {
-		paymentQuery = `SELECT p.id, COALESCE(p.provider,''), COALESCE(p.intent_token,''), COALESCE(p.amount, o.pricing_total), p.refunded_amount
+		paymentQuery = `SELECT p.id, COALESCE(p.provider,''), COALESCE(p.intent_token,''), COALESCE(p.provider_reference,''), COALESCE(p.amount, o.pricing_total), p.refunded_amount
 		   FROM payments p JOIN orders o ON o.id=p.order_id AND o.tenant_id=p.tenant_id
 		  WHERE p.id=$1 AND p.order_id=$2 AND p.tenant_id=$3 AND p.status IN ('PAID','PARTIALLY_REFUNDED')
 		  FOR UPDATE OF p`
 		paymentArgs = []any{rowPaymentID, att.orderID, tenantID}
 	}
-	if err := tx.QueryRow(ctx, paymentQuery, paymentArgs...).Scan(&att.paymentID, &att.provider, &att.paymentRef, &paid, &refunded); err != nil {
+	if err := tx.QueryRow(ctx, paymentQuery, paymentArgs...).Scan(&att.paymentID, &att.provider, &att.paymentRef, &att.providerOrder, &paid, &refunded); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return att, &apiError{status: 409, code: "PAYMENT_NOT_REFUNDABLE", message: "order has no paid payment to refund"}
 		}
-		return att, internalError("failed to load payment")
+		return att, internalError(ctx, err, "failed to load payment")
+	}
+	var outside bool // all of it was refunded in the provider's dashboard
+	// An attempt whose outcome is not known is repeated all the same: only the gateway can
+	// tell whether it paid, and the return stays blocked until then.
+	if reversed, err := dbgen.New(tx).ListReversedPayments(ctx, []pgtype.UUID{att.paymentID}); err != nil {
+		return att, internalError(ctx, err, "failed to look for a reversal")
+	} else if outside = len(reversed) > 0 && reversed[0].OnlyRefunded; outside {
+		// Staff paid the customer in the provider's dashboard and record it here.
+		if input.Method != manualRefund {
+			return att, &apiError{status: 409, code: "PAYMENT_REVERSED", message: "this payment was refunded in the dashboard of the payment provider already; record it with method manual"}
+		}
+	} else if att.reversed = len(reversed) > 0; att.reversed && att.mode != refundModeRetrySameKey {
+		message := "the payment provider took this payment back already, so the customer must not be paid; reject the return"
+		var twice bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payments WHERE order_id=$1 AND id<>$2 AND status IN ('PAID','PARTIALLY_REFUNDED','REFUNDED'))`, att.orderID, att.paymentID).Scan(&twice); err != nil {
+			return att, internalError(ctx, err, "failed to load payments")
+		}
+		if twice {
+			message = "the payment provider took this payment back already, but the customer had paid twice. When the goods are back, return the other payment unless that was done, mark it as refunded, and only then reject the return"
+		}
+		return att, &apiError{status: 409, code: "PAYMENT_REVERSED", message: message}
+	}
+	if (input.Method == "" || input.Method == manualRefund && input.Amount == nil) && !outside && att.mode != refundModeRetrySameKey {
+		if partly, err := dbgen.New(tx).HasOutsidePartialRefund(ctx, att.paymentID); err != nil {
+			return att, internalError(ctx, err, "failed to look for a refund in the dashboard")
+		} else if partly {
+			return att, &apiError{status: 409, code: "REFUNDED_OUTSIDE", message: "a part of this payment was refunded in the dashboard of the payment provider; record that with method manual and its amount, or send method gateway to refund more"}
+		}
+	}
+	if input.Method == manualRefund {
+		att.provider = manualRefund
+	} else {
+		refundGateway, supports := h.Providers[strings.ToLower(att.provider)].(payment.RefundProvider)
+		if !supports {
+			return att, &apiError{status: 409, code: "REFUND_UNSUPPORTED", message: "the payment provider cannot refund this payment; pay the customer back yourself and record it with method manual"}
+		}
+		att.gateway = refundGateway
 	}
 	if att.mode == refundModeRetrySameKey && rowProvider != "" && !strings.EqualFold(rowProvider, att.provider) {
-		return att, &apiError{status: 409, code: "REFUND_IN_PROGRESS", message: "refund state requires reconciliation by an operator",
+		return att, &apiError{status: 409, code: "REFUND_IN_PROGRESS", message: "the outcome of an earlier refund attempt is not known; repeat it the same way",
 			details: map[string]any{"refundId": cart.UUIDString(att.refundID)}}
 	}
 
-	gateway, exists := h.Providers[strings.ToLower(att.provider)]
-	refundGateway, supports := gateway.(payment.RefundProvider)
-	if !exists || !supports {
-		return att, &apiError{status: 409, code: "REFUND_UNSUPPORTED", message: "payment provider does not support refunds"}
+	// Refunds of other returns that may still move money (in flight, unknown
+	// outcome, or accepted but not recorded) are already promised to the
+	// customer: they reduce what this return can get. The payment row lock makes
+	// this read and the reservation below one step, because every reservation and
+	// every settlement of this payment takes the same lock.
+	reserved, err := reservedRefunds(ctx, tx, att)
+	if err != nil {
+		return att, internalError(ctx, err, "failed to load refunds")
 	}
-	att.gateway = refundGateway
-
-	refundable := paid - refunded
+	refundable := paid - refunded - reserved
+	if outside && input.Amount != nil && *input.Amount < refundable {
+		return att, &apiError{status: 409, code: "PAYMENT_REVERSED", message: "the whole payment was refunded in the dashboard of the payment provider; record it without an amount", details: map[string]any{"refundable": refundable}}
+	}
 	if att.mode == refundModeRetrySameKey {
 		// The key was already sent with this amount; resend it unchanged.
 		if input.Amount != nil && *input.Amount != att.amount {
@@ -374,7 +471,7 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 	}
 	if refundable <= 0 || att.amount > refundable {
 		return att, &apiError{status: 409, code: "REFUND_EXCEEDS_REFUNDABLE", message: "refund amount exceeds the refundable amount",
-			details: map[string]any{"requested": att.amount, "refundable": max(refundable, 0)}}
+			details: map[string]any{"requested": att.amount, "refundable": max(refundable, 0), "refunded": refunded, "reserved": reserved}}
 	}
 
 	switch att.mode {
@@ -402,26 +499,31 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 		}
 	}
 	if err != nil {
-		return att, internalError("failed to reserve refund")
+		return att, internalError(ctx, err, "failed to reserve refund")
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return att, internalError("failed to reserve refund")
+		return att, internalError(ctx, err, "failed to reserve refund")
 	}
 	return att, nil
+}
+
+// reservedRefunds sums the unsettled, non-failed refunds of att's payment that
+// belong to other returns. A row without a payment id is counted too: it
+// refunds the same order and which payment it uses is not known.
+func reservedRefunds(ctx context.Context, tx pgx.Tx, att refundAttempt) (int64, error) {
+	var reserved int64
+	err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(amount), 0)::bigint FROM refunds
+	  WHERE tenant_id=$1 AND order_id=$2 AND return_id<>$3 AND (payment_id=$4 OR payment_id IS NULL)
+	    AND settled_at IS NULL AND status<>'FAILED'`, att.tenantID, att.orderID, att.returnID, att.paymentID).Scan(&reserved)
+	return reserved, err
 }
 
 // callRefundGateway is Phase B. It runs on a detached context with its own budget.
 func (h *Handler) callRefundGateway(r *http.Request, att refundAttempt) (payment.RefundResult, error) {
 	ctx, cancel := detachedContext(r, refundGatewayTimeout)
 	defer cancel()
-	req := payment.RefundRequest{
-		OrderID:    cart.UUIDString(att.orderID),
-		PaymentRef: att.paymentRef,
-		RefundKey:  att.key(),
-		Amount:     att.amount,
-		Currency:   "IDR",
-		Reason:     att.reason,
-	}
+	common.LeaveTurn(ctx)
+	req := att.request()
 	if att.mode != refundModeRetrySameKey {
 		return att.gateway.Refund(ctx, req)
 	}
@@ -440,6 +542,9 @@ func (h *Handler) callRefundGateway(r *http.Request, att refundAttempt) (payment
 		if found {
 			return res, nil
 		}
+	}
+	if att.reversed { // it did not pay, and must not any more
+		return payment.RefundResult{}, &payment.RefundError{Definite: true, Code: "PAYMENT_REVERSED", Message: "the provider took the payment back, so nothing is paid any more; reject the return"}
 	}
 	res, err := att.gateway.Refund(ctx, req)
 	if err != nil && payment.RefundErrorCode(err) == "INVALID_REQUEST" {
@@ -578,6 +683,19 @@ func (h *Handler) finalizeRefund(r *http.Request, att refundAttempt) (refundOutc
 	if _, err := tx.Exec(ctx, `INSERT INTO payment_events(payment_id,status,payload) VALUES($1,$2::payment_status,$3)`, att.paymentID, out.paymentStatus, payload); err != nil {
 		return out, fmt.Errorf("insert payment event: %w", err)
 	}
+	if out.event, err = h.recordReturn(ctx, tx, att.tenantID, att.returnID, events.TopicReturnRefunded, "REFUNDED", map[string]any{
+		"refundId": cart.UUIDString(att.refundID), "refundAmount": att.amount, "refundStatus": att.status,
+	}); err != nil {
+		return out, err
+	}
+	// Asked again: the provider can have taken the payment back while the gateway paid.
+	if reversed, err := dbgen.New(tx).ListReversedPayments(ctx, []pgtype.UUID{att.paymentID}); err != nil {
+		return out, fmt.Errorf("look for a reversal: %w", err)
+	} else if len(reversed) > 0 && !reversed[0].OnlyRefunded {
+		if err := payment.TellPaidTwice(ctx, dbgen.New(tx), att.orderID, att.paymentID); err != nil {
+			return out, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return out, fmt.Errorf("commit finalise: %w", err)
 	}
@@ -603,15 +721,15 @@ func (h *Handler) AdminReturnStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := strings.ToUpper(strings.TrimSpace(input.Status))
-	allowed := map[string]bool{"APPROVED": true, "REJECTED": true, "RECEIVED": true, "CANCELLED": true}
-	if !allowed[status] {
+	topic, allowed := returnTopics[status]
+	if !allowed {
 		common.JSONError(w, 400, "BAD_REQUEST", "unsupported return status", nil)
 		return
 	}
 	ctx := r.Context()
 	tx, err := h.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to update return", nil)
+		common.WriteError(w, r, err, "update return")
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
@@ -619,14 +737,20 @@ func (h *Handler) AdminReturnStatus(w http.ResponseWriter, r *http.Request) {
 	var refundID pgtype.UUID
 	var refundStatus pgtype.Text
 	var refundUnsettled bool
+	// In a statement of its own: one that waits for a refund to be reserved would still
+	// not see it afterwards.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM returns WHERE id=$1 AND tenant_id=$2 FOR UPDATE`, id, tenantID); err != nil {
+		common.WriteError(w, r, err, "update return")
+		return
+	}
 	err = tx.QueryRow(ctx, `SELECT r.status, f.id, f.status, (f.id IS NOT NULL AND f.settled_at IS NULL AND f.status <> 'FAILED')
 	    FROM returns r LEFT JOIN refunds f ON f.return_id=r.id AND f.tenant_id=r.tenant_id
-	   WHERE r.id=$1 AND r.tenant_id=$2 FOR UPDATE OF r`, id, tenantID).Scan(&current, &refundID, &refundStatus, &refundUnsettled)
+	   WHERE r.id=$1 AND r.tenant_id=$2`, id, tenantID).Scan(&current, &refundID, &refundStatus, &refundUnsettled)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			common.JSONError(w, 404, "NOT_FOUND", "return not found", nil)
 		} else {
-			common.JSONError(w, 500, "INTERNAL", "failed to update return", nil)
+			common.WriteError(w, r, err, "update return")
 		}
 		return
 	}
@@ -641,13 +765,26 @@ func (h *Handler) AdminReturnStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	var updated time.Time
 	if err := tx.QueryRow(ctx, `UPDATE returns SET status=$1,updated_at=now() WHERE id=$2 AND tenant_id=$3 RETURNING updated_at`, status, id, tenantID).Scan(&updated); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to update return", nil)
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" { // reopened next to a newer one
+			common.JSONError(w, 409, "RETURN_EXISTS", "an active return already exists for this order", nil)
+			return
+		}
+		common.WriteError(w, r, err, "update return")
 		return
+	}
+	var changed dbgen.DomainEvent
+	if status != current {
+		if changed, err = h.recordReturn(ctx, tx, tenantID, id, topic, status, nil); err != nil {
+			common.WriteError(w, r, err, "update return")
+			return
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to update return", nil)
+		common.WriteError(w, r, err, "update return")
 		return
 	}
+	h.Events.DispatchLogged(ctx, changed)
 	common.JSON(w, 200, map[string]any{"data": map[string]any{"id": cart.UUIDString(id), "status": status, "updatedAt": updated}})
 }
 
@@ -660,7 +797,7 @@ func truncateRunes(s string, n int) string {
 }
 
 // refundSummaryColumns selects the refunds row joined as "f" onto a return.
-const refundSummaryColumns = `f.id, f.status, f.amount, f.provider_ref, f.provider_status, f.attempt, f.settled_at IS NOT NULL, f.created_at`
+const refundSummaryColumns = `f.id, f.status, f.amount, f.provider_ref, f.provider_status, f.attempt, f.settled_at IS NOT NULL, f.created_at, f.updated_at, (SELECT o.currency FROM orders o WHERE o.id=r.order_id)`
 
 type refundSummaryRow struct {
 	id             pgtype.UUID
@@ -671,10 +808,12 @@ type refundSummaryRow struct {
 	attempt        pgtype.Int4
 	settled        pgtype.Bool
 	createdAt      pgtype.Timestamptz
+	updatedAt      pgtype.Timestamptz
+	currency       pgtype.Text
 }
 
 func (f *refundSummaryRow) dest() []any {
-	return []any{&f.id, &f.status, &f.amount, &f.providerRef, &f.providerStatus, &f.attempt, &f.settled, &f.createdAt}
+	return []any{&f.id, &f.status, &f.amount, &f.providerRef, &f.providerStatus, &f.attempt, &f.settled, &f.createdAt, &f.updatedAt, &f.currency}
 }
 
 func (f refundSummaryRow) customerView() map[string]any {
@@ -688,6 +827,8 @@ func (f refundSummaryRow) customerView() map[string]any {
 		"providerRef": f.providerRef.String,
 		"settled":     f.settled.Bool,
 		"createdAt":   f.createdAt.Time,
+		"updatedAt":   f.updatedAt.Time,
+		"currency":    f.currency.String,
 	}
 }
 

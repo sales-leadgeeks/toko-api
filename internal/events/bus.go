@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 
+	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 )
@@ -24,9 +26,8 @@ var ErrPersist = errors.New("events: event not persisted")
 // maxDispatchErrorLen bounds what is stored in domain_events.last_dispatch_error.
 const maxDispatchErrorLen = 2000
 
-// emitDetachedTimeout bounds EmitLogged, which runs detached from the caller's
-// cancellation so a client disconnect cannot drop an event mid-write.
-const emitDetachedTimeout = 15 * time.Second
+// dispatchTimeout bounds DispatchLogged.
+const dispatchTimeout = 15 * time.Second
 
 // EventStore defines the persistence operations required by the event bus.
 // Satisfied by *dbgen.Queries.
@@ -77,6 +78,26 @@ func (b *Bus) EmitForTenant(ctx context.Context, tenantID pgtype.UUID, topic str
 	if b == nil || b.Store == nil {
 		return dbgen.DomainEvent{}, fmt.Errorf("%w: store not configured", ErrPersist)
 	}
+	ev, err := b.Record(ctx, b.Store, tenantID, topic, aggregateID, payload)
+	if err != nil {
+		return ev, err
+	}
+	return ev, b.Dispatch(ctx, ev)
+}
+
+// Inserter stores events. *dbgen.Queries on the caller's transaction is one.
+type Inserter interface {
+	InsertDomainEvent(ctx context.Context, arg dbgen.InsertDomainEventParams) (dbgen.DomainEvent, error)
+}
+
+// Record stores an event through q, the transaction of the change it announces, so
+// that a change is never without its event. The caller passes the event to
+// DispatchLogged after the commit; when the process ends before, the outbox relay
+// dispatches it. On a nil bus it does nothing.
+func (b *Bus) Record(ctx context.Context, q Inserter, tenantID pgtype.UUID, topic string, aggregateID pgtype.UUID, payload any) (dbgen.DomainEvent, error) {
+	if b == nil {
+		return dbgen.DomainEvent{}, nil
+	}
 	topic = strings.TrimSpace(topic)
 	if topic == "" {
 		return dbgen.DomainEvent{}, fmt.Errorf("%w: topic is required", ErrPersist)
@@ -88,7 +109,7 @@ func (b *Bus) EmitForTenant(ctx context.Context, tenantID pgtype.UUID, topic str
 	if err != nil {
 		return dbgen.DomainEvent{}, fmt.Errorf("%w: encode payload: %v", ErrPersist, err)
 	}
-	ev, err := b.Store.InsertDomainEvent(ctx, dbgen.InsertDomainEventParams{
+	ev, err := q.InsertDomainEvent(ctx, dbgen.InsertDomainEventParams{
 		Topic:       topic,
 		AggregateID: aggregateID,
 		Payload:     encoded,
@@ -97,37 +118,59 @@ func (b *Bus) EmitForTenant(ctx context.Context, tenantID pgtype.UUID, topic str
 	if err != nil {
 		return dbgen.DomainEvent{}, fmt.Errorf("%w: %w", ErrPersist, err)
 	}
-	return ev, b.Dispatch(ctx, ev)
+	return ev, nil
 }
 
-// EmitLogged emits the event and logs, rather than returns, any failure, using
-// the logger attached to ctx (zerolog.Ctx). It runs detached from ctx's
-// cancellation (bounded by its own timeout): emitters call it after their
-// business transaction committed, and a client disconnecting at that moment
-// must not cancel the insert or the enqueue halfway.
-func (b *Bus) EmitLogged(ctx context.Context, topic string, aggregateID pgtype.UUID, payload any) {
+// DispatchLogged dispatches recorded events after their transaction committed. A
+// failure is logged and left to the outbox relay. It runs detached from ctx's
+// cancellation: a client that disconnects now must not stop it halfway.
+func (b *Bus) DispatchLogged(ctx context.Context, evs ...dbgen.DomainEvent) {
 	if b == nil {
 		return
 	}
-	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), emitDetachedTimeout)
+	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
 	defer cancel()
-	ev, err := b.Emit(detached, topic, aggregateID, payload)
-	if err == nil {
-		return
+	for _, ev := range evs {
+		if !ev.ID.Valid {
+			continue
+		}
+		evCtx := detached
+		if ev.TenantID.Valid {
+			evCtx = tenant.WithTenant(detached, uuidString(ev.TenantID))
+		}
+		if err := b.Dispatch(evCtx, ev); err != nil {
+			zerolog.Ctx(ctx).Warn().Err(err).
+				Str("topic", ev.Topic).
+				Str("aggregate_id", uuidString(ev.AggregateID)).
+				Str("event_id", uuidString(ev.ID)).
+				Msg("domain event fan-out failed; the outbox relay will retry")
+		}
 	}
-	logger := zerolog.Ctx(ctx)
-	if errors.Is(err, ErrPersist) {
-		logger.Error().Err(err).
-			Str("topic", topic).
-			Str("aggregate_id", uuidString(aggregateID)).
-			Msg("domain event not persisted; downstream notifications are lost")
-		return
+}
+
+// CustomerLookup finds the address of a customer.
+type CustomerLookup interface {
+	GetUserByID(ctx context.Context, id pgtype.UUID) (dbgen.GetUserByIDRow, error)
+}
+
+// AddCustomer adds the customer's id and email to a payload. An order of a guest or
+// of a deleted account has none.
+func AddCustomer(ctx context.Context, q CustomerLookup, payload map[string]any, userID pgtype.UUID) error {
+	if !userID.Valid {
+		return nil
 	}
-	logger.Warn().Err(err).
-		Str("topic", topic).
-		Str("aggregate_id", uuidString(aggregateID)).
-		Str("event_id", uuidString(ev.ID)).
-		Msg("domain event fan-out failed; the outbox relay will retry")
+	payload["userId"] = uuidString(userID)
+	user, err := q.GetUserByID(ctx, userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("load customer: %w", err)
+	}
+	if user.Email != "" {
+		payload["email"] = user.Email
+	}
+	return nil
 }
 
 // Deliver fans out an event that the caller inserted inside its own
@@ -162,10 +205,7 @@ func (b *Bus) Dispatch(ctx context.Context, ev dbgen.DomainEvent) error {
 		}
 	}
 	if joined != nil {
-		msg := joined.Error()
-		if len(msg) > maxDispatchErrorLen {
-			msg = msg[:maxDispatchErrorLen]
-		}
+		msg := common.ErrorText(joined, maxDispatchErrorLen)
 		if recErr := b.Store.RecordDomainEventDispatchFailure(ctx, dbgen.RecordDomainEventDispatchFailureParams{
 			ID:                ev.ID,
 			LastDispatchError: pgtype.Text{String: msg, Valid: true},

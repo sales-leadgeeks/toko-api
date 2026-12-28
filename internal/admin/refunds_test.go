@@ -33,6 +33,14 @@ func (q *refundQuerier) AdminCountRefundNeededPayments(_ context.Context, tenant
 	return q.total, nil
 }
 
+func (*refundQuerier) ListReversedOrders(context.Context, []pgtype.UUID) ([]pgtype.UUID, error) {
+	return nil, nil
+}
+
+func (*refundQuerier) ListReversedPayments(context.Context, []pgtype.UUID) ([]dbgen.ListReversedPaymentsRow, error) {
+	return nil, nil
+}
+
 func (q *refundQuerier) AdminListRefundNeededPayments(_ context.Context, arg dbgen.AdminListRefundNeededPaymentsParams) ([]dbgen.AdminListRefundNeededPaymentsRow, error) {
 	q.listParams = arg
 	return q.rows, nil
@@ -41,14 +49,33 @@ func (q *refundQuerier) AdminListRefundNeededPayments(_ context.Context, arg dbg
 // refundTxStub stands in for one transaction: it records which seam each
 // write went through and whether the tx committed.
 type refundTxStub struct {
-	id        int
-	calls     []string
-	markErr   error
-	eventErr  error
-	row       dbgen.AdminMarkPaymentRefundedRow
-	gotMark   dbgen.AdminMarkPaymentRefundedParams
-	gotEvent  dbgen.InsertPaymentEventParams
-	txOfCalls []int
+	id       int
+	calls    []string
+	markErr  error
+	eventErr error
+	lockErr  error
+	row      dbgen.AdminMarkPaymentRefundedRow
+
+	refundedBefore int64
+	gotMark        dbgen.AdminMarkPaymentRefundedParams
+	gotEvent       dbgen.InsertPaymentEventParams
+	txOfCalls      []int
+}
+
+func (*refundTxStub) GetOrderStatus(context.Context, pgtype.UUID) (dbgen.OrderStatus, error) {
+	return dbgen.OrderStatusCANCELLED, nil
+}
+
+func (*refundTxStub) GetOpenReturnStatus(context.Context, pgtype.UUID) (string, error) {
+	return "", nil
+}
+
+func (*refundTxStub) ListReversedOrders(context.Context, []pgtype.UUID) ([]pgtype.UUID, error) {
+	return nil, nil
+}
+
+func (s *refundTxStub) AdminLockPaymentForRefund(context.Context, dbgen.AdminLockPaymentForRefundParams) (int64, error) {
+	return s.refundedBefore, s.lockErr
 }
 
 func (s *refundTxStub) AdminMarkPaymentRefunded(_ context.Context, arg dbgen.AdminMarkPaymentRefundedParams) (dbgen.AdminMarkPaymentRefundedRow, error) {
@@ -97,7 +124,7 @@ func TestListRefundNeededMapsRowsAndPaginates(t *testing.T) {
 		OrderID:     orderID,
 		OrderNumber: pgtype.Text{String: "ORD-1", Valid: true},
 		Provider:    pgtype.Text{String: "midtrans", Valid: true},
-		Amount:      pgtype.Int8{Int64: 150000, Valid: true},
+		Amount:      150000,
 		OrderStatus: dbgen.OrderStatusCANCELLED,
 		PaidAt:      pgtype.Timestamptz{Time: paidAt, Valid: true},
 		Email:       pgtype.Text{String: "buyer@example.com", Valid: true},
@@ -161,7 +188,7 @@ func TestMarkRefundedUpdatesAndRecordsEventInOneTx(t *testing.T) {
 	payID, payStr := refundPgID(t)
 	orderID, orderStr := refundPgID(t)
 	stub := &refundTxStub{row: dbgen.AdminMarkPaymentRefundedRow{
-		ID: payID, OrderID: orderID, Status: dbgen.PaymentStatusREFUNDED, Amount: pgtype.Int8{Int64: 150000, Valid: true},
+		ID: payID, OrderID: orderID, Status: dbgen.PaymentStatusREFUNDED, RefundedAmount: 150000,
 	}}
 	txr := &txRecorder{stub: stub}
 	h := &OrdersHandler{runRefundTx: txr.run}
@@ -255,14 +282,14 @@ func TestMarkRefundedAuditMetadata(t *testing.T) {
 	payID, payStr := refundPgID(t)
 	orderID, orderStr := refundPgID(t)
 	stub := &refundTxStub{row: dbgen.AdminMarkPaymentRefundedRow{
-		ID: payID, OrderID: orderID, Status: dbgen.PaymentStatusREFUNDED, Amount: pgtype.Int8{Int64: 99000, Valid: true},
+		ID: payID, OrderID: orderID, Status: dbgen.PaymentStatusREFUNDED, RefundedAmount: 99000,
 	}}
 	txr := &txRecorder{stub: stub}
 	h := &OrdersHandler{runRefundTx: txr.run}
 
 	var meta map[string]any
 	router := chi.NewRouter()
-	// Same shape as main.go: carrier outside, the audit middleware (here a
+	// Same shape as internal/app: carrier outside, the audit middleware (here a
 	// recorder calling the MetadataFunc after the handler) inside.
 	router.With(RefundAuditCarrier, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

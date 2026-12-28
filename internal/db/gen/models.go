@@ -374,6 +374,26 @@ type Brand struct {
 	TenantID  pgtype.UUID        `json:"tenant_id"`
 }
 
+type Bundle struct {
+	ID        pgtype.UUID        `json:"id"`
+	TenantID  pgtype.UUID        `json:"tenant_id"`
+	Name      string             `json:"name"`
+	Price     int64              `json:"price"`
+	Active    bool               `json:"active"`
+	StartsAt  pgtype.Timestamptz `json:"starts_at"`
+	EndsAt    pgtype.Timestamptz `json:"ends_at"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt pgtype.Timestamptz `json:"deleted_at"`
+}
+
+type BundleItem struct {
+	BundleID  pgtype.UUID `json:"bundle_id"`
+	VariantID pgtype.UUID `json:"variant_id"`
+	Qty       int32       `json:"qty"`
+	Position  int32       `json:"position"`
+}
+
 type Cart struct {
 	ID                 pgtype.UUID        `json:"id"`
 	UserID             pgtype.UUID        `json:"user_id"`
@@ -383,6 +403,15 @@ type Cart struct {
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
 	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
 	TenantID           pgtype.UUID        `json:"tenant_id"`
+	RemindedAt         pgtype.Timestamptz `json:"reminded_at"`
+}
+
+type CartBundle struct {
+	CartID        pgtype.UUID        `json:"cart_id"`
+	BundleID      pgtype.UUID        `json:"bundle_id"`
+	Qty           int32              `json:"qty"`
+	ShownDiscount int64              `json:"shown_discount"`
+	AddedAt       pgtype.Timestamptz `json:"added_at"`
 }
 
 type CartItem struct {
@@ -429,11 +458,38 @@ type EmailVerification struct {
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
+type Experiment struct {
+	TenantID    pgtype.UUID        `json:"tenant_id"`
+	Key         string             `json:"key"`
+	Status      string             `json:"status"`
+	Description string             `json:"description"`
+	Variants    []byte             `json:"variants"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+type ExperimentExposure struct {
+	TenantID      pgtype.UUID        `json:"tenant_id"`
+	ExperimentKey string             `json:"experiment_key"`
+	Subject       string             `json:"subject"`
+	Variant       string             `json:"variant"`
+	ExposedAt     pgtype.Timestamptz `json:"exposed_at"`
+}
+
 type Favorite struct {
 	UserID    pgtype.UUID        `json:"user_id"`
 	ProductID pgtype.UUID        `json:"product_id"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	TenantID  pgtype.UUID        `json:"tenant_id"`
+}
+
+type FeatureFlag struct {
+	TenantID    pgtype.UUID        `json:"tenant_id"`
+	Key         string             `json:"key"`
+	Enabled     bool               `json:"enabled"`
+	RolloutBps  int32              `json:"rollout_bps"`
+	Description string             `json:"description"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
 type FlashSaleCampaign struct {
@@ -468,6 +524,13 @@ type FlashSaleOrderItem struct {
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 }
 
+type GuestProductView struct {
+	TenantID  pgtype.UUID        `json:"tenant_id"`
+	Visitor   string             `json:"visitor"`
+	ProductID pgtype.UUID        `json:"product_id"`
+	ViewedAt  pgtype.Timestamptz `json:"viewed_at"`
+}
+
 type InventoryReservation struct {
 	ID        pgtype.UUID                `json:"id"`
 	TenantID  pgtype.UUID                `json:"tenant_id"`
@@ -487,6 +550,23 @@ type InvoiceCounter struct {
 	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
 }
 
+type LowStockAlert struct {
+	VariantID pgtype.UUID        `json:"variant_id"`
+	TenantID  pgtype.UUID        `json:"tenant_id"`
+	Stock     int32              `json:"stock"`
+	AlertedAt pgtype.Timestamptz `json:"alerted_at"`
+}
+
+type LoyaltyOrderPoint struct {
+	OrderID   pgtype.UUID        `json:"order_id"`
+	TenantID  pgtype.UUID        `json:"tenant_id"`
+	UserID    pgtype.UUID        `json:"user_id"`
+	Earned    int32              `json:"earned"`
+	Reversed  int32              `json:"reversed"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
 type LoyaltyProfile struct {
 	UserID            pgtype.UUID        `json:"user_id"`
 	Points            int32              `json:"points"`
@@ -496,6 +576,13 @@ type LoyaltyProfile struct {
 	JoinedAt          pgtype.Timestamptz `json:"joined_at"`
 	NextTierThreshold pgtype.Int4        `json:"next_tier_threshold"`
 	NextTierName      pgtype.Text        `json:"next_tier_name"`
+}
+
+type LoyaltyProgram struct {
+	TenantID  pgtype.UUID        `json:"tenant_id"`
+	Enabled   bool               `json:"enabled"`
+	Config    []byte             `json:"config"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
 type LoyaltyReward struct {
@@ -509,24 +596,44 @@ type LoyaltyReward struct {
 }
 
 type LoyaltyTransaction struct {
-	ID            pgtype.UUID        `json:"id"`
-	UserID        pgtype.UUID        `json:"user_id"`
-	Type          string             `json:"type"`
-	Points        int32              `json:"points"`
-	Balance       int32              `json:"balance"`
-	Description   string             `json:"description"`
-	ReferenceID   pgtype.UUID        `json:"reference_id"`
-	ReferenceType pgtype.Text        `json:"reference_type"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	ID                     pgtype.UUID        `json:"id"`
+	UserID                 pgtype.UUID        `json:"user_id"`
+	Type                   string             `json:"type"`
+	Points                 int32              `json:"points"`
+	Balance                int32              `json:"balance"`
+	Description            string             `json:"description"`
+	ReferenceID            pgtype.UUID        `json:"reference_id"`
+	ReferenceType          pgtype.Text        `json:"reference_type"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	IdempotencyKey         pgtype.Text        `json:"idempotency_key"`
+	IdempotencyFingerprint pgtype.Text        `json:"idempotency_fingerprint"`
+}
+
+type MarketingMessage struct {
+	ID       pgtype.UUID        `json:"id"`
+	TenantID pgtype.UUID        `json:"tenant_id"`
+	UserID   pgtype.UUID        `json:"user_id"`
+	Kind     string             `json:"kind"`
+	SentAt   pgtype.Timestamptz `json:"sent_at"`
+}
+
+type MediaDeletion struct {
+	ObjectKey   string             `json:"object_key"`
+	DeleteAfter pgtype.Timestamptz `json:"delete_after"`
 }
 
 type NewsletterSubscriber struct {
-	ID        pgtype.UUID        `json:"id"`
-	TenantID  pgtype.UUID        `json:"tenant_id"`
-	Email     string             `json:"email"`
-	Status    string             `json:"status"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	ID               pgtype.UUID        `json:"id"`
+	TenantID         pgtype.UUID        `json:"tenant_id"`
+	Email            string             `json:"email"`
+	Status           string             `json:"status"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	Locale           string             `json:"locale"`
+	ConfirmTokenHash pgtype.Text        `json:"confirm_token_hash"`
+	ConfirmExpiresAt pgtype.Timestamptz `json:"confirm_expires_at"`
+	ConfirmedAt      pgtype.Timestamptz `json:"confirmed_at"`
+	UnsubscribedAt   pgtype.Timestamptz `json:"unsubscribed_at"`
 }
 
 type Notification struct {
@@ -543,24 +650,34 @@ type Notification struct {
 }
 
 type Order struct {
-	ID                 pgtype.UUID        `json:"id"`
-	UserID             pgtype.UUID        `json:"user_id"`
-	CartID             pgtype.UUID        `json:"cart_id"`
-	Status             OrderStatus        `json:"status"`
-	Currency           string             `json:"currency"`
-	PricingSubtotal    int64              `json:"pricing_subtotal"`
-	PricingDiscount    int64              `json:"pricing_discount"`
-	PricingTax         int64              `json:"pricing_tax"`
-	PricingShipping    int64              `json:"pricing_shipping"`
-	PricingTotal       int64              `json:"pricing_total"`
-	ShippingAddress    []byte             `json:"shipping_address"`
-	ShippingOption     []byte             `json:"shipping_option"`
-	Notes              pgtype.Text        `json:"notes"`
-	CreatedAt          pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
-	AppliedVoucherCode pgtype.Text        `json:"applied_voucher_code"`
-	TenantID           pgtype.UUID        `json:"tenant_id"`
-	OrderNumber        pgtype.Text        `json:"order_number"`
+	ID                     pgtype.UUID        `json:"id"`
+	UserID                 pgtype.UUID        `json:"user_id"`
+	CartID                 pgtype.UUID        `json:"cart_id"`
+	Status                 OrderStatus        `json:"status"`
+	Currency               string             `json:"currency"`
+	PricingSubtotal        int64              `json:"pricing_subtotal"`
+	PricingDiscount        int64              `json:"pricing_discount"`
+	PricingTax             int64              `json:"pricing_tax"`
+	PricingShipping        int64              `json:"pricing_shipping"`
+	PricingTotal           int64              `json:"pricing_total"`
+	ShippingAddress        []byte             `json:"shipping_address"`
+	ShippingOption         []byte             `json:"shipping_option"`
+	Notes                  pgtype.Text        `json:"notes"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+	AppliedVoucherCode     pgtype.Text        `json:"applied_voucher_code"`
+	TenantID               pgtype.UUID        `json:"tenant_id"`
+	OrderNumber            pgtype.Text        `json:"order_number"`
+	IdempotencyKey         pgtype.Text        `json:"idempotency_key"`
+	IdempotencyFingerprint pgtype.Text        `json:"idempotency_fingerprint"`
+}
+
+type OrderBundle struct {
+	OrderID  pgtype.UUID `json:"order_id"`
+	BundleID pgtype.UUID `json:"bundle_id"`
+	Name     string      `json:"name"`
+	Qty      int32       `json:"qty"`
+	Discount int64       `json:"discount"`
 }
 
 type OrderInvoice struct {
@@ -583,6 +700,11 @@ type OrderItem struct {
 	Subtotal  int64       `json:"subtotal"`
 }
 
+type OrderNumberCounter struct {
+	Day       pgtype.Date `json:"day"`
+	LastValue int64       `json:"last_value"`
+}
+
 type OrderProductPair struct {
 	ID         pgtype.UUID        `json:"id"`
 	TenantID   pgtype.UUID        `json:"tenant_id"`
@@ -603,20 +725,21 @@ type PasswordReset struct {
 }
 
 type Payment struct {
-	ID              pgtype.UUID        `json:"id"`
-	OrderID         pgtype.UUID        `json:"order_id"`
-	Provider        pgtype.Text        `json:"provider"`
-	Status          PaymentStatus      `json:"status"`
-	ProviderPayload []byte             `json:"provider_payload"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
-	Channel         pgtype.Text        `json:"channel"`
-	IntentToken     pgtype.Text        `json:"intent_token"`
-	RedirectUrl     pgtype.Text        `json:"redirect_url"`
-	Amount          pgtype.Int8        `json:"amount"`
-	ExpiresAt       pgtype.Timestamptz `json:"expires_at"`
-	TenantID        pgtype.UUID        `json:"tenant_id"`
-	RefundedAmount  int64              `json:"refunded_amount"`
+	ID                pgtype.UUID        `json:"id"`
+	OrderID           pgtype.UUID        `json:"order_id"`
+	Provider          pgtype.Text        `json:"provider"`
+	Status            PaymentStatus      `json:"status"`
+	ProviderPayload   []byte             `json:"provider_payload"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	Channel           pgtype.Text        `json:"channel"`
+	IntentToken       pgtype.Text        `json:"intent_token"`
+	RedirectUrl       pgtype.Text        `json:"redirect_url"`
+	Amount            pgtype.Int8        `json:"amount"`
+	ExpiresAt         pgtype.Timestamptz `json:"expires_at"`
+	TenantID          pgtype.UUID        `json:"tenant_id"`
+	RefundedAmount    int64              `json:"refunded_amount"`
+	ProviderReference pgtype.Text        `json:"provider_reference"`
 }
 
 type PaymentEvent struct {
@@ -652,6 +775,13 @@ type Plan struct {
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 }
 
+type PrivacyPreferenceChange struct {
+	ID          pgtype.UUID        `json:"id"`
+	UserID      pgtype.UUID        `json:"user_id"`
+	Preferences []byte             `json:"preferences"`
+	ChangedAt   pgtype.Timestamptz `json:"changed_at"`
+}
+
 type Product struct {
 	ID                 pgtype.UUID        `json:"id"`
 	Title              string             `json:"title"`
@@ -670,6 +800,9 @@ type Product struct {
 	SearchVector       interface{}        `json:"search_vector"`
 	Status             string             `json:"status"`
 	LowStockThreshold  pgtype.Int4        `json:"low_stock_threshold"`
+	WeightGram         pgtype.Int4        `json:"weight_gram"`
+	FirstPublishedAt   pgtype.Timestamptz `json:"first_published_at"`
+	SearchVersion      pgtype.Int2        `json:"search_version"`
 	SearchVectorSimple interface{}        `json:"search_vector_simple"`
 }
 
@@ -709,10 +842,22 @@ type ProductAlertSubscription struct {
 }
 
 type ProductImage struct {
-	ID        pgtype.UUID `json:"id"`
+	ID           pgtype.UUID `json:"id"`
+	ProductID    pgtype.UUID `json:"product_id"`
+	Url          string      `json:"url"`
+	SortOrder    int32       `json:"sort_order"`
+	AltText      string      `json:"alt_text"`
+	Width        pgtype.Int4 `json:"width"`
+	Height       pgtype.Int4 `json:"height"`
+	Variants     []byte      `json:"variants"`
+	StorageFiles []string    `json:"storage_files"`
+}
+
+type ProductPriceTier struct {
 	ProductID pgtype.UUID `json:"product_id"`
-	Url       string      `json:"url"`
-	SortOrder int32       `json:"sort_order"`
+	TenantID  pgtype.UUID `json:"tenant_id"`
+	MinQty    int32       `json:"min_qty"`
+	UnitPrice int64       `json:"unit_price"`
 }
 
 type ProductQuestion struct {
@@ -727,6 +872,14 @@ type ProductQuestion struct {
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 	TenantID     pgtype.UUID        `json:"tenant_id"`
+}
+
+type ProductRating struct {
+	ProductID pgtype.UUID   `json:"product_id"`
+	TenantID  pgtype.UUID   `json:"tenant_id"`
+	Reviews   int32         `json:"reviews"`
+	Stars     int64         `json:"stars"`
+	Average   pgtype.Float8 `json:"average"`
 }
 
 type ProductSale struct {
@@ -751,6 +904,15 @@ type ProductVariant struct {
 	Stock      int32       `json:"stock"`
 	Attributes []byte      `json:"attributes"`
 	TenantID   pgtype.UUID `json:"tenant_id"`
+	WeightGram pgtype.Int4 `json:"weight_gram"`
+}
+
+type ProductViewPair struct {
+	TenantID   pgtype.UUID        `json:"tenant_id"`
+	ProductIDA pgtype.UUID        `json:"product_id_a"`
+	ProductIDB pgtype.UUID        `json:"product_id_b"`
+	PairCount  int32              `json:"pair_count"`
+	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
 }
 
 type PushPreference struct {
@@ -800,6 +962,25 @@ type QuotaCounter struct {
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
+type Referral struct {
+	ID         pgtype.UUID        `json:"id"`
+	TenantID   pgtype.UUID        `json:"tenant_id"`
+	ReferrerID pgtype.UUID        `json:"referrer_id"`
+	RefereeID  pgtype.UUID        `json:"referee_id"`
+	Status     string             `json:"status"`
+	Reason     pgtype.Text        `json:"reason"`
+	OrderID    pgtype.UUID        `json:"order_id"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	SettledAt  pgtype.Timestamptz `json:"settled_at"`
+}
+
+type ReferralCode struct {
+	TenantID  pgtype.UUID        `json:"tenant_id"`
+	UserID    pgtype.UUID        `json:"user_id"`
+	Code      string             `json:"code"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
 type Refund struct {
 	ID             pgtype.UUID        `json:"id"`
 	TenantID       pgtype.UUID        `json:"tenant_id"`
@@ -832,14 +1013,61 @@ type Return struct {
 }
 
 type Review struct {
-	ID        pgtype.UUID        `json:"id"`
-	ProductID pgtype.UUID        `json:"product_id"`
+	ID           pgtype.UUID        `json:"id"`
+	ProductID    pgtype.UUID        `json:"product_id"`
+	UserID       pgtype.UUID        `json:"user_id"`
+	Rating       int32              `json:"rating"`
+	Comment      pgtype.Text        `json:"comment"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	TenantID     pgtype.UUID        `json:"tenant_id"`
+	HelpfulCount int32              `json:"helpful_count"`
+}
+
+type ReviewPhoto struct {
+	ID           pgtype.UUID        `json:"id"`
+	ReviewID     pgtype.UUID        `json:"review_id"`
+	Position     int32              `json:"position"`
+	Url          string             `json:"url"`
+	Width        int32              `json:"width"`
+	Height       int32              `json:"height"`
+	Variants     []byte             `json:"variants"`
+	StorageFiles []string           `json:"storage_files"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+}
+
+type ReviewVote struct {
+	ReviewID  pgtype.UUID        `json:"review_id"`
 	UserID    pgtype.UUID        `json:"user_id"`
-	Rating    int32              `json:"rating"`
-	Comment   pgtype.Text        `json:"comment"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	TenantID  pgtype.UUID        `json:"tenant_id"`
+}
+
+type SavedSearch struct {
+	ID              pgtype.UUID        `json:"id"`
+	TenantID        pgtype.UUID        `json:"tenant_id"`
+	UserID          pgtype.UUID        `json:"user_id"`
+	Name            string             `json:"name"`
+	Filters         []byte             `json:"filters"`
+	AlertEnabled    bool               `json:"alert_enabled"`
+	AlertCheckedAt  pgtype.Timestamptz `json:"alert_checked_at"`
+	AlertNotifiedAt pgtype.Timestamptz `json:"alert_notified_at"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	LastUsedAt      pgtype.Timestamptz `json:"last_used_at"`
+}
+
+type SearchHistory struct {
+	TenantID   pgtype.UUID        `json:"tenant_id"`
+	UserID     pgtype.UUID        `json:"user_id"`
+	Query      string             `json:"query"`
+	SearchedAt pgtype.Timestamptz `json:"searched_at"`
+}
+
+type SearchQueryVisitor struct {
+	TenantID   pgtype.UUID        `json:"tenant_id"`
+	Query      string             `json:"query"`
+	Visitor    string             `json:"visitor"`
+	Searches   int32              `json:"searches"`
+	SearchedAt pgtype.Timestamptz `json:"searched_at"`
 }
 
 type Session struct {
@@ -850,6 +1078,13 @@ type Session struct {
 	Ip           pgtype.Text        `json:"ip"`
 	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	LastUsedAt   pgtype.Timestamptz `json:"last_used_at"`
+}
+
+type SessionUsedToken struct {
+	TokenHash string             `json:"token_hash"`
+	SessionID pgtype.UUID        `json:"session_id"`
+	UsedAt    pgtype.Timestamptz `json:"used_at"`
 }
 
 type Shipment struct {
@@ -904,15 +1139,17 @@ type SupportMessage struct {
 }
 
 type SupportTicket struct {
-	ID        pgtype.UUID        `json:"id"`
-	TenantID  pgtype.UUID        `json:"tenant_id"`
-	UserID    pgtype.UUID        `json:"user_id"`
-	OrderID   pgtype.UUID        `json:"order_id"`
-	Subject   string             `json:"subject"`
-	Status    string             `json:"status"`
-	Priority  string             `json:"priority"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	ID             pgtype.UUID        `json:"id"`
+	TenantID       pgtype.UUID        `json:"tenant_id"`
+	UserID         pgtype.UUID        `json:"user_id"`
+	OrderID        pgtype.UUID        `json:"order_id"`
+	Subject        string             `json:"subject"`
+	Status         string             `json:"status"`
+	Priority       string             `json:"priority"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	CustomerReadAt pgtype.Timestamptz `json:"customer_read_at"`
+	StaffReadAt    pgtype.Timestamptz `json:"staff_read_at"`
 }
 
 type Tenant struct {
@@ -953,6 +1190,8 @@ type User struct {
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 	Phone           pgtype.Text        `json:"phone"`
 	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
+	Locale          string             `json:"locale"`
+	TokensValidFrom pgtype.Timestamptz `json:"tokens_valid_from"`
 }
 
 type UserPrivacyPreference struct {
@@ -964,6 +1203,7 @@ type UserPrivacyPreference struct {
 	DataProcessing    bool               `json:"data_processing"`
 	AnalyticsTracking bool               `json:"analytics_tracking"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	CartReminders     bool               `json:"cart_reminders"`
 }
 
 type UserProductView struct {
@@ -986,6 +1226,23 @@ type UserRecommendationCache struct {
 	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+}
+
+type UserRecoveryCode struct {
+	UserID   pgtype.UUID        `json:"user_id"`
+	CodeHash string             `json:"code_hash"`
+	UsedAt   pgtype.Timestamptz `json:"used_at"`
+}
+
+type UserTwoFactor struct {
+	UserID         pgtype.UUID        `json:"user_id"`
+	Secret         []byte             `json:"secret"`
+	SetupExpiresAt pgtype.Timestamptz `json:"setup_expires_at"`
+	EnabledAt      pgtype.Timestamptz `json:"enabled_at"`
+	LastStep       int64              `json:"last_step"`
+	Failures       int32              `json:"failures"`
+	FailuresSince  pgtype.Timestamptz `json:"failures_since"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 }
 
 type Voucher struct {
@@ -1011,12 +1268,14 @@ type Voucher struct {
 }
 
 type VoucherUsage struct {
-	ID        pgtype.UUID        `json:"id"`
-	VoucherID pgtype.UUID        `json:"voucher_id"`
-	UserID    pgtype.UUID        `json:"user_id"`
-	OrderID   pgtype.UUID        `json:"order_id"`
-	UsedAt    pgtype.Timestamptz `json:"used_at"`
-	Amount    int64              `json:"amount"`
+	ID         pgtype.UUID        `json:"id"`
+	VoucherID  pgtype.UUID        `json:"voucher_id"`
+	UserID     pgtype.UUID        `json:"user_id"`
+	OrderID    pgtype.UUID        `json:"order_id"`
+	UsedAt     pgtype.Timestamptz `json:"used_at"`
+	Amount     int64              `json:"amount"`
+	Status     string             `json:"status"`
+	ReleasedAt pgtype.Timestamptz `json:"released_at"`
 }
 
 type WebhookDelivery struct {

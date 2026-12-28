@@ -77,7 +77,7 @@ func (cl HTTPClient) Do(ctx context.Context, req *http.Request) (*http.Response,
 		}
 		attemptReq, err := cloneRequestWithContext(ctx, req, originalBody)
 		if err != nil {
-			breaker.Report(ctx, false)
+			breaker.Release()
 			return nil, err
 		}
 		evt := logger.Debug().Str("target", target).Str("host", host).Int("attempt", attempt)
@@ -101,7 +101,12 @@ func (cl HTTPClient) Do(ctx context.Context, req *http.Request) (*http.Response,
 		} else {
 			lastErr = err
 		}
-		breaker.Report(ctx, false)
+		if errors.Is(ctx.Err(), context.Canceled) {
+			// The caller went away; the failure is not the dependency's.
+			breaker.Release()
+		} else {
+			breaker.Report(ctx, false)
+		}
 		failureEvt := logger.Warn().Str("target", target).Str("host", host).Int("attempt", attempt).Err(redactURLError(lastErr))
 		if traceID != "" {
 			failureEvt = failureEvt.Str("trace_id", traceID)
@@ -146,9 +151,14 @@ func (cl HTTPClient) doOnce(ctx context.Context, req *http.Request) (*http.Respo
 	} else {
 		callCtx, cancel = context.WithCancel(ctx)
 	}
-	defer cancel()
-	req = req.WithContext(callCtx)
-	return cl.Client.Do(req)
+	resp, err := cl.Client.Do(req.WithContext(callCtx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	// The deadline also covers reading the body, so it ends with Close.
+	resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
 }
 
 func ensureReplayableBody(req *http.Request) ([]byte, error) {

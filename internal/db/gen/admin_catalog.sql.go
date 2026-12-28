@@ -11,6 +11,38 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const adminCountInventory = `-- name: AdminCountInventory :one
+SELECT COUNT(*)
+FROM product_variants v
+JOIN products p ON p.id = v.product_id
+WHERE p.tenant_id = $1
+  AND ($2::text IS NULL OR p.title ILIKE '%' || $2::text || '%' OR v.sku ILIKE '%' || $2::text || '%')
+  AND ($3::text IS NULL OR $3::text = (CASE
+        WHEN v.stock <= 0 THEN 'out'
+        WHEN v.stock <= COALESCE(p.low_stock_threshold, $4::int) THEN 'low'
+        ELSE 'in'
+    END))
+`
+
+type AdminCountInventoryParams struct {
+	TenantID         pgtype.UUID `json:"tenant_id"`
+	Search           pgtype.Text `json:"search"`
+	StockStatus      pgtype.Text `json:"stock_status"`
+	DefaultThreshold int32       `json:"default_threshold"`
+}
+
+func (q *Queries) AdminCountInventory(ctx context.Context, arg AdminCountInventoryParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminCountInventory,
+		arg.TenantID,
+		arg.Search,
+		arg.StockStatus,
+		arg.DefaultThreshold,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const adminCountProducts = `-- name: AdminCountProducts :one
 
 
@@ -34,10 +66,14 @@ WITH base AS (
            b.id   AS brand_id,
            b.name AS brand_name,
            b.slug AS brand_slug,
-           COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS total_stock,
-           COALESCE((SELECT COUNT(*) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS variant_count,
-           (SELECT v.sku FROM product_variants v WHERE v.product_id = p.id ORDER BY v.sku NULLS LAST LIMIT 1) AS primary_sku
+           COALESCE(v.total_stock, 0)::int AS total_stock,
+           COALESCE(v.variant_count, 0)::int AS variant_count,
+           COALESCE(v.primary_sku, '')::text AS primary_sku
     FROM products p
+    LEFT JOIN (
+        SELECT x.product_id, LEAST(SUM(x.stock), 2147483647) AS total_stock, COUNT(*) AS variant_count, MIN(x.sku)::text AS primary_sku
+        FROM product_variants x WHERE x.tenant_id = $2 GROUP BY x.product_id
+    ) v ON v.product_id = p.id
     LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
     LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
     WHERE p.tenant_id = $2
@@ -183,7 +219,7 @@ func (q *Queries) AdminCreateCategory(ctx context.Context, arg AdminCreateCatego
 }
 
 const adminCreateProduct = `-- name: AdminCreateProduct :one
-INSERT INTO products (title, slug, brand_id, category_id, price, compare_at, in_stock, thumbnail, badges, description, tenant_id, status, low_stock_threshold)
+INSERT INTO products (title, slug, brand_id, category_id, price, compare_at, in_stock, thumbnail, badges, description, tenant_id, status, low_stock_threshold, weight_gram)
 VALUES (
     $1,
     $2,
@@ -197,7 +233,8 @@ VALUES (
     $10,
     $11,
     $12,
-    $13
+    $13,
+    $14
 )
 RETURNING id
 `
@@ -216,6 +253,7 @@ type AdminCreateProductParams struct {
 	TenantID          pgtype.UUID `json:"tenant_id"`
 	Status            string      `json:"status"`
 	LowStockThreshold pgtype.Int4 `json:"low_stock_threshold"`
+	WeightGram        pgtype.Int4 `json:"weight_gram"`
 }
 
 func (q *Queries) AdminCreateProduct(ctx context.Context, arg AdminCreateProductParams) (pgtype.UUID, error) {
@@ -233,6 +271,7 @@ func (q *Queries) AdminCreateProduct(ctx context.Context, arg AdminCreateProduct
 		arg.TenantID,
 		arg.Status,
 		arg.LowStockThreshold,
+		arg.WeightGram,
 	)
 	var id pgtype.UUID
 	err := row.Scan(&id)
@@ -305,26 +344,6 @@ func (q *Queries) AdminDeleteProductSpecs(ctx context.Context, arg AdminDeletePr
 	return err
 }
 
-const adminDeleteProductVariant = `-- name: AdminDeleteProductVariant :execrows
-DELETE FROM product_variants
-WHERE product_variants.id = $1 AND product_id = $2
-  AND EXISTS (SELECT 1 FROM products WHERE products.id = $2 AND products.tenant_id = $3)
-`
-
-type AdminDeleteProductVariantParams struct {
-	ID        pgtype.UUID `json:"id"`
-	ProductID pgtype.UUID `json:"product_id"`
-	TenantID  pgtype.UUID `json:"tenant_id"`
-}
-
-func (q *Queries) AdminDeleteProductVariant(ctx context.Context, arg AdminDeleteProductVariantParams) (int64, error) {
-	result, err := q.db.Exec(ctx, adminDeleteProductVariant, arg.ID, arg.ProductID, arg.TenantID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const adminExportProductPage = `-- name: AdminExportProductPage :many
 WITH base AS (
     SELECT p.id,
@@ -346,7 +365,7 @@ WITH base AS (
            b.id   AS brand_id,
            b.name AS brand_name,
            b.slug AS brand_slug,
-           COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS total_stock,
+           (SELECT LEAST(COALESCE(SUM(v.stock), 0), 2147483647) FROM product_variants v WHERE v.product_id = p.id)::int AS total_stock,
            COALESCE((SELECT COUNT(*) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS variant_count,
            (SELECT v.sku FROM product_variants v WHERE v.product_id = p.id ORDER BY v.sku NULLS LAST LIMIT 1) AS primary_sku
     FROM products p
@@ -494,8 +513,38 @@ func (q *Queries) AdminExportProductPage(ctx context.Context, arg AdminExportPro
 	return items, nil
 }
 
+const adminFollowProductPrice = `-- name: AdminFollowProductPrice :exec
+UPDATE product_variants v SET price = $1
+FROM (
+  SELECT x.id FROM product_variants x
+  WHERE x.product_id = $2 AND x.tenant_id = $3
+    AND (x.price = $4 OR NOT EXISTS (SELECT 1 FROM product_variants y WHERE y.product_id = x.product_id AND y.id <> x.id))
+  ORDER BY x.id FOR NO KEY UPDATE
+) same
+WHERE v.id = same.id
+`
+
+type AdminFollowProductPriceParams struct {
+	NewPrice  int64       `json:"new_price"`
+	ProductID pgtype.UUID `json:"product_id"`
+	TenantID  pgtype.UUID `json:"tenant_id"`
+	OldPrice  int64       `json:"old_price"`
+}
+
+// Gives the variants that cost what the product did the new price of the product, and an
+// only variant in any case. The cart charges the price of the variant.
+func (q *Queries) AdminFollowProductPrice(ctx context.Context, arg AdminFollowProductPriceParams) error {
+	_, err := q.db.Exec(ctx, adminFollowProductPrice,
+		arg.NewPrice,
+		arg.ProductID,
+		arg.TenantID,
+		arg.OldPrice,
+	)
+	return err
+}
+
 const adminGetPrimaryVariant = `-- name: AdminGetPrimaryVariant :one
-SELECT id, product_id, sku, price, stock, attributes, tenant_id
+SELECT id, product_id, sku, price, stock, attributes, tenant_id, weight_gram
 FROM product_variants
 WHERE product_id = $1
   AND EXISTS (SELECT 1 FROM products WHERE products.id = $1 AND products.tenant_id = $2)
@@ -519,6 +568,7 @@ func (q *Queries) AdminGetPrimaryVariant(ctx context.Context, arg AdminGetPrimar
 		&i.Stock,
 		&i.Attributes,
 		&i.TenantID,
+		&i.WeightGram,
 	)
 	return i, err
 }
@@ -539,12 +589,13 @@ SELECT p.id,
        c.name AS category_name,
        b.id   AS brand_id,
        b.name AS brand_name,
-       COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock,
+       (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = p.id)::int AS total_stock,
        COALESCE((SELECT COUNT(*) FROM product_variants WHERE product_id = p.id), 0)::int AS variant_count,
        p.status,
        p.low_stock_threshold,
        c.slug AS category_slug,
-       b.slug AS brand_slug
+       b.slug AS brand_slug,
+       p.weight_gram
 FROM products p
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
@@ -580,6 +631,7 @@ type AdminGetProductRow struct {
 	LowStockThreshold pgtype.Int4        `json:"low_stock_threshold"`
 	CategorySlug      pgtype.Text        `json:"category_slug"`
 	BrandSlug         pgtype.Text        `json:"brand_slug"`
+	WeightGram        pgtype.Int4        `json:"weight_gram"`
 }
 
 func (q *Queries) AdminGetProduct(ctx context.Context, arg AdminGetProductParams) (AdminGetProductRow, error) {
@@ -607,6 +659,7 @@ func (q *Queries) AdminGetProduct(ctx context.Context, arg AdminGetProductParams
 		&i.LowStockThreshold,
 		&i.CategorySlug,
 		&i.BrandSlug,
+		&i.WeightGram,
 	)
 	return i, err
 }
@@ -628,23 +681,31 @@ func (q *Queries) AdminGetProductIDBySlug(ctx context.Context, arg AdminGetProdu
 }
 
 const adminInsertProductImage = `-- name: AdminInsertProductImage :exec
+WITH product AS (
+  SELECT p.id FROM products p WHERE p.id = $3 AND p.tenant_id = $4
+), moved AS (
+  UPDATE product_images i SET sort_order = $2
+  FROM product WHERE i.product_id = product.id AND i.url = $1
+  RETURNING i.id
+)
 INSERT INTO product_images (product_id, url, sort_order)
-SELECT $1, $2, $3
-WHERE EXISTS (SELECT 1 FROM products WHERE products.id = $1 AND products.tenant_id = $4)
+SELECT product.id, $1, $2 FROM product
+WHERE NOT EXISTS (SELECT 1 FROM moved)
 `
 
 type AdminInsertProductImageParams struct {
-	ProductID pgtype.UUID `json:"product_id"`
 	Url       string      `json:"url"`
 	SortOrder int32       `json:"sort_order"`
+	ProductID pgtype.UUID `json:"product_id"`
 	TenantID  pgtype.UUID `json:"tenant_id"`
 }
 
+// Puts an address at a position, using the row it already has.
 func (q *Queries) AdminInsertProductImage(ctx context.Context, arg AdminInsertProductImageParams) error {
 	_, err := q.db.Exec(ctx, adminInsertProductImage,
-		arg.ProductID,
 		arg.Url,
 		arg.SortOrder,
+		arg.ProductID,
 		arg.TenantID,
 	)
 	return err
@@ -674,9 +735,9 @@ func (q *Queries) AdminInsertProductSpec(ctx context.Context, arg AdminInsertPro
 }
 
 const adminInsertProductVariant = `-- name: AdminInsertProductVariant :one
-INSERT INTO product_variants (product_id, sku, price, stock, attributes)
-SELECT $1, $2, $3, $4, $5
-WHERE EXISTS (SELECT 1 FROM products WHERE products.id = $1 AND products.tenant_id = $6)
+INSERT INTO product_variants (product_id, sku, price, stock, attributes, weight_gram)
+SELECT $1, $2, $3, $4, $5, $6::int
+WHERE EXISTS (SELECT 1 FROM products WHERE products.id = $1 AND products.tenant_id = $7)
 RETURNING id
 `
 
@@ -686,6 +747,7 @@ type AdminInsertProductVariantParams struct {
 	Price      int64       `json:"price"`
 	Stock      int32       `json:"stock"`
 	Attributes []byte      `json:"attributes"`
+	WeightGram pgtype.Int4 `json:"weight_gram"`
 	TenantID   pgtype.UUID `json:"tenant_id"`
 }
 
@@ -696,6 +758,7 @@ func (q *Queries) AdminInsertProductVariant(ctx context.Context, arg AdminInsert
 		arg.Price,
 		arg.Stock,
 		arg.Attributes,
+		arg.WeightGram,
 		arg.TenantID,
 	)
 	var id pgtype.UUID
@@ -802,6 +865,84 @@ func (q *Queries) AdminListCategories(ctx context.Context, tenantID pgtype.UUID)
 	return items, nil
 }
 
+const adminListInventory = `-- name: AdminListInventory :many
+SELECT i.id, i.product_id, i.sku, i.price, i.stock, i.title, i.threshold, i.stock_status
+FROM (
+    SELECT v.id, v.product_id, v.sku, v.price, v.stock, p.title,
+           COALESCE(p.low_stock_threshold, $1::int)::int AS threshold,
+           (CASE
+                WHEN v.stock <= 0 THEN 'out'
+                WHEN v.stock <= COALESCE(p.low_stock_threshold, $1::int) THEN 'low'
+                ELSE 'in'
+            END)::text AS stock_status
+    FROM product_variants v
+    JOIN products p ON p.id = v.product_id
+    WHERE p.tenant_id = $2
+      AND ($3::text IS NULL OR p.title ILIKE '%' || $3::text || '%' OR v.sku ILIKE '%' || $3::text || '%')
+) i
+WHERE $4::text IS NULL OR i.stock_status = $4::text
+ORDER BY i.title, i.sku, i.id
+LIMIT $6::int OFFSET $5::int
+`
+
+type AdminListInventoryParams struct {
+	DefaultThreshold int32       `json:"default_threshold"`
+	TenantID         pgtype.UUID `json:"tenant_id"`
+	Search           pgtype.Text `json:"search"`
+	StockStatus      pgtype.Text `json:"stock_status"`
+	OffsetValue      int32       `json:"offset_value"`
+	LimitValue       pgtype.Int4 `json:"limit_value"`
+}
+
+type AdminListInventoryRow struct {
+	ID          pgtype.UUID `json:"id"`
+	ProductID   pgtype.UUID `json:"product_id"`
+	Sku         pgtype.Text `json:"sku"`
+	Price       int64       `json:"price"`
+	Stock       int32       `json:"stock"`
+	Title       string      `json:"title"`
+	Threshold   int32       `json:"threshold"`
+	StockStatus string      `json:"stock_status"`
+}
+
+// Every variant with its stock status (catalog.StockStatus). Without a limit it
+// lists all of them, as clients from before the paging expect.
+func (q *Queries) AdminListInventory(ctx context.Context, arg AdminListInventoryParams) ([]AdminListInventoryRow, error) {
+	rows, err := q.db.Query(ctx, adminListInventory,
+		arg.DefaultThreshold,
+		arg.TenantID,
+		arg.Search,
+		arg.StockStatus,
+		arg.OffsetValue,
+		arg.LimitValue,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminListInventoryRow
+	for rows.Next() {
+		var i AdminListInventoryRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProductID,
+			&i.Sku,
+			&i.Price,
+			&i.Stock,
+			&i.Title,
+			&i.Threshold,
+			&i.StockStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const adminListProducts = `-- name: AdminListProducts :many
 WITH base AS (
     SELECT p.id,
@@ -823,10 +964,14 @@ WITH base AS (
            b.id   AS brand_id,
            b.name AS brand_name,
            b.slug AS brand_slug,
-           COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS total_stock,
-           COALESCE((SELECT COUNT(*) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS variant_count,
-           (SELECT v.sku FROM product_variants v WHERE v.product_id = p.id ORDER BY v.sku NULLS LAST LIMIT 1) AS primary_sku
+           COALESCE(v.total_stock, 0)::int AS total_stock,
+           COALESCE(v.variant_count, 0)::int AS variant_count,
+           COALESCE(v.primary_sku, '')::text AS primary_sku
     FROM products p
+    LEFT JOIN (
+        SELECT x.product_id, LEAST(SUM(x.stock), 2147483647) AS total_stock, COUNT(*) AS variant_count, MIN(x.sku)::text AS primary_sku
+        FROM product_variants x WHERE x.tenant_id = $5 GROUP BY x.product_id
+    ) v ON v.product_id = p.id
     LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
     LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
     WHERE p.tenant_id = $5
@@ -901,7 +1046,7 @@ type AdminListProductsRow struct {
 	BrandName         pgtype.Text        `json:"brand_name"`
 	TotalStock        int32              `json:"total_stock"`
 	VariantCount      int32              `json:"variant_count"`
-	PrimarySku        pgtype.Text        `json:"primary_sku"`
+	PrimarySku        string             `json:"primary_sku"`
 	StockStatus       string             `json:"stock_status"`
 }
 
@@ -959,18 +1104,81 @@ func (q *Queries) AdminListProducts(ctx context.Context, arg AdminListProductsPa
 	return items, nil
 }
 
-const adminReplaceProductImages = `-- name: AdminReplaceProductImages :exec
-DELETE FROM product_images WHERE product_id = $1
-  AND EXISTS (SELECT 1 FROM products WHERE products.id = $1 AND products.tenant_id = $2)
+const adminLockProductPrice = `-- name: AdminLockProductPrice :one
+SELECT price FROM products WHERE id = $1 AND tenant_id = $2 FOR NO KEY UPDATE
 `
 
-type AdminReplaceProductImagesParams struct {
+type AdminLockProductPriceParams struct {
+	ID       pgtype.UUID `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) AdminLockProductPrice(ctx context.Context, arg AdminLockProductPriceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminLockProductPrice, arg.ID, arg.TenantID)
+	var price int64
+	err := row.Scan(&price)
+	return price, err
+}
+
+const adminLockVariantStock = `-- name: AdminLockVariantStock :one
+SELECT stock, sku, attributes FROM product_variants
+WHERE id = $1 AND product_id = $2 AND tenant_id = $3
+FOR NO KEY UPDATE
+`
+
+type AdminLockVariantStockParams struct {
+	ID        pgtype.UUID `json:"id"`
 	ProductID pgtype.UUID `json:"product_id"`
 	TenantID  pgtype.UUID `json:"tenant_id"`
 }
 
+type AdminLockVariantStockRow struct {
+	Stock      int32       `json:"stock"`
+	Sku        pgtype.Text `json:"sku"`
+	Attributes []byte      `json:"attributes"`
+}
+
+func (q *Queries) AdminLockVariantStock(ctx context.Context, arg AdminLockVariantStockParams) (AdminLockVariantStockRow, error) {
+	row := q.db.QueryRow(ctx, adminLockVariantStock, arg.ID, arg.ProductID, arg.TenantID)
+	var i AdminLockVariantStockRow
+	err := row.Scan(&i.Stock, &i.Sku, &i.Attributes)
+	return i, err
+}
+
+const adminReplaceProductImages = `-- name: AdminReplaceProductImages :exec
+DELETE FROM product_images WHERE product_id = $1
+  AND url <> ALL($2::text[])
+  AND EXISTS (SELECT 1 FROM products WHERE products.id = $1 AND products.tenant_id = $3)
+`
+
+type AdminReplaceProductImagesParams struct {
+	ProductID pgtype.UUID `json:"product_id"`
+	Urls      []string    `json:"urls"`
+	TenantID  pgtype.UUID `json:"tenant_id"`
+}
+
+// Deletes the images whose address is not in the new list. An uploaded image that
+// is still in the list keeps its row, and with it its files.
 func (q *Queries) AdminReplaceProductImages(ctx context.Context, arg AdminReplaceProductImagesParams) error {
-	_, err := q.db.Exec(ctx, adminReplaceProductImages, arg.ProductID, arg.TenantID)
+	_, err := q.db.Exec(ctx, adminReplaceProductImages, arg.ProductID, arg.Urls, arg.TenantID)
+	return err
+}
+
+const adminSetProductSlug = `-- name: AdminSetProductSlug :exec
+UPDATE products SET slug = $1, updated_at = now()
+WHERE id = $2 AND tenant_id = $3 AND slug <> $1
+`
+
+type AdminSetProductSlugParams struct {
+	Slug     string      `json:"slug"`
+	ID       pgtype.UUID `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+// Apart from AdminUpdateProduct: naming a column of a unique key locks the row against
+// everybody who refers to it, such as a checkout.
+func (q *Queries) AdminSetProductSlug(ctx context.Context, arg AdminSetProductSlugParams) error {
+	_, err := q.db.Exec(ctx, adminSetProductSlug, arg.Slug, arg.ID, arg.TenantID)
 	return err
 }
 
@@ -992,64 +1200,66 @@ func (q *Queries) AdminSetProductStockFlag(ctx context.Context, arg AdminSetProd
 	return err
 }
 
+const adminStockDifferedBy = `-- name: AdminStockDifferedBy :one
+SELECT EXISTS (
+  SELECT 1 FROM (
+    SELECT sum(moved.qty) OVER (ORDER BY moved.at DESC, moved.id DESC, moved.qty) AS net
+    FROM (
+      SELECT r.id, r.created_at AS at, r.qty
+      FROM inventory_reservations r
+      WHERE r.tenant_id = $1 AND r.variant_id = $2
+        AND r.created_at > now() - interval '12 hours'
+      UNION ALL
+      SELECT r.id, r.updated_at, -r.qty
+      FROM inventory_reservations r
+      WHERE r.tenant_id = $1 AND r.variant_id = $2
+        AND r.status IN ('RELEASED', 'EXPIRED') AND r.updated_at > now() - interval '12 hours'
+        AND r.created_at > now() - interval '30 days' -- for the index
+    ) moved
+  ) back
+  WHERE back.net = $3::bigint
+)::boolean AS differed
+`
+
+type AdminStockDifferedByParams struct {
+	TenantID  pgtype.UUID `json:"tenant_id"`
+	VariantID pgtype.UUID `json:"variant_id"`
+	Qty       int64       `json:"qty"`
+}
+
+// Whether the stock of a variant was qty higher (or lower, below zero) at some moment of
+// the last 12 hours, going back over what orders took and gave back since.
+func (q *Queries) AdminStockDifferedBy(ctx context.Context, arg AdminStockDifferedByParams) (bool, error) {
+	row := q.db.QueryRow(ctx, adminStockDifferedBy, arg.TenantID, arg.VariantID, arg.Qty)
+	var differed bool
+	err := row.Scan(&differed)
+	return differed, err
+}
+
 const adminStockStatusCounts = `-- name: AdminStockStatusCounts :one
-WITH base AS (
-    SELECT p.id,
-           p.title,
-           p.slug,
-           p.status,
-           p.price,
-           p.compare_at,
-           p.in_stock,
-           p.low_stock_threshold,
-           p.thumbnail,
-           p.badges,
-           p.description,
-           p.created_at,
-           p.updated_at,
-           c.id   AS category_id,
-           c.name AS category_name,
-           c.slug AS category_slug,
-           b.id   AS brand_id,
-           b.name AS brand_name,
-           b.slug AS brand_slug,
-           COALESCE((SELECT SUM(v.stock) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS total_stock,
-           COALESCE((SELECT COUNT(*) FROM product_variants v WHERE v.product_id = p.id), 0)::int AS variant_count,
-           (SELECT v.sku FROM product_variants v WHERE v.product_id = p.id ORDER BY v.sku NULLS LAST LIMIT 1) AS primary_sku
-    FROM products p
-    LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
-    LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
-    WHERE p.tenant_id = $1
-      AND ($2::text IS NULL
-           OR p.title ILIKE '%' || $2::text || '%'
-           OR p.slug ILIKE '%' || $2::text || '%')
-      AND ($3::text IS NULL OR c.slug = $3::text)
-      AND ($4::text IS NULL OR b.slug = $4::text)
-      AND ($5::boolean IS NULL OR p.in_stock = $5::boolean)
-      AND ($6::text IS NULL OR p.status = $6::text)
-),
-classified AS (
-    SELECT base.id, base.title, base.slug, base.status, base.price, base.compare_at, base.in_stock, base.low_stock_threshold, base.thumbnail, base.badges, base.description, base.created_at, base.updated_at, base.category_id, base.category_name, base.category_slug, base.brand_id, base.brand_name, base.brand_slug, base.total_stock, base.variant_count, base.primary_sku,
-           (CASE
-                WHEN base.variant_count = 0 THEN CASE WHEN base.in_stock THEN 'in' ELSE 'out' END
-                WHEN base.total_stock <= 0 THEN 'out'
-                WHEN base.total_stock <= COALESCE(base.low_stock_threshold, $7::int) THEN 'low'
+WITH variants AS (
+    SELECT v.product_id, SUM(v.stock) AS stock
+    FROM product_variants v
+    WHERE v.tenant_id = $1
+    GROUP BY v.product_id
+), classified AS (
+    SELECT (CASE
+                WHEN v.product_id IS NULL THEN CASE WHEN p.in_stock THEN 'in' ELSE 'out' END
+                WHEN v.stock <= 0 THEN 'out'
+                WHEN v.stock <= COALESCE(p.low_stock_threshold, $2::int) THEN 'low'
                 ELSE 'in'
-            END)::text AS stock_status
-    FROM base
+            END) AS stock_status
+    FROM products p
+    LEFT JOIN variants v ON v.product_id = p.id
+    WHERE p.tenant_id = $1
 )
-SELECT COUNT(*) FILTER (WHERE classified.stock_status = 'low')::bigint AS low_stock,
-       COUNT(*) FILTER (WHERE classified.stock_status = 'out')::bigint AS out_of_stock
+SELECT COUNT(*) FILTER (WHERE stock_status = 'low')::bigint AS low_stock,
+       COUNT(*) FILTER (WHERE stock_status = 'out')::bigint AS out_of_stock
 FROM classified
 `
 
 type AdminStockStatusCountsParams struct {
 	TenantID         pgtype.UUID `json:"tenant_id"`
-	Search           pgtype.Text `json:"search"`
-	CategorySlug     pgtype.Text `json:"category_slug"`
-	BrandSlug        pgtype.Text `json:"brand_slug"`
-	InStock          pgtype.Bool `json:"in_stock"`
-	Status           pgtype.Text `json:"status"`
 	DefaultThreshold int32       `json:"default_threshold"`
 }
 
@@ -1058,16 +1268,9 @@ type AdminStockStatusCountsRow struct {
 	OutOfStock int64 `json:"out_of_stock"`
 }
 
+// The classification of AdminListProducts, without what the list shows besides.
 func (q *Queries) AdminStockStatusCounts(ctx context.Context, arg AdminStockStatusCountsParams) (AdminStockStatusCountsRow, error) {
-	row := q.db.QueryRow(ctx, adminStockStatusCounts,
-		arg.TenantID,
-		arg.Search,
-		arg.CategorySlug,
-		arg.BrandSlug,
-		arg.InStock,
-		arg.Status,
-		arg.DefaultThreshold,
-	)
+	row := q.db.QueryRow(ctx, adminStockStatusCounts, arg.TenantID, arg.DefaultThreshold)
 	var i AdminStockStatusCountsRow
 	err := row.Scan(&i.LowStock, &i.OutOfStock)
 	return i, err
@@ -1169,26 +1372,25 @@ func (q *Queries) AdminUpdateCategory(ctx context.Context, arg AdminUpdateCatego
 const adminUpdateProduct = `-- name: AdminUpdateProduct :one
 UPDATE products
 SET title       = COALESCE($1, title),
-    slug        = COALESCE($2, slug),
-    brand_id    = CASE WHEN $3::boolean THEN $4 ELSE brand_id END,
-    category_id = CASE WHEN $5::boolean THEN $6 ELSE category_id END,
-    price       = COALESCE($7, price),
-    compare_at  = CASE WHEN $8::boolean THEN $9 ELSE compare_at END,
-    in_stock    = COALESCE($10, in_stock),
-    thumbnail   = CASE WHEN $11::boolean THEN $12 ELSE thumbnail END,
-    badges      = CASE WHEN $13::boolean THEN $14::text[] ELSE badges END,
-    description = CASE WHEN $15::boolean THEN $16 ELSE description END,
-    status      = COALESCE($17, status),
-    low_stock_threshold = CASE WHEN $18::boolean THEN $19 ELSE low_stock_threshold END,
+    brand_id    = CASE WHEN $2::boolean THEN $3 ELSE brand_id END,
+    category_id = CASE WHEN $4::boolean THEN $5 ELSE category_id END,
+    price       = COALESCE($6, price),
+    compare_at  = CASE WHEN $7::boolean THEN $8 ELSE compare_at END,
+    in_stock    = COALESCE($9, in_stock),
+    thumbnail   = CASE WHEN $10::boolean THEN $11 ELSE thumbnail END,
+    badges      = CASE WHEN $12::boolean THEN $13::text[] ELSE badges END,
+    description = CASE WHEN $14::boolean THEN $15 ELSE description END,
+    status      = COALESCE($16, status),
+    low_stock_threshold = CASE WHEN $17::boolean THEN $18 ELSE low_stock_threshold END,
+    weight_gram = CASE WHEN $19::boolean THEN $20::int ELSE weight_gram END,
     updated_at  = now()
-WHERE id = $20
-  AND tenant_id = $21
+WHERE id = $21
+  AND tenant_id = $22
 RETURNING id
 `
 
 type AdminUpdateProductParams struct {
 	Title                pgtype.Text `json:"title"`
-	Slug                 pgtype.Text `json:"slug"`
 	SetBrand             bool        `json:"set_brand"`
 	BrandID              pgtype.UUID `json:"brand_id"`
 	SetCategory          bool        `json:"set_category"`
@@ -1206,6 +1408,8 @@ type AdminUpdateProductParams struct {
 	Status               pgtype.Text `json:"status"`
 	SetLowStockThreshold bool        `json:"set_low_stock_threshold"`
 	LowStockThreshold    pgtype.Int4 `json:"low_stock_threshold"`
+	SetWeightGram        bool        `json:"set_weight_gram"`
+	WeightGram           pgtype.Int4 `json:"weight_gram"`
 	ID                   pgtype.UUID `json:"id"`
 	TenantID             pgtype.UUID `json:"tenant_id"`
 }
@@ -1213,7 +1417,6 @@ type AdminUpdateProductParams struct {
 func (q *Queries) AdminUpdateProduct(ctx context.Context, arg AdminUpdateProductParams) (pgtype.UUID, error) {
 	row := q.db.QueryRow(ctx, adminUpdateProduct,
 		arg.Title,
-		arg.Slug,
 		arg.SetBrand,
 		arg.BrandID,
 		arg.SetCategory,
@@ -1231,6 +1434,8 @@ func (q *Queries) AdminUpdateProduct(ctx context.Context, arg AdminUpdateProduct
 		arg.Status,
 		arg.SetLowStockThreshold,
 		arg.LowStockThreshold,
+		arg.SetWeightGram,
+		arg.WeightGram,
 		arg.ID,
 		arg.TenantID,
 	)
@@ -1244,20 +1449,23 @@ UPDATE product_variants
 SET sku        = COALESCE($1, sku),
     price      = COALESCE($2, price),
     stock      = COALESCE($3, stock),
-    attributes = COALESCE($4, attributes)
-WHERE product_variants.id = $5 AND product_id = $6
-  AND EXISTS (SELECT 1 FROM products WHERE products.id = $6 AND products.tenant_id = $7)
-RETURNING id, product_id, sku, price, stock, attributes, tenant_id
+    attributes = COALESCE($4, attributes),
+    weight_gram = CASE WHEN $5::boolean THEN $6::int ELSE weight_gram END
+WHERE product_variants.id = $7 AND product_id = $8
+  AND EXISTS (SELECT 1 FROM products WHERE products.id = $8 AND products.tenant_id = $9)
+RETURNING id, product_id, sku, price, stock, attributes, tenant_id, weight_gram
 `
 
 type AdminUpdateProductVariantParams struct {
-	Sku        pgtype.Text `json:"sku"`
-	Price      pgtype.Int8 `json:"price"`
-	Stock      pgtype.Int4 `json:"stock"`
-	Attributes []byte      `json:"attributes"`
-	ID         pgtype.UUID `json:"id"`
-	ProductID  pgtype.UUID `json:"product_id"`
-	TenantID   pgtype.UUID `json:"tenant_id"`
+	Sku           pgtype.Text `json:"sku"`
+	Price         pgtype.Int8 `json:"price"`
+	Stock         pgtype.Int4 `json:"stock"`
+	Attributes    []byte      `json:"attributes"`
+	SetWeightGram bool        `json:"set_weight_gram"`
+	WeightGram    pgtype.Int4 `json:"weight_gram"`
+	ID            pgtype.UUID `json:"id"`
+	ProductID     pgtype.UUID `json:"product_id"`
+	TenantID      pgtype.UUID `json:"tenant_id"`
 }
 
 func (q *Queries) AdminUpdateProductVariant(ctx context.Context, arg AdminUpdateProductVariantParams) (ProductVariant, error) {
@@ -1266,6 +1474,8 @@ func (q *Queries) AdminUpdateProductVariant(ctx context.Context, arg AdminUpdate
 		arg.Price,
 		arg.Stock,
 		arg.Attributes,
+		arg.SetWeightGram,
+		arg.WeightGram,
 		arg.ID,
 		arg.ProductID,
 		arg.TenantID,
@@ -1279,6 +1489,7 @@ func (q *Queries) AdminUpdateProductVariant(ctx context.Context, arg AdminUpdate
 		&i.Stock,
 		&i.Attributes,
 		&i.TenantID,
+		&i.WeightGram,
 	)
 	return i, err
 }

@@ -11,15 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const deleteExpiredRecommendationCache = `-- name: DeleteExpiredRecommendationCache :exec
-DELETE FROM user_recommendation_cache WHERE expires_at <= now()
-`
-
-func (q *Queries) DeleteExpiredRecommendationCache(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, deleteExpiredRecommendationCache)
-	return err
-}
-
 const getCustomersAlsoViewed = `-- name: GetCustomersAlsoViewed :many
 SELECT 
     upv.product_id,
@@ -36,13 +27,14 @@ SELECT
     c.name AS category_name,
     b.id AS brand_id,
     b.name AS brand_name,
-    COALESCE((SELECT AVG(rating) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::float8 AS rating,
-    COALESCE((SELECT COUNT(*) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::int AS review_count,
-    COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
+    COALESCE(pr.average, 0)::float8 AS rating,
+    COALESCE(pr.reviews, 0)::int AS review_count,
+    (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = p.id)::int AS total_stock
 FROM user_product_views upv
-JOIN products p ON p.id = upv.product_id
+JOIN products p ON p.id = upv.product_id AND p.tenant_id = upv.tenant_id
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
+LEFT JOIN product_ratings pr ON pr.product_id = p.id
 WHERE upv.tenant_id = $1
   AND upv.user_id IN (
       SELECT DISTINCT uv2.user_id
@@ -52,7 +44,7 @@ WHERE upv.tenant_id = $1
   AND upv.product_id != $2
   AND p.in_stock = true
   AND p.status = 'published'
-GROUP BY upv.product_id, p.id, p.title, p.slug, p.price, p.compare_at, p.in_stock, p.thumbnail, p.badges, p.created_at, c.id, c.name, b.id, b.name
+GROUP BY upv.product_id, p.id, p.title, p.slug, p.price, p.compare_at, p.in_stock, p.thumbnail, p.badges, p.created_at, c.id, c.name, b.id, b.name, pr.average, pr.reviews
 ORDER BY COUNT(DISTINCT upv.user_id) DESC, rating DESC
 LIMIT $3
 `
@@ -139,16 +131,17 @@ SELECT
     c.name AS category_name,
     b.id AS brand_id,
     b.name AS brand_name,
-    COALESCE((SELECT AVG(rating) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::float8 AS rating,
-    COALESCE((SELECT COUNT(*) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::int AS review_count,
-    COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
+    COALESCE(pr.average, 0)::float8 AS rating,
+    COALESCE(pr.reviews, 0)::int AS review_count,
+    (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = p.id)::int AS total_stock
 FROM order_product_pairs opp
 JOIN products p ON (
     (opp.product_id_a = $2 AND p.id = opp.product_id_b) OR
     (opp.product_id_b = $2 AND p.id = opp.product_id_a)
-)
+) AND p.tenant_id = opp.tenant_id
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
+LEFT JOIN product_ratings pr ON pr.product_id = p.id
 WHERE opp.tenant_id = $1
   AND (opp.product_id_a = $2 OR opp.product_id_b = $2)
   AND p.in_stock = true
@@ -236,114 +229,63 @@ WITH user_views AS (
 user_categories AS (
     SELECT DISTINCT p.category_id
     FROM user_product_views upv
-    JOIN products p ON p.id = upv.product_id
+    JOIN products p ON p.id = upv.product_id AND p.tenant_id = upv.tenant_id
     WHERE upv.tenant_id = $1 AND upv.user_id = $2 AND p.category_id IS NOT NULL
     LIMIT 10
 ),
 user_brands AS (
     SELECT DISTINCT p.brand_id
     FROM user_product_views upv
-    JOIN products p ON p.id = upv.product_id
+    JOIN products p ON p.id = upv.product_id AND p.tenant_id = upv.tenant_id
     WHERE upv.tenant_id = $1 AND upv.user_id = $2 AND p.brand_id IS NOT NULL
     LIMIT 10
 ),
 viewed_products AS (
     SELECT upv3.product_id FROM user_product_views upv3 WHERE upv3.tenant_id = $1 AND upv3.user_id = $2
 ),
-category_recs AS (
-    SELECT p.id,
-           p.title,
-           p.slug,
-           p.price,
-           p.compare_at,
-           p.in_stock,
-           p.thumbnail,
-           p.badges,
-           p.created_at,
-           c.id AS category_id,
-           c.name AS category_name,
-           b.id AS brand_id,
-           b.name AS brand_name,
-           COALESCE((SELECT AVG(rating) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::float8 AS rating,
-           COALESCE((SELECT COUNT(*) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::int AS review_count,
-           COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock,
-           2.0 AS score
+category_picks AS (
+    SELECT p.id, 2.0 AS score
     FROM products p
-    LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
-    LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
-    WHERE p.tenant_id = $1
-      AND p.in_stock = true
-      AND p.status = 'published'
+    LEFT JOIN product_ratings pr ON pr.product_id = p.id
+    WHERE p.tenant_id = $1 AND p.in_stock = true AND p.status = 'published'
       AND p.id NOT IN (SELECT product_id FROM viewed_products)
       AND p.category_id IN (SELECT category_id FROM user_categories)
-    ORDER BY rating DESC, p.created_at DESC
+    ORDER BY COALESCE(pr.average, 0) DESC, p.created_at DESC
     LIMIT $3
 ),
-brand_recs AS (
-    SELECT p.id,
-           p.title,
-           p.slug,
-           p.price,
-           p.compare_at,
-           p.in_stock,
-           p.thumbnail,
-           p.badges,
-           p.created_at,
-           c.id AS category_id,
-           c.name AS category_name,
-           b.id AS brand_id,
-           b.name AS brand_name,
-           COALESCE((SELECT AVG(rating) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::float8 AS rating,
-           COALESCE((SELECT COUNT(*) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::int AS review_count,
-           COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock,
-           1.5 AS score
+brand_picks AS (
+    SELECT p.id, 1.5 AS score
     FROM products p
-    LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
-    LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
-    WHERE p.tenant_id = $1
-      AND p.in_stock = true
-      AND p.status = 'published'
+    LEFT JOIN product_ratings pr ON pr.product_id = p.id
+    WHERE p.tenant_id = $1 AND p.in_stock = true AND p.status = 'published'
       AND p.id NOT IN (SELECT product_id FROM viewed_products)
       AND p.brand_id IN (SELECT brand_id FROM user_brands)
-    ORDER BY rating DESC, p.created_at DESC
+      AND p.id NOT IN (SELECT id FROM category_picks)
+    ORDER BY COALESCE(pr.average, 0) DESC, p.created_at DESC
     LIMIT $3
 ),
-trending_recs AS (
-    SELECT p.id,
-           p.title,
-           p.slug,
-           p.price,
-           p.compare_at,
-           p.in_stock,
-           p.thumbnail,
-           p.badges,
-           p.created_at,
-           c.id AS category_id,
-           c.name AS category_name,
-           b.id AS brand_id,
-           b.name AS brand_name,
-           COALESCE((SELECT AVG(rating) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::float8 AS rating,
-           COALESCE((SELECT COUNT(*) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::int AS review_count,
-           COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock,
-           1.0 AS score
+trending_picks AS (
+    SELECT p.id, 1.0 AS score
     FROM products p
-    LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
-    LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
-    WHERE p.tenant_id = $1
-      AND p.in_stock = true
-      AND p.status = 'published'
+    LEFT JOIN product_ratings pr ON pr.product_id = p.id
+    WHERE p.tenant_id = $1 AND p.in_stock = true AND p.status = 'published'
       AND p.id NOT IN (SELECT product_id FROM viewed_products)
-    ORDER BY rating DESC, p.created_at DESC
+      AND p.id NOT IN (SELECT id FROM category_picks UNION ALL SELECT id FROM brand_picks)
+    ORDER BY COALESCE(pr.average, 0) DESC, p.created_at DESC
     LIMIT $3
 )
-SELECT id, title, slug, price, compare_at, in_stock, thumbnail, badges, created_at, category_id, category_name, brand_id, brand_name, rating, review_count, total_stock, score FROM (
-    SELECT id, title, slug, price, compare_at, in_stock, thumbnail, badges, created_at, category_id, category_name, brand_id, brand_name, rating, review_count, total_stock, score FROM category_recs
-    UNION ALL
-    SELECT id, title, slug, price, compare_at, in_stock, thumbnail, badges, created_at, category_id, category_name, brand_id, brand_name, rating, review_count, total_stock, score FROM brand_recs
-    UNION ALL
-    SELECT id, title, slug, price, compare_at, in_stock, thumbnail, badges, created_at, category_id, category_name, brand_id, brand_name, rating, review_count, total_stock, score FROM trending_recs
-) combined
-ORDER BY score DESC, rating DESC
+SELECT p.id, p.title, p.slug, p.price, p.compare_at, p.in_stock, p.thumbnail, p.badges, p.created_at,
+       c.id AS category_id, c.name AS category_name, b.id AS brand_id, b.name AS brand_name,
+       COALESCE(pr.average, 0)::float8 AS rating,
+       COALESCE(pr.reviews, 0)::int AS review_count,
+       (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = p.id)::int AS total_stock,
+       picked.score
+FROM (SELECT id, score FROM category_picks UNION ALL SELECT id, score FROM brand_picks UNION ALL SELECT id, score FROM trending_picks) picked
+JOIN products p ON p.id = picked.id
+LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
+LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
+LEFT JOIN product_ratings pr ON pr.product_id = p.id
+ORDER BY picked.score DESC, rating DESC, p.created_at DESC
 LIMIT $3
 `
 
@@ -373,6 +315,7 @@ type GetPersonalizedRecommendationsRow struct {
 	Score        float64            `json:"score"`
 }
 
+// The products are picked first; what is shown of them is read for the picked ones only.
 func (q *Queries) GetPersonalizedRecommendations(ctx context.Context, arg GetPersonalizedRecommendationsParams) ([]GetPersonalizedRecommendationsRow, error) {
 	rows, err := q.db.Query(ctx, getPersonalizedRecommendations, arg.TenantID, arg.UserID, arg.Limit)
 	if err != nil {
@@ -411,75 +354,29 @@ func (q *Queries) GetPersonalizedRecommendations(ctx context.Context, arg GetPer
 	return items, nil
 }
 
-const getTopViewedProductsByUser = `-- name: GetTopViewedProductsByUser :many
-SELECT product_id, view_count
-FROM user_product_views
-WHERE tenant_id = $1 AND user_id = $2
-ORDER BY view_count DESC, last_viewed_at DESC
-LIMIT $3
-`
-
-type GetTopViewedProductsByUserParams struct {
-	TenantID pgtype.UUID `json:"tenant_id"`
-	UserID   pgtype.UUID `json:"user_id"`
-	Limit    int32       `json:"limit"`
-}
-
-type GetTopViewedProductsByUserRow struct {
-	ProductID pgtype.UUID `json:"product_id"`
-	ViewCount int32       `json:"view_count"`
-}
-
-func (q *Queries) GetTopViewedProductsByUser(ctx context.Context, arg GetTopViewedProductsByUserParams) ([]GetTopViewedProductsByUserRow, error) {
-	rows, err := q.db.Query(ctx, getTopViewedProductsByUser, arg.TenantID, arg.UserID, arg.Limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []GetTopViewedProductsByUserRow
-	for rows.Next() {
-		var i GetTopViewedProductsByUserRow
-		if err := rows.Scan(&i.ProductID, &i.ViewCount); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const getTrendingProducts = `-- name: GetTrendingProducts :many
-SELECT p.id,
-       p.title,
-       p.slug,
-       p.price,
-       p.compare_at,
-       p.in_stock,
-       p.thumbnail,
-       p.badges,
-       p.created_at,
-       c.id AS category_id,
-       c.name AS category_name,
-       b.id AS brand_id,
-       b.name AS brand_name,
-       COALESCE((SELECT AVG(rating) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::float8 AS rating,
-       COALESCE((SELECT COUNT(*) FROM reviews WHERE product_id = p.id AND tenant_id = p.tenant_id), 0)::int AS review_count,
-       COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
-FROM products p
+WITH best AS (
+  SELECT p.id, COALESCE(pr.average, 0)::float8 AS rating, COALESCE(pr.reviews, 0)::int AS review_count
+  FROM products p
+  LEFT JOIN product_ratings pr ON pr.product_id = p.id
+  WHERE p.tenant_id = $1 AND p.in_stock = true AND p.status = 'published'
+  ORDER BY rating DESC, p.created_at DESC
+  LIMIT $2
+)
+SELECT p.id, p.title, p.slug, p.price, p.compare_at, p.in_stock, p.thumbnail, p.badges, p.created_at,
+       c.id AS category_id, c.name AS category_name, b.id AS brand_id, b.name AS brand_name,
+       best.rating, best.review_count,
+       (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = p.id)::int AS total_stock
+FROM best
+JOIN products p ON p.id = best.id
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
-WHERE p.tenant_id = $1
-  AND p.in_stock = true
-  AND p.status = 'published'
-ORDER BY rating DESC, p.created_at DESC
-LIMIT $2
+ORDER BY best.rating DESC, p.created_at DESC
 `
 
 type GetTrendingProductsParams struct {
-	TenantID pgtype.UUID `json:"tenant_id"`
-	Limit    int32       `json:"limit"`
+	TenantID   pgtype.UUID `json:"tenant_id"`
+	LimitValue int32       `json:"limit_value"`
 }
 
 type GetTrendingProductsRow struct {
@@ -502,7 +399,7 @@ type GetTrendingProductsRow struct {
 }
 
 func (q *Queries) GetTrendingProducts(ctx context.Context, arg GetTrendingProductsParams) ([]GetTrendingProductsRow, error) {
-	rows, err := q.db.Query(ctx, getTrendingProducts, arg.TenantID, arg.Limit)
+	rows, err := q.db.Query(ctx, getTrendingProducts, arg.TenantID, arg.LimitValue)
 	if err != nil {
 		return nil, err
 	}
@@ -576,143 +473,4 @@ func (q *Queries) GetUserProductViews(ctx context.Context, arg GetUserProductVie
 		return nil, err
 	}
 	return items, nil
-}
-
-const getUserRecommendationCache = `-- name: GetUserRecommendationCache :one
-SELECT id, tenant_id, user_id, recommendation_type, product_ids, expires_at, created_at, updated_at
-FROM user_recommendation_cache
-WHERE tenant_id = $1 AND user_id = $2 AND recommendation_type = $3 AND expires_at > now()
-`
-
-type GetUserRecommendationCacheParams struct {
-	TenantID           pgtype.UUID `json:"tenant_id"`
-	UserID             pgtype.UUID `json:"user_id"`
-	RecommendationType string      `json:"recommendation_type"`
-}
-
-func (q *Queries) GetUserRecommendationCache(ctx context.Context, arg GetUserRecommendationCacheParams) (UserRecommendationCache, error) {
-	row := q.db.QueryRow(ctx, getUserRecommendationCache, arg.TenantID, arg.UserID, arg.RecommendationType)
-	var i UserRecommendationCache
-	err := row.Scan(
-		&i.ID,
-		&i.TenantID,
-		&i.UserID,
-		&i.RecommendationType,
-		&i.ProductIds,
-		&i.ExpiresAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const upsertOrderProductPair = `-- name: UpsertOrderProductPair :one
-INSERT INTO order_product_pairs (tenant_id, product_id_a, product_id_b, pair_count, updated_at)
-VALUES (
-    $1,
-    LEAST($2, $3),
-    GREATEST($2, $3),
-    1,
-    now()
-)
-ON CONFLICT (tenant_id, product_id_a, product_id_b)
-DO UPDATE SET
-    pair_count = order_product_pairs.pair_count + 1,
-    updated_at = now()
-RETURNING id, tenant_id, product_id_a, product_id_b, pair_count, created_at, updated_at
-`
-
-type UpsertOrderProductPairParams struct {
-	TenantID pgtype.UUID `json:"tenant_id"`
-	Column2  interface{} `json:"column_2"`
-	Column3  interface{} `json:"column_3"`
-}
-
-func (q *Queries) UpsertOrderProductPair(ctx context.Context, arg UpsertOrderProductPairParams) (OrderProductPair, error) {
-	row := q.db.QueryRow(ctx, upsertOrderProductPair, arg.TenantID, arg.Column2, arg.Column3)
-	var i OrderProductPair
-	err := row.Scan(
-		&i.ID,
-		&i.TenantID,
-		&i.ProductIDA,
-		&i.ProductIDB,
-		&i.PairCount,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const upsertUserProductView = `-- name: UpsertUserProductView :one
-INSERT INTO user_product_views (tenant_id, user_id, product_id, view_count, last_viewed_at, updated_at)
-VALUES ($1, $2, $3, 1, now(), now())
-ON CONFLICT (tenant_id, user_id, product_id)
-DO UPDATE SET
-    view_count = user_product_views.view_count + 1,
-    last_viewed_at = now(),
-    updated_at = now()
-RETURNING id, tenant_id, user_id, product_id, view_count, last_viewed_at, created_at, updated_at
-`
-
-type UpsertUserProductViewParams struct {
-	TenantID  pgtype.UUID `json:"tenant_id"`
-	UserID    pgtype.UUID `json:"user_id"`
-	ProductID pgtype.UUID `json:"product_id"`
-}
-
-func (q *Queries) UpsertUserProductView(ctx context.Context, arg UpsertUserProductViewParams) (UserProductView, error) {
-	row := q.db.QueryRow(ctx, upsertUserProductView, arg.TenantID, arg.UserID, arg.ProductID)
-	var i UserProductView
-	err := row.Scan(
-		&i.ID,
-		&i.TenantID,
-		&i.UserID,
-		&i.ProductID,
-		&i.ViewCount,
-		&i.LastViewedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const upsertUserRecommendationCache = `-- name: UpsertUserRecommendationCache :one
-INSERT INTO user_recommendation_cache (tenant_id, user_id, recommendation_type, product_ids, expires_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, now())
-ON CONFLICT (tenant_id, user_id, recommendation_type)
-DO UPDATE SET
-    product_ids = EXCLUDED.product_ids,
-    expires_at = EXCLUDED.expires_at,
-    updated_at = now()
-RETURNING id, tenant_id, user_id, recommendation_type, product_ids, expires_at, created_at, updated_at
-`
-
-type UpsertUserRecommendationCacheParams struct {
-	TenantID           pgtype.UUID        `json:"tenant_id"`
-	UserID             pgtype.UUID        `json:"user_id"`
-	RecommendationType string             `json:"recommendation_type"`
-	ProductIds         []pgtype.UUID      `json:"product_ids"`
-	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
-}
-
-func (q *Queries) UpsertUserRecommendationCache(ctx context.Context, arg UpsertUserRecommendationCacheParams) (UserRecommendationCache, error) {
-	row := q.db.QueryRow(ctx, upsertUserRecommendationCache,
-		arg.TenantID,
-		arg.UserID,
-		arg.RecommendationType,
-		arg.ProductIds,
-		arg.ExpiresAt,
-	)
-	var i UserRecommendationCache
-	err := row.Scan(
-		&i.ID,
-		&i.TenantID,
-		&i.UserID,
-		&i.RecommendationType,
-		&i.ProductIds,
-		&i.ExpiresAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
 }

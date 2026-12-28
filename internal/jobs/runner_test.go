@@ -9,9 +9,12 @@ import (
 	"time"
 
 	miniredis "github.com/alicebob/miniredis/v2"
+	"github.com/jackc/pgx/v5/pgxpool"
 	redis "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
+	"github.com/noah-isme/backend-toko/internal/config"
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/lock"
 )
 
@@ -149,4 +152,30 @@ func TestRunnerStopsOnContextCancel(t *testing.T) {
 		t.Fatal("runner did not stop after cancel")
 	}
 	require.GreaterOrEqual(t, calls.Load(), int32(2))
+}
+
+// Names is what the worker's log reports as switched off: it has to list every
+// job New schedules.
+func TestNamesMatchTheScheduledJobs(t *testing.T) {
+	pool, err := pgxpool.New(context.Background(), "postgres://nobody@localhost:1/none") // connects on first use only
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	runner, err := New(Deps{Cfg: &config.Config{ShippingProvider: "mock"}, Pool: pool, Queries: dbgen.New(pool), Redis: redis.NewClient(&redis.Options{Addr: "localhost:1"})})
+	require.NoError(t, err)
+	names := []string{}
+	for _, spec := range runner.Jobs {
+		names = append(names, spec.Job.Name())
+	}
+	require.Equal(t, names, Names())
+}
+
+func TestRunnerCancelledByShutdownIsNotAFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	job := funcJob{name: "interrupted", fn: func(ctx context.Context) (Result, error) {
+		cancel()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	r := &Runner{Locker: newLocker(t), Jobs: []Spec{{Job: job, Interval: time.Hour}}}
+	require.Equal(t, statusInterrupted, r.RunOnce(ctx, job))
 }

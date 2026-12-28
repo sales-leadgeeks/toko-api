@@ -26,7 +26,8 @@ SELECT p.id AS product_id,
 FROM products p
 LEFT JOIN product_variants v ON v.id = sqlc.narg(variant_id)::uuid AND v.product_id = p.id
 WHERE p.id = sqlc.arg(product_id)
-  AND p.tenant_id = sqlc.arg(tenant_id);
+  AND p.tenant_id = sqlc.arg(tenant_id)
+  AND p.status = 'published';
 
 -- name: ListAlertSubscriptionsForUser :many
 SELECT s.id,
@@ -61,6 +62,12 @@ JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id
 WHERE s.tenant_id = sqlc.arg(tenant_id)
   AND s.user_id = sqlc.arg(user_id)
   AND (sqlc.narg(product_id)::uuid IS NULL OR s.product_id = sqlc.narg(product_id)::uuid);
+
+-- name: CountOtherAlertSubscriptions :one
+-- Those a customer has besides the one for this target, which can be armed again.
+SELECT COUNT(*) FROM product_alert_subscriptions s
+WHERE s.tenant_id = sqlc.arg(tenant_id) AND s.user_id = sqlc.arg(user_id)
+  AND NOT (s.product_id = sqlc.arg(product_id) AND s.variant_id IS NOT DISTINCT FROM sqlc.narg(variant_id)::uuid AND s.alert_type = sqlc.arg(alert_type));
 
 -- name: DeleteAlertSubscription :execrows
 DELETE FROM product_alert_subscriptions
@@ -126,14 +133,16 @@ SELECT s.id,
        s.user_id,
        s.product_id,
        s.variant_id,
-       u.email AS user_email,
+       -- Anybody can open a store and register a stranger's address there. Mail about
+       -- products of such a store needs a confirmed address; the app shows the alert.
+       (CASE WHEN u.email_verified_at IS NULL AND s.tenant_id IS DISTINCT FROM sqlc.arg(home) THEN '' ELSE u.email END)::text AS user_email,
        u.name AS user_name,
        p.title AS product_title,
        p.slug AS product_slug,
        (CASE WHEN s.variant_id IS NULL THEN p.price ELSE v.price END)::bigint AS current_price
 FROM product_alert_subscriptions s
 JOIN users u ON u.id = s.user_id
-JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id
+JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id AND p.status = 'published' -- the link leads there
 LEFT JOIN product_variants v ON v.id = s.variant_id AND v.product_id = s.product_id
 WHERE s.tenant_id = sqlc.arg(tenant_id)
   AND s.product_id = sqlc.arg(product_id)
@@ -156,14 +165,16 @@ SELECT s.id,
        s.product_id,
        s.variant_id,
        s.price_at_subscribe,
-       u.email AS user_email,
+       -- Anybody can open a store and register a stranger's address there. Mail about
+       -- products of such a store needs a confirmed address; the app shows the alert.
+       (CASE WHEN u.email_verified_at IS NULL AND s.tenant_id IS DISTINCT FROM sqlc.arg(home) THEN '' ELSE u.email END)::text AS user_email,
        u.name AS user_name,
        p.title AS product_title,
        p.slug AS product_slug,
        (CASE WHEN s.variant_id IS NULL THEN p.price ELSE v.price END)::bigint AS current_price
 FROM product_alert_subscriptions s
 JOIN users u ON u.id = s.user_id
-JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id
+JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id AND p.status = 'published' -- the link leads there
 LEFT JOIN product_variants v ON v.id = s.variant_id AND v.product_id = s.product_id
 WHERE s.tenant_id = sqlc.arg(tenant_id)
   AND s.product_id = sqlc.arg(product_id)

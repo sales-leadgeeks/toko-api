@@ -80,6 +80,15 @@ func (m *mockQueries) GetOrderByTenant(ctx context.Context, arg dbgen.GetOrderBy
 	return dbgen.GetOrderByTenantRow{ID: order.ID, UserID: order.UserID, Status: order.Status, CreatedAt: order.CreatedAt}, nil
 }
 
+func (m *mockQueries) ListReversedOrders(context.Context, []pgtype.UUID) ([]pgtype.UUID, error) {
+	return nil, nil
+}
+func (m *mockQueries) HasOpenRefund(context.Context, pgtype.UUID) (bool, error) {
+	return false, nil
+}
+
+func (m *mockQueries) IsOrderRefunded(context.Context, pgtype.UUID) (bool, error) { return false, nil }
+
 func (m *mockQueries) GetShipmentByOrder(ctx context.Context, orderID pgtype.UUID) (dbgen.GetShipmentByOrderRow, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -252,26 +261,4 @@ func uuidFromPG(id pgtype.UUID) uuid.UUID {
 
 func toPGUUID(id uuid.UUID) pgtype.UUID {
 	return pgtype.UUID{Bytes: id, Valid: true}
-}
-
-type recordingMailer struct {
-	mu     sync.Mutex
-	sent   []string
-	bodies []string
-}
-
-func (r *recordingMailer) Send(to, subject, body string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.sent = append(r.sent, subject)
-	r.bodies = append(r.bodies, body)
-	return nil
-}
-
-func (r *recordingMailer) Subjects() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make([]string, len(r.sent))
-	copy(out, r.sent)
-	return out
 }

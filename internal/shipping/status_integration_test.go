@@ -1,5 +1,3 @@
-//go:build integration
-
 package shipping_test
 
 import (
@@ -19,11 +17,11 @@ import (
 	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
-// Run: DATABASE_URL=... go test -tags integration ./internal/shipping -run 'Status|Cancel'
+// Run: TEST_DATABASE_URL=... go test ./internal/shipping -run 'Status|Cancel'
 
 func shippingTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
+	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("DATABASE_URL not set")
 	}
@@ -60,7 +58,7 @@ func newShippingTenantOrder(t *testing.T, pool *pgxpool.Pool) (tenantID, orderID
 	return tenantID, orderID
 }
 
-// newShippingService builds the service the way cmd/api/main.go does with
+// newShippingService builds the service the way internal/app does with
 // SHIPPING_PROVIDER=rajaongkir-mock (no mailer, no event bus).
 func newShippingService(pool *pgxpool.Pool) *shipping.Service {
 	return &shipping.Service{Q: dbgen.New(pool), Provider: shipping.RajaOngkirMock{}}

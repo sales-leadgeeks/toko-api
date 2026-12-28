@@ -23,3 +23,11 @@ Implement **shared-database, row-scoped** multi-tenancy:
 - **Positive:** Tenant isolation at the application level is simpler to operate than schema-per-tenant.
 - **Negative:** Tenant-aware queries must scope by `tenant_id` or by a tenant-scoped parent key; a missing scope can leak data across tenants. The `tenant_guard` tool (`cmd/tools/tenant_guard`) runs on pull requests and checks statement-level filters for required tables in `admin_*.sql`, but it remains a heuristic: it does not cover non-admin SQL, CTEs, inserts, or application-level isolation.
 - **Negative:** Noisy-neighbour risk on shared DB — mitigated by connection pool limits and rate limiting.
+
+## Updates
+
+- 2026-10: Membership and roles are checked by `internal/rbac` ([ADR-011](011-tenant-rbac.md)).
+- 2026-12: `tenant_guard` also checks queries for the rows of a customer in the other SQL files. `TestAccessMatrix`
+  (`internal/app`) sends every route as another store and as another customer.
+- 2026-12: A request names the store by its id. Without the header, a subdomain selects the store with that slug, and
+  an unknown one the default store.

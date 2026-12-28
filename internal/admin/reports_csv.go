@@ -12,12 +12,13 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 
+	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 )
 
 const (
 	csvFlushEvery     = 500
-	csvProductPage    = 1000
+	csvProductPage    = 25000 // each page computes the whole report
 	csvProductMaxRows = 100000
 )
 
@@ -58,8 +59,8 @@ type reportCSVStream struct {
 	rows int
 }
 
-func reportFilename(report string, s reportScope) string {
-	return fmt.Sprintf("%s_%s_%s.csv", report, s.from.In(s.loc).Format(time.DateOnly), s.to.In(s.loc).Format(time.DateOnly))
+func reportFilename(report string, s reportScope, extension string) string {
+	return fmt.Sprintf("%s_%s_%s.%s", report, s.from.In(s.loc).Format(time.DateOnly), s.to.In(s.loc).Format(time.DateOnly), extension)
 }
 
 func startCSV(ctx context.Context, w http.ResponseWriter, filename string, header []string) *reportCSVStream {
@@ -107,7 +108,7 @@ func (s *reportCSVStream) abort(report string, err error) {
 var categoryCSVHeader = []string{"category_id", "category", "category_slug", "units_sold", "orders", "revenue", "share"}
 
 func writeCategoryCSV(ctx context.Context, w http.ResponseWriter, s reportScope, report categoryReportDTO) {
-	out := startCSV(ctx, w, reportFilename("sales-by-category", s), categoryCSVHeader)
+	out := startCSV(ctx, w, reportFilename("sales-by-category", s, "csv"), categoryCSVHeader)
 	for _, row := range report.Rows {
 		if err := out.write([]string{
 			csvOptional(row.CategoryID),
@@ -144,7 +145,8 @@ func productCSVRecord(row dbgen.AdminReportSalesByProductRow) []string {
 // writeProductCSV ignores page/limit and walks the whole result set in pages
 // of csvProductPage rows, stopping at csvProductMaxRows. The first page is
 // loaded before any byte is written, so a failing query still gets a JSON 500.
-func (h *ReportsHandler) writeProductCSV(ctx context.Context, w http.ResponseWriter, s reportScope, categoryID pgtype.UUID) {
+func (h *ReportsHandler) writeProductCSV(w http.ResponseWriter, r *http.Request, s reportScope, categoryID pgtype.UUID) {
+	ctx := r.Context()
 	fetch := func(offset int) ([]dbgen.AdminReportSalesByProductRow, error) {
 		limit := csvProductPage
 		if remaining := csvProductMaxRows - offset; remaining < limit {
@@ -157,10 +159,10 @@ func (h *ReportsHandler) writeProductCSV(ctx context.Context, w http.ResponseWri
 	}
 	page, err := fetch(0)
 	if err != nil {
-		reportQueryFailed(ctx, w, "sales-by-product", err)
+		common.WriteError(w, r, err, "load sales-by-product report")
 		return
 	}
-	out := startCSV(ctx, w, reportFilename("sales-by-product", s), productCSVHeader)
+	out := startCSV(ctx, w, reportFilename("sales-by-product", s, "csv"), productCSVHeader)
 	offset := 0
 	for {
 		for _, row := range page {
@@ -181,15 +183,15 @@ func (h *ReportsHandler) writeProductCSV(ctx context.Context, w http.ResponseWri
 	out.close()
 }
 
-var conversionCSVHeader = []string{"from", "to", "timezone", "carts_created", "checkouts_started", "paid_orders", "pending_orders", "cancelled_orders", "refunded_orders", "paid_revenue", "refunded_amount", "checkout_rate", "payment_rate", "conversion_rate"}
+var conversionCSVHeader = []string{"from", "to", "timezone", "carts_created", "checkouts_started", "paid_orders", "pending_orders", "cancelled_orders", "refunded_orders", "paid_revenue", "refunded_amount", "checkout_rate", "payment_rate", "conversion_rate", "expired_orders"}
 
 func writeConversionCSV(ctx context.Context, w http.ResponseWriter, s reportScope, c conversionReportDTO) {
-	out := startCSV(ctx, w, reportFilename("conversion", s), conversionCSVHeader)
+	out := startCSV(ctx, w, reportFilename("conversion", s, "csv"), conversionCSVHeader)
 	if err := out.write([]string{
 		c.From, c.To, c.Timezone,
 		csvInt(c.CartsCreated), csvInt(c.CheckoutsStarted), csvInt(c.PaidOrders), csvInt(c.PendingOrders),
 		csvInt(c.CancelledOrders), csvInt(c.RefundedOrders), csvInt(c.PaidRevenue), csvInt(c.RefundedAmount),
-		csvFloat(c.CheckoutRate), csvFloat(c.PaymentRate), csvFloat(c.ConversionRate),
+		csvFloat(c.CheckoutRate), csvFloat(c.PaymentRate), csvFloat(c.ConversionRate), csvInt(c.ExpiredOrders),
 	}); err != nil {
 		out.abort("conversion", err)
 		return
@@ -200,7 +202,7 @@ func writeConversionCSV(ctx context.Context, w http.ResponseWriter, s reportScop
 var customersCSVHeader = []string{"day", "new_customers", "returning_customers", "orders", "revenue"}
 
 func writeCustomersCSV(ctx context.Context, w http.ResponseWriter, s reportScope, daily []dbgen.AdminReportCustomersDailyRow) {
-	out := startCSV(ctx, w, reportFilename("customers", s), customersCSVHeader)
+	out := startCSV(ctx, w, reportFilename("customers", s, "csv"), customersCSVHeader)
 	for _, row := range daily {
 		if err := out.write([]string{
 			dateString(row.Day),

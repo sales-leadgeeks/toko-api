@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -44,12 +45,12 @@ func (h *AdminHandler) ListDLQ(w http.ResponseWriter, r *http.Request) {
 
 	entries, err := h.Store.ListQueueDlq(ctx, storeKind, limit, offset)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+		common.WriteError(w, r, err, "list failed tasks")
 		return
 	}
 	total, err := h.Store.CountQueueDlq(ctx, storeKind)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+		common.WriteError(w, r, err, "count failed tasks")
 		return
 	}
 
@@ -120,11 +121,11 @@ func (h *AdminHandler) ReplayDLQ(w http.ResponseWriter, r *http.Request) {
 			}
 			entry, err := h.Store.GetQueueDlq(ctx, id)
 			if err != nil {
-				failed[raw] = err.Error()
+				failed[raw] = h.replayFailure(raw, err)
 				continue
 			}
 			if err := h.requeueEntry(ctx, entry); err != nil {
-				failed[id.String()] = err.Error()
+				failed[id.String()] = h.replayFailure(id.String(), err)
 				continue
 			}
 			replayed = append(replayed, id)
@@ -136,12 +137,12 @@ func (h *AdminHandler) ReplayDLQ(w http.ResponseWriter, r *http.Request) {
 		}
 		entries, err := h.Store.ListQueueDlq(ctx, storeKind, limit, 0)
 		if err != nil {
-			common.JSONError(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+			common.WriteError(w, r, err, "list failed tasks")
 			return
 		}
 		for _, entry := range entries {
 			if err := h.requeueEntry(ctx, entry); err != nil {
-				failed[entry.ID.String()] = err.Error()
+				failed[entry.ID.String()] = h.replayFailure(entry.ID.String(), err)
 				continue
 			}
 			replayed = append(replayed, entry.ID)
@@ -155,6 +156,15 @@ func (h *AdminHandler) ReplayDLQ(w http.ResponseWriter, r *http.Request) {
 		resp["failed"] = failed
 	}
 	common.JSON(w, http.StatusOK, resp)
+}
+
+// replayFailure logs why an entry was not replayed and returns a short reason.
+func (h *AdminHandler) replayFailure(id string, err error) string {
+	if errors.Is(err, sql.ErrNoRows) {
+		return "not found"
+	}
+	h.Logger.Error().Err(err).Str("dlq_id", id).Msg("replay failed task")
+	return "could not be replayed"
 }
 
 // Stats returns queue depth, processing and DLQ size for a given kind.
@@ -179,17 +189,17 @@ func (h *AdminHandler) Stats(w http.ResponseWriter, r *http.Request) {
 
 	ready, err := h.Queue.R.ZCard(ctx, queueKey).Result()
 	if err != nil && !errors.Is(err, redis.Nil) {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+		common.WriteError(w, r, err, "read queue statistics")
 		return
 	}
 	inflight, err := h.Queue.R.ZCard(ctx, processingKey).Result()
 	if err != nil && !errors.Is(err, redis.Nil) {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+		common.WriteError(w, r, err, "read queue statistics")
 		return
 	}
 	dlq, err := h.Store.CountQueueDlq(ctx, storeKind)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+		common.WriteError(w, r, err, "read queue statistics")
 		return
 	}
 
@@ -201,9 +211,6 @@ func (h *AdminHandler) Stats(w http.ResponseWriter, r *http.Request) {
 			lagMillis = time.Since(ts).Milliseconds()
 		}
 	}
-
-	h.updateDepthMetric(ctx, storeKind)
-	h.updateDLQMetric(ctx, storeKind)
 
 	visibility := h.VisibilityTimeout
 	if visibility <= 0 {
@@ -225,16 +232,11 @@ func (h *AdminHandler) requeueEntry(ctx context.Context, entry DLQEntry) error {
 	if err != nil {
 		return err
 	}
-	attempt := msg.Attempt
-	if attempt > 0 {
-		attempt--
-	}
 	task := Task{
 		Kind:           msg.Kind,
 		Payload:        msg.Payload,
 		IdempotencyKey: msg.Key,
-		MaxAttempts:    msg.MaxAttempts,
-		Attempt:        attempt,
+		MaxAttempts:    msg.MaxAttempts, // all of them again
 	}
 	if err := h.Queue.Enqueue(ctx, task); err != nil {
 		return err
@@ -242,32 +244,7 @@ func (h *AdminHandler) requeueEntry(ctx context.Context, entry DLQEntry) error {
 	if err := h.Store.DeleteQueueDlq(ctx, entry.ID); err != nil {
 		return err
 	}
-	h.updateDLQMetric(ctx, msg.Kind)
-	h.updateDepthMetric(ctx, msg.Kind)
 	return nil
-}
-
-func (h *AdminHandler) updateDLQMetric(ctx context.Context, kind string) {
-	if QueueDLQSize == nil || h.Store == nil {
-		return
-	}
-	count, err := h.Store.CountQueueDlq(ctx, queueLabel(kind))
-	if err != nil {
-		return
-	}
-	QueueDLQSize.WithLabelValues(queueLabel(kind)).Set(float64(count))
-}
-
-func (h *AdminHandler) updateDepthMetric(ctx context.Context, kind string) {
-	if QueueDepth == nil || h.Queue.R == nil {
-		return
-	}
-	queueKey := h.Queue.queueKey(kind)
-	depth, err := h.Queue.R.ZCard(ctx, queueKey).Result()
-	if err != nil {
-		return
-	}
-	QueueDepth.WithLabelValues(queueLabel(kind)).Set(float64(depth))
 }
 
 func (h *AdminHandler) pageSize() int {

@@ -1,0 +1,46 @@
+Subject: Pengembalian dana pesanan ORD-20261231-007 diproses
+
+Halo Budi,
+
+Pengembalian dana sebesar Rp1.498.500 untuk pesanan ini sudah kami proses.
+
+Dana dikirim lewat metode pembayaran yang Anda pakai. Waktu masuknya bergantung pada bank atau penyedia pembayaran Anda, biasanya beberapa hari kerja.
+
+Pesanan ORD-20261231-007, 1 Januari 2027
+
+Lihat pengembalian:
+https://shop.example/returns
+
+--
+Email ini dikirim otomatis oleh Toko Kios. Pertanyaan? Tulis ke halo@shop.example
+
+==== HTML ====
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pengembalian dana pesanan ORD-20261231-007 diproses</title>
+</head>
+<body style="margin:0;padding:0;background:#f4f5f7;color:#1f2933;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.5">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7">
+<tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border:1px solid #d9dee4">
+<tr><td style="padding:20px 24px;border-bottom:1px solid #d9dee4;font-size:18px;font-weight:bold">Toko Kios</td></tr>
+<tr><td style="padding:24px">
+<h1 style="margin:0 0 16px;font-size:20px;line-height:1.3">Pengembalian dana pesanan ORD-20261231-007 diproses</h1>
+<p style="margin:0 0 16px">Halo Budi,</p>
+<p style="margin:0 0 16px">Pengembalian dana sebesar Rp1.498.500 untuk pesanan ini sudah kami proses.</p>
+<p style="margin:0 0 16px">Dana dikirim lewat metode pembayaran yang Anda pakai. Waktu masuknya bergantung pada bank atau penyedia pembayaran Anda, biasanya beberapa hari kerja.</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:8px 0 16px;border-top:1px solid #d9dee4">
+<tr><td style="padding:12px 0 4px"><strong>Pesanan ORD-20261231-007</strong><br><span style="color:#52606d">1 Januari 2027</span></td></tr>
+</table>
+<table role="presentation" cellpadding="0" cellspacing="0" style="margin:24px 0 16px"><tr><td style="background:#1d4ed8"><a href="https://shop.example/returns" style="display:inline-block;padding:12px 24px;color:#ffffff;font-weight:bold;text-decoration:none">Lihat pengembalian</a></td></tr></table>
+<p style="margin:0;font-size:13px;color:#52606d">Jika tombol tidak berfungsi, salin alamat ini ke browser Anda:<br><a href="https://shop.example/returns" style="color:#1d4ed8;word-break:break-all">https://shop.example/returns</a></p>
+</td></tr>
+<tr><td style="padding:16px 24px;border-top:1px solid #d9dee4;font-size:13px;color:#52606d">Email ini dikirim otomatis oleh Toko Kios. Pertanyaan? Tulis ke <a href="mailto:halo@shop.example" style="color:#1d4ed8">halo@shop.example</a>.</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>

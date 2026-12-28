@@ -1,9 +1,10 @@
 -- Search predicate shared by every public list/facet query below:
 --   match_mode 'fts'   -> websearch_to_tsquery('simple', q) against the stored
---                         products.search_vector_simple column (title weight A, description B),
+--                         products.search_vector_simple column (title A, names B, description C),
 --                         kept current by trg_products_search_vector_simple and served by
 --                         idx_products_search_simple (migration 000049). Ranking reads the same
 --                         stored column, so neither the filter nor ts_rank rebuilds tsvectors.
+--                         The vector also holds the brand and category names (migration 000086).
 --   match_mode 'fuzzy' -> pg_trgm word similarity (q <% title), served by idx_products_title_trgm;
 --                         the caller sets pg_trgm.word_similarity_threshold with SET LOCAL.
 -- These are public storefront reads: every query in this block plus SuggestProductTitles
@@ -20,11 +21,19 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
        OR (sqlc.arg(match_mode)::text = 'fuzzy' AND sqlc.arg(q)::text <% p.title)
        OR (sqlc.arg(match_mode)::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', sqlc.arg(q))))
-  AND (sqlc.narg(category_slug)::text IS NULL OR c.slug = sqlc.arg(category_slug))
-  AND (sqlc.narg(brand_slug)::text IS NULL OR b.slug = sqlc.arg(brand_slug))
+  AND (COALESCE(cardinality(sqlc.arg(category_slugs)::text[]), 0) = 0 OR c.slug = ANY(sqlc.arg(category_slugs)::text[]))
+  AND (COALESCE(cardinality(sqlc.arg(brand_slugs)::text[]), 0) = 0 OR b.slug = ANY(sqlc.arg(brand_slugs)::text[]))
   AND (sqlc.narg(min_price)::bigint IS NULL OR p.price >= sqlc.arg(min_price))
   AND (sqlc.narg(max_price)::bigint IS NULL OR p.price <= sqlc.arg(max_price))
   AND (sqlc.narg(in_stock)::boolean IS NULL OR p.in_stock = sqlc.arg(in_stock))
+  AND (sqlc.narg(min_rating)::float8 IS NULL
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = sqlc.arg(tenant_id) AND pr.average >= sqlc.arg(min_rating)))
+  AND (NOT sqlc.arg(on_sale)::boolean
+       OR p.compare_at > p.price
+       OR EXISTS (
+         SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
+           AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published';
 
 -- name: ListProductsPublic :many
@@ -41,36 +50,40 @@ SELECT p.id,
        c.name AS category_name,
        b.id   AS brand_id,
        b.name AS brand_name,
-       COALESCE(rv.avg_rating, 0)::float8 AS rating,
-       COALESCE(rv.review_count, 0)::int AS review_count,
-       COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
+       COALESCE(rv.average, 0)::float8 AS rating,
+       COALESCE(rv.reviews, 0)::int AS review_count,
+       (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = p.id)::int AS total_stock
 FROM products p
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
-LEFT JOIN LATERAL (
-    SELECT AVG(r.rating)::float8 AS avg_rating, COUNT(*)::int AS review_count
-    FROM reviews r
-    WHERE r.product_id = p.id AND r.tenant_id = p.tenant_id
-) rv ON true
+LEFT JOIN product_ratings rv ON rv.product_id = p.id
 LEFT JOIN product_sales ps ON ps.product_id = p.id AND ps.tenant_id = p.tenant_id
 WHERE p.tenant_id = sqlc.arg(tenant_id)
   AND (sqlc.narg(q)::text IS NULL
        OR (sqlc.arg(match_mode)::text = 'fuzzy' AND sqlc.arg(q)::text <% p.title)
        OR (sqlc.arg(match_mode)::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', sqlc.arg(q))))
-  AND (sqlc.narg(category_slug)::text IS NULL OR c.slug = sqlc.arg(category_slug))
-  AND (sqlc.narg(brand_slug)::text IS NULL OR b.slug = sqlc.arg(brand_slug))
+  AND (COALESCE(cardinality(sqlc.arg(category_slugs)::text[]), 0) = 0 OR c.slug = ANY(sqlc.arg(category_slugs)::text[]))
+  AND (COALESCE(cardinality(sqlc.arg(brand_slugs)::text[]), 0) = 0 OR b.slug = ANY(sqlc.arg(brand_slugs)::text[]))
   AND (sqlc.narg(min_price)::bigint IS NULL OR p.price >= sqlc.arg(min_price))
   AND (sqlc.narg(max_price)::bigint IS NULL OR p.price <= sqlc.arg(max_price))
   AND (sqlc.narg(in_stock)::boolean IS NULL OR p.in_stock = sqlc.arg(in_stock))
+  AND (sqlc.narg(min_rating)::float8 IS NULL
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = sqlc.arg(tenant_id) AND pr.average >= sqlc.arg(min_rating)))
+  AND (NOT sqlc.arg(on_sale)::boolean
+       OR p.compare_at > p.price
+       OR EXISTS (
+         SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
+           AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published'
 ORDER BY CASE WHEN sqlc.arg(sort)::text = 'price:asc' THEN p.price END ASC,
          CASE WHEN sqlc.arg(sort)::text = 'price:desc' THEN p.price END DESC,
          CASE WHEN sqlc.arg(sort)::text = 'title:asc' THEN p.title END ASC,
          CASE WHEN sqlc.arg(sort)::text = 'title:desc' THEN p.title END DESC,
          CASE WHEN sqlc.arg(sort)::text = 'popularity:desc' THEN COALESCE(ps.units_sold, 0) END DESC,
-         CASE WHEN sqlc.arg(sort)::text = 'rating:desc' THEN COALESCE(rv.avg_rating, 0) END DESC,
-         CASE WHEN sqlc.arg(sort)::text = 'rating:desc' THEN COALESCE(rv.review_count, 0) END DESC,
+         CASE WHEN sqlc.arg(sort)::text = 'rating:desc' THEN COALESCE(rv.average, 0) END DESC,
+         CASE WHEN sqlc.arg(sort)::text = 'rating:desc' THEN COALESCE(rv.reviews, 0) END DESC,
          CASE
            WHEN sqlc.narg(q)::text IS NULL THEN NULL
            WHEN sqlc.arg(match_mode)::text = 'fuzzy' THEN word_similarity(sqlc.arg(q)::text, p.title)::float8
@@ -92,10 +105,18 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
        OR (sqlc.arg(match_mode)::text = 'fuzzy' AND sqlc.arg(q)::text <% p.title)
        OR (sqlc.arg(match_mode)::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', sqlc.arg(q))))
-  AND (sqlc.narg(brand_slug)::text IS NULL OR b.slug = sqlc.arg(brand_slug))
+  AND (COALESCE(cardinality(sqlc.arg(brand_slugs)::text[]), 0) = 0 OR b.slug = ANY(sqlc.arg(brand_slugs)::text[]))
   AND (sqlc.narg(min_price)::bigint IS NULL OR p.price >= sqlc.arg(min_price))
   AND (sqlc.narg(max_price)::bigint IS NULL OR p.price <= sqlc.arg(max_price))
   AND (sqlc.narg(in_stock)::boolean IS NULL OR p.in_stock = sqlc.arg(in_stock))
+  AND (sqlc.narg(min_rating)::float8 IS NULL
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = sqlc.arg(tenant_id) AND pr.average >= sqlc.arg(min_rating)))
+  AND (NOT sqlc.arg(on_sale)::boolean
+       OR p.compare_at > p.price
+       OR EXISTS (
+         SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
+           AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published'
 GROUP BY c.id, c.name, c.slug
 ORDER BY count DESC, c.name ASC
@@ -111,10 +132,18 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
        OR (sqlc.arg(match_mode)::text = 'fuzzy' AND sqlc.arg(q)::text <% p.title)
        OR (sqlc.arg(match_mode)::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', sqlc.arg(q))))
-  AND (sqlc.narg(category_slug)::text IS NULL OR c.slug = sqlc.arg(category_slug))
+  AND (COALESCE(cardinality(sqlc.arg(category_slugs)::text[]), 0) = 0 OR c.slug = ANY(sqlc.arg(category_slugs)::text[]))
   AND (sqlc.narg(min_price)::bigint IS NULL OR p.price >= sqlc.arg(min_price))
   AND (sqlc.narg(max_price)::bigint IS NULL OR p.price <= sqlc.arg(max_price))
   AND (sqlc.narg(in_stock)::boolean IS NULL OR p.in_stock = sqlc.arg(in_stock))
+  AND (sqlc.narg(min_rating)::float8 IS NULL
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = sqlc.arg(tenant_id) AND pr.average >= sqlc.arg(min_rating)))
+  AND (NOT sqlc.arg(on_sale)::boolean
+       OR p.compare_at > p.price
+       OR EXISTS (
+         SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
+           AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published'
 GROUP BY b.id, b.name, b.slug
 ORDER BY count DESC, b.name ASC
@@ -132,9 +161,17 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
        OR (sqlc.arg(match_mode)::text = 'fuzzy' AND sqlc.arg(q)::text <% p.title)
        OR (sqlc.arg(match_mode)::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', sqlc.arg(q))))
-  AND (sqlc.narg(category_slug)::text IS NULL OR c.slug = sqlc.arg(category_slug))
-  AND (sqlc.narg(brand_slug)::text IS NULL OR b.slug = sqlc.arg(brand_slug))
+  AND (COALESCE(cardinality(sqlc.arg(category_slugs)::text[]), 0) = 0 OR c.slug = ANY(sqlc.arg(category_slugs)::text[]))
+  AND (COALESCE(cardinality(sqlc.arg(brand_slugs)::text[]), 0) = 0 OR b.slug = ANY(sqlc.arg(brand_slugs)::text[]))
   AND (sqlc.narg(in_stock)::boolean IS NULL OR p.in_stock = sqlc.arg(in_stock))
+  AND (sqlc.narg(min_rating)::float8 IS NULL
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = sqlc.arg(tenant_id) AND pr.average >= sqlc.arg(min_rating)))
+  AND (NOT sqlc.arg(on_sale)::boolean
+       OR p.compare_at > p.price
+       OR EXISTS (
+         SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
+           AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published'
 GROUP BY 1
 ORDER BY 1;
@@ -149,10 +186,18 @@ WHERE p.tenant_id = sqlc.arg(tenant_id)
        OR (sqlc.arg(match_mode)::text = 'fuzzy' AND sqlc.arg(q)::text <% p.title)
        OR (sqlc.arg(match_mode)::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', sqlc.arg(q))))
-  AND (sqlc.narg(category_slug)::text IS NULL OR c.slug = sqlc.arg(category_slug))
-  AND (sqlc.narg(brand_slug)::text IS NULL OR b.slug = sqlc.arg(brand_slug))
+  AND (COALESCE(cardinality(sqlc.arg(category_slugs)::text[]), 0) = 0 OR c.slug = ANY(sqlc.arg(category_slugs)::text[]))
+  AND (COALESCE(cardinality(sqlc.arg(brand_slugs)::text[]), 0) = 0 OR b.slug = ANY(sqlc.arg(brand_slugs)::text[]))
   AND (sqlc.narg(min_price)::bigint IS NULL OR p.price >= sqlc.arg(min_price))
   AND (sqlc.narg(max_price)::bigint IS NULL OR p.price <= sqlc.arg(max_price))
+  AND (sqlc.narg(min_rating)::float8 IS NULL
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = sqlc.arg(tenant_id) AND pr.average >= sqlc.arg(min_rating)))
+  AND (NOT sqlc.arg(on_sale)::boolean
+       OR p.compare_at > p.price
+       OR EXISTS (
+         SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
+           AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published'
 GROUP BY p.in_stock;
 
@@ -191,7 +236,7 @@ SELECT id,
        brand_id,
        category_id,
        created_at,
-       COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = products.id), 0)::int AS total_stock
+       (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = products.id)::int AS total_stock
 FROM products
 WHERE slug = sqlc.arg(slug)
   AND products.tenant_id = sqlc.arg(tenant_id)
@@ -205,7 +250,8 @@ SELECT id,
        price,
        stock,
        attributes,
-       tenant_id
+       tenant_id,
+       weight_gram
 FROM product_variants
 WHERE product_id = $1
 ORDER BY sku NULLS LAST, id;
@@ -214,7 +260,11 @@ ORDER BY sku NULLS LAST, id;
 SELECT id,
        product_id,
        url,
-       sort_order
+       sort_order,
+       alt_text,
+       width,
+       height,
+       variants
 FROM product_images
 WHERE product_id = $1
 ORDER BY sort_order ASC, id;
@@ -237,8 +287,12 @@ SELECT p.id,
        p.in_stock,
        p.thumbnail,
        p.badges,
-       p.created_at
+       p.created_at,
+       COALESCE(pr.average, 0)::float8 AS rating,
+       COALESCE(pr.reviews, 0)::int AS review_count,
+       (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = p.id)::int AS total_stock
 FROM products p
+LEFT JOIN product_ratings pr ON pr.product_id = p.id
 WHERE p.category_id = $1
   AND p.slug <> $2
   AND p.tenant_id = sqlc.arg(tenant_id)
@@ -270,3 +324,11 @@ JOIN products p ON p.id = v.product_id
 WHERE v.id = sqlc.arg(id)
   AND p.tenant_id = sqlc.arg(tenant_id)
 LIMIT 1;
+
+-- name: GetPublishedProductID :one
+-- A published product of the store by id or slug.
+SELECT id
+FROM products
+WHERE tenant_id = sqlc.arg(tenant_id)
+  AND status = 'published'
+  AND (id = sqlc.narg(id)::uuid OR (sqlc.narg(id)::uuid IS NULL AND slug = sqlc.arg(slug)::text));

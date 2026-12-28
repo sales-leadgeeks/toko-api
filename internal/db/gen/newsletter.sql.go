@@ -11,6 +11,34 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const confirmNewsletter = `-- name: ConfirmNewsletter :one
+UPDATE newsletter_subscribers
+SET status = 'SUBSCRIBED', confirmed_at = $1::timestamptz, updated_at = now()
+WHERE tenant_id = $2 AND confirm_token_hash = $3::text
+  AND status = 'PENDING' AND confirm_expires_at > $1::timestamptz
+RETURNING id, email, locale
+`
+
+type ConfirmNewsletterParams struct {
+	Now       pgtype.Timestamptz `json:"now"`
+	TenantID  pgtype.UUID        `json:"tenant_id"`
+	TokenHash string             `json:"token_hash"`
+}
+
+type ConfirmNewsletterRow struct {
+	ID     pgtype.UUID `json:"id"`
+	Email  string      `json:"email"`
+	Locale string      `json:"locale"`
+}
+
+// Uses the token. No row when it is unknown, too old or already used.
+func (q *Queries) ConfirmNewsletter(ctx context.Context, arg ConfirmNewsletterParams) (ConfirmNewsletterRow, error) {
+	row := q.db.QueryRow(ctx, confirmNewsletter, arg.Now, arg.TenantID, arg.TokenHash)
+	var i ConfirmNewsletterRow
+	err := row.Scan(&i.ID, &i.Email, &i.Locale)
+	return i, err
+}
+
 const countNewsletterSubscribers = `-- name: CountNewsletterSubscribers :one
 SELECT count(*)
 FROM newsletter_subscribers
@@ -24,30 +52,38 @@ func (q *Queries) CountNewsletterSubscribers(ctx context.Context, tenantID pgtyp
 	return count, err
 }
 
-const getNewsletterSubscriber = `-- name: GetNewsletterSubscriber :one
-SELECT id, tenant_id, email, status, created_at, updated_at
-FROM newsletter_subscribers
-WHERE tenant_id = $1 AND email = $2
-LIMIT 1
+const deleteUnconfirmedSubscribers = `-- name: DeleteUnconfirmedSubscribers :execrows
+DELETE FROM newsletter_subscribers WHERE status = 'PENDING' AND confirm_expires_at < $1::timestamptz
 `
 
-type GetNewsletterSubscriberParams struct {
-	TenantID pgtype.UUID `json:"tenant_id"`
-	Email    string      `json:"email"`
+// Addresses nobody confirmed. Their link stopped working before this time.
+func (q *Queries) DeleteUnconfirmedSubscribers(ctx context.Context, before pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUnconfirmedSubscribers, before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-func (q *Queries) GetNewsletterSubscriber(ctx context.Context, arg GetNewsletterSubscriberParams) (NewsletterSubscriber, error) {
-	row := q.db.QueryRow(ctx, getNewsletterSubscriber, arg.TenantID, arg.Email)
-	var i NewsletterSubscriber
-	err := row.Scan(
-		&i.ID,
-		&i.TenantID,
-		&i.Email,
-		&i.Status,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
+const isNewsletterConfirmed = `-- name: IsNewsletterConfirmed :one
+SELECT EXISTS (
+  SELECT 1 FROM newsletter_subscribers
+  WHERE tenant_id = $1 AND confirm_token_hash = $2::text
+    AND status = 'SUBSCRIBED' AND confirm_expires_at > $3::timestamptz)
+`
+
+type IsNewsletterConfirmedParams struct {
+	TenantID  pgtype.UUID        `json:"tenant_id"`
+	TokenHash string             `json:"token_hash"`
+	Now       pgtype.Timestamptz `json:"now"`
+}
+
+// Whether this token confirmed an address that is still subscribed.
+func (q *Queries) IsNewsletterConfirmed(ctx context.Context, arg IsNewsletterConfirmedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isNewsletterConfirmed, arg.TenantID, arg.TokenHash, arg.Now)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const listNewsletterSubscribers = `-- name: ListNewsletterSubscribers :many
@@ -64,15 +100,24 @@ type ListNewsletterSubscribersParams struct {
 	Offset   int32       `json:"offset"`
 }
 
-func (q *Queries) ListNewsletterSubscribers(ctx context.Context, arg ListNewsletterSubscribersParams) ([]NewsletterSubscriber, error) {
+type ListNewsletterSubscribersRow struct {
+	ID        pgtype.UUID        `json:"id"`
+	TenantID  pgtype.UUID        `json:"tenant_id"`
+	Email     string             `json:"email"`
+	Status    string             `json:"status"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) ListNewsletterSubscribers(ctx context.Context, arg ListNewsletterSubscribersParams) ([]ListNewsletterSubscribersRow, error) {
 	rows, err := q.db.Query(ctx, listNewsletterSubscribers, arg.TenantID, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []NewsletterSubscriber
+	var items []ListNewsletterSubscribersRow
 	for rows.Next() {
-		var i NewsletterSubscriber
+		var i ListNewsletterSubscribersRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.TenantID,
@@ -91,46 +136,96 @@ func (q *Queries) ListNewsletterSubscribers(ctx context.Context, arg ListNewslet
 	return items, nil
 }
 
+const requestNewsletterConfirmation = `-- name: RequestNewsletterConfirmation :one
+INSERT INTO newsletter_subscribers AS n (tenant_id, email, status, locale, confirm_token_hash, confirm_expires_at, updated_at)
+VALUES ($1, $2, 'PENDING', COALESCE($3::text, 'id'), $4::text, $5, now())
+ON CONFLICT (tenant_id, email) DO UPDATE SET
+    status = CASE WHEN n.status = 'SUBSCRIBED' THEN n.status ELSE 'PENDING' END,
+    locale = CASE WHEN n.status = 'SUBSCRIBED' THEN n.locale ELSE COALESCE($3::text, n.locale) END,
+    confirm_token_hash = CASE WHEN n.status = 'SUBSCRIBED' THEN n.confirm_token_hash ELSE EXCLUDED.confirm_token_hash END,
+    confirm_expires_at = CASE WHEN n.status = 'SUBSCRIBED' THEN n.confirm_expires_at ELSE EXCLUDED.confirm_expires_at END,
+    confirmed_at = CASE WHEN n.status = 'SUBSCRIBED' THEN n.confirmed_at END,
+    unsubscribed_at = CASE WHEN n.status = 'SUBSCRIBED' THEN n.unsubscribed_at END,
+    updated_at = CASE WHEN n.status = 'SUBSCRIBED' THEN n.updated_at ELSE now() END
+RETURNING n.id, n.status, n.locale
+`
+
+type RequestNewsletterConfirmationParams struct {
+	TenantID  pgtype.UUID        `json:"tenant_id"`
+	Email     string             `json:"email"`
+	Locale    pgtype.Text        `json:"locale"`
+	TokenHash string             `json:"token_hash"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+}
+
+type RequestNewsletterConfirmationRow struct {
+	ID     pgtype.UUID `json:"id"`
+	Status string      `json:"status"`
+	Locale string      `json:"locale"`
+}
+
+// A subscriber stays as it is. Everybody else becomes PENDING with a new token,
+// which replaces an earlier one. It is one statement, so that known and unknown
+// addresses take the same work.
+func (q *Queries) RequestNewsletterConfirmation(ctx context.Context, arg RequestNewsletterConfirmationParams) (RequestNewsletterConfirmationRow, error) {
+	row := q.db.QueryRow(ctx, requestNewsletterConfirmation,
+		arg.TenantID,
+		arg.Email,
+		arg.Locale,
+		arg.TokenHash,
+		arg.ExpiresAt,
+	)
+	var i RequestNewsletterConfirmationRow
+	err := row.Scan(&i.ID, &i.Status, &i.Locale)
+	return i, err
+}
+
 const subscribeNewsletter = `-- name: SubscribeNewsletter :one
-INSERT INTO newsletter_subscribers (tenant_id, email, status, updated_at)
-VALUES ($1, $2, 'SUBSCRIBED', now())
+INSERT INTO newsletter_subscribers AS n (tenant_id, email, status, locale, updated_at)
+VALUES ($1, $2, 'SUBSCRIBED', COALESCE($3::text, 'id'), now())
 ON CONFLICT (tenant_id, email) DO UPDATE SET
     status = 'SUBSCRIBED',
+    locale = COALESCE($3::text, n.locale),
+    confirm_token_hash = NULL,
+    confirm_expires_at = NULL,
+    unsubscribed_at = NULL,
     updated_at = now()
-RETURNING id, tenant_id, email, status, created_at, updated_at
+RETURNING n.id, n.status, n.locale
 `
 
 type SubscribeNewsletterParams struct {
 	TenantID pgtype.UUID `json:"tenant_id"`
 	Email    string      `json:"email"`
+	Locale   pgtype.Text `json:"locale"`
 }
 
-func (q *Queries) SubscribeNewsletter(ctx context.Context, arg SubscribeNewsletterParams) (NewsletterSubscriber, error) {
-	row := q.db.QueryRow(ctx, subscribeNewsletter, arg.TenantID, arg.Email)
-	var i NewsletterSubscriber
-	err := row.Scan(
-		&i.ID,
-		&i.TenantID,
-		&i.Email,
-		&i.Status,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
+type SubscribeNewsletterRow struct {
+	ID     pgtype.UUID `json:"id"`
+	Status string      `json:"status"`
+	Locale string      `json:"locale"`
+}
+
+// Without confirmation (NEWSLETTER_DOUBLE_OPT_IN is off).
+func (q *Queries) SubscribeNewsletter(ctx context.Context, arg SubscribeNewsletterParams) (SubscribeNewsletterRow, error) {
+	row := q.db.QueryRow(ctx, subscribeNewsletter, arg.TenantID, arg.Email, arg.Locale)
+	var i SubscribeNewsletterRow
+	err := row.Scan(&i.ID, &i.Status, &i.Locale)
 	return i, err
 }
 
 const unsubscribeNewsletter = `-- name: UnsubscribeNewsletter :exec
 UPDATE newsletter_subscribers
-SET status = 'UNSUBSCRIBED', updated_at = now()
-WHERE tenant_id = $1 AND email = $2
+SET status = 'UNSUBSCRIBED', unsubscribed_at = now(), confirm_token_hash = NULL, confirm_expires_at = NULL, updated_at = now()
+WHERE tenant_id = $1 AND id = $2 AND status <> 'UNSUBSCRIBED'
 `
 
 type UnsubscribeNewsletterParams struct {
 	TenantID pgtype.UUID `json:"tenant_id"`
-	Email    string      `json:"email"`
+	ID       pgtype.UUID `json:"id"`
 }
 
+// An open confirmation link stops working too.
 func (q *Queries) UnsubscribeNewsletter(ctx context.Context, arg UnsubscribeNewsletterParams) error {
-	_, err := q.db.Exec(ctx, unsubscribeNewsletter, arg.TenantID, arg.Email)
+	_, err := q.db.Exec(ctx, unsubscribeNewsletter, arg.TenantID, arg.ID)
 	return err
 }

@@ -52,52 +52,6 @@ func (q *Queries) InsertDomainEvent(ctx context.Context, arg InsertDomainEventPa
 	return i, err
 }
 
-const listDomainEventsByTopic = `-- name: ListDomainEventsByTopic :many
-SELECT id, topic, aggregate_id, payload, occurred_at, tenant_id, dispatched_at, dispatch_attempts, last_dispatch_error
-FROM domain_events
-WHERE topic = $1
-ORDER BY occurred_at DESC
-LIMIT $2 OFFSET $3
-`
-
-type ListDomainEventsByTopicParams struct {
-	Topic  string `json:"topic"`
-	Limit  int32  `json:"limit"`
-	Offset int32  `json:"offset"`
-}
-
-// Like every query here, it lists all domain_events columns in table order so
-// sqlc maps rows onto dbgen.DomainEvent.
-func (q *Queries) ListDomainEventsByTopic(ctx context.Context, arg ListDomainEventsByTopicParams) ([]DomainEvent, error) {
-	rows, err := q.db.Query(ctx, listDomainEventsByTopic, arg.Topic, arg.Limit, arg.Offset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []DomainEvent
-	for rows.Next() {
-		var i DomainEvent
-		if err := rows.Scan(
-			&i.ID,
-			&i.Topic,
-			&i.AggregateID,
-			&i.Payload,
-			&i.OccurredAt,
-			&i.TenantID,
-			&i.DispatchedAt,
-			&i.DispatchAttempts,
-			&i.LastDispatchError,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listUndispatchedDomainEvents = `-- name: ListUndispatchedDomainEvents :many
 SELECT id, topic, aggregate_id, payload, occurred_at, tenant_id, dispatched_at, dispatch_attempts, last_dispatch_error
 FROM domain_events

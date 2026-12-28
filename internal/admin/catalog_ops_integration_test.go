@@ -118,6 +118,9 @@ func newOpsEnv(t *testing.T) *opsEnv {
 	r.Post("/admin/products/bulk/status", e.catalog.BulkStatus)
 	r.Get("/admin/products/export", func(w http.ResponseWriter, req *http.Request) { e.catalog.ExportProductsCSV(w, req) })
 	r.Post("/admin/products/import", e.catalog.ImportProductsCSV)
+	r.Post("/admin/products", e.catalog.CreateProduct)
+	r.Get("/admin/products/{id}", e.catalog.GetProduct)
+	r.Patch("/admin/products/{id}", e.catalog.UpdateProduct)
 	r.Get("/admin/orders/export", func(w http.ResponseWriter, req *http.Request) { e.orders.ExportOrdersCSV(w, req) })
 	r.Get("/admin/inventory", plat.InventoryList)
 	r.Patch("/admin/settings", plat.SettingsUpdate)
@@ -125,6 +128,13 @@ func newOpsEnv(t *testing.T) *opsEnv {
 	r.Get("/flash-sales", flash.Public)
 	e.router = root
 	return e
+}
+
+// listen adds a webhook, without which nobody needs the events of products.
+func (e *opsEnv) listen() {
+	e.t.Helper()
+	_, err := e.pool.Exec(context.Background(), `INSERT INTO webhook_endpoints(tenant_id, name, url, secret, active, topics) VALUES ($1, 'erp', 'https://erp.example/hook', 's', true, '{product.price_changed,product.stock_changed,product.status_changed}')`, e.tenA)
+	require.NoError(e.t, err)
 }
 
 func (e *opsEnv) cleanup() {
@@ -379,6 +389,7 @@ func TestIntegrationBulkPrice(t *testing.T) {
 	qv := e.variant(q.ID, e.sku("Q1"), 5000, 10)
 	other := e.product(e.tenB, "Other", 1)
 	cartSvc := &cart.Service{Q: e.q, Pool: e.pool}
+	e.listen()
 
 	// applyTo=both (default): product and every variant price.
 	rec := e.postJSON("/admin/products/bulk/price", e.tenA, map[string]any{"items": []map[string]any{{"productId": p.ID, "price": 12000, "compareAt": 15000}}})
@@ -402,6 +413,7 @@ func TestIntegrationBulkPrice(t *testing.T) {
 
 	// Cart charges the new variant price.
 	userID := e.user
+	ctx = common.WithUserID(ctx, userID) // carts belong to the signed-in customer
 	c, err := cartSvc.EnsureCart(ctx, &userID, nil)
 	require.NoError(t, err)
 	cartID := cart.UUIDString(c.ID)
@@ -540,6 +552,7 @@ func TestIntegrationCatalogLocksFollowCheckoutOrder(t *testing.T) {
 	tctx := tenant.WithTenant(bg, e.tenA)
 	userID := e.user
 	cartSvc := &cart.Service{Q: e.q, Pool: e.pool}
+	tctx = common.WithUserID(tctx, userID) // carts belong to the signed-in customer
 	c, err := cartSvc.EnsureCart(tctx, &userID, nil)
 	require.NoError(t, err)
 
@@ -634,6 +647,7 @@ func TestIntegrationBulkStatusHidesProduct(t *testing.T) {
 
 	userID := e.user
 	cartSvc := &cart.Service{Q: e.q, Pool: e.pool}
+	ctx = common.WithUserID(ctx, userID) // carts belong to the signed-in customer
 	c, err := cartSvc.EnsureCart(ctx, &userID, nil)
 	require.NoError(t, err)
 	cartID := cart.UUIDString(c.ID)
@@ -662,18 +676,21 @@ func TestIntegrationBulkStatusHidesProduct(t *testing.T) {
 	_, err = e.pool.Exec(bg, `INSERT INTO vouchers(code,value,tenant_id) VALUES($1,100,$2)`, voucherCode, e.tenA)
 	require.NoError(t, err)
 
+	e.listen()
 	rec := e.postJSON("/admin/products/bulk/status", e.tenA, map[string]any{"items": []map[string]any{{"productId": draft.ID, "status": "draft"}, {"productId": late.ID, "status": "archived"}}})
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	require.EqualValues(t, 2, e.scalar(`SELECT COUNT(*) FROM domain_events WHERE tenant_id=$1 AND topic='product.status_changed'`, e.tenA))
 
-	listed, err := e.q.ListProductsPublic(ctx, dbgen.ListProductsPublicParams{TenantID: tID, Sort: "newest", LimitValue: 50})
+	// Like the catalog service, without a filter: an empty list. Nil would be NULL.
+	all := []string{}
+	listed, err := e.q.ListProductsPublic(ctx, dbgen.ListProductsPublicParams{TenantID: tID, Sort: "newest", LimitValue: 50, CategorySlugs: all, BrandSlugs: all})
 	require.NoError(t, err)
 	for _, p := range listed {
 		require.NotEqual(t, draft.Slug, p.Slug)
 		require.NotEqual(t, late.Slug, p.Slug)
 	}
 	require.Len(t, listed, 2)
-	count, err := e.q.CountProductsPublic(ctx, dbgen.CountProductsPublicParams{TenantID: tID})
+	count, err := e.q.CountProductsPublic(ctx, dbgen.CountProductsPublicParams{TenantID: tID, CategorySlugs: all, BrandSlugs: all})
 	require.NoError(t, err)
 	require.EqualValues(t, 2, count)
 	_, err = e.q.GetProductBySlug(ctx, dbgen.GetProductBySlugParams{Slug: draft.Slug, TenantID: tID})
@@ -704,7 +721,7 @@ func TestIntegrationBulkStatusHidesProduct(t *testing.T) {
 	var addrID string
 	require.NoError(t, e.pool.QueryRow(bg, `INSERT INTO addresses(user_id,receiver_name,city) VALUES($1,'IT','Jakarta') RETURNING id::text`, e.user).Scan(&addrID))
 	ordersBefore := e.scalar(`SELECT COUNT(*) FROM orders WHERE tenant_id=$1`, e.tenA)
-	co := &checkout.Service{Q: e.q, Pool: e.pool, CartSvc: cartSvc, Shipping: shipping.NewTestQuoter()}
+	co := &checkout.Service{Q: e.q, Pool: e.pool, Shipping: shipping.NewTestQuoter()}
 	_, err = co.Create(ctx, &userID, checkout.Input{CartID: cartID, ShippingAddressID: addrID, ShippingService: "jne-reg", PaymentMethod: "bank_transfer"})
 	var appErr *common.AppError
 	require.True(t, errors.As(err, &appErr), "got %v", err)
@@ -853,6 +870,7 @@ func TestIntegrationOrdersExport(t *testing.T) {
 
 func TestIntegrationImport(t *testing.T) {
 	e := newOpsEnv(t)
+	e.listen()
 	bg := context.Background()
 	_, err := e.pool.Exec(bg, `INSERT INTO categories(tenant_id,name,slug) VALUES($1,'Sepatu','it-sepatu-'||$2)`, e.tenA, strings.ToLower(e.tag))
 	require.NoError(t, err)
@@ -1172,4 +1190,50 @@ func TestIntegrationLowStock(t *testing.T) {
 	require.Equal(t, "in", inventory("")[lowV])
 	l, _ = overview()
 	require.Equal(t, 1, l)
+}
+
+func TestIntegrationProductWeightRoundTrip(t *testing.T) {
+	e := newOpsEnv(t)
+	type weights struct {
+		Data struct {
+			ID         string `json:"id"`
+			WeightGram *int32 `json:"weightGram"`
+			Variants   []struct {
+				ID         string `json:"id"`
+				WeightGram *int32 `json:"weightGram"`
+			} `json:"variants"`
+		} `json:"data"`
+	}
+	read := func(id string) weights {
+		rec := e.do(http.MethodGet, "/admin/products/"+id, e.tenA, nil, "")
+		require.Equal(t, 200, rec.Code, rec.Body.String())
+		var out weights
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+		require.Len(t, out.Data.Variants, 1)
+		return out
+	}
+	patch := func(id, body string) int {
+		return e.do(http.MethodPatch, "/admin/products/"+id, e.tenA, []byte(body), "application/json").Code
+	}
+	rec := e.do(http.MethodPost, "/admin/products", e.tenA, []byte(`{"title":"Weighed `+e.tag+`","price":1000,"weightGram":700,"variants":[{"price":1000,"weightGram":900}]}`), "application/json")
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	var created weights
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+	id := created.Data.ID
+
+	got := read(id)
+	require.EqualValues(t, 700, *got.Data.WeightGram)
+	require.EqualValues(t, 900, *got.Data.Variants[0].WeightGram)
+	variant := got.Data.Variants[0].ID
+
+	// A missing key changes nothing; null clears.
+	require.Equal(t, 204, patch(id, `{"price":1100,"variants":[{"id":"`+variant+`","price":1100}]}`))
+	got = read(id)
+	require.EqualValues(t, 700, *got.Data.WeightGram)
+	require.EqualValues(t, 900, *got.Data.Variants[0].WeightGram)
+	require.Equal(t, 204, patch(id, `{"weightGram":null,"variants":[{"id":"`+variant+`","weightGram":null}]}`))
+	got = read(id)
+	require.Nil(t, got.Data.WeightGram)
+	require.Nil(t, got.Data.Variants[0].WeightGram)
+	require.Equal(t, 400, patch(id, `{"weightGram":0}`))
 }

@@ -11,6 +11,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countCartItems = `-- name: CountCartItems :one
+SELECT count(*) FROM cart_items WHERE cart_id = $1
+`
+
+func (q *Queries) CountCartItems(ctx context.Context, cartID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countCartItems, cartID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createCartItem = `-- name: CreateCartItem :one
 INSERT INTO cart_items (cart_id, product_id, variant_id, campaign_id, title, slug, qty, unit_price, subtotal)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -73,6 +84,33 @@ func (q *Queries) DeleteCartItem(ctx context.Context, arg DeleteCartItemParams) 
 	return err
 }
 
+const deleteMergedCartItems = `-- name: DeleteMergedCartItems :exec
+DELETE FROM cart_items WHERE cart_id = $1
+`
+
+// The lines are in the cart of the customer now. A browser tab that still knows the guest
+// cart must not order them again.
+func (q *Queries) DeleteMergedCartItems(ctx context.Context, cartID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteMergedCartItems, cartID)
+	return err
+}
+
+const deleteOrderedCartItems = `-- name: DeleteOrderedCartItems :exec
+DELETE FROM cart_items
+WHERE cart_id = $1
+  AND id = ANY($2::uuid[])
+`
+
+type DeleteOrderedCartItemsParams struct {
+	CartID  pgtype.UUID   `json:"cart_id"`
+	ItemIds []pgtype.UUID `json:"item_ids"`
+}
+
+func (q *Queries) DeleteOrderedCartItems(ctx context.Context, arg DeleteOrderedCartItemsParams) error {
+	_, err := q.db.Exec(ctx, deleteOrderedCartItems, arg.CartID, arg.ItemIds)
+	return err
+}
+
 const findCartItemByProductVariant = `-- name: FindCartItemByProductVariant :one
 SELECT id, cart_id, product_id, variant_id, title, slug, qty, unit_price, subtotal, campaign_id
 FROM cart_items
@@ -113,15 +151,20 @@ func (q *Queries) FindCartItemByProductVariant(ctx context.Context, arg FindCart
 	return i, err
 }
 
-const getCartItemByID = `-- name: GetCartItemByID :one
+const getCartItem = `-- name: GetCartItem :one
 SELECT id, cart_id, product_id, variant_id, title, slug, qty, unit_price, subtotal, campaign_id
 FROM cart_items
 WHERE id = $1
-LIMIT 1
+  AND cart_id = $2
 `
 
-func (q *Queries) GetCartItemByID(ctx context.Context, id pgtype.UUID) (CartItem, error) {
-	row := q.db.QueryRow(ctx, getCartItemByID, id)
+type GetCartItemParams struct {
+	ID     pgtype.UUID `json:"id"`
+	CartID pgtype.UUID `json:"cart_id"`
+}
+
+func (q *Queries) GetCartItem(ctx context.Context, arg GetCartItemParams) (CartItem, error) {
+	row := q.db.QueryRow(ctx, getCartItem, arg.ID, arg.CartID)
 	var i CartItem
 	err := row.Scan(
 		&i.ID,
@@ -138,34 +181,63 @@ func (q *Queries) GetCartItemByID(ctx context.Context, id pgtype.UUID) (CartItem
 	return i, err
 }
 
+const getRunningFlashSaleItem = `-- name: GetRunningFlashSaleItem :one
+SELECT i.sale_price, i.stock_limit, i.sold_count
+FROM flash_sale_items i
+JOIN flash_sale_campaigns c ON c.id = i.campaign_id
+WHERE i.campaign_id = $1 AND i.product_id = $2 AND c.tenant_id = $3
+  AND c.status IN ('SCHEDULED', 'ACTIVE') AND c.starts_at <= now() AND c.ends_at > now()
+`
+
+type GetRunningFlashSaleItemParams struct {
+	CampaignID pgtype.UUID `json:"campaign_id"`
+	ProductID  pgtype.UUID `json:"product_id"`
+	TenantID   pgtype.UUID `json:"tenant_id"`
+}
+
+type GetRunningFlashSaleItemRow struct {
+	SalePrice  int64       `json:"sale_price"`
+	StockLimit pgtype.Int4 `json:"stock_limit"`
+	SoldCount  int32       `json:"sold_count"`
+}
+
+func (q *Queries) GetRunningFlashSaleItem(ctx context.Context, arg GetRunningFlashSaleItemParams) (GetRunningFlashSaleItemRow, error) {
+	row := q.db.QueryRow(ctx, getRunningFlashSaleItem, arg.CampaignID, arg.ProductID, arg.TenantID)
+	var i GetRunningFlashSaleItemRow
+	err := row.Scan(&i.SalePrice, &i.StockLimit, &i.SoldCount)
+	return i, err
+}
+
 const listCartItems = `-- name: ListCartItems :many
 SELECT ci.id, ci.cart_id, ci.product_id, ci.variant_id, ci.campaign_id, ci.title, ci.slug,
        ci.qty, ci.unit_price, ci.subtotal,
-       p.thumbnail AS image_url
+       COALESCE(pv.price, p.price, ci.unit_price)::bigint AS base_unit_price,
+       p.thumbnail AS image_url,
+       COALESCE(pv.weight_gram, p.weight_gram, 0)::int AS weight_gram
 FROM cart_items ci
 LEFT JOIN products p ON p.id = ci.product_id
+LEFT JOIN product_variants pv ON pv.id = ci.variant_id
 WHERE ci.cart_id = $1
 ORDER BY ci.title ASC, ci.id
 `
 
 type ListCartItemsRow struct {
-	ID         pgtype.UUID `json:"id"`
-	CartID     pgtype.UUID `json:"cart_id"`
-	ProductID  pgtype.UUID `json:"product_id"`
-	VariantID  pgtype.UUID `json:"variant_id"`
-	CampaignID pgtype.UUID `json:"campaign_id"`
-	Title      string      `json:"title"`
-	Slug       string      `json:"slug"`
-	Qty        int32       `json:"qty"`
-	UnitPrice  int64       `json:"unit_price"`
-	Subtotal   int64       `json:"subtotal"`
-	ImageUrl   pgtype.Text `json:"image_url"`
+	ID            pgtype.UUID `json:"id"`
+	CartID        pgtype.UUID `json:"cart_id"`
+	ProductID     pgtype.UUID `json:"product_id"`
+	VariantID     pgtype.UUID `json:"variant_id"`
+	CampaignID    pgtype.UUID `json:"campaign_id"`
+	Title         string      `json:"title"`
+	Slug          string      `json:"slug"`
+	Qty           int32       `json:"qty"`
+	UnitPrice     int64       `json:"unit_price"`
+	Subtotal      int64       `json:"subtotal"`
+	BaseUnitPrice int64       `json:"base_unit_price"`
+	ImageUrl      pgtype.Text `json:"image_url"`
+	WeightGram    int32       `json:"weight_gram"`
 }
 
-// The image is joined live rather than snapshotted into cart_items alongside
-// title and unit_price: those are frozen because a cart's price must not shift
-// underneath the shopper, whereas the image is presentational and should track
-// the product.
+// weight_gram is the variant's weight, else the product's, else 0.
 func (q *Queries) ListCartItems(ctx context.Context, cartID pgtype.UUID) ([]ListCartItemsRow, error) {
 	rows, err := q.db.Query(ctx, listCartItems, cartID)
 	if err != nil {
@@ -186,7 +258,9 @@ func (q *Queries) ListCartItems(ctx context.Context, cartID pgtype.UUID) ([]List
 			&i.Qty,
 			&i.UnitPrice,
 			&i.Subtotal,
+			&i.BaseUnitPrice,
 			&i.ImageUrl,
+			&i.WeightGram,
 		); err != nil {
 			return nil, err
 		}
@@ -198,22 +272,190 @@ func (q *Queries) ListCartItems(ctx context.Context, cartID pgtype.UUID) ([]List
 	return items, nil
 }
 
+const lockCartItems = `-- name: LockCartItems :many
+SELECT id
+FROM cart_items
+WHERE cart_id = $1
+ORDER BY id
+FOR UPDATE
+`
+
+// Freezes the lines while checkout prices and orders them. A quantity change that
+// arrives meanwhile waits and then finds the line gone.
+func (q *Queries) LockCartItems(ctx context.Context, cartID pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, lockCartItems, cartID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lowerCartItemPrice = `-- name: LowerCartItemPrice :exec
+UPDATE cart_items SET unit_price = $1, subtotal = qty * $1
+WHERE id = $2 AND cart_id = $3 AND unit_price > $1
+`
+
+type LowerCartItemPriceParams struct {
+	UnitPrice int64       `json:"unit_price"`
+	ID        pgtype.UUID `json:"id"`
+	CartID    pgtype.UUID `json:"cart_id"`
+}
+
+// For the merge: the lower price that the customer has seen, in either cart. The checkout
+// asks when the goods cost more now.
+func (q *Queries) LowerCartItemPrice(ctx context.Context, arg LowerCartItemPriceParams) error {
+	_, err := q.db.Exec(ctx, lowerCartItemPrice, arg.UnitPrice, arg.ID, arg.CartID)
+	return err
+}
+
+const refreshCartPrices = `-- name: RefreshCartPrices :many
+WITH current AS (
+  SELECT i.id, i.unit_price AS old_price, i.campaign_id AS old_campaign, COALESCE(i.variant_id, only_one.id) AS variant_id,
+         sale.campaign_id, GREATEST(LEAST(sale.price, COALESCE(v.price, p.price), tier.unit_price), 0) AS price
+  FROM cart_items i
+  JOIN carts c ON c.id = i.cart_id
+  JOIN products p ON p.id = i.product_id AND p.tenant_id = c.tenant_id
+  LEFT JOIN LATERAL (
+    SELECT (array_agg(x.id))[1] AS id FROM product_variants x
+    WHERE i.variant_id IS NULL AND x.product_id = i.product_id HAVING count(*) = 1
+  ) only_one ON true
+  LEFT JOIN product_variants v ON v.id = COALESCE(i.variant_id, only_one.id)
+  LEFT JOIN LATERAL (
+    SELECT fc.id AS campaign_id, fi.sale_price AS price
+    FROM flash_sale_items fi
+    JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
+    WHERE fc.id = i.campaign_id AND fi.product_id = i.product_id AND fc.tenant_id = c.tenant_id
+      AND fc.status IN ('SCHEDULED', 'ACTIVE') AND now() >= fc.starts_at AND now() < fc.ends_at
+      AND (fi.stock_limit IS NULL OR fi.sold_count + i.qty <= fi.stock_limit)
+  ) sale ON true
+  LEFT JOIN LATERAL (
+    SELECT t.unit_price
+    FROM product_price_tiers t
+    WHERE $1::boolean AND t.product_id = p.id AND t.tenant_id = p.tenant_id AND t.min_qty <= i.qty
+    ORDER BY t.min_qty DESC
+    LIMIT 1
+  ) tier ON true
+  WHERE i.cart_id = $2 AND ($3::uuid IS NULL OR i.id = $3::uuid)
+), changed AS (
+  UPDATE cart_items i
+  SET unit_price = current.price, subtotal = current.price * i.qty, campaign_id = current.campaign_id, variant_id = current.variant_id
+  FROM current
+  WHERE i.id = current.id
+    AND (current.price <> current.old_price OR current.campaign_id IS DISTINCT FROM current.old_campaign
+         OR i.variant_id IS DISTINCT FROM current.variant_id)
+  RETURNING i.id, i.product_id, i.variant_id, i.title, current.old_price, current.price
+)
+SELECT id, product_id, variant_id, title, old_price::bigint AS old_price, price::bigint AS price
+FROM changed
+WHERE price <> old_price
+ORDER BY title, id
+`
+
+type RefreshCartPricesParams struct {
+	WithTiers bool        `json:"with_tiers"`
+	CartID    pgtype.UUID `json:"cart_id"`
+	ItemID    pgtype.UUID `json:"item_id"`
+}
+
+type RefreshCartPricesRow struct {
+	ID        pgtype.UUID `json:"id"`
+	ProductID pgtype.UUID `json:"product_id"`
+	VariantID pgtype.UUID `json:"variant_id"`
+	Title     string      `json:"title"`
+	OldPrice  int64       `json:"old_price"`
+	Price     int64       `json:"price"`
+}
+
+// Gives every line its current price and returns the lines that changed. This is
+// the only place that decides what a line costs: a flash-sale line the sale price
+// while the sale runs and has enough left, any other line the price of its variant
+// or product, or the price for its quantity when that is lower (with_tiers). A sale
+// never makes a cheaper variant dearer. A
+// flash-sale line whose sale is over becomes an ordinary line. A line without a variant
+// gets the only variant of its product, since an order needs one. item_id limits it to
+// one line.
+func (q *Queries) RefreshCartPrices(ctx context.Context, arg RefreshCartPricesParams) ([]RefreshCartPricesRow, error) {
+	rows, err := q.db.Query(ctx, refreshCartPrices, arg.WithTiers, arg.CartID, arg.ItemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RefreshCartPricesRow
+	for rows.Next() {
+		var i RefreshCartPricesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProductID,
+			&i.VariantID,
+			&i.Title,
+			&i.OldPrice,
+			&i.Price,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sumCartItemQty = `-- name: SumCartItemQty :one
+SELECT COALESCE(sum(qty), 0)::bigint FROM cart_items
+WHERE cart_id = $1 AND product_id = $2
+  AND variant_id IS NOT DISTINCT FROM $3 AND campaign_id IS NOT DISTINCT FROM $4
+`
+
+type SumCartItemQtyParams struct {
+	CartID     pgtype.UUID `json:"cart_id"`
+	ProductID  pgtype.UUID `json:"product_id"`
+	VariantID  pgtype.UUID `json:"variant_id"`
+	CampaignID pgtype.UUID `json:"campaign_id"`
+}
+
+// All lines of the same goods. After a sale has ended there can be two.
+func (q *Queries) SumCartItemQty(ctx context.Context, arg SumCartItemQtyParams) (int64, error) {
+	row := q.db.QueryRow(ctx, sumCartItemQty,
+		arg.CartID,
+		arg.ProductID,
+		arg.VariantID,
+		arg.CampaignID,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const updateCartItemQty = `-- name: UpdateCartItemQty :one
 UPDATE cart_items
-SET qty = $2,
-    subtotal = $3
-WHERE id = $1
+SET qty = $1::int,
+    subtotal = $1::int * unit_price
+WHERE id = $2
+  AND cart_id = $3
 RETURNING id, cart_id, product_id, variant_id, title, slug, qty, unit_price, subtotal, campaign_id
 `
 
 type UpdateCartItemQtyParams struct {
-	ID       pgtype.UUID `json:"id"`
-	Qty      int32       `json:"qty"`
-	Subtotal int64       `json:"subtotal"`
+	Qty    int32       `json:"qty"`
+	ID     pgtype.UUID `json:"id"`
+	CartID pgtype.UUID `json:"cart_id"`
 }
 
 func (q *Queries) UpdateCartItemQty(ctx context.Context, arg UpdateCartItemQtyParams) (CartItem, error) {
-	row := q.db.QueryRow(ctx, updateCartItemQty, arg.ID, arg.Qty, arg.Subtotal)
+	row := q.db.QueryRow(ctx, updateCartItemQty, arg.Qty, arg.ID, arg.CartID)
 	var i CartItem
 	err := row.Scan(
 		&i.ID,

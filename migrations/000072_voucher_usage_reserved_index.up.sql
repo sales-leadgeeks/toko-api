@@ -1,0 +1,12 @@
+-- Finds the voucher usages that unpaid orders hold (checkout-expiry job). The
+-- partial index stays small: rows leave it as soon as the order is paid or ends.
+--
+-- This file must contain exactly one statement: CREATE INDEX CONCURRENTLY refuses
+-- to run inside a transaction block.
+--
+-- Recovery: if the build is interrupted, golang-migrate marks version 72 dirty and
+-- Postgres may leave an INVALID index behind. Fix with:
+--   migrate force 71
+--   psql -c 'DROP INDEX CONCURRENTLY IF EXISTS idx_voucher_usages_reserved;'
+--   migrate up
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_voucher_usages_reserved ON voucher_usages (order_id) WHERE status = 'RESERVED';

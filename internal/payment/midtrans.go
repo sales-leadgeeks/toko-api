@@ -2,6 +2,7 @@ package payment
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha512"
 	"crypto/subtle"
@@ -11,13 +12,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 )
+
+const uuidLength = 36
+
+// errReferenceTaken: the provider has a payment with this id already. Its answer did not
+// reach us, so nobody has the link.
+var errReferenceTaken = errors.New("payment: the reference is taken")
+
+// nextReference is the id of a further payment of an order at the provider. Midtrans
+// allows 50 characters.
+func nextReference(orderID string, now time.Time) string {
+	return orderID + "-" + strconv.FormatInt(now.UnixMilli(), 36)
+}
 
 // Midtrans implements the Provider interface for Midtrans SNAP/Payment Intent style integrations.
 type Midtrans struct {
@@ -45,7 +57,7 @@ func (m Midtrans) CreateIntent(ctx context.Context, req IntentRequest) (IntentRe
 	}
 	payload := map[string]any{
 		"transaction_details": map[string]any{
-			"order_id":     req.OrderID,
+			"order_id":     cmp.Or(req.Reference, req.OrderID),
 			"gross_amount": req.Amount,
 		},
 	}
@@ -99,7 +111,11 @@ func (m Midtrans) CreateIntent(ctx context.Context, req IntentRequest) (IntentRe
 		return IntentResponse{}, fmt.Errorf("close midtrans response: %w", closeErr)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return IntentResponse{}, fmt.Errorf("midtrans create transaction: status %d: %s", response.StatusCode, strings.TrimSpace(string(responseBody)))
+		err := fmt.Errorf("midtrans create transaction: status %d: %s", response.StatusCode, strings.TrimSpace(string(responseBody)))
+		if response.StatusCode == http.StatusBadRequest && bytes.Contains(responseBody, []byte("order_id")) {
+			return IntentResponse{}, errors.Join(errReferenceTaken, err)
+		}
+		return IntentResponse{}, err
 	}
 	var result struct {
 		Token       string `json:"token"`
@@ -115,7 +131,7 @@ func (m Midtrans) CreateIntent(ctx context.Context, req IntentRequest) (IntentRe
 	if minutes > 0 {
 		expiresAt = start.Add(time.Duration(minutes) * time.Minute)
 	}
-	return IntentResponse{Provider: "midtrans", Token: result.Token, RedirectURL: result.RedirectURL, ExpiresAt: expiresAt.Unix(), ExpirySynced: minutes > 0}, nil
+	return IntentResponse{Provider: "midtrans", Reference: req.Reference, Token: result.Token, RedirectURL: result.RedirectURL, ExpiresAt: expiresAt.Unix(), ExpirySynced: minutes > 0}, nil
 }
 
 // snapExpiryWindow returns the Snap expiry start (whole seconds, as Midtrans
@@ -140,10 +156,11 @@ func midtransZone() *time.Location {
 }
 
 func (m Midtrans) stubIntent(req IntentRequest) IntentResponse {
-	token := fmt.Sprintf("SNAP-%s", req.OrderID)
+	token := fmt.Sprintf("SNAP-%s", cmp.Or(req.Reference, req.OrderID))
 	expiresAt := time.Now().Add(time.Duration(req.ExpiresAtSec) * time.Second)
 	return IntentResponse{
 		Provider:    "midtrans",
+		Reference:   req.Reference,
 		Token:       token,
 		RedirectURL: fmt.Sprintf("%s/snap/v2/vtweb/%s", strings.TrimRight(m.snapHost(), "/"), token),
 		ExpiresAt:   expiresAt.Unix(),
@@ -367,6 +384,8 @@ func (m Midtrans) VerifyWebhook(_ *http.Request, body []byte) (WebhookVerifyResu
 		GrossAmount       string `json:"gross_amount"`
 		SignatureKey      string `json:"signature_key"`
 		TransactionStatus string `json:"transaction_status"`
+		FraudStatus       string `json:"fraud_status"`
+		TransactionID     string `json:"transaction_id"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return WebhookVerifyResult{Valid: false, Err: err}, nil
@@ -387,11 +406,24 @@ func (m Midtrans) VerifyWebhook(_ *http.Request, body []byte) (WebhookVerifyResu
 		return WebhookVerifyResult{Valid: false, Err: err}, nil
 	}
 
-	status := normaliseMidtransStatus(payload.TransactionStatus)
+	status := normaliseMidtransStatus(payload.TransactionStatus, payload.FraudStatus)
+	if status == "PAID" && payload.StatusCode != "200" {
+		// The signature covers only the code. Midtrans sends 200 for a payment that succeeded.
+		return WebhookVerifyResult{}, fmt.Errorf("midtrans order %s: transaction status %q with status code %q", payload.OrderID, payload.TransactionStatus, payload.StatusCode)
+	}
 
+	orderID, reference := payload.OrderID, ""
+	if len(orderID) > uuidLength && orderID[uuidLength] == '-' {
+		orderID, reference = orderID[:uuidLength], orderID
+	}
 	return WebhookVerifyResult{
 		Valid:           true,
-		OrderID:         payload.OrderID,
+		OrderID:         orderID,
+		Reference:       reference,
+		TransactionID:   strings.TrimSpace(payload.TransactionID),
+		Denied:          strings.EqualFold(strings.TrimSpace(payload.TransactionStatus), "deny"),
+		Chargeback:      strings.HasSuffix(strings.ToLower(strings.TrimSpace(payload.TransactionStatus)), "chargeback"),
+		UnderReview:     strings.EqualFold(strings.TrimSpace(payload.FraudStatus), "challenge") && status == "PENDING",
 		Amount:          amount,
 		Status:          status,
 		ProviderPayload: body,
@@ -408,6 +440,8 @@ func (m Midtrans) computeSignature(orderID, statusCode, grossAmount string) stri
 	return hex.EncodeToString(sum[:])
 }
 
+// parseMidtransAmount reads gross_amount ("150000.00"). An empty amount, or
+// one that is not whole rupiah, is 0.
 func parseMidtransAmount(value string) (int64, error) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
@@ -424,16 +458,25 @@ func parseMidtransAmount(value string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return int64(math.Round(f)), nil
+	return wholeAmount(f), nil
 }
 
-func normaliseMidtransStatus(status string) string {
+// normaliseMidtransStatus maps transaction_status and fraud_status. A captured
+// or settled transaction is PAID only when fraud detection accepted it (or did
+// not run); while it is under review the payment stays PENDING, and Midtrans
+// sends another notification once it is decided.
+func normaliseMidtransStatus(status, fraudStatus string) string {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "capture", "settlement":
-		return "PAID"
+		switch strings.ToLower(strings.TrimSpace(fraudStatus)) {
+		case "", "accept":
+			return "PAID"
+		default:
+			return "PENDING"
+		}
 	case "pending":
 		return "PENDING"
-	case "deny", "cancel":
+	case "deny", "cancel", "failure", "chargeback":
 		return "FAILED"
 	case "expire":
 		return "EXPIRED"

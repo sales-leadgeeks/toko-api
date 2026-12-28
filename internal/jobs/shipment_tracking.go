@@ -13,6 +13,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/noah-isme/backend-toko/internal/cart"
+	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/resilience"
 	"github.com/noah-isme/backend-toko/internal/shipping"
@@ -62,7 +63,12 @@ func (p BreakerProvider) TrackWithSummary(ctx context.Context, req shipping.Trac
 	} else {
 		res.Events, err = p.Inner.Track(ctx, req)
 	}
-	if p.Breaker != nil {
+	switch {
+	case p.Breaker == nil:
+	case errors.Is(ctx.Err(), context.Canceled):
+		// The worker is stopping: this says nothing about the carrier.
+		p.Breaker.Release()
+	default:
 		// A normal "nothing for this waybill yet" answer is not a carrier
 		// failure: fresh shipments must not open the breaker for everyone.
 		p.Breaker.Report(ctx, err == nil || errors.Is(err, shipping.ErrNoTrackingData))
@@ -190,12 +196,12 @@ func (j *ShipmentTrackingJob) pollOne(ctx context.Context, row dbgen.ListShipmen
 	if errors.Is(err, shipping.ErrNoTrackingData) {
 		res.Add("no_tracking_data", 1)
 		logger.Debug().Err(err).Int("attempts", attempts).Msg("shipment_tracking: no carrier data yet")
-		return j.recordError(ctx, row, attempts, truncate("provider: "+err.Error()), res)
+		return j.recordError(ctx, row, attempts, common.ErrorText(fmt.Errorf("provider: %w", err), 500), res)
 	}
 	if err != nil {
 		res.Add("errors", 1)
 		logger.Warn().Err(err).Int("attempts", attempts).Msg("shipment_tracking: carrier call failed")
-		return j.recordError(ctx, row, attempts, truncate("provider: "+err.Error()), res)
+		return j.recordError(ctx, row, attempts, common.ErrorText(fmt.Errorf("provider: %w", err), 500), res)
 	}
 	if result.Terminal != "" {
 		res.Add("stopped_terminal", 1)
@@ -233,7 +239,7 @@ func (j *ShipmentTrackingJob) pollOne(ctx context.Context, row dbgen.ListShipmen
 			}
 			res.Add("errors", 1)
 			logger.Warn().Err(err).Str("status", string(st)).Msg("shipment_tracking: apply event failed")
-			return j.recordError(ctx, row, attempts, truncate("apply: "+err.Error()), res)
+			return j.recordError(ctx, row, attempts, common.ErrorText(fmt.Errorf("apply: %w", err), 500), res)
 		}
 		current = shipmentRank(st)
 		applied++
@@ -346,14 +352,6 @@ func nonEmpty(s string) *string {
 		return nil
 	}
 	return &s
-}
-
-func truncate(s string) string {
-	const max = 500
-	if len(s) > max {
-		return s[:max]
-	}
-	return s
 }
 
 func (j *ShipmentTrackingJob) batchSize() int {

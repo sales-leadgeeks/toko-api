@@ -15,7 +15,7 @@ WHERE id = sqlc.arg(id)
   AND (
         (orders.status = 'PENDING_PAYMENT' AND sqlc.arg(status)::order_status IN ('PAID', 'CANCELLED')) OR
         (orders.status = 'PAID' AND sqlc.arg(status)::order_status IN ('PACKED', 'CANCELLED')) OR
-        (orders.status = 'PACKED' AND sqlc.arg(status)::order_status = 'SHIPPED') OR
+        (orders.status = 'PACKED' AND sqlc.arg(status)::order_status IN ('SHIPPED', 'CANCELLED')) OR
         (orders.status = 'SHIPPED' AND sqlc.arg(status)::order_status = 'OUT_FOR_DELIVERY') OR
         (orders.status = 'OUT_FOR_DELIVERY' AND sqlc.arg(status)::order_status = 'DELIVERED')
       )

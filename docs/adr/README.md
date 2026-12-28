@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-This directory contains Architecture Decision Records (ADRs) for the Toko API.
+The decisions that shaped Toko API, and why they were made.
 
 ## Index
 
@@ -17,6 +17,12 @@ This directory contains Architecture Decision Records (ADRs) for the Toko API.
 | [009](009-circuit-breaker-resilience.md) | In-process circuit breaker for webhook delivery | Accepted | 2024-05 |
 | [010](010-observability-stack.md) | Prometheus + OpenTelemetry + zerolog | Accepted | 2024-03 |
 | [011](011-tenant-rbac.md) | Tenant-scoped staff roles and permissions | Accepted | 2026-10 |
+| [012](012-loyalty-per-tenant.md) | Loyalty balances per tenant | Proposed | 2026-12 |
+| [013](013-transactional-outbox.md) | Domain events are stored in the transaction of their change | Accepted | 2026-12 |
+| [014](014-feature-switches.md) | Optional features are switched by environment variables | Accepted | 2026-12 |
+| [015](015-live-updates-by-polling.md) | Live updates are server-sent events from a polling watcher | Accepted | 2026-12 |
+| [016](016-experiments-by-hash.md) | Flags and experiments assign visitors by hash | Accepted | 2026-12 |
+| [017](017-media-in-object-storage.md) | Images are uploaded through the API to S3-compatible storage | Accepted | 2026-12 |
 
 ## Format
 
@@ -31,4 +37,8 @@ Each ADR follows this template:
 ## Context
 ## Decision
 ## Consequences
+## Updates
 ```
+
+An accepted decision is not rewritten. When a part of it changes, add a dated line to `Updates`. When it is
+replaced, write a new ADR and set the old one to `Superseded`.

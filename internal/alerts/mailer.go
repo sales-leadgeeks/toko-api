@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 )
 
@@ -246,10 +247,7 @@ func (m *Mailer) deliverOne(base context.Context, row dbgen.LeaseDueAlertDeliver
 	attempts := int(row.Attempts)
 	giveUp := attempts >= m.maxAttempts()
 	m.reportError(fmt.Errorf("alerts: deliver %s (attempt %d, give up %v): %w", row.Topic, attempts, giveUp, err))
-	msg := err.Error()
-	if len(msg) > maxErrorLength {
-		msg = msg[:maxErrorLength]
-	}
+	msg := common.ErrorText(err, maxErrorLength)
 	if markErr := m.Q.MarkAlertDeliveryFailed(markCtx, dbgen.MarkAlertDeliveryFailedParams{
 		NextAttemptAt: pgtype.Timestamptz{Time: m.now().Add(m.backoff(attempts)), Valid: true},
 		LastError:     pgtype.Text{String: msg, Valid: true},

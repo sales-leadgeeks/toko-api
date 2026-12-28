@@ -11,72 +11,88 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const countOrderItems = `-- name: CountOrderItems :one
-SELECT COUNT(*)
-FROM order_items
-WHERE order_id = $1
-`
-
-func (q *Queries) CountOrderItems(ctx context.Context, orderID pgtype.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countOrderItems, orderID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countOrdersForDay = `-- name: CountOrdersForDay :one
-SELECT COUNT(*)
-FROM orders
-WHERE created_at >= $1 AND created_at < $2
-`
-
-type CountOrdersForDayParams struct {
-	StartAt pgtype.Timestamptz `json:"start_at"`
-	EndAt   pgtype.Timestamptz `json:"end_at"`
-}
-
-func (q *Queries) CountOrdersForDay(ctx context.Context, arg CountOrdersForDayParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countOrdersForDay, arg.StartAt, arg.EndAt)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countOrdersForUser = `-- name: CountOrdersForUser :one
 SELECT COUNT(*)
 FROM orders
 WHERE user_id = $1
+  AND tenant_id = $2
 `
 
-func (q *Queries) CountOrdersForUser(ctx context.Context, userID pgtype.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countOrdersForUser, userID)
+type CountOrdersForUserParams struct {
+	UserID   pgtype.UUID `json:"user_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) CountOrdersForUser(ctx context.Context, arg CountOrdersForUserParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOrdersForUser, arg.UserID, arg.TenantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countRecentOrders = `-- name: CountRecentOrders :one
+SELECT count(*) FROM orders
+WHERE tenant_id = $1 AND user_id = $2 AND created_at > now() - interval '24 hours'
+`
+
+type CountRecentOrdersParams struct {
+	TenantID pgtype.UUID `json:"tenant_id"`
+	UserID   pgtype.UUID `json:"user_id"`
+}
+
+func (q *Queries) CountRecentOrders(ctx context.Context, arg CountRecentOrdersParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countRecentOrders, arg.TenantID, arg.UserID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countUnpaidOrders = `-- name: CountUnpaidOrders :one
+SELECT count(*) FROM orders o
+WHERE o.tenant_id = $1 AND o.user_id = $2 AND o.status = 'PENDING_PAYMENT'
+  AND (o.created_at > now() - interval '3 days'
+       OR EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.status = 'PENDING' AND p.expires_at > now())
+       OR EXISTS (SELECT 1 FROM payment_proofs f WHERE f.order_id = o.id HAVING min(f.created_at) > now() - interval '3 days'))
+`
+
+type CountUnpaidOrdersParams struct {
+	TenantID pgtype.UUID `json:"tenant_id"`
+	UserID   pgtype.UUID `json:"user_id"`
+}
+
+// Those that can hold stock: new ones, and older ones with an open payment link or a
+// transfer proof of the last three days. The others wait for the worker only.
+func (q *Queries) CountUnpaidOrders(ctx context.Context, arg CountUnpaidOrdersParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countUnpaidOrders, arg.TenantID, arg.UserID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
 }
 
 const createOrder = `-- name: CreateOrder :one
-INSERT INTO orders (user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, applied_voucher_code, tenant_id, order_number)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-RETURNING id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number
+INSERT INTO orders (user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+RETURNING id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint
 `
 
 type CreateOrderParams struct {
-	UserID             pgtype.UUID `json:"user_id"`
-	CartID             pgtype.UUID `json:"cart_id"`
-	Status             OrderStatus `json:"status"`
-	Currency           string      `json:"currency"`
-	PricingSubtotal    int64       `json:"pricing_subtotal"`
-	PricingDiscount    int64       `json:"pricing_discount"`
-	PricingTax         int64       `json:"pricing_tax"`
-	PricingShipping    int64       `json:"pricing_shipping"`
-	PricingTotal       int64       `json:"pricing_total"`
-	ShippingAddress    []byte      `json:"shipping_address"`
-	ShippingOption     []byte      `json:"shipping_option"`
-	Notes              pgtype.Text `json:"notes"`
-	AppliedVoucherCode pgtype.Text `json:"applied_voucher_code"`
-	TenantID           pgtype.UUID `json:"tenant_id"`
-	OrderNumber        pgtype.Text `json:"order_number"`
+	UserID                 pgtype.UUID `json:"user_id"`
+	CartID                 pgtype.UUID `json:"cart_id"`
+	Status                 OrderStatus `json:"status"`
+	Currency               string      `json:"currency"`
+	PricingSubtotal        int64       `json:"pricing_subtotal"`
+	PricingDiscount        int64       `json:"pricing_discount"`
+	PricingTax             int64       `json:"pricing_tax"`
+	PricingShipping        int64       `json:"pricing_shipping"`
+	PricingTotal           int64       `json:"pricing_total"`
+	ShippingAddress        []byte      `json:"shipping_address"`
+	ShippingOption         []byte      `json:"shipping_option"`
+	Notes                  pgtype.Text `json:"notes"`
+	AppliedVoucherCode     pgtype.Text `json:"applied_voucher_code"`
+	TenantID               pgtype.UUID `json:"tenant_id"`
+	OrderNumber            pgtype.Text `json:"order_number"`
+	IdempotencyKey         pgtype.Text `json:"idempotency_key"`
+	IdempotencyFingerprint pgtype.Text `json:"idempotency_fingerprint"`
 }
 
 func (q *Queries) CreateOrder(ctx context.Context, arg CreateOrderParams) (Order, error) {
@@ -96,6 +112,8 @@ func (q *Queries) CreateOrder(ctx context.Context, arg CreateOrderParams) (Order
 		arg.AppliedVoucherCode,
 		arg.TenantID,
 		arg.OrderNumber,
+		arg.IdempotencyKey,
+		arg.IdempotencyFingerprint,
 	)
 	var i Order
 	err := row.Scan(
@@ -117,6 +135,8 @@ func (q *Queries) CreateOrder(ctx context.Context, arg CreateOrderParams) (Order
 		&i.AppliedVoucherCode,
 		&i.TenantID,
 		&i.OrderNumber,
+		&i.IdempotencyKey,
+		&i.IdempotencyFingerprint,
 	)
 	return i, err
 }
@@ -151,8 +171,41 @@ func (q *Queries) CreateOrderItem(ctx context.Context, arg CreateOrderItemParams
 	return err
 }
 
+const findOwnOrder = `-- name: FindOwnOrder :one
+SELECT id, status
+FROM orders
+WHERE user_id = $1
+  AND tenant_id = $2
+  AND (id = $3 OR order_number = $4::text)
+`
+
+type FindOwnOrderParams struct {
+	UserID   pgtype.UUID `json:"user_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+	ID       pgtype.UUID `json:"id"`
+	Number   string      `json:"number"`
+}
+
+type FindOwnOrderRow struct {
+	ID     pgtype.UUID `json:"id"`
+	Status OrderStatus `json:"status"`
+}
+
+// An order of a customer by its id or by its number, which is what customers see.
+func (q *Queries) FindOwnOrder(ctx context.Context, arg FindOwnOrderParams) (FindOwnOrderRow, error) {
+	row := q.db.QueryRow(ctx, findOwnOrder,
+		arg.UserID,
+		arg.TenantID,
+		arg.ID,
+		arg.Number,
+	)
+	var i FindOwnOrderRow
+	err := row.Scan(&i.ID, &i.Status)
+	return i, err
+}
+
 const getOrderByID = `-- name: GetOrderByID :one
-SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number
+SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint
 FROM orders
 WHERE id = $1
 LIMIT 1
@@ -180,12 +233,14 @@ func (q *Queries) GetOrderByID(ctx context.Context, id pgtype.UUID) (Order, erro
 		&i.AppliedVoucherCode,
 		&i.TenantID,
 		&i.OrderNumber,
+		&i.IdempotencyKey,
+		&i.IdempotencyFingerprint,
 	)
 	return i, err
 }
 
 const getOrderByIDForUpdate = `-- name: GetOrderByIDForUpdate :one
-SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number
+SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint
 FROM orders
 WHERE id = $1
 LIMIT 1
@@ -223,24 +278,28 @@ func (q *Queries) GetOrderByIDForUpdate(ctx context.Context, id pgtype.UUID) (Or
 		&i.AppliedVoucherCode,
 		&i.TenantID,
 		&i.OrderNumber,
+		&i.IdempotencyKey,
+		&i.IdempotencyFingerprint,
 	)
 	return i, err
 }
 
 const getOrderByIDForUser = `-- name: GetOrderByIDForUser :one
-SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number
+SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint
 FROM orders
-WHERE id = $1 AND user_id = $2
-LIMIT 1
+WHERE id = $1
+  AND user_id = $2
+  AND tenant_id = $3
 `
 
 type GetOrderByIDForUserParams struct {
-	ID     pgtype.UUID `json:"id"`
-	UserID pgtype.UUID `json:"user_id"`
+	ID       pgtype.UUID `json:"id"`
+	UserID   pgtype.UUID `json:"user_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
 }
 
 func (q *Queries) GetOrderByIDForUser(ctx context.Context, arg GetOrderByIDForUserParams) (Order, error) {
-	row := q.db.QueryRow(ctx, getOrderByIDForUser, arg.ID, arg.UserID)
+	row := q.db.QueryRow(ctx, getOrderByIDForUser, arg.ID, arg.UserID, arg.TenantID)
 	var i Order
 	err := row.Scan(
 		&i.ID,
@@ -261,42 +320,85 @@ func (q *Queries) GetOrderByIDForUser(ctx context.Context, arg GetOrderByIDForUs
 		&i.AppliedVoucherCode,
 		&i.TenantID,
 		&i.OrderNumber,
+		&i.IdempotencyKey,
+		&i.IdempotencyFingerprint,
 	)
 	return i, err
 }
 
-const getOrderThumbnail = `-- name: GetOrderThumbnail :one
-SELECT pi.url
-FROM order_items oi
-JOIN product_images pi ON pi.product_id = oi.product_id
-WHERE oi.order_id = $1
-ORDER BY pi.sort_order ASC
-LIMIT 1
+const getOrderByIdempotencyKey = `-- name: GetOrderByIdempotencyKey :one
+SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint
+FROM orders
+WHERE tenant_id = $1
+  AND user_id = $2
+  AND idempotency_key = $3::text
 `
 
-func (q *Queries) GetOrderThumbnail(ctx context.Context, orderID pgtype.UUID) (string, error) {
-	row := q.db.QueryRow(ctx, getOrderThumbnail, orderID)
-	var url string
-	err := row.Scan(&url)
-	return url, err
+type GetOrderByIdempotencyKeyParams struct {
+	TenantID       pgtype.UUID `json:"tenant_id"`
+	UserID         pgtype.UUID `json:"user_id"`
+	IdempotencyKey string      `json:"idempotency_key"`
+}
+
+// The order a customer's checkout attempt created, if any.
+func (q *Queries) GetOrderByIdempotencyKey(ctx context.Context, arg GetOrderByIdempotencyKeyParams) (Order, error) {
+	row := q.db.QueryRow(ctx, getOrderByIdempotencyKey, arg.TenantID, arg.UserID, arg.IdempotencyKey)
+	var i Order
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.CartID,
+		&i.Status,
+		&i.Currency,
+		&i.PricingSubtotal,
+		&i.PricingDiscount,
+		&i.PricingTax,
+		&i.PricingShipping,
+		&i.PricingTotal,
+		&i.ShippingAddress,
+		&i.ShippingOption,
+		&i.Notes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.AppliedVoucherCode,
+		&i.TenantID,
+		&i.OrderNumber,
+		&i.IdempotencyKey,
+		&i.IdempotencyFingerprint,
+	)
+	return i, err
 }
 
 const listOrderItemsByOrder = `-- name: ListOrderItemsByOrder :many
-SELECT id, order_id, product_id, variant_id, title, slug, qty, unit_price, subtotal
-FROM order_items
-WHERE order_id = $1
-ORDER BY title ASC, id
+SELECT oi.id, oi.order_id, oi.product_id, oi.variant_id, oi.title, oi.slug, oi.qty, oi.unit_price, oi.subtotal,
+       COALESCE((SELECT pi.url FROM product_images pi WHERE pi.product_id = oi.product_id ORDER BY pi.sort_order, pi.id LIMIT 1), '')::text AS image_url
+FROM order_items oi
+WHERE oi.order_id = $1
+ORDER BY oi.title ASC, oi.id
 `
 
-func (q *Queries) ListOrderItemsByOrder(ctx context.Context, orderID pgtype.UUID) ([]OrderItem, error) {
+type ListOrderItemsByOrderRow struct {
+	ID        pgtype.UUID `json:"id"`
+	OrderID   pgtype.UUID `json:"order_id"`
+	ProductID pgtype.UUID `json:"product_id"`
+	VariantID pgtype.UUID `json:"variant_id"`
+	Title     string      `json:"title"`
+	Slug      string      `json:"slug"`
+	Qty       int32       `json:"qty"`
+	UnitPrice int64       `json:"unit_price"`
+	Subtotal  int64       `json:"subtotal"`
+	ImageUrl  string      `json:"image_url"`
+}
+
+func (q *Queries) ListOrderItemsByOrder(ctx context.Context, orderID pgtype.UUID) ([]ListOrderItemsByOrderRow, error) {
 	rows, err := q.db.Query(ctx, listOrderItemsByOrder, orderID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []OrderItem
+	var items []ListOrderItemsByOrderRow
 	for rows.Next() {
-		var i OrderItem
+		var i ListOrderItemsByOrderRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.OrderID,
@@ -307,6 +409,7 @@ func (q *Queries) ListOrderItemsByOrder(ctx context.Context, orderID pgtype.UUID
 			&i.Qty,
 			&i.UnitPrice,
 			&i.Subtotal,
+			&i.ImageUrl,
 		); err != nil {
 			return nil, err
 		}
@@ -319,47 +422,67 @@ func (q *Queries) ListOrderItemsByOrder(ctx context.Context, orderID pgtype.UUID
 }
 
 const listOrdersForUser = `-- name: ListOrdersForUser :many
-SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number
-FROM orders
-WHERE user_id = $1
-ORDER BY created_at DESC
-LIMIT $2 OFFSET $3
+SELECT o.id, o.order_number, o.status, o.pricing_total, o.currency, o.created_at, o.updated_at,
+       (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count,
+       COALESCE((SELECT pi.url FROM order_items oi JOIN product_images pi ON pi.product_id = oi.product_id
+                 WHERE oi.order_id = o.id ORDER BY pi.sort_order LIMIT 1), '')::text AS thumbnail_url,
+       COALESCE((SELECT p.channel FROM payments p WHERE p.order_id = o.id
+                 -- The current payment, as in GetCurrentPaymentByOrder.
+                 ORDER BY CASE p.status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END, p.created_at DESC, p.id DESC
+                 LIMIT 1), '')::text AS payment_channel
+FROM orders o
+WHERE o.user_id = $1
+  AND o.tenant_id = $2
+ORDER BY o.created_at DESC, o.id
+LIMIT $4 OFFSET $3
 `
 
 type ListOrdersForUserParams struct {
-	UserID pgtype.UUID `json:"user_id"`
-	Limit  int32       `json:"limit"`
-	Offset int32       `json:"offset"`
+	UserID      pgtype.UUID `json:"user_id"`
+	TenantID    pgtype.UUID `json:"tenant_id"`
+	OffsetValue int32       `json:"offset_value"`
+	LimitValue  int32       `json:"limit_value"`
 }
 
-func (q *Queries) ListOrdersForUser(ctx context.Context, arg ListOrdersForUserParams) ([]Order, error) {
-	rows, err := q.db.Query(ctx, listOrdersForUser, arg.UserID, arg.Limit, arg.Offset)
+type ListOrdersForUserRow struct {
+	ID             pgtype.UUID        `json:"id"`
+	OrderNumber    pgtype.Text        `json:"order_number"`
+	Status         OrderStatus        `json:"status"`
+	PricingTotal   int64              `json:"pricing_total"`
+	Currency       string             `json:"currency"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	ItemCount      int64              `json:"item_count"`
+	ThumbnailUrl   string             `json:"thumbnail_url"`
+	PaymentChannel string             `json:"payment_channel"`
+}
+
+// With the number of lines, the first picture and the channel of the current payment.
+func (q *Queries) ListOrdersForUser(ctx context.Context, arg ListOrdersForUserParams) ([]ListOrdersForUserRow, error) {
+	rows, err := q.db.Query(ctx, listOrdersForUser,
+		arg.UserID,
+		arg.TenantID,
+		arg.OffsetValue,
+		arg.LimitValue,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Order
+	var items []ListOrdersForUserRow
 	for rows.Next() {
-		var i Order
+		var i ListOrdersForUserRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.UserID,
-			&i.CartID,
+			&i.OrderNumber,
 			&i.Status,
-			&i.Currency,
-			&i.PricingSubtotal,
-			&i.PricingDiscount,
-			&i.PricingTax,
-			&i.PricingShipping,
 			&i.PricingTotal,
-			&i.ShippingAddress,
-			&i.ShippingOption,
-			&i.Notes,
+			&i.Currency,
 			&i.CreatedAt,
 			&i.UpdatedAt,
-			&i.AppliedVoucherCode,
-			&i.TenantID,
-			&i.OrderNumber,
+			&i.ItemCount,
+			&i.ThumbnailUrl,
+			&i.PaymentChannel,
 		); err != nil {
 			return nil, err
 		}
@@ -371,19 +494,108 @@ func (q *Queries) ListOrdersForUser(ctx context.Context, arg ListOrdersForUserPa
 	return items, nil
 }
 
-const updateOrderStatus = `-- name: UpdateOrderStatus :exec
-UPDATE orders
-SET status = $2,
-    updated_at = now()
-WHERE id = $1
+const lockCustomerCheckout = `-- name: LockCustomerCheckout :exec
+SELECT pg_advisory_xact_lock(hashtextextended('checkout:' || $1::uuid::text || ':' || $2::uuid::text, 0))
 `
 
-type UpdateOrderStatusParams struct {
-	ID     pgtype.UUID `json:"id"`
-	Status OrderStatus `json:"status"`
+type LockCustomerCheckoutParams struct {
+	TenantID pgtype.UUID `json:"tenant_id"`
+	UserID   pgtype.UUID `json:"user_id"`
 }
 
-func (q *Queries) UpdateOrderStatus(ctx context.Context, arg UpdateOrderStatusParams) error {
-	_, err := q.db.Exec(ctx, updateOrderStatus, arg.ID, arg.Status)
+func (q *Queries) LockCustomerCheckout(ctx context.Context, arg LockCustomerCheckoutParams) error {
+	_, err := q.db.Exec(ctx, lockCustomerCheckout, arg.TenantID, arg.UserID)
 	return err
+}
+
+const nextOrderNumber = `-- name: NextOrderNumber :one
+UPDATE order_number_counters
+SET last_value = last_value + 1
+WHERE day = $1
+RETURNING last_value
+`
+
+// Next number of the day. No row means the day has no counter yet: call
+// StartOrderNumbers.
+func (q *Queries) NextOrderNumber(ctx context.Context, day pgtype.Date) (int64, error) {
+	row := q.db.QueryRow(ctx, nextOrderNumber, day)
+	var last_value int64
+	err := row.Scan(&last_value)
+	return last_value, err
+}
+
+const orderStates = `-- name: OrderStates :many
+SELECT o.id, o.status, COALESCE(p.status::text, '')::text AS payment_status, GREATEST(o.updated_at, p.updated_at)::timestamptz AS changed_at
+FROM orders o
+LEFT JOIN LATERAL (
+  -- The current payment, as in GetCurrentPaymentByOrder.
+  SELECT status, updated_at FROM payments
+  WHERE order_id = o.id
+  ORDER BY CASE status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END, created_at DESC, id DESC
+  LIMIT 1
+) p ON true
+WHERE o.id = ANY($1::uuid[])
+`
+
+type OrderStatesRow struct {
+	ID            pgtype.UUID        `json:"id"`
+	Status        OrderStatus        `json:"status"`
+	PaymentStatus string             `json:"payment_status"`
+	ChangedAt     pgtype.Timestamptz `json:"changed_at"`
+}
+
+// What the event streams watch. The streams checked whose orders these are.
+func (q *Queries) OrderStates(ctx context.Context, ids []pgtype.UUID) ([]OrderStatesRow, error) {
+	rows, err := q.db.Query(ctx, orderStates, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OrderStatesRow
+	for rows.Next() {
+		var i OrderStatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.PaymentStatus,
+			&i.ChangedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const startOrderNumbers = `-- name: StartOrderNumbers :one
+INSERT INTO order_number_counters AS c (day, last_value)
+VALUES (
+  $1,
+  (SELECT GREATEST(9999, COALESCE(MAX(substring(o.order_number FROM '^ORD-[0-9]{8}-([0-9]{1,15})$')::bigint), 0)) + 1
+   FROM orders o
+   WHERE o.created_at >= $2 AND o.created_at < $3)
+)
+ON CONFLICT (day) DO UPDATE SET last_value = c.last_value + 1
+RETURNING last_value
+`
+
+type StartOrderNumbersParams struct {
+	Day     pgtype.Date        `json:"day"`
+	StartAt pgtype.Timestamptz `json:"start_at"`
+	EndAt   pgtype.Timestamptz `json:"end_at"`
+}
+
+// Creates the day's counter after the highest number already used that day, at 10000 at
+// the earliest. When another checkout created it first, it takes the next number
+// instead. The releases before this counter number an order by counting the day's
+// orders; beginning above what they can reach lets them go on after a rollback, although
+// a refused checkout leaves a gap here.
+func (q *Queries) StartOrderNumbers(ctx context.Context, arg StartOrderNumbersParams) (int64, error) {
+	row := q.db.QueryRow(ctx, startOrderNumbers, arg.Day, arg.StartAt, arg.EndAt)
+	var last_value int64
+	err := row.Scan(&last_value)
+	return last_value, err
 }

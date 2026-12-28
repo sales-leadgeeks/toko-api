@@ -65,22 +65,30 @@ func (h *Handler) Subscribe(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, err := toUUID(userIDStr)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INVALID_USER_ID", "invalid user id", err.Error())
+		common.JSONError(w, http.StatusInternalServerError, "INVALID_USER_ID", "invalid user id", nil)
 		return
 	}
 
-	var req struct {
+	type subscription struct {
 		Endpoint string `json:"endpoint"`
 		Keys     struct {
 			P256dh string `json:"p256dh"`
 			Auth   string `json:"auth"`
 		} `json:"keys"`
 	}
+	var req struct {
+		subscription
+		// Subscription is how the storefront sends the same.
+		Subscription *subscription `json:"subscription"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		common.JSONError(w, http.StatusBadRequest, "INVALID_BODY", "invalid request body", err.Error())
+		common.JSONError(w, http.StatusBadRequest, "INVALID_BODY", "invalid request body", nil)
 		return
 	}
 
+	if req.Subscription != nil {
+		req.subscription = *req.Subscription
+	}
 	if req.Endpoint == "" || req.Keys.P256dh == "" || req.Keys.Auth == "" {
 		common.JSONError(w, http.StatusBadRequest, "MISSING_FIELDS", "endpoint and keys are required", nil)
 		return
@@ -92,12 +100,14 @@ func (h *Handler) Subscribe(w http.ResponseWriter, r *http.Request) {
 
 	_, err = h.Svc.CreateSubscription(ctx, userID, req.Endpoint, req.Keys.P256dh, req.Keys.Auth)
 	if err != nil {
-		if errors.Is(err, ErrInvalidEndpoint) {
+		var invalid *endpointError
+		if errors.As(err, &invalid) {
 			// The details carry the validation reason only, never the endpoint.
-			common.JSONError(w, http.StatusBadRequest, "INVALID_ENDPOINT", "endpoint must be an https URL of a known push service", err.Error())
+			common.JSONError(w, http.StatusBadRequest, "INVALID_ENDPOINT", "endpoint must be an https URL of a known push service",
+				map[string]any{"field": "endpoint", "reason": invalid.reason})
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "SUBSCRIBE_FAILED", "failed to subscribe", nil)
+		common.WriteCodedError(w, r, err, "SUBSCRIBE_FAILED", "subscribe")
 		return
 	}
 
@@ -116,7 +126,7 @@ func (h *Handler) Unsubscribe(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, err := toUUID(userIDStr)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INVALID_USER_ID", "invalid user id", err.Error())
+		common.JSONError(w, http.StatusInternalServerError, "INVALID_USER_ID", "invalid user id", nil)
 		return
 	}
 
@@ -129,7 +139,7 @@ func (h *Handler) Unsubscribe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "UNSUBSCRIBE_FAILED", "failed to unsubscribe", err.Error())
+		common.WriteCodedError(w, r, err, "UNSUBSCRIBE_FAILED", "unsubscribe")
 		return
 	}
 
@@ -148,7 +158,7 @@ func (h *Handler) GetPreferences(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, err := toUUID(userIDStr)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INVALID_USER_ID", "invalid user id", err.Error())
+		common.JSONError(w, http.StatusInternalServerError, "INVALID_USER_ID", "invalid user id", nil)
 		return
 	}
 
@@ -166,7 +176,7 @@ func (h *Handler) GetPreferences(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "GET_FAILED", "failed to get preferences", err.Error())
+		common.WriteCodedError(w, r, err, "GET_FAILED", "get preferences")
 		return
 	}
 
@@ -189,7 +199,7 @@ func (h *Handler) UpdatePreferences(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, err := toUUID(userIDStr)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INVALID_USER_ID", "invalid user id", err.Error())
+		common.JSONError(w, http.StatusInternalServerError, "INVALID_USER_ID", "invalid user id", nil)
 		return
 	}
 
@@ -202,31 +212,15 @@ func (h *Handler) UpdatePreferences(w http.ResponseWriter, r *http.Request) {
 		} `json:"types"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		common.JSONError(w, http.StatusBadRequest, "INVALID_BODY", "invalid request body", err.Error())
+		common.JSONError(w, http.StatusBadRequest, "INVALID_BODY", "invalid request body", nil)
 		return
 	}
 
-	enabled := true
-	orderUpdates := true
-	promoUpdates := true
-	stockUpdates := true
-
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	if req.Types.OrderUpdate != nil {
-		orderUpdates = *req.Types.OrderUpdate
-	}
-	if req.Types.PromoUpdates != nil {
-		promoUpdates = *req.Types.PromoUpdates
-	}
-	if req.Types.StockUpdates != nil {
-		stockUpdates = *req.Types.StockUpdates
-	}
-
-	prefs, err := h.Svc.UpsertPreferences(ctx, userID, enabled, orderUpdates, promoUpdates, stockUpdates)
+	prefs, err := h.Svc.UpdatePreferences(ctx, userID, Preferences{
+		Enabled: req.Enabled, OrderUpdates: req.Types.OrderUpdate, PromoUpdates: req.Types.PromoUpdates, StockUpdates: req.Types.StockUpdates,
+	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "UPDATE_FAILED", "failed to update preferences", err.Error())
+		common.WriteCodedError(w, r, err, "UPDATE_FAILED", "update preferences")
 		return
 	}
 
@@ -253,7 +247,7 @@ func (h *Handler) SendTest(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, err := toUUID(userIDStr)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INVALID_USER_ID", "invalid user id", err.Error())
+		common.JSONError(w, http.StatusInternalServerError, "INVALID_USER_ID", "invalid user id", nil)
 		return
 	}
 	if !h.Svc.Enabled() {
@@ -275,7 +269,7 @@ func (h *Handler) SendTest(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil && result.Sent+result.Failed+result.Pruned == 0:
 		// Loading subscriptions failed before anything was sent.
-		common.JSONError(w, http.StatusInternalServerError, "PUSH_SEND_FAILED", "failed to send test notification", nil)
+		common.WriteCodedError(w, r, err, "PUSH_SEND_FAILED", "send test notification")
 		return
 	}
 	if result.Sent == 0 {

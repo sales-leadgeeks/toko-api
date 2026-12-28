@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -112,9 +113,13 @@ func TestXenditCreateIntentUsesInvoiceAPI(t *testing.T) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Basic ") {
 			t.Fatal("missing basic auth")
 		}
+		// Pages that the storefront has.
+		if sent, _ := io.ReadAll(r.Body); !strings.Contains(string(sent), `"https://shop.example/checkout/success?orderId=order-2"`) || !strings.Contains(string(sent), `"https://shop.example/checkout/failed?orderId=order-2"`) {
+			t.Fatalf("where the customer goes afterwards: %s", sent)
+		}
 		return jsonResponse(`{"id":"invoice-1","invoice_url":"https://invoice.example/1"}`), nil
 	})}
-	result, err := (Xendit{SecretKey: "xnd-key", BaseURL: "https://provider.test", HTTPClient: client}).CreateIntent(context.Background(), IntentRequest{OrderID: "order-2", Amount: 9900, ExpiresAtSec: 900})
+	result, err := (Xendit{SecretKey: "xnd-key", BaseURL: "https://provider.test", HTTPClient: client}).CreateIntent(context.Background(), IntentRequest{OrderID: "order-2", Amount: 9900, ExpiresAtSec: 900, CallbackBaseURL: "https://shop.example/"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +129,7 @@ func TestXenditCreateIntentUsesInvoiceAPI(t *testing.T) {
 }
 
 func TestXenditWebhookUsesCallbackToken(t *testing.T) {
-	body := []byte(`{"external_id":"order-3","amount":1000,"status":"PAID"}`)
+	body := []byte(`{"id":"inv-3","external_id":"order-3","amount":1000,"status":"PAID"}`)
 	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(string(body)))
 	req.Header.Set("x-callback-token", "callback-token")
 	result, err := (Xendit{CallbackToken: "callback-token"}).VerifyWebhook(req, body)
@@ -181,7 +186,7 @@ func TestMidtransVerifyWebhookSignature(t *testing.T) {
 		{"status expire", serverKey, body(gross, plain(serverKey), "expire"), true, "", "EXPIRED"},
 		{"status cancel", serverKey, body(gross, plain(serverKey), "cancel"), true, "", "FAILED"},
 		{"status pending", serverKey, body(gross, plain(serverKey), "pending"), true, "", "PENDING"},
-		// TODO: capture + fraud_status handling is pre-existing and out of scope
+		{"status failure", serverKey, body(gross, plain(serverKey), "failure"), true, "", "FAILED"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -205,6 +210,23 @@ func TestMidtransVerifyWebhookSignature(t *testing.T) {
 				t.Fatalf("Status = %v, want %v", result.Status, tc.wantStatus)
 			}
 		})
+	}
+}
+
+// The signature covers the code, not the status: the message about a payment that waits
+// must not pass as one that succeeded.
+func TestMidtransPaidNeedsItsStatusCode(t *testing.T) {
+	const key = "SB-Mid-server-test-key"
+	for _, tc := range []struct {
+		code, status string
+		valid        bool
+	}{{"200", "settlement", true}, {"200", "capture", true}, {"201", "settlement", false}, {"201", "capture", false}, {"201", "pending", true}, {"202", "deny", true}, {"202", "expire", true}} {
+		sum := sha512.Sum512([]byte("order-1" + tc.code + "150000.00" + key))
+		body := fmt.Sprintf(`{"order_id":"order-1","status_code":%q,"gross_amount":"150000.00","transaction_status":%q,"signature_key":%q}`, tc.code, tc.status, hex.EncodeToString(sum[:]))
+		result, err := (Midtrans{ServerKey: key}).VerifyWebhook(nil, []byte(body))
+		if result.Valid != tc.valid || (err == nil) != tc.valid { // an error is logged and is not about the signature
+			t.Fatalf("%s %s: valid = %v (%v), want %v", tc.code, tc.status, result.Valid, err, tc.valid)
+		}
 	}
 }
 

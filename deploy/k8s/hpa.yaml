@@ -1,3 +1,4 @@
+# Production runs on one host with systemd (docs/ops/RUNBOOK.md). This is a starting point for Kubernetes; nothing deploys it.
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:

@@ -1,0 +1,11 @@
+-- Second payments of a paid order, which have to be given back.
+--
+-- This file must contain exactly one statement: CREATE INDEX CONCURRENTLY refuses
+-- to run inside a transaction block.
+--
+-- Recovery: if the build is interrupted, golang-migrate marks version 99 dirty and
+-- Postgres may leave an INVALID index behind. Fix with:
+--   migrate force 98
+--   psql -c 'DROP INDEX CONCURRENTLY IF EXISTS idx_payment_events_duplicate;'
+--   migrate up
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_payment_events_duplicate ON payment_events (payment_id) WHERE payload ->> 'event' = 'webhook.duplicate_capture';

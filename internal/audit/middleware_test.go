@@ -97,3 +97,24 @@ func TestAnnotateOutsideMiddlewareIsNoop(t *testing.T) {
 	//nolint:staticcheck // a nil context must not panic either
 	Annotate(nil, "k", "v")
 }
+
+// ctxStore fails like a database does when the context has ended.
+type ctxStore struct{ countingStore }
+
+func (s *ctxStore) InsertAuditLog(ctx context.Context, arg dbgen.InsertAuditLogParams) (dbgen.InsertAuditLogRow, error) {
+	if err := ctx.Err(); err != nil {
+		return dbgen.InsertAuditLogRow{}, err
+	}
+	return s.countingStore.InsertAuditLog(ctx, arg)
+}
+
+func TestMiddlewareRecordsWhenTheClientLeft(t *testing.T) {
+	store := &ctxStore{}
+	rec := HTTPRecorder{Service: &Service{Store: store, Enabled: true, SamplingRate: 1}, OnError: func(err error) { t.Errorf("record: %v", err) }}
+	ctx, leave := context.WithCancel(context.Background())
+	h := rec.Middleware(HTTPConfig{ResourceType: "admin"})(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { leave() }))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodDelete, "/x", nil).WithContext(ctx))
+	if store.byMethod[http.MethodDelete] != 1 {
+		t.Fatalf("entries = %v, want one DELETE", store.byMethod)
+	}
+}

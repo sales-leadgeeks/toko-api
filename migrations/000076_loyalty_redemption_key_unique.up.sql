@@ -1,0 +1,12 @@
+-- At most one redemption per customer and Idempotency-Key. Only redemptions write
+-- the key, so it is scoped to that endpoint.
+--
+-- This file must contain exactly one statement: CREATE INDEX CONCURRENTLY refuses
+-- to run inside a transaction block.
+--
+-- Recovery: if the build is interrupted, golang-migrate marks version 76 dirty and
+-- Postgres may leave an INVALID index behind. Fix with:
+--   migrate force 75
+--   psql -c 'DROP INDEX CONCURRENTLY IF EXISTS uq_loyalty_transactions_user_idempotency_key;'
+--   migrate up
+CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_loyalty_transactions_user_idempotency_key ON loyalty_transactions (user_id, idempotency_key) WHERE idempotency_key IS NOT NULL;

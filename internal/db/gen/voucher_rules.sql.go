@@ -16,6 +16,7 @@ SELECT COUNT(*)
 FROM voucher_usages
 WHERE voucher_id = $1
   AND user_id = $2
+  AND status <> 'RELEASED'
 `
 
 type CountVoucherUsageByUserParams struct {
@@ -23,6 +24,8 @@ type CountVoucherUsageByUserParams struct {
 	UserID    pgtype.UUID `json:"user_id"`
 }
 
+// Uses that count against the per-user limit: paid orders plus the unpaid ones
+// that hold a reservation.
 func (q *Queries) CountVoucherUsageByUser(ctx context.Context, arg CountVoucherUsageByUserParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countVoucherUsageByUser, arg.VoucherID, arg.UserID)
 	var count int64
@@ -72,7 +75,7 @@ func (q *Queries) GetVoucherByCodeForUpdate(ctx context.Context, arg GetVoucherB
 }
 
 const getVoucherUsageByOrder = `-- name: GetVoucherUsageByOrder :one
-SELECT id, voucher_id, user_id, order_id, used_at, amount
+SELECT id, voucher_id, user_id, order_id, used_at, amount, status, released_at
 FROM voucher_usages
 WHERE voucher_id = $1
   AND order_id = $2
@@ -94,6 +97,8 @@ func (q *Queries) GetVoucherUsageByOrder(ctx context.Context, arg GetVoucherUsag
 		&i.OrderID,
 		&i.UsedAt,
 		&i.Amount,
+		&i.Status,
+		&i.ReleasedAt,
 	)
 	return i, err
 }
@@ -113,6 +118,194 @@ type InsertVoucherUsageParams struct {
 
 func (q *Queries) InsertVoucherUsage(ctx context.Context, arg InsertVoucherUsageParams) error {
 	_, err := q.db.Exec(ctx, insertVoucherUsage,
+		arg.VoucherID,
+		arg.UserID,
+		arg.OrderID,
+		arg.Amount,
+	)
+	return err
+}
+
+const listEndedOrdersWithReservedVoucher = `-- name: ListEndedOrdersWithReservedVoucher :many
+SELECT DISTINCT vu.order_id
+FROM voucher_usages vu
+JOIN orders o ON o.id = vu.order_id
+WHERE vu.status = 'RESERVED'
+  AND o.tenant_id = $1
+  AND o.status IN ('CANCELLED', 'EXPIRED')
+ORDER BY vu.order_id
+LIMIT $2
+`
+
+type ListEndedOrdersWithReservedVoucherParams struct {
+	TenantID  pgtype.UUID `json:"tenant_id"`
+	BatchSize int32       `json:"batch_size"`
+}
+
+// Orders that ended unpaid but still hold a voucher reservation.
+func (q *Queries) ListEndedOrdersWithReservedVoucher(ctx context.Context, arg ListEndedOrdersWithReservedVoucherParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listEndedOrdersWithReservedVoucher, arg.TenantID, arg.BatchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var order_id pgtype.UUID
+		if err := rows.Scan(&order_id); err != nil {
+			return nil, err
+		}
+		items = append(items, order_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProductScopes = `-- name: ListProductScopes :many
+SELECT id, category_id, brand_id
+FROM products
+WHERE tenant_id = $1
+  AND id = ANY($2::uuid[])
+`
+
+type ListProductScopesParams struct {
+	TenantID   pgtype.UUID   `json:"tenant_id"`
+	ProductIds []pgtype.UUID `json:"product_ids"`
+}
+
+type ListProductScopesRow struct {
+	ID         pgtype.UUID `json:"id"`
+	CategoryID pgtype.UUID `json:"category_id"`
+	BrandID    pgtype.UUID `json:"brand_id"`
+}
+
+// Category and brand of products, for vouchers limited to either.
+func (q *Queries) ListProductScopes(ctx context.Context, arg ListProductScopesParams) ([]ListProductScopesRow, error) {
+	rows, err := q.db.Query(ctx, listProductScopes, arg.TenantID, arg.ProductIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProductScopesRow
+	for rows.Next() {
+		var i ListProductScopesRow
+		if err := rows.Scan(&i.ID, &i.CategoryID, &i.BrandID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockVouchersReservedByOrders = `-- name: LockVouchersReservedByOrders :many
+SELECT v.id
+FROM vouchers v
+WHERE v.id IN (
+  SELECT vu.voucher_id
+  FROM voucher_usages vu
+  WHERE vu.order_id = ANY($1::uuid[])
+    AND vu.status = 'RESERVED'
+)
+ORDER BY v.id
+FOR UPDATE
+`
+
+// Locks, in ascending id, the vouchers the orders hold a reservation on. Vouchers
+// come last in the lock order of internal/reservation.
+func (q *Queries) LockVouchersReservedByOrders(ctx context.Context, orderIds []pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, lockVouchersReservedByOrders, orderIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markVoucherUsageUsed = `-- name: MarkVoucherUsageUsed :execrows
+UPDATE voucher_usages
+SET status = 'USED',
+    used_at = now(),
+    released_at = NULL
+WHERE id = $1
+  AND status = $2
+`
+
+type MarkVoucherUsageUsedParams struct {
+	ID         pgtype.UUID `json:"id"`
+	FromStatus string      `json:"from_status"`
+}
+
+// Turns the order's reservation into a use when the order is paid.
+func (q *Queries) MarkVoucherUsageUsed(ctx context.Context, arg MarkVoucherUsageUsedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markVoucherUsageUsed, arg.ID, arg.FromStatus)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const releaseVoucherReservations = `-- name: ReleaseVoucherReservations :execrows
+WITH released AS (
+  UPDATE voucher_usages
+  SET status = 'RELEASED',
+      released_at = now()
+  WHERE order_id = ANY($1::uuid[])
+    AND status = 'RESERVED'
+  RETURNING voucher_id
+), counts AS (
+  SELECT voucher_id, count(*)::int AS n
+  FROM released
+  GROUP BY voucher_id
+)
+UPDATE vouchers v
+SET used_count = GREATEST(v.used_count - counts.n, 0),
+    updated_at = now()
+FROM counts
+WHERE v.id = counts.voucher_id
+`
+
+// Gives back the voucher uses the orders reserved. Each RESERVED row is released
+// once, however often this runs. Call LockVouchersReservedByOrders first.
+func (q *Queries) ReleaseVoucherReservations(ctx context.Context, orderIds []pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseVoucherReservations, orderIds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const reserveVoucherUsage = `-- name: ReserveVoucherUsage :exec
+INSERT INTO voucher_usages (voucher_id, user_id, order_id, amount, status)
+VALUES ($1, $2, $3, $4, 'RESERVED')
+`
+
+type ReserveVoucherUsageParams struct {
+	VoucherID pgtype.UUID `json:"voucher_id"`
+	UserID    pgtype.UUID `json:"user_id"`
+	OrderID   pgtype.UUID `json:"order_id"`
+	Amount    int64       `json:"amount"`
+}
+
+// Holds one use for an order that waits for payment. The caller holds the voucher
+// row lock and has checked the limits; IncreaseVoucherUsedCount counts the use.
+func (q *Queries) ReserveVoucherUsage(ctx context.Context, arg ReserveVoucherUsageParams) error {
+	_, err := q.db.Exec(ctx, reserveVoucherUsage,
 		arg.VoucherID,
 		arg.UserID,
 		arg.OrderID,

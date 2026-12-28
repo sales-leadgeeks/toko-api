@@ -472,3 +472,33 @@ func TestCheckoutExpiryIntegration_StatsRevenueExcludesUnpaidTerminalOrders(t *t
 	require.Equal(t, int64(1), stats.CancelledOrders)
 	require.Equal(t, int64(1), stats.ExpiredOrders)
 }
+
+func TestCheckoutExpiryIntegration_ReservedVoucherReleased(t *testing.T) {
+	c := newExpiryCase(t)
+	ctx := context.Background()
+	var voucherID pgtype.UUID
+	require.NoError(t, c.d.Pool.QueryRow(ctx, `INSERT INTO vouchers(code, value, used_count, tenant_id) VALUES ($1, 1000, 3, $2) RETURNING id`, "IT"+fx.RandSuffix(), c.tenant).Scan(&voucherID))
+	hold := func(status dbgen.OrderStatus, usage string) pgtype.UUID {
+		o := c.d.Order(fx.OrderOpts{TenantID: c.tenant, UserID: c.user, Status: status, CreatedAt: time.Now().Add(-time.Hour), PaymentExpiresAt: time.Now().Add(-45 * time.Minute)})
+		_, err := c.d.Pool.Exec(ctx, `INSERT INTO voucher_usages(voucher_id, user_id, order_id, amount, status) VALUES ($1, $2, $3, 1000, $4)`, voucherID, c.user, o.ID, usage)
+		require.NoError(t, err)
+		return o.ID
+	}
+	unpaid := hold(dbgen.OrderStatusPENDINGPAYMENT, "RESERVED") // expired by phase B
+	leftOver := hold(dbgen.OrderStatusCANCELLED, "RESERVED")    // repaired by the sweep
+	paid := hold(dbgen.OrderStatusPAID, "USED")
+
+	job := newExpiryJob(c.d, c.tenant)
+	for range 2 {
+		_, err := job.Run(ctx)
+		require.NoError(t, err)
+	}
+	usage := func(id pgtype.UUID) string {
+		return c.d.Str(`SELECT status FROM voucher_usages WHERE order_id = $1`, id)
+	}
+	require.Equal(t, "EXPIRED", c.d.OrderStatus(unpaid))
+	require.Equal(t, "RELEASED", usage(unpaid))
+	require.Equal(t, "RELEASED", usage(leftOver))
+	require.Equal(t, "USED", usage(paid))
+	require.Equal(t, 1, c.d.Int(`SELECT used_count FROM vouchers WHERE id = $1`, voucherID))
+}

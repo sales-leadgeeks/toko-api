@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
@@ -21,8 +23,31 @@ const MarkRefundedEvent = "admin.mark_refunded"
 
 // refundTxQueries is what MarkRefunded runs inside its transaction.
 type refundTxQueries interface {
+	AdminLockPaymentForRefund(ctx context.Context, arg dbgen.AdminLockPaymentForRefundParams) (int64, error)
 	AdminMarkPaymentRefunded(ctx context.Context, arg dbgen.AdminMarkPaymentRefundedParams) (dbgen.AdminMarkPaymentRefundedRow, error)
 	InsertPaymentEvent(ctx context.Context, arg dbgen.InsertPaymentEventParams) error
+	GetOrderStatus(ctx context.Context, id pgtype.UUID) (dbgen.OrderStatus, error)
+	GetOpenReturnStatus(ctx context.Context, orderID pgtype.UUID) (string, error)
+	ListReversedOrders(ctx context.Context, ids []pgtype.UUID) ([]pgtype.UUID, error)
+}
+
+// waitsForReturn tells whether a return decides if this payment pays for goods that were
+// sent: the other payment of the order is gone.
+func waitsForReturn(ctx context.Context, q refundTxQueries, order pgtype.UUID) (bool, error) {
+	status, err := q.GetOrderStatus(ctx, order)
+	if err != nil || !sent(status) {
+		return false, err
+	}
+	open, err := q.GetOpenReturnStatus(ctx, order)
+	if err != nil || open == "" || open == "RECEIVED" { // the goods are back
+		return false, err
+	}
+	unpaid, err := q.ListReversedOrders(ctx, []pgtype.UUID{order})
+	return len(unpaid) > 0, err
+}
+
+func sent(status dbgen.OrderStatus) bool {
+	return status == dbgen.OrderStatusSHIPPED || status == dbgen.OrderStatusOUTFORDELIVERY || status == dbgen.OrderStatusDELIVERED
 }
 
 var _ refundTxQueries = (*dbgen.Queries)(nil)
@@ -56,19 +81,27 @@ func (h *OrdersHandler) refundTx() refundTxRunner {
 }
 
 type refundNeededPaymentDTO struct {
-	ID            string  `json:"id"`
-	OrderID       string  `json:"orderId"`
-	OrderNumber   *string `json:"orderNumber,omitempty"`
-	Provider      string  `json:"provider"`
-	Amount        int64   `json:"amount"`
-	OrderStatus   string  `json:"orderStatus"`
-	PaidAt        string  `json:"paidAt"`
-	CustomerEmail *string `json:"customerEmail,omitempty"`
+	ID          string  `json:"id"`
+	OrderID     string  `json:"orderId"`
+	OrderNumber *string `json:"orderNumber,omitempty"`
+	Provider    string  `json:"provider"`
+	// Reference is how staff find the payment in the dashboard of the provider.
+	Reference   string `json:"reference,omitempty"`
+	Amount      int64  `json:"amount"`
+	OrderStatus string `json:"orderStatus"`
+	PaidAt      string `json:"paidAt"`
+	// Reversed: staff must not pay the customer. The provider took the money back, or it
+	// pays for goods that were sent, because the other payment of the order was taken back.
+	Reversed bool `json:"reversed"`
+	// RefundInProgress: a return has to be finished first. Its refund has an unknown outcome,
+	// or it decides whether this payment pays for the goods.
+	RefundInProgress bool    `json:"refundInProgress"`
+	CustomerEmail    *string `json:"customerEmail,omitempty"`
 }
 
 // ListRefundNeeded handles GET /api/v1/admin/payments/refund-needed: the
-// tenant's orders whose latest payment is PAID while the order is outside the
-// paid lineage (consolidated status REFUND_PENDING).
+// tenant's captured payments whose money must be returned by hand, because the
+// order is outside the paid lineage or was already settled by another payment.
 func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request) {
 	if h == nil || h.Q == nil {
 		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "admin queries not configured", nil)
@@ -79,7 +112,7 @@ func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request)
 	tenantID := tenantIDFromContext(ctx)
 	total, err := h.Q.AdminCountRefundNeededPayments(ctx, tenantID)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to count refund-needed payments", nil)
+		common.WriteError(w, r, err, "count refund-needed payments")
 		return
 	}
 	rows, err := h.Q.AdminListRefundNeededPayments(ctx, dbgen.AdminListRefundNeededPaymentsParams{
@@ -88,24 +121,42 @@ func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request)
 		OffsetValue: int32(offset),
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to list refund-needed payments", nil)
+		common.WriteError(w, r, err, "list refund-needed payments")
+		return
+	}
+	ids, orders := make([]pgtype.UUID, 0, len(rows)), []pgtype.UUID{}
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+		if sent(row.OrderStatus) {
+			orders = append(orders, row.OrderID)
+		}
+	}
+	reversed, err := h.Q.ListReversedPayments(ctx, ids)
+	if err != nil {
+		common.WriteError(w, r, err, "look for payments that were taken back")
+		return
+	}
+	unpaid, err := h.Q.ListReversedOrders(ctx, orders)
+	if err != nil {
+		common.WriteError(w, r, err, "look for orders whose payment was taken back")
 		return
 	}
 	items := make([]refundNeededPaymentDTO, 0, len(rows))
 	for _, row := range rows {
-		var amount int64
-		if row.Amount.Valid {
-			amount = row.Amount.Int64
-		}
+		// With an open return it is not decided whether the goods come back.
+		paysForGoods := slices.Contains(unpaid, row.OrderID) && !row.GoodsBack
 		items = append(items, refundNeededPaymentDTO{
-			ID:            uuidString(row.ID),
-			OrderID:       uuidString(row.OrderID),
-			OrderNumber:   nullableString(row.OrderNumber),
-			Provider:      row.Provider.String,
-			Amount:        amount,
-			OrderStatus:   strings.ToLower(string(row.OrderStatus)),
-			PaidAt:        timestamp(row.PaidAt).UTC().Format(timeLayout),
-			CustomerEmail: nullableString(row.Email),
+			ID:               uuidString(row.ID),
+			OrderID:          uuidString(row.OrderID),
+			OrderNumber:      nullableString(row.OrderNumber),
+			Provider:         row.Provider.String,
+			Reference:        row.Reference,
+			Amount:           row.Amount,
+			OrderStatus:      strings.ToLower(string(row.OrderStatus)),
+			PaidAt:           timestamp(row.PaidAt).UTC().Format(timeLayout),
+			Reversed:         slices.ContainsFunc(reversed, func(r dbgen.ListReversedPaymentsRow) bool { return r.PaymentID == row.ID }) || paysForGoods && !row.ReturnOpen,
+			RefundInProgress: row.RefundOpen || paysForGoods && row.ReturnOpen,
+			CustomerEmail:    nullableString(row.Email),
 		})
 	}
 	writePaginated(w, items, page, limit, total)
@@ -133,11 +184,21 @@ func (h *OrdersHandler) MarkRefunded(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tenantID := tenantIDFromContext(ctx)
 	var row dbgen.AdminMarkPaymentRefundedRow
+	var refundedBefore int64
 	err = runTx(ctx, func(q refundTxQueries) error {
 		var txErr error
+		refundedBefore, txErr = q.AdminLockPaymentForRefund(ctx, dbgen.AdminLockPaymentForRefundParams{ID: id, TenantID: tenantID})
+		if txErr != nil {
+			return txErr
+		}
 		row, txErr = q.AdminMarkPaymentRefunded(ctx, dbgen.AdminMarkPaymentRefundedParams{ID: id, TenantID: tenantID})
 		if txErr != nil {
 			return txErr
+		}
+		if waits, txErr := waitsForReturn(ctx, q, row.OrderID); txErr != nil {
+			return txErr
+		} else if waits {
+			return pgx.ErrNoRows // answered like the refund of a return that is not finished
 		}
 		payload, _ := json.Marshal(map[string]any{
 			"event":   MarkRefundedEvent,
@@ -155,18 +216,16 @@ func (h *OrdersHandler) MarkRefunded(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			common.JSONError(w, http.StatusConflict, "NOT_REFUNDABLE", "payment is not in the refund-needed set", nil)
+			common.JSONError(w, http.StatusConflict, "NOT_REFUNDABLE", "this payment is not in the list of refunds, or a return of the order is open: finish its refund, or mark its goods as received, first", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to mark payment refunded", nil)
+		common.WriteError(w, r, err, "mark payment refunded")
 		return
 	}
 	if info, ok := ctx.Value(refundAuditKey{}).(*refundAuditInfo); ok && info != nil {
 		info.orderID = uuidString(row.OrderID)
-		if row.Amount.Valid {
-			amount := row.Amount.Int64
-			info.amount = &amount
-		}
+		amount := row.RefundedAmount - refundedBefore
+		info.amount = &amount
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{
 		"id":      uuidString(row.ID),

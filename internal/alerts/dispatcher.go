@@ -56,6 +56,8 @@ type TxBeginner interface {
 type Dispatcher struct {
 	Pool TxBeginner
 	Q    *dbgen.Queries
+	// Home is the operator's own store.
+	Home pgtype.UUID
 	// Mailer, when set, is kicked after a Flush commits queued emails.
 	Mailer Kicker
 	// OnError receives non-fatal errors (retention pruning failures).
@@ -70,6 +72,9 @@ type Dispatcher struct {
 	// Retention is how long processed outbox events are kept (default 7d).
 	// A negative value disables pruning.
 	Retention time.Duration
+	// PerWeek limits the marketing messages a customer gets in seven days, shared
+	// with cart reminders. Above it an alert is only shown in the app. 0: no limit.
+	PerWeek int
 	// Now is used for pruning; defaults to time.Now.
 	Now func() time.Time
 
@@ -240,6 +245,7 @@ func (d *Dispatcher) Flush(ctx context.Context) (Result, error) {
 				TenantID:  ev.TenantID,
 				ProductID: ev.ProductID,
 				MaxRows:   int32(limit + 1),
+				Home:      d.Home,
 			})
 			if err != nil {
 				return Result{}, fmt.Errorf("alerts: list back-in-stock subscriptions: %w", err)
@@ -250,6 +256,7 @@ func (d *Dispatcher) Flush(ctx context.Context) (Result, error) {
 				TenantID:  ev.TenantID,
 				ProductID: ev.ProductID,
 				MaxRows:   int32(limit + 1),
+				Home:      d.Home,
 			})
 			if err != nil {
 				return Result{}, fmt.Errorf("alerts: list price-drop subscriptions: %w", err)
@@ -302,6 +309,17 @@ func (d *Dispatcher) Flush(ctx context.Context) (Result, error) {
 				return Result{}, fmt.Errorf("alerts: create notification: %w", err)
 			}
 			res.Notified++
+			if d.PerWeek > 0 {
+				n, err := qtx.RecordMarketingMessage(ctx, dbgen.RecordMarketingMessageParams{
+					TenantID: h.TenantID, UserID: h.UserID, Kind: msg.Topic, MaxPerWeek: int32(d.PerWeek),
+				})
+				if err != nil {
+					return Result{}, fmt.Errorf("alerts: weekly limit: %w", err)
+				}
+				if n == 0 {
+					continue
+				}
+			}
 			if err := qtx.InsertAlertDelivery(ctx, dbgen.InsertAlertDeliveryParams{
 				EventID:  row.ID,
 				TenantID: h.TenantID,

@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/media"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
@@ -31,7 +34,7 @@ type QueryProvider interface {
 	ListProductsPublic(ctx context.Context, arg dbgen.ListProductsPublicParams) ([]dbgen.ListProductsPublicRow, error)
 	GetProductBySlug(ctx context.Context, arg dbgen.GetProductBySlugParams) (dbgen.GetProductBySlugRow, error)
 	ListVariantsByProduct(ctx context.Context, productID pgtype.UUID) ([]dbgen.ProductVariant, error)
-	ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]dbgen.ProductImage, error)
+	ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]dbgen.ListImagesByProductRow, error)
 	ListSpecsByProduct(ctx context.Context, productID pgtype.UUID) ([]dbgen.ProductSpec, error)
 	ListRelatedByCategory(ctx context.Context, arg dbgen.ListRelatedByCategoryParams) ([]dbgen.ListRelatedByCategoryRow, error)
 	FacetCategoriesPublic(ctx context.Context, arg dbgen.FacetCategoriesPublicParams) ([]dbgen.FacetCategoriesPublicRow, error)
@@ -58,6 +61,10 @@ const (
 	maxFuzzyQueryRunes = 64
 	// MaxQueryRunes is the longest accepted q; longer values are rejected with 400 (field q).
 	MaxQueryRunes = 200
+	// maxQueryWords is how many words of q count.
+	maxQueryWords = 16
+	// maxFilterSlugs bounds how many categories or brands one request can name.
+	maxFilterSlugs = 20
 	// suggestionMinScore is the word_similarity floor for "did you mean" suggestions.
 	suggestionMinScore = 0.2
 	// suggestionLimit caps meta.suggestions.
@@ -76,6 +83,8 @@ type Service struct {
 	defaultLimit int
 	maxLimit     int
 	priceEdges   []int64
+	tiers        OfferQueries
+	bundles      OfferQueries
 }
 
 // ServiceConfig groups Service dependencies.
@@ -89,19 +98,27 @@ type ServiceConfig struct {
 	DefaultPage      int
 	DefaultLimit     int
 	MaxLimit         int
+	// PriceTiers and Bundles, when set, add the offers to the product detail.
+	PriceTiers OfferQueries
+	Bundles    OfferQueries
 }
 
 // ListParams captures filters for product listing.
 type ListParams struct {
-	Query    string
-	Category string
-	Brand    string
-	MinPrice *int64
-	MaxPrice *int64
-	InStock  *bool
-	Sort     string
-	Page     int
-	Limit    int
+	Query string
+	// Categories and Brands are slugs; a product matches any of them.
+	Categories []string
+	Brands     []string
+	MinPrice   *int64
+	MaxPrice   *int64
+	InStock    *bool
+	// MinRating is the lowest average rating, 1 to 5.
+	MinRating *float64
+	// OnSale keeps products below their former price or in a running flash sale.
+	OnSale bool
+	Sort   string
+	Page   int
+	Limit  int
 	// IncludeFacets requests facet counts (include=facets).
 	IncludeFacets bool
 }
@@ -127,21 +144,24 @@ type ProductListItem struct {
 
 // ProductDetail aggregates the full detail payload.
 type ProductDetail struct {
-	ID           string    `json:"id"`
-	Title        string    `json:"title"`
-	Slug         string    `json:"slug"`
-	Description  string    `json:"description"`
-	Price        int64     `json:"price"`
-	CompareAt    *int64    `json:"compareAt,omitempty"`
-	InStock      bool      `json:"inStock"`
-	Stock        int       `json:"stock"`
-	Thumbnail    *string   `json:"thumbnail,omitempty"`
-	Badges       []string  `json:"badges"`
-	Variants     []Variant `json:"variants"`
-	Images       []string  `json:"images"`
-	Specs        []Spec    `json:"specs"`
-	Brand        *Mini     `json:"brand,omitempty"`
-	CategoryPath []string  `json:"categoryPath,omitempty"`
+	ID          string    `json:"id"`
+	Title       string    `json:"title"`
+	Slug        string    `json:"slug"`
+	Description string    `json:"description"`
+	Price       int64     `json:"price"`
+	CompareAt   *int64    `json:"compareAt,omitempty"`
+	InStock     bool      `json:"inStock"`
+	Stock       int       `json:"stock"`
+	Thumbnail   *string   `json:"thumbnail,omitempty"`
+	Badges      []string  `json:"badges"`
+	Variants    []Variant `json:"variants"`
+	Images      []string  `json:"images"`
+	// ImageDetails are the same images with sizes and alternative text.
+	ImageDetails []media.Image `json:"imageDetails"`
+	Specs        []Spec        `json:"specs"`
+	Brand        *Mini         `json:"brand,omitempty"`
+	CategoryPath []string      `json:"categoryPath,omitempty"`
+	Offers
 }
 
 // Variant describes a product variant.
@@ -191,6 +211,9 @@ type ProductListResult struct {
 	SearchMode string
 	// Facets is set only when ListParams.IncludeFacets is true.
 	Facets *Facets
+	// CorrectedQuery is the wording of the catalog closest to a query that only
+	// matched loosely.
+	CorrectedQuery string
 	// Suggestions holds "did you mean" titles when a query matched nothing.
 	Suggestions []Suggestion
 }
@@ -273,7 +296,24 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		defaultLimit: defaultLimit,
 		maxLimit:     maxLimit,
 		priceEdges:   append([]int64(nil), edges...),
+		tiers:        cfg.PriceTiers,
+		bundles:      cfg.Bundles,
 	}, nil
+}
+
+// firstWords cuts q after its first most words. Words end where the text search ends them,
+// so also at punctuation.
+func firstWords(q string, most int) string {
+	words, inside := 0, false
+	for i, r := range q {
+		was := inside
+		if inside = unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.Is(unicode.Mn, r); inside && !was {
+			if words++; words > most {
+				return strings.TrimSpace(q[:i])
+			}
+		}
+	}
+	return q
 }
 
 // ParseListParams normalises raw query values into strongly typed filters.
@@ -286,8 +326,17 @@ func (s *Service) ParseListParams(values url.Values) (ListParams, error) {
 	if n := utf8.RuneCountInString(params.Query); n > MaxQueryRunes {
 		return params, badRequest("q", fmt.Sprintf("q must be at most %d characters", MaxQueryRunes), fmt.Errorf("q has %d characters", n))
 	}
-	params.Category = strings.TrimSpace(values.Get("category"))
-	params.Brand = strings.TrimSpace(values.Get("brand"))
+	// Every word makes the search slower, and the first ones find the product.
+	params.Query = firstWords(params.Query, maxQueryWords)
+	for _, filter := range []struct {
+		name string
+		into *[]string
+	}{{"category", &params.Categories}, {"brand", &params.Brands}} {
+		*filter.into = slugList(values[filter.name])
+		if len(*filter.into) > maxFilterSlugs {
+			return params, badRequest(filter.name, fmt.Sprintf("%s accepts at most %d values", filter.name, maxFilterSlugs), fmt.Errorf("%d values", len(*filter.into)))
+		}
+	}
 
 	if v := strings.TrimSpace(values.Get("page")); v != "" {
 		page, err := strconv.Atoi(v)
@@ -334,6 +383,21 @@ func (s *Service) ParseListParams(values url.Values) (ListParams, error) {
 			return params, badRequest("inStock", "inStock must be true or false", err)
 		}
 		params.InStock = &b
+	}
+
+	if v := strings.TrimSpace(values.Get("minRating")); v != "" {
+		rating, err := strconv.ParseFloat(v, 64)
+		if err != nil || !(rating >= 1 && rating <= 5) {
+			return params, badRequest("minRating", "minRating must be between 1 and 5", err)
+		}
+		params.MinRating = &rating
+	}
+	if v := strings.TrimSpace(values.Get("onSale")); v != "" {
+		onSale, err := parseBool(v)
+		if err != nil {
+			return params, badRequest("onSale", "onSale must be true or false", err)
+		}
+		params.OnSale = onSale
 	}
 
 	params.Sort = normalizeSort(values.Get("sort"))
@@ -441,10 +505,11 @@ func (s *Service) ListProducts(ctx context.Context, params ListParams) (ProductL
 				facetsDone = true
 			}
 			result = fuzzyResult
+			result.CorrectedQuery = correctQuery(params.Query, result.Items)
 			return nil
 		})
 		if err != nil {
-			if !(errors.Is(err, ErrFuzzyTimeout) || isStatementTimeout(err)) || ctx.Err() != nil {
+			if (!errors.Is(err, ErrFuzzyTimeout) && !isStatementTimeout(err)) || ctx.Err() != nil {
 				return ProductListResult{}, fmt.Errorf("fuzzy search: %w", err)
 			}
 			// The fuzzy pass hit its statement timeout or pass deadline: answer with the
@@ -473,26 +538,30 @@ func (s *Service) ListProducts(ctx context.Context, params ListParams) (ProductL
 
 // searchFilter carries the filter set shared by the count, list and facet queries.
 type searchFilter struct {
-	tenantID     pgtype.UUID
-	q            pgtype.Text
-	mode         string
-	categorySlug pgtype.Text
-	brandSlug    pgtype.Text
-	minPrice     pgtype.Int8
-	maxPrice     pgtype.Int8
-	inStock      pgtype.Bool
+	tenantID      pgtype.UUID
+	q             pgtype.Text
+	mode          string
+	categorySlugs []string
+	brandSlugs    []string
+	minPrice      pgtype.Int8
+	maxPrice      pgtype.Int8
+	inStock       pgtype.Bool
+	minRating     pgtype.Float8
+	onSale        bool
 }
 
 func newSearchFilter(ctx context.Context, params ListParams, mode string) searchFilter {
 	return searchFilter{
-		tenantID:     tenantIDFromContext(ctx),
-		q:            optionalStringValue(params.Query),
-		mode:         mode,
-		categorySlug: optionalStringValue(params.Category),
-		brandSlug:    optionalStringValue(params.Brand),
-		minPrice:     optionalInt64(params.MinPrice),
-		maxPrice:     optionalInt64(params.MaxPrice),
-		inStock:      optionalBool(params.InStock),
+		tenantID:      tenantIDFromContext(ctx),
+		q:             optionalStringValue(params.Query),
+		mode:          mode,
+		categorySlugs: params.Categories,
+		brandSlugs:    params.Brands,
+		minPrice:      optionalInt64(params.MinPrice),
+		maxPrice:      optionalInt64(params.MaxPrice),
+		inStock:       optionalBool(params.InStock),
+		minRating:     optionalFloat(params.MinRating),
+		onSale:        params.OnSale,
 	}
 }
 
@@ -500,14 +569,16 @@ func newSearchFilter(ctx context.Context, params ListParams, mode string) search
 func (s *Service) searchPage(ctx context.Context, q QueryProvider, params ListParams, mode string) (ProductListResult, error) {
 	f := newSearchFilter(ctx, params, mode)
 	total, err := q.CountProductsPublic(ctx, dbgen.CountProductsPublicParams{
-		TenantID:     f.tenantID,
-		Q:            f.q,
-		MatchMode:    f.mode,
-		CategorySlug: f.categorySlug,
-		BrandSlug:    f.brandSlug,
-		MinPrice:     f.minPrice,
-		MaxPrice:     f.maxPrice,
-		InStock:      f.inStock,
+		TenantID:      f.tenantID,
+		Q:             f.q,
+		MatchMode:     f.mode,
+		MinRating:     f.minRating,
+		OnSale:        f.onSale,
+		CategorySlugs: f.categorySlugs,
+		BrandSlugs:    f.brandSlugs,
+		MinPrice:      f.minPrice,
+		MaxPrice:      f.maxPrice,
+		InStock:       f.inStock,
 	})
 	if err != nil {
 		return ProductListResult{}, fmt.Errorf("count products: %w", err)
@@ -521,17 +592,19 @@ func (s *Service) searchPage(ctx context.Context, q QueryProvider, params ListPa
 		offset = 0
 	}
 	rows, err := q.ListProductsPublic(ctx, dbgen.ListProductsPublicParams{
-		TenantID:     f.tenantID,
-		Q:            f.q,
-		MatchMode:    f.mode,
-		CategorySlug: f.categorySlug,
-		BrandSlug:    f.brandSlug,
-		MinPrice:     f.minPrice,
-		MaxPrice:     f.maxPrice,
-		InStock:      f.inStock,
-		Sort:         params.Sort,
-		OffsetValue:  offset,
-		LimitValue:   int32(params.Limit),
+		TenantID:      f.tenantID,
+		Q:             f.q,
+		MatchMode:     f.mode,
+		MinRating:     f.minRating,
+		OnSale:        f.onSale,
+		CategorySlugs: f.categorySlugs,
+		BrandSlugs:    f.brandSlugs,
+		MinPrice:      f.minPrice,
+		MaxPrice:      f.maxPrice,
+		InStock:       f.inStock,
+		Sort:          params.Sort,
+		OffsetValue:   offset,
+		LimitValue:    int32(params.Limit),
 	})
 	if err != nil {
 		return ProductListResult{}, fmt.Errorf("list products: %w", err)
@@ -590,13 +663,15 @@ func (s *Service) computeFacets(ctx context.Context, q QueryProvider, params Lis
 	facets := &Facets{Categories: []FacetTerm{}, Brands: []FacetTerm{}}
 
 	catRows, err := q.FacetCategoriesPublic(ctx, dbgen.FacetCategoriesPublicParams{
-		TenantID:  f.tenantID,
-		Q:         f.q,
-		MatchMode: f.mode,
-		BrandSlug: f.brandSlug,
-		MinPrice:  f.minPrice,
-		MaxPrice:  f.maxPrice,
-		InStock:   f.inStock,
+		TenantID:   f.tenantID,
+		Q:          f.q,
+		MatchMode:  f.mode,
+		MinRating:  f.minRating,
+		OnSale:     f.onSale,
+		BrandSlugs: f.brandSlugs,
+		MinPrice:   f.minPrice,
+		MaxPrice:   f.maxPrice,
+		InStock:    f.inStock,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("facet categories: %w", err)
@@ -606,13 +681,15 @@ func (s *Service) computeFacets(ctx context.Context, q QueryProvider, params Lis
 	}
 
 	brandRows, err := q.FacetBrandsPublic(ctx, dbgen.FacetBrandsPublicParams{
-		TenantID:     f.tenantID,
-		Q:            f.q,
-		MatchMode:    f.mode,
-		CategorySlug: f.categorySlug,
-		MinPrice:     f.minPrice,
-		MaxPrice:     f.maxPrice,
-		InStock:      f.inStock,
+		TenantID:      f.tenantID,
+		Q:             f.q,
+		MatchMode:     f.mode,
+		MinRating:     f.minRating,
+		OnSale:        f.onSale,
+		CategorySlugs: f.categorySlugs,
+		MinPrice:      f.minPrice,
+		MaxPrice:      f.maxPrice,
+		InStock:       f.inStock,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("facet brands: %w", err)
@@ -622,13 +699,15 @@ func (s *Service) computeFacets(ctx context.Context, q QueryProvider, params Lis
 	}
 
 	priceRows, err := q.FacetPriceBucketsPublic(ctx, dbgen.FacetPriceBucketsPublicParams{
-		Edges:        s.priceEdges,
-		TenantID:     f.tenantID,
-		Q:            f.q,
-		MatchMode:    f.mode,
-		CategorySlug: f.categorySlug,
-		BrandSlug:    f.brandSlug,
-		InStock:      f.inStock,
+		Edges:         s.priceEdges,
+		TenantID:      f.tenantID,
+		Q:             f.q,
+		MatchMode:     f.mode,
+		MinRating:     f.minRating,
+		OnSale:        f.onSale,
+		CategorySlugs: f.categorySlugs,
+		BrandSlugs:    f.brandSlugs,
+		InStock:       f.inStock,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("facet price buckets: %w", err)
@@ -643,13 +722,15 @@ func (s *Service) computeFacets(ctx context.Context, q QueryProvider, params Lis
 	}
 
 	stockRows, err := q.FacetInStockPublic(ctx, dbgen.FacetInStockPublicParams{
-		TenantID:     f.tenantID,
-		Q:            f.q,
-		MatchMode:    f.mode,
-		CategorySlug: f.categorySlug,
-		BrandSlug:    f.brandSlug,
-		MinPrice:     f.minPrice,
-		MaxPrice:     f.maxPrice,
+		TenantID:      f.tenantID,
+		Q:             f.q,
+		MatchMode:     f.mode,
+		MinRating:     f.minRating,
+		OnSale:        f.onSale,
+		CategorySlugs: f.categorySlugs,
+		BrandSlugs:    f.brandSlugs,
+		MinPrice:      f.minPrice,
+		MaxPrice:      f.maxPrice,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("facet in stock: %w", err)
@@ -707,8 +788,19 @@ func (s *Service) suggest(ctx context.Context, q QueryProvider, query string) ([
 	return suggestions, nil
 }
 
-// GetProductDetail returns product detail, variants, images, specs, and metadata.
+// GetProductDetail returns a product with the offers of this moment, which are not
+// cached: they start and end by the clock.
 func (s *Service) GetProductDetail(ctx context.Context, slug string) (ProductDetail, error) {
+	detail, err := s.productDetail(ctx, slug)
+	if err != nil {
+		return detail, err
+	}
+	detail.Offers, err = s.offers(ctx, detail)
+	return detail, err
+}
+
+// productDetail returns product detail, variants, images, specs, and metadata.
+func (s *Service) productDetail(ctx context.Context, slug string) (ProductDetail, error) {
 	slug = strings.TrimSpace(slug)
 	if slug == "" {
 		return ProductDetail{}, badRequest("slug", "slug is required", nil)
@@ -751,12 +843,18 @@ func (s *Service) GetProductDetail(ctx context.Context, slug string) (ProductDet
 	}
 	if product.BrandID.Valid {
 		brand, err := s.queries.GetBrandByID(ctx, dbgen.GetBrandByIDParams{ID: product.BrandID, TenantID: tenantIDFromContext(ctx)})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return ProductDetail{}, fmt.Errorf("get brand: %w", err) // or it would be cached without
+		}
 		if err == nil {
 			detail.Brand = &Mini{ID: uuidString(brand.ID), Name: brand.Name, Slug: brand.Slug}
 		}
 	}
 	if product.CategoryID.Valid {
 		path, err := s.categoryPath(ctx, product.CategoryID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return ProductDetail{}, fmt.Errorf("get category path: %w", err)
+		}
 		if err == nil {
 			detail.CategoryPath = path
 		}
@@ -790,8 +888,10 @@ func (s *Service) GetProductDetail(ctx context.Context, slug string) (ProductDet
 		return ProductDetail{}, fmt.Errorf("list images: %w", err)
 	}
 	detail.Images = make([]string, 0, len(images))
-	for _, row := range images {
+	detail.ImageDetails = make([]media.Image, 0, len(images))
+	for i, row := range images {
 		detail.Images = append(detail.Images, row.Url)
+		detail.ImageDetails = append(detail.ImageDetails, media.FromRow(row.ID, row.Url, row.AltText, i, row.Width, row.Height, row.Variants))
 	}
 	specs, err := s.queries.ListSpecsByProduct(ctx, product.ID)
 	if err != nil {
@@ -833,6 +933,7 @@ func (s *Service) ListRelatedProducts(ctx context.Context, slug string) ([]Produ
 			Price:   row.Price,
 			InStock: row.InStock,
 			Badges:  row.Badges,
+			Stock:   int(row.TotalStock), Rating: row.Rating, ReviewCount: int(row.ReviewCount),
 		}
 		if row.CompareAt.Valid {
 			compareAt := row.CompareAt.Int64
@@ -891,7 +992,7 @@ func (s *Service) listCacheKey(ctx context.Context, params ListParams) (string, 
 	if params.Limit != s.defaultLimit {
 		return "", false
 	}
-	if params.Query != "" || params.Category != "" || params.Brand != "" || params.MinPrice != nil || params.MaxPrice != nil || params.InStock != nil || params.Sort != "" || params.IncludeFacets {
+	if params.Query != "" || len(params.Categories) > 0 || len(params.Brands) > 0 || params.MinRating != nil || params.OnSale || params.MinPrice != nil || params.MaxPrice != nil || params.InStock != nil || params.Sort != "" || params.IncludeFacets {
 		return "", false
 	}
 	return s.cache.ProductListKeyForTenant(tenantCacheKey(ctx)), true
@@ -910,6 +1011,26 @@ func optionalInt64(ptr *int64) pgtype.Int8 {
 		return pgtype.Int8{}
 	}
 	return pgtype.Int8{Int64: *ptr, Valid: true}
+}
+
+func optionalFloat(ptr *float64) pgtype.Float8 {
+	if ptr == nil {
+		return pgtype.Float8{}
+	}
+	return pgtype.Float8{Float64: *ptr, Valid: true}
+}
+
+// slugList splits comma-separated and repeated values.
+func slugList(values []string) []string {
+	var slugs []string
+	for _, value := range values {
+		for _, slug := range strings.Split(value, ",") {
+			if slug = strings.TrimSpace(slug); slug != "" && !slices.Contains(slugs, slug) {
+				slugs = append(slugs, slug)
+			}
+		}
+	}
+	return slugs
 }
 
 func optionalBool(ptr *bool) pgtype.Bool {

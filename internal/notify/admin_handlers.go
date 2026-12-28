@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/rs/zerolog"
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
@@ -55,7 +57,7 @@ func (h *AdminHandler) CreateEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateURL(req.URL); err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "check webhook url")
 		return
 	}
 	topics := normaliseTopics(req.Topics)
@@ -72,7 +74,7 @@ func (h *AdminHandler) CreateEndpoint(w http.ResponseWriter, r *http.Request) {
 		TenantID: tenantID,
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+		common.WriteError(w, r, err, "create webhook endpoint")
 		return
 	}
 	common.JSON(w, http.StatusCreated, endpoint)
@@ -103,7 +105,7 @@ func (h *AdminHandler) UpdateEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateURL(req.URL); err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "check webhook url")
 		return
 	}
 	active := true
@@ -124,7 +126,7 @@ func (h *AdminHandler) UpdateEndpoint(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "webhook endpoint not found", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+		common.WriteError(w, r, err, "update webhook endpoint")
 		return
 	}
 	common.JSON(w, http.StatusOK, endpoint)
@@ -147,7 +149,7 @@ func (h *AdminHandler) ListEndpoints(w http.ResponseWriter, r *http.Request) {
 		PageLimit:  int32(limit),
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+		common.WriteError(w, r, err, "list webhook endpoints")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": endpoints})
@@ -170,7 +172,7 @@ func (h *AdminHandler) DeleteEndpoint(w http.ResponseWriter, r *http.Request) {
 	}
 	deleted, err := h.Store.DeleteWebhookEndpoint(r.Context(), dbgen.DeleteWebhookEndpointParams{ID: id, TenantID: tenantID})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+		common.WriteError(w, r, err, "delete webhook endpoint")
 		return
 	}
 	if deleted == 0 {
@@ -178,6 +180,10 @@ func (h *AdminHandler) DeleteEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+var deliveryStatuses = []dbgen.DeliveryStatus{
+	dbgen.DeliveryStatusPENDING, dbgen.DeliveryStatusDELIVERING, dbgen.DeliveryStatusDELIVERED, dbgen.DeliveryStatusFAILED, dbgen.DeliveryStatusDLQ,
 }
 
 // ListDeliveries returns webhook delivery attempts with optional filtering.
@@ -188,7 +194,17 @@ func (h *AdminHandler) ListDeliveries(w http.ResponseWriter, r *http.Request) {
 	}
 	endpointID, _ := parseUUIDOptional(r.URL.Query().Get("endpointId"))
 	eventID, _ := parseUUIDOptional(r.URL.Query().Get("eventId"))
-	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	status := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
+	switch status {
+	case "SUCCESS": // the names today's webhook page uses
+		status = string(dbgen.DeliveryStatusDELIVERED)
+	case "DEAD":
+		status = string(dbgen.DeliveryStatusDLQ)
+	}
+	if status != "" && !slices.Contains(deliveryStatuses, dbgen.DeliveryStatus(status)) {
+		common.WriteError(w, r, common.ErrBadRequest("unknown status"), "list webhook deliveries")
+		return
+	}
 	limit, offset := pagination(r)
 	rows, err := h.Store.ListWebhookDeliveries(r.Context(), dbgen.ListWebhookDeliveriesParams{
 		EndpointID: endpointID,
@@ -198,7 +214,7 @@ func (h *AdminHandler) ListDeliveries(w http.ResponseWriter, r *http.Request) {
 		PageLimit:  int32(limit),
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+		common.WriteError(w, r, err, "list webhook deliveries")
 		return
 	}
 	total, err := h.Store.CountWebhookDeliveries(r.Context(), dbgen.CountWebhookDeliveriesParams{
@@ -207,7 +223,7 @@ func (h *AdminHandler) ListDeliveries(w http.ResponseWriter, r *http.Request) {
 		Status:     status,
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+		common.WriteError(w, r, err, "count webhook deliveries")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": rows, "total": total})
@@ -226,16 +242,26 @@ func (h *AdminHandler) ReplayDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	delivery, err := h.Store.ResetDeliveryForReplay(r.Context(), id)
 	if err != nil {
-		status := http.StatusInternalServerError
 		if errors.Is(err, pgx.ErrNoRows) {
-			status = http.StatusNotFound
+			common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "webhook delivery not found", nil)
+			return
 		}
-		common.JSONError(w, status, "INTERNAL", err.Error(), nil)
+		common.WriteError(w, r, err, "replay webhook delivery")
 		return
 	}
-	_ = h.Store.DeleteDlqByDelivery(r.Context(), id)
+	if err := h.Store.DeleteDlqByDelivery(r.Context(), id); err != nil {
+		common.WriteError(w, r, err, "remove delivery from the failed list")
+		return
+	}
 	if h.Disp != nil && h.Disp.Replay != nil {
 		_ = h.Disp.Replay.Release(r.Context(), replayKey(delivery.EndpointID, delivery.EventID))
+	}
+	if h.Disp != nil {
+		if err := h.Disp.EnqueueDelivery(r.Context(), uuidFrom(delivery.ID), 0, int(delivery.MaxAttempt)); err != nil {
+			zerolog.Ctx(r.Context()).Error().Err(err).Msg("queue replayed webhook delivery")
+			common.JSONError(w, http.StatusServiceUnavailable, "QUEUE_UNAVAILABLE", "delivery was reset but could not be queued; try again", nil)
+			return
+		}
 	}
 	common.JSON(w, http.StatusOK, delivery)
 }

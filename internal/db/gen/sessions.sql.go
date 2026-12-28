@@ -13,25 +13,31 @@ import (
 
 const createSession = `-- name: CreateSession :one
 INSERT INTO sessions (user_id, refresh_token, user_agent, ip, expires_at)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING id, user_id, refresh_token, user_agent, ip, expires_at, created_at
+SELECT u.id, $1, $2, $3, $4
+FROM users u
+WHERE u.id = $5 AND u.tokens_valid_from IS NOT DISTINCT FROM $6
+FOR SHARE
+RETURNING id, user_id, refresh_token, user_agent, ip, expires_at, created_at, last_used_at
 `
 
 type CreateSessionParams struct {
-	UserID       pgtype.UUID        `json:"user_id"`
 	RefreshToken string             `json:"refresh_token"`
 	UserAgent    pgtype.Text        `json:"user_agent"`
 	Ip           pgtype.Text        `json:"ip"`
 	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
+	UserID       pgtype.UUID        `json:"user_id"`
+	ValidFrom    pgtype.Timestamptz `json:"valid_from"`
 }
 
+// No row means that the password was changed or ended after it was checked.
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error) {
 	row := q.db.QueryRow(ctx, createSession,
-		arg.UserID,
 		arg.RefreshToken,
 		arg.UserAgent,
 		arg.Ip,
 		arg.ExpiresAt,
+		arg.UserID,
+		arg.ValidFrom,
 	)
 	var i Session
 	err := row.Scan(
@@ -42,8 +48,19 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 		&i.Ip,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.LastUsedAt,
 	)
 	return i, err
+}
+
+const deleteSession = `-- name: DeleteSession :exec
+DELETE FROM sessions
+WHERE id = $1
+`
+
+func (q *Queries) DeleteSession(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteSession, id)
+	return err
 }
 
 const deleteSessionByToken = `-- name: DeleteSessionByToken :exec
@@ -57,46 +74,90 @@ func (q *Queries) DeleteSessionByToken(ctx context.Context, refreshToken string)
 }
 
 const deleteSessionsByUser = `-- name: DeleteSessionsByUser :exec
-DELETE FROM sessions
-WHERE user_id = $1
+WITH pushes AS (
+  DELETE FROM push_subscriptions p WHERE p.user_id = $1
+)
+DELETE FROM sessions s
+WHERE s.user_id = $1
 `
 
+// Signs the user out everywhere. A device that is signed out gets no pushes either.
 func (q *Queries) DeleteSessionsByUser(ctx context.Context, userID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, deleteSessionsByUser, userID)
 	return err
 }
 
-const getSessionByToken = `-- name: GetSessionByToken :one
-SELECT id, user_id, refresh_token, user_agent, ip, expires_at, created_at
-FROM sessions
-WHERE refresh_token = $1
-LIMIT 1
+const getUsedSessionToken = `-- name: GetUsedSessionToken :one
+SELECT t.session_id, t.used_at, s.user_id, s.refresh_token, s.expires_at
+FROM session_used_tokens t
+JOIN sessions s ON s.id = t.session_id
+WHERE t.token_hash = $1
+  AND s.expires_at > $2
 `
 
-func (q *Queries) GetSessionByToken(ctx context.Context, refreshToken string) (Session, error) {
-	row := q.db.QueryRow(ctx, getSessionByToken, refreshToken)
-	var i Session
+type GetUsedSessionTokenParams struct {
+	TokenHash string             `json:"token_hash"`
+	Now       pgtype.Timestamptz `json:"now"`
+}
+
+type GetUsedSessionTokenRow struct {
+	SessionID    pgtype.UUID        `json:"session_id"`
+	UsedAt       pgtype.Timestamptz `json:"used_at"`
+	UserID       pgtype.UUID        `json:"user_id"`
+	RefreshToken string             `json:"refresh_token"`
+	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
+}
+
+func (q *Queries) GetUsedSessionToken(ctx context.Context, arg GetUsedSessionTokenParams) (GetUsedSessionTokenRow, error) {
+	row := q.db.QueryRow(ctx, getUsedSessionToken, arg.TokenHash, arg.Now)
+	var i GetUsedSessionTokenRow
 	err := row.Scan(
-		&i.ID,
+		&i.SessionID,
+		&i.UsedAt,
 		&i.UserID,
 		&i.RefreshToken,
-		&i.UserAgent,
-		&i.Ip,
 		&i.ExpiresAt,
-		&i.CreatedAt,
 	)
 	return i, err
 }
 
-const listSessions = `-- name: ListSessions :many
-SELECT id, user_id, refresh_token, user_agent, ip, expires_at, created_at
-FROM sessions
-WHERE user_id = $1
-ORDER BY created_at DESC
+const hasSessionFrom = `-- name: HasSessionFrom :one
+SELECT EXISTS (
+  SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
+  WHERE u.email = $1 AND s.ip = $2::text AND s.expires_at > $3
+)
 `
 
-func (q *Queries) ListSessions(ctx context.Context, userID pgtype.UUID) ([]Session, error) {
-	rows, err := q.db.Query(ctx, listSessions, userID)
+type HasSessionFromParams struct {
+	Email string             `json:"email"`
+	Ip    string             `json:"ip"`
+	Now   pgtype.Timestamptz `json:"now"`
+}
+
+// Whether the account is signed in from this address.
+func (q *Queries) HasSessionFrom(ctx context.Context, arg HasSessionFromParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasSessionFrom, arg.Email, arg.Ip, arg.Now)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const listSessions = `-- name: ListSessions :many
+SELECT id, user_id, refresh_token, user_agent, ip, expires_at, created_at, last_used_at
+FROM sessions
+WHERE user_id = $1
+  AND expires_at > $2
+ORDER BY COALESCE(last_used_at, created_at) DESC, id
+LIMIT 100
+`
+
+type ListSessionsParams struct {
+	UserID pgtype.UUID        `json:"user_id"`
+	Now    pgtype.Timestamptz `json:"now"`
+}
+
+func (q *Queries) ListSessions(ctx context.Context, arg ListSessionsParams) ([]Session, error) {
+	rows, err := q.db.Query(ctx, listSessions, arg.UserID, arg.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +173,7 @@ func (q *Queries) ListSessions(ctx context.Context, userID pgtype.UUID) ([]Sessi
 			&i.Ip,
 			&i.ExpiresAt,
 			&i.CreatedAt,
+			&i.LastUsedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -123,31 +185,72 @@ func (q *Queries) ListSessions(ctx context.Context, userID pgtype.UUID) ([]Sessi
 	return items, nil
 }
 
+const pruneExpiredAuth = `-- name: PruneExpiredAuth :one
+WITH s AS (
+  DELETE FROM sessions x WHERE x.expires_at < $1 RETURNING 1
+), t AS (
+  DELETE FROM session_used_tokens x WHERE x.used_at < $2 RETURNING 1
+), r AS (
+  DELETE FROM password_resets x WHERE x.expires_at < $3 RETURNING 1
+), v AS (
+  DELETE FROM email_verifications x WHERE x.expires_at < $3 RETURNING 1
+)
+SELECT ((SELECT count(*) FROM s) + (SELECT count(*) FROM t) + (SELECT count(*) FROM r) + (SELECT count(*) FROM v))::bigint AS deleted
+`
+
+type PruneExpiredAuthParams struct {
+	Now          pgtype.Timestamptz `json:"now"`
+	UsedBefore   pgtype.Timestamptz `json:"used_before"`
+	TokensBefore pgtype.Timestamptz `json:"tokens_before"`
+}
+
+// Deletes what can no longer be used: expired sessions, and reset and
+// verification tokens a week after they expired.
+func (q *Queries) PruneExpiredAuth(ctx context.Context, arg PruneExpiredAuthParams) (int64, error) {
+	row := q.db.QueryRow(ctx, pruneExpiredAuth, arg.Now, arg.UsedBefore, arg.TokensBefore)
+	var deleted int64
+	err := row.Scan(&deleted)
+	return deleted, err
+}
+
 const rotateSessionToken = `-- name: RotateSessionToken :one
-UPDATE sessions
-SET refresh_token = $2,
-    expires_at    = $3
-WHERE id = $1
-RETURNING id, user_id, refresh_token, user_agent, ip, expires_at, created_at
+WITH rotated AS (
+  UPDATE sessions s
+  SET refresh_token = $1,
+      expires_at = $2,
+      last_used_at = $3
+  WHERE s.refresh_token = $4
+    AND s.expires_at > $3
+  RETURNING s.id AS session_id, s.user_id AS session_user
+), remembered AS (
+  INSERT INTO session_used_tokens (token_hash, session_id, used_at)
+  SELECT $4, rotated.session_id, $3 FROM rotated
+)
+SELECT rotated.session_id, rotated.session_user FROM rotated
 `
 
 type RotateSessionTokenParams struct {
-	ID           pgtype.UUID        `json:"id"`
-	RefreshToken string             `json:"refresh_token"`
-	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
+	NewToken     string             `json:"new_token"`
+	NewExpiresAt pgtype.Timestamptz `json:"new_expires_at"`
+	Now          pgtype.Timestamptz `json:"now"`
+	OldToken     string             `json:"old_token"`
 }
 
-func (q *Queries) RotateSessionToken(ctx context.Context, arg RotateSessionTokenParams) (Session, error) {
-	row := q.db.QueryRow(ctx, rotateSessionToken, arg.ID, arg.RefreshToken, arg.ExpiresAt)
-	var i Session
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.RefreshToken,
-		&i.UserAgent,
-		&i.Ip,
-		&i.ExpiresAt,
-		&i.CreatedAt,
+type RotateSessionTokenRow struct {
+	SessionID   pgtype.UUID `json:"session_id"`
+	SessionUser pgtype.UUID `json:"session_user"`
+}
+
+// Exchanges a refresh token for the next one. It is one statement, so of two
+// requests with the same token only one gets a row. The old token is remembered.
+func (q *Queries) RotateSessionToken(ctx context.Context, arg RotateSessionTokenParams) (RotateSessionTokenRow, error) {
+	row := q.db.QueryRow(ctx, rotateSessionToken,
+		arg.NewToken,
+		arg.NewExpiresAt,
+		arg.Now,
+		arg.OldToken,
 	)
+	var i RotateSessionTokenRow
+	err := row.Scan(&i.SessionID, &i.SessionUser)
 	return i, err
 }

@@ -1,5 +1,5 @@
 # Build stage
-FROM golang:1.24.3-alpine AS builder
+FROM golang:1.26.12-alpine AS builder
 
 WORKDIR /src
 
@@ -20,7 +20,7 @@ RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -o /out/api ./cmd/api \
     && CGO_ENABLED=0 go build -trimpath -buildvcs=false -o /out/migrate ./cmd/migrate
 
 # Runtime stage
-FROM alpine:3.21
+FROM alpine:3.24
 
 # Install ca-certificates for HTTPS requests
 RUN apk --no-cache add ca-certificates
@@ -35,7 +35,8 @@ COPY --from=builder /out/api /app/api
 COPY --from=builder /out/worker /app/worker
 COPY --from=builder /out/migrate /app/migrate
 
-USER toko
+# By number, so that Kubernetes can tell it is not root.
+USER 10001
 
 EXPOSE 8080
 

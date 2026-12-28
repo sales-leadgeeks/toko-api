@@ -1,8 +1,9 @@
 # Product Q&A Endpoints
 
-> **Last Updated:** 2026-08-07
+> **Last Updated:** 2026-12-27
 
-All Q&A routes are scoped to a product. The `{id}` path parameter is the product UUID.
+`{id}` is the id or the slug of the product. A question can be reached only through its own product and store; anything
+else is `404 NOT_FOUND`. Only the list has a `data` envelope; the fields are in `snake_case`.
 
 ## 1. List Product Questions
 
@@ -10,13 +11,16 @@ All Q&A routes are scoped to a product. The `{id}` path parameter is the product
 GET /api/v1/products/{id}/questions?page=1&limit=10&sort=recent
 ```
 
-Public endpoint. Returns questions for the product ordered by newest first.
+Public.
 
 **Query parameters:**
 
-- `page` — page number (default: 1)
-- `limit` — page size (default: 10)
-- `sort` — sort order: `recent` (default), `popular`, `unanswered`
+- `page`: page number (default: 1)
+- `limit`: page size (default: 10, maximum: 50)
+- `sort`: `recent` (default, newest first), `popular` (most helpful first), `unanswered` (unanswered first); any other value
+  counts as `recent`
+
+With a valid token, `my_vote` is `"up"` or `null` for the caller. Guests always get `null`.
 
 **Response:** `200 OK`
 
@@ -33,7 +37,10 @@ Public endpoint. Returns questions for the product ordered by newest first.
       "answered_at": "2025-12-08T10:00:00Z",
       "status": "answered",
       "helpful_count": 12,
-      "created_at": "2025-12-07T10:00:00Z"
+      "my_vote": null,
+      "tenant_id": "tenant-uuid",
+      "created_at": "2025-12-07T10:00:00Z",
+      "updated_at": "2025-12-08T10:00:00Z"
     }
   ],
   "meta": {
@@ -45,7 +52,7 @@ Public endpoint. Returns questions for the product ordered by newest first.
 }
 ```
 
-**Status values:** `pending` | `answered` | `rejected`
+**Status values:** `pending` | `answered`
 
 ---
 
@@ -57,7 +64,7 @@ Content-Type: application/json
 Authorization: Bearer <token>
 ```
 
-Requires authentication.
+Any signed-in customer of the store can ask.
 
 **Request:**
 
@@ -67,7 +74,7 @@ Requires authentication.
 }
 ```
 
-- `question` — string, required, 10–500 characters
+- `question`: string, required, 10–500 characters
 
 **Response:** `201 Created`
 
@@ -82,13 +89,16 @@ Requires authentication.
   "answered_at": null,
   "status": "pending",
   "helpful_count": 0,
-  "created_at": "2025-12-08T10:00:00Z"
+  "my_vote": null,
+  "tenant_id": "tenant-uuid",
+  "created_at": "2025-12-08T10:00:00Z",
+  "updated_at": "2025-12-08T10:00:00Z"
 }
 ```
 
 ---
 
-## 3. Answer a Question (Admin)
+## 3. Answer a Question (Staff)
 
 ```http
 POST /api/v1/products/{id}/questions/{questionId}/answer
@@ -96,7 +106,7 @@ Content-Type: application/json
 Authorization: Bearer <token>
 ```
 
-Requires authentication and admin role.
+Requires a staff role with `support:write` or `catalog:write` in the store; others get `403 FORBIDDEN`.
 
 **Request:**
 
@@ -106,11 +116,11 @@ Requires authentication and admin role.
 }
 ```
 
-- `answer` — string, required, 10–1000 characters
+- `answer`: string, required, 10–1000 characters
 
 **Response:** `200 OK`
 
-Returns the updated `ProductQuestion` object with `status: "answered"`.
+The question with `status: "answered"`. A second answer replaces the first one.
 
 ---
 
@@ -122,8 +132,6 @@ Content-Type: application/json
 Authorization: Bearer <token>
 ```
 
-Requires authentication. Marks the question as helpful (upvote) or clears the vote.
-
 **Request:**
 
 ```json
@@ -132,14 +140,16 @@ Requires authentication. Marks the question as helpful (upvote) or clears the vo
 }
 ```
 
-- `direction` — `"up"` to upvote, `"clear"` to remove vote
+- `direction`: `"up"` to upvote, `"clear"` to remove the vote. The older name `dir` is also accepted.
+
+One vote per customer and question; repeating a vote changes nothing. Limited to 30 votes per minute and customer (`RATE_LIMIT_VOTE_MAX`).
 
 **Response:** `200 OK`
 
 ```json
 {
-  "helpful_count": 13,
-  "my_vote": "up"
+  "helpfulCount": 13,
+  "myVote": "up"
 }
 ```
 
@@ -147,9 +157,12 @@ Requires authentication. Marks the question as helpful (upvote) or clears the vo
 
 ## Error Codes
 
-| Code                | HTTP Status | Description                      |
-| ------------------- | ----------- | -------------------------------- |
-| `UNAUTHORIZED`      | 401         | Token tidak valid atau expired   |
-| `NOT_FOUND`         | 404         | Product atau question tidak ada  |
-| `BAD_REQUEST`       | 400         | Pertanyaan/jawaban tidak valid   |
-| `VALIDATION_ERROR`  | 422         | Validasi input gagal             |
+| HTTP | Code | Meaning |
+|---|---|---|
+| 400 | `INVALID_BODY` | The body is not valid JSON |
+| 400 | `VALIDATION_ERROR` | A field is wrong (`details.field`) |
+| 401 | `UNAUTHORIZED` | No valid token |
+| 403 | `TENANT_FORBIDDEN` | The caller is not a member of the store |
+| 403 | `FORBIDDEN` | The caller may not answer questions |
+| 404 | `NOT_FOUND` | No such product or question |
+| 429 | `RATE_LIMIT_EXCEEDED` | Too many votes, or more than 60 questions and support messages of one customer in an hour |

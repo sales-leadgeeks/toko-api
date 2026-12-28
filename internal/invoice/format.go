@@ -31,6 +31,8 @@ func paymentStatusLabel(paymentStatus, orderStatus string) string {
 		return "Lunas"
 	case "REFUNDED":
 		return "Dikembalikan"
+	case "PARTIALLY_REFUNDED":
+		return "Dikembalikan sebagian"
 	case "PENDING":
 		return "Menunggu pembayaran"
 	case "FAILED":

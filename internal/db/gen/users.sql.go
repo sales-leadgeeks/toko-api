@@ -12,15 +12,23 @@ import (
 )
 
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (name, email, password_hash)
-VALUES ($1, $2, $3)
-RETURNING id, name, email, phone, roles, email_verified_at, created_at, updated_at
+WITH created AS (
+  INSERT INTO users (name, email, password_hash, locale)
+  VALUES ($1, $2, $3, COALESCE($4::text, 'id'))
+  RETURNING id, name, email, phone, roles, email_verified_at, locale, created_at, updated_at
+), membership AS (
+  INSERT INTO tenant_memberships (tenant_id, user_id, role, status)
+  SELECT $5, created.id, 'CUSTOMER', 'ACTIVE' FROM created
+)
+SELECT id, name, email, phone, roles, email_verified_at, locale, created_at, updated_at FROM created
 `
 
 type CreateUserParams struct {
-	Name         string `json:"name"`
-	Email        string `json:"email"`
-	PasswordHash string `json:"password_hash"`
+	Name         string      `json:"name"`
+	Email        string      `json:"email"`
+	PasswordHash string      `json:"password_hash"`
+	Locale       pgtype.Text `json:"locale"`
+	TenantID     pgtype.UUID `json:"tenant_id"`
 }
 
 type CreateUserRow struct {
@@ -30,12 +38,20 @@ type CreateUserRow struct {
 	Phone           pgtype.Text        `json:"phone"`
 	Roles           []string           `json:"roles"`
 	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
+	Locale          string             `json:"locale"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 }
 
+// The account and its membership of the store it registers at.
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (CreateUserRow, error) {
-	row := q.db.QueryRow(ctx, createUser, arg.Name, arg.Email, arg.PasswordHash)
+	row := q.db.QueryRow(ctx, createUser,
+		arg.Name,
+		arg.Email,
+		arg.PasswordHash,
+		arg.Locale,
+		arg.TenantID,
+	)
 	var i CreateUserRow
 	err := row.Scan(
 		&i.ID,
@@ -44,6 +60,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (CreateU
 		&i.Phone,
 		&i.Roles,
 		&i.EmailVerifiedAt,
+		&i.Locale,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -51,7 +68,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (CreateU
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, name, email, phone, password_hash, roles, email_verified_at, created_at, updated_at
+SELECT id, name, email, phone, password_hash, roles, email_verified_at, locale, created_at, updated_at, tokens_valid_from
 FROM users
 WHERE email = $1
 LIMIT 1
@@ -65,8 +82,10 @@ type GetUserByEmailRow struct {
 	PasswordHash    string             `json:"password_hash"`
 	Roles           []string           `json:"roles"`
 	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
+	Locale          string             `json:"locale"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	TokensValidFrom pgtype.Timestamptz `json:"tokens_valid_from"`
 }
 
 func (q *Queries) GetUserByEmail(ctx context.Context, email string) (GetUserByEmailRow, error) {
@@ -80,14 +99,16 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (GetUserByEm
 		&i.PasswordHash,
 		&i.Roles,
 		&i.EmailVerifiedAt,
+		&i.Locale,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TokensValidFrom,
 	)
 	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, name, email, phone, roles, email_verified_at, created_at, updated_at
+SELECT id, name, email, phone, roles, email_verified_at, locale, created_at, updated_at, tokens_valid_from
 FROM users
 WHERE id = $1
 LIMIT 1
@@ -100,8 +121,10 @@ type GetUserByIDRow struct {
 	Phone           pgtype.Text        `json:"phone"`
 	Roles           []string           `json:"roles"`
 	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
+	Locale          string             `json:"locale"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	TokensValidFrom pgtype.Timestamptz `json:"tokens_valid_from"`
 }
 
 func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (GetUserByIDRow, error) {
@@ -114,34 +137,46 @@ func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (GetUserByIDR
 		&i.Phone,
 		&i.Roles,
 		&i.EmailVerifiedAt,
+		&i.Locale,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TokensValidFrom,
 	)
 	return i, err
 }
 
-const markUserEmailVerified = `-- name: MarkUserEmailVerified :one
-UPDATE users
-SET email_verified_at = COALESCE(email_verified_at, now()),
-    updated_at        = now()
-WHERE id = $1
-RETURNING id, name, email, phone, roles, email_verified_at, created_at, updated_at
+const getUserVerifiedBy = `-- name: GetUserVerifiedBy :one
+SELECT u.id, u.name, u.email, u.phone, u.roles, u.email_verified_at, u.locale, u.created_at, u.updated_at
+FROM email_verifications v
+JOIN users u ON u.id = v.user_id
+WHERE v.token IN ($1::text, $2::text)
+  AND v.used_at IS NOT NULL
+  AND v.expires_at > $3
+  AND u.email_verified_at IS NOT NULL
 `
 
-type MarkUserEmailVerifiedRow struct {
+type GetUserVerifiedByParams struct {
+	TokenHash string             `json:"token_hash"`
+	RawToken  string             `json:"raw_token"`
+	Now       pgtype.Timestamptz `json:"now"`
+}
+
+type GetUserVerifiedByRow struct {
 	ID              pgtype.UUID        `json:"id"`
 	Name            string             `json:"name"`
 	Email           string             `json:"email"`
 	Phone           pgtype.Text        `json:"phone"`
 	Roles           []string           `json:"roles"`
 	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
+	Locale          string             `json:"locale"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 }
 
-func (q *Queries) MarkUserEmailVerified(ctx context.Context, id pgtype.UUID) (MarkUserEmailVerifiedRow, error) {
-	row := q.db.QueryRow(ctx, markUserEmailVerified, id)
-	var i MarkUserEmailVerifiedRow
+// The user a used token has verified. The page behind the link can send it twice.
+func (q *Queries) GetUserVerifiedBy(ctx context.Context, arg GetUserVerifiedByParams) (GetUserVerifiedByRow, error) {
+	row := q.db.QueryRow(ctx, getUserVerifiedBy, arg.TokenHash, arg.RawToken, arg.Now)
+	var i GetUserVerifiedByRow
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
@@ -149,49 +184,106 @@ func (q *Queries) MarkUserEmailVerified(ctx context.Context, id pgtype.UUID) (Ma
 		&i.Phone,
 		&i.Roles,
 		&i.EmailVerifiedAt,
+		&i.Locale,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
 }
 
-const updateUserPassword = `-- name: UpdateUserPassword :one
-UPDATE users
-SET password_hash = $2,
-    updated_at    = now()
-WHERE id = $1
-RETURNING id, name, email, phone, roles, email_verified_at, created_at, updated_at
+const isAddressConfirmed = `-- name: IsAddressConfirmed :one
+SELECT EXISTS (SELECT 1 FROM users WHERE email = $1::text::citext AND email_verified_at IS NOT NULL)
 `
 
-type UpdateUserPasswordParams struct {
-	ID           pgtype.UUID `json:"id"`
-	PasswordHash string      `json:"password_hash"`
+func (q *Queries) IsAddressConfirmed(ctx context.Context, email string) (bool, error) {
+	row := q.db.QueryRow(ctx, isAddressConfirmed, email)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
-type UpdateUserPasswordRow struct {
-	ID              pgtype.UUID        `json:"id"`
-	Name            string             `json:"name"`
-	Email           string             `json:"email"`
-	Phone           pgtype.Text        `json:"phone"`
-	Roles           []string           `json:"roles"`
-	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+const requireNewPassword = `-- name: RequireNewPassword :execrows
+WITH ended AS (
+  UPDATE users u SET password_hash = '!', updated_at = now(), tokens_valid_from = date_trunc('second', $1::timestamptz) + interval '1 second'
+  WHERE u.id = $2 AND u.tokens_valid_from IS NULL AND NOT 'admin' = ANY(u.roles)
+  RETURNING u.id
+), signed_out AS (
+  DELETE FROM sessions s USING ended WHERE s.user_id = ended.id
+), pushes AS (
+  DELETE FROM push_subscriptions p USING ended WHERE p.user_id = ended.id
+), codes AS (
+  DELETE FROM user_recovery_codes c USING ended WHERE c.user_id = ended.id
+), factors AS (
+  DELETE FROM user_two_factor f USING ended WHERE f.user_id = ended.id
+)
+SELECT id FROM ended
+`
+
+type RequireNewPasswordParams struct {
+	Now pgtype.Timestamptz `json:"now"`
+	ID  pgtype.UUID        `json:"id"`
 }
 
-func (q *Queries) UpdateUserPassword(ctx context.Context, arg UpdateUserPasswordParams) (UpdateUserPasswordRow, error) {
-	row := q.db.QueryRow(ctx, updateUserPassword, arg.ID, arg.PasswordHash)
-	var i UpdateUserPasswordRow
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.Email,
-		&i.Phone,
-		&i.Roles,
-		&i.EmailVerifiedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
+// For somebody who becomes staff: anybody can have registered their address and still
+// know the password. No password matches the new value; a mailed link sets one. Once is
+// enough: nobody can sign in with a password from before. Tokens carry whole seconds, and
+// one of this second must not get the new role.
+func (q *Queries) RequireNewPassword(ctx context.Context, arg RequireNewPasswordParams) (int64, error) {
+	result, err := q.db.Exec(ctx, requireNewPassword, arg.Now, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const resetPassword = `-- name: ResetPassword :one
+WITH claimed AS (
+  UPDATE password_resets r
+  SET used_at = $2
+  WHERE r.token IN ($3::text, $4::text)
+    AND r.used_at IS NULL
+    AND r.expires_at > $2
+  RETURNING r.id AS reset_id, r.user_id AS reset_user
+), ended AS (
+  DELETE FROM sessions s USING claimed WHERE s.user_id = claimed.reset_user
+), pushes AS (
+  DELETE FROM push_subscriptions p USING claimed WHERE p.user_id = claimed.reset_user
+), others AS (
+  DELETE FROM password_resets r USING claimed WHERE r.user_id = claimed.reset_user AND r.id <> claimed.reset_id
+)
+UPDATE users u
+SET password_hash = $1, updated_at = now(),
+    tokens_valid_from = date_trunc('second', $2::timestamptz), -- tokens carry whole seconds
+    email_verified_at = COALESCE(u.email_verified_at, now()) -- the token came to the address
+FROM claimed
+WHERE u.id = claimed.reset_user
+RETURNING u.name, u.email, u.locale
+`
+
+type ResetPasswordParams struct {
+	PasswordHash string             `json:"password_hash"`
+	Now          pgtype.Timestamptz `json:"now"`
+	TokenHash    string             `json:"token_hash"`
+	RawToken     string             `json:"raw_token"`
+}
+
+type ResetPasswordRow struct {
+	Name   string `json:"name"`
+	Email  string `json:"email"`
+	Locale string `json:"locale"`
+}
+
+// Uses a reset token up, sets the password, and ends every session, access token, push
+// subscription and other reset of the user. Only the first of several requests with one token gets a row.
+func (q *Queries) ResetPassword(ctx context.Context, arg ResetPasswordParams) (ResetPasswordRow, error) {
+	row := q.db.QueryRow(ctx, resetPassword,
+		arg.PasswordHash,
+		arg.Now,
+		arg.TokenHash,
+		arg.RawToken,
 	)
+	var i ResetPasswordRow
+	err := row.Scan(&i.Name, &i.Email, &i.Locale)
 	return i, err
 }
 
@@ -199,15 +291,17 @@ const updateUserProfile = `-- name: UpdateUserProfile :one
 UPDATE users
 SET name       = COALESCE($1, name),
     phone      = COALESCE($2, phone),
+    locale     = COALESCE($3, locale),
     updated_at = now()
-WHERE id = $3
-RETURNING id, name, email, phone, roles, email_verified_at, created_at, updated_at
+WHERE id = $4
+RETURNING id, name, email, phone, roles, email_verified_at, locale, created_at, updated_at
 `
 
 type UpdateUserProfileParams struct {
-	Name  pgtype.Text `json:"name"`
-	Phone pgtype.Text `json:"phone"`
-	ID    pgtype.UUID `json:"id"`
+	Name   pgtype.Text `json:"name"`
+	Phone  pgtype.Text `json:"phone"`
+	Locale pgtype.Text `json:"locale"`
+	ID     pgtype.UUID `json:"id"`
 }
 
 type UpdateUserProfileRow struct {
@@ -217,12 +311,18 @@ type UpdateUserProfileRow struct {
 	Phone           pgtype.Text        `json:"phone"`
 	Roles           []string           `json:"roles"`
 	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
+	Locale          string             `json:"locale"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 }
 
 func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (UpdateUserProfileRow, error) {
-	row := q.db.QueryRow(ctx, updateUserProfile, arg.Name, arg.Phone, arg.ID)
+	row := q.db.QueryRow(ctx, updateUserProfile,
+		arg.Name,
+		arg.Phone,
+		arg.Locale,
+		arg.ID,
+	)
 	var i UpdateUserProfileRow
 	err := row.Scan(
 		&i.ID,
@@ -231,6 +331,59 @@ func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfilePa
 		&i.Phone,
 		&i.Roles,
 		&i.EmailVerifiedAt,
+		&i.Locale,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const verifyUserEmail = `-- name: VerifyUserEmail :one
+WITH claimed AS (
+  UPDATE email_verifications v
+  SET used_at = $1
+  WHERE v.token IN ($2::text, $3::text)
+    AND v.used_at IS NULL
+    AND v.expires_at > $1
+  RETURNING v.user_id AS verified_user
+)
+UPDATE users u
+SET email_verified_at = COALESCE(u.email_verified_at, now()), updated_at = now()
+FROM claimed
+WHERE u.id = claimed.verified_user
+RETURNING u.id, u.name, u.email, u.phone, u.roles, u.email_verified_at, u.locale, u.created_at, u.updated_at
+`
+
+type VerifyUserEmailParams struct {
+	Now       pgtype.Timestamptz `json:"now"`
+	TokenHash string             `json:"token_hash"`
+	RawToken  string             `json:"raw_token"`
+}
+
+type VerifyUserEmailRow struct {
+	ID              pgtype.UUID        `json:"id"`
+	Name            string             `json:"name"`
+	Email           string             `json:"email"`
+	Phone           pgtype.Text        `json:"phone"`
+	Roles           []string           `json:"roles"`
+	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
+	Locale          string             `json:"locale"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+// Uses a verification token up and marks the address as the user's.
+func (q *Queries) VerifyUserEmail(ctx context.Context, arg VerifyUserEmailParams) (VerifyUserEmailRow, error) {
+	row := q.db.QueryRow(ctx, verifyUserEmail, arg.Now, arg.TokenHash, arg.RawToken)
+	var i VerifyUserEmailRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Email,
+		&i.Phone,
+		&i.Roles,
+		&i.EmailVerifiedAt,
+		&i.Locale,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)

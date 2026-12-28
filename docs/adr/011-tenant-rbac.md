@@ -37,6 +37,10 @@ authorization boundary at the tenant membership.
   for existing global admins, so their access is unchanged; 000056 validates
   the constraint without blocking readers.
 - Audit sampling only drops safe methods; every mutation is recorded.
+- Customer routes filter by tenant and user. A row of another customer or tenant
+  is answered like one that does not exist, so its existence is not revealed. A
+  cart is used by its id; with a token, a cart of another customer does not exist. `internal/app/access_routes_test.go` states who may call every
+  route, and `TestAccessMatrix` proves it against the real router and database.
 
 ## Consequences
 
@@ -66,3 +70,8 @@ authorization boundary at the tenant membership.
   checkout, settlement, CSV import, seeder) is tenant-scoped. Rolling the drop
   migrations back fails once two tenants share a value (see
   docs/ops/RUNBOOK.md).
+
+## Updates
+
+- 2026-11: `/analytics/*` belongs to the store of the request and needs `analytics:read`. Only webhooks, webhook
+  deliveries, the job queue and audit logs still need the platform admin.

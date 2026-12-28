@@ -1,159 +1,179 @@
-###
-# Toko API - HTTP Client Examples
-# 
-# File ini bisa digunakan dengan:
-# - VS Code REST Client extension
-# - IntelliJ IDEA HTTP Client
-# - Copy-paste ke Postman/Insomnia
+# Toko API: examples for the REST Client of VS Code or the HTTP Client of JetBrains.
 #
-# @baseUrl = http://localhost:8080
-# @baseUrl = https://api.toko.com
-###
+# Fill in the variables, then run the requests from top to bottom. The accounts and the voucher
+# come from the demo data (go run ./cmd/tools/seeder). openapi.yaml has every endpoint.
+#
+# A POST, PUT, PATCH or DELETE without a bearer token needs the X-CSRF-Token header and a cookie of
+# the same name and value. Any value works, so these examples use "dev". A browser reads the cookie
+# that a GET sets.
 
 @baseUrl = http://localhost:8080
-@accessToken = your-access-token-here
-@adminToken = your-admin-token-here
+@accessToken = accessToken-from-login
+@adminToken = accessToken-of-a-staff-account
+@productId = id-of-a-product
+@productSlug = nike-dri-fit-training-shorts
+@variantId = id-of-a-variant
+@cartId = cartId-from-create-cart
+@itemId = id-of-a-cart-line
+@addressId = id-of-an-address
+@orderId = orderId-from-checkout
+@paidOrderId = id-of-a-paid-order
 
-### ============================================================================
-### AUTHENTICATION
-### ============================================================================
+### ---------------------------------------------------------------- Sign-in
 
-### Register
+### Register. Answers with the user, without a token.
 POST {{baseUrl}}/api/v1/auth/register
 Content-Type: application/json
+X-CSRF-Token: dev
+Cookie: X-CSRF-Token=dev
 
 {
   "name": "John Doe",
   "email": "john@example.com",
-  "password": "SecurePass123!"
+  "password": "SecurePass123!",
+  "locale": "en"
 }
 
-### Login
+### Sign in. Copy data.accessToken into @accessToken. The refresh token is in the cookie "rt".
 POST {{baseUrl}}/api/v1/auth/login
 Content-Type: application/json
+X-CSRF-Token: dev
+Cookie: X-CSRF-Token=dev
 
 {
-  "email": "john@example.com",
-  "password": "SecurePass123!"
+  "email": "budi@example.com",
+  "password": "password123"
 }
 
-### Refresh Token
-POST {{baseUrl}}/api/v1/auth/refresh
+### Sign in as staff. Copy data.accessToken into @adminToken.
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+X-CSRF-Token: dev
+Cookie: X-CSRF-Token=dev
 
-### Get Current User
+{
+  "email": "admin@toko.com",
+  "password": "password123"
+}
+
+### Who am I, with the role and permissions in this store
 GET {{baseUrl}}/api/v1/auth/me
 Authorization: Bearer {{accessToken}}
 
-### Logout
-POST {{baseUrl}}/api/v1/auth/logout
+### Signed-in devices
+GET {{baseUrl}}/api/v1/auth/sessions
 Authorization: Bearer {{accessToken}}
 
-### Forgot Password
+### Ask for a password reset mail
 POST {{baseUrl}}/api/v1/auth/password/forgot
 Content-Type: application/json
+X-CSRF-Token: dev
+Cookie: X-CSRF-Token=dev
 
 {
-  "email": "john@example.com"
+  "email": "budi@example.com"
 }
 
-### Reset Password
-POST {{baseUrl}}/api/v1/auth/password/reset
-Content-Type: application/json
+### ---------------------------------------------------------------- Store and catalog
 
-{
-  "token": "reset-token-from-email",
-  "newPassword": "NewSecurePass123!"
-}
+### Name, colours and optional features of the store
+GET {{baseUrl}}/api/v1/storefront/config
 
-### ============================================================================
-### CATALOG
-### ============================================================================
-
-### List Categories
+### Categories
 GET {{baseUrl}}/api/v1/categories
 
-### List Brands
+### Brands
 GET {{baseUrl}}/api/v1/brands
 
-### List Products (No Filter)
-GET {{baseUrl}}/api/v1/products
+### Products with filters and facets
+GET {{baseUrl}}/api/v1/products?inStock=true&minPrice=100000&maxPrice=5000000&sort=price:asc&include=facets&page=1&limit=20
 
-### List Products (With Filters)
-GET {{baseUrl}}/api/v1/products?category=smartphones&minPrice=5000000&maxPrice=15000000&sort=price:asc&page=1&limit=20
+### Search. A misspelled word still finds products (meta.searchMode is "fuzzy").
+GET {{baseUrl}}/api/v1/products?q=nikee
 
-### Search Products
-GET {{baseUrl}}/api/v1/products?q=samsung+galaxy
-
-### Search Products (typo-tolerant fallback + facets)
-GET {{baseUrl}}/api/v1/products?q=spatu&include=facets
-
-### List Products (Best Sellers)
+### Best sellers
 GET {{baseUrl}}/api/v1/products?sort=popularity:desc
 
-### Get Product Detail
-GET {{baseUrl}}/api/v1/products/samsung-galaxy-s24
+### One product. Copy data.id into @productId and an id of data.variants into @variantId.
+GET {{baseUrl}}/api/v1/products/{{productSlug}}
 
-### Get Related Products
+### Related products
+GET {{baseUrl}}/api/v1/products/{{productSlug}}/related
 
-### Get Frequently Bought Together
+### Bought together
 GET {{baseUrl}}/api/v1/products/{{productId}}/frequently-bought-together
 
-### Get Customers Also Viewed
-GET {{baseUrl}}/api/v1/products/{{productId}}/also-viewed
-
-### Get Personalized Recommendations
-GET {{baseUrl}}/api/v1/recommendations/personalized?limit=10
-Authorization: Bearer {{accessToken}}
-
-### Get Trending Products
+### Popular now
 GET {{baseUrl}}/api/v1/recommendations/trending?limit=10
 
-### ============================================================================
-### CART (Guest)
-### ============================================================================
+### Vouchers and flash sales
+GET {{baseUrl}}/api/v1/vouchers
 
-### Create Guest Cart
+###
+GET {{baseUrl}}/api/v1/flash-sales
+
+### ---------------------------------------------------------------- Cart of a guest
+
+### Create a cart. Copy data.cartId into @cartId.
 POST {{baseUrl}}/api/v1/carts
 Content-Type: application/json
+X-CSRF-Token: dev
+Cookie: X-CSRF-Token=dev
 
 {}
 
-### Get Cart
-GET {{baseUrl}}/api/v1/carts/{{cartId}}
-
-### Add Item to Cart
+### Add a product. Copy an id of data.items into @itemId.
 POST {{baseUrl}}/api/v1/carts/{{cartId}}/items
 Content-Type: application/json
+X-CSRF-Token: dev
+Cookie: X-CSRF-Token=dev
 
 {
-  "productId": "product-uuid",
+  "productId": "{{productId}}",
+  "variantId": "{{variantId}}",
+  "qty": 1
+}
+
+### Read the cart
+GET {{baseUrl}}/api/v1/carts/{{cartId}}
+
+### Change the quantity
+PATCH {{baseUrl}}/api/v1/carts/{{cartId}}/items/{{itemId}}
+Content-Type: application/json
+X-CSRF-Token: dev
+Cookie: X-CSRF-Token=dev
+
+{
   "qty": 2
 }
 
-### Update Cart Item Quantity
-PATCH {{baseUrl}}/api/v1/carts/{{cartId}}/items/{{itemId}}
+### ---------------------------------------------------------------- Checkout, signed in
+
+### Move the cart of the guest to the customer. Copy data.cartId into @cartId.
+POST {{baseUrl}}/api/v1/carts/merge
+Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 
 {
-  "qty": 3
+  "cartId": "{{cartId}}"
 }
 
-### Remove Cart Item
-DELETE {{baseUrl}}/api/v1/carts/{{cartId}}/items/{{itemId}}
-
-### Apply Voucher
+### Apply a voucher
 POST {{baseUrl}}/api/v1/carts/{{cartId}}/apply-voucher
+Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 
 {
-  "code": "DISC20"
+  "code": "DISC10"
 }
 
-### Remove Voucher
+### Remove the voucher
 DELETE {{baseUrl}}/api/v1/carts/{{cartId}}/voucher
+Authorization: Bearer {{accessToken}}
 
-### Get Shipping Quote
+### Shipping rates for the cart
 POST {{baseUrl}}/api/v1/carts/{{cartId}}/quote/shipping
+Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 
 {
@@ -161,228 +181,160 @@ Content-Type: application/json
   "courier": "jne"
 }
 
-### Get Tax Quote
-POST {{baseUrl}}/api/v1/carts/{{cartId}}/quote/tax
-
-### ============================================================================
-### CART (Authenticated)
-### ============================================================================
-
-### Merge Guest Cart to User Cart
-POST {{baseUrl}}/api/v1/carts/merge
-Authorization: Bearer {{accessToken}}
-Content-Type: application/json
-
-{
-  "cartId": "guest-cart-uuid"
-}
-
-### ============================================================================
-### USER ADDRESSES
-### ============================================================================
-
-### List Addresses
-GET {{baseUrl}}/api/v1/users/me/addresses?page=1&limit=20
-Authorization: Bearer {{accessToken}}
-
-### Create Address
+### Save an address. Copy data.id into @addressId.
 POST {{baseUrl}}/api/v1/users/me/addresses
 Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 
 {
   "label": "Home",
-  "receiverName": "John Doe",
+  "receiverName": "Budi Santoso",
   "phone": "+6281234567890",
   "country": "Indonesia",
   "province": "DKI Jakarta",
   "city": "Jakarta Selatan",
   "postalCode": "12190",
   "addressLine1": "Jl. Sudirman No. 123",
-  "addressLine2": "Apt 45B",
   "isDefault": true
 }
 
-### Update Address
-PATCH {{baseUrl}}/api/v1/users/me/addresses/{{addressId}}
+### Totals before ordering. Saves nothing.
+POST {{baseUrl}}/api/v1/checkout/draft
 Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 
 {
-  "label": "Home (Updated)",
-  "isDefault": true
+  "cartId": "{{cartId}}",
+  "shippingAddressId": "{{addressId}}",
+  "shippingService": "jne-reg",
+  "paymentMethod": "bank_transfer"
 }
 
-### Delete Address
-DELETE {{baseUrl}}/api/v1/users/me/addresses/{{addressId}}
-Authorization: Bearer {{accessToken}}
-
-### ============================================================================
-### CHECKOUT & ORDERS
-### ============================================================================
-
-### Create Order (Checkout)
+### Order. Use a new Idempotency-Key for each checkout. The same key returns the same order.
+### Copy data.orderId into @orderId.
 POST {{baseUrl}}/api/v1/checkout
 Authorization: Bearer {{accessToken}}
 Content-Type: application/json
+Idempotency-Key: example-checkout-1
 
 {
-  "cartId": "cart-uuid",
-  "shippingAddressId": "address-uuid",
+  "cartId": "{{cartId}}",
+  "shippingAddressId": "{{addressId}}",
   "shippingService": "jne-reg",
-  "shippingCost": 15000,
   "paymentMethod": "bank_transfer",
   "notes": "Please call before delivery"
 }
-# shippingCost is optional: the cost the shopper was shown. The server quotes
-# the rate itself; a different value is 409 SHIPPING_COST_CHANGED
-# ({expected, actual}). Other errors: 400 SHIPPING_SERVICE_INVALID,
-# 409 ORDER_TOTAL_NOT_PAYABLE, 502 SHIPPING_UNAVAILABLE (retryable).
 
-### List User Orders
+### ---------------------------------------------------------------- Orders and payment
+
+### Orders
 GET {{baseUrl}}/api/v1/orders?page=1&limit=20
 Authorization: Bearer {{accessToken}}
 
-### Get Order Detail
+### One order
 GET {{baseUrl}}/api/v1/orders/{{orderId}}
 Authorization: Bearer {{accessToken}}
 
-### Cancel Order
+### Payment status
+GET {{baseUrl}}/api/v1/payments/{{orderId}}/status
+Authorization: Bearer {{accessToken}}
+
+### A new payment link
+POST {{baseUrl}}/api/v1/payments/intent
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "orderId": "{{orderId}}"
+}
+
+### Cancel an order that is not paid yet
 POST {{baseUrl}}/api/v1/orders/{{orderId}}/cancel
 Authorization: Bearer {{accessToken}}
 
-### Get Shipment Detail
-GET {{baseUrl}}/api/v1/orders/{{orderId}}/shipment
-Authorization: Bearer {{accessToken}}
+### ---------------------------------------------------------------- Administration
 
-### ============================================================================
-### ADMIN - VOUCHERS
-### ============================================================================
-
-### Create Voucher
+### Create a voucher of 20% (2000 basis points)
 POST {{baseUrl}}/api/v1/admin/vouchers
 Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 {
-  "code": "DISC20",
+  "code": "EXAMPLE20",
   "kind": "percent",
-  "value": 20,
+  "percentBps": 2000,
   "minSpend": 100000,
-  "maxDiscount": 50000,
   "usageLimit": 100,
-  "perUserLimit": 1,
-  "validFrom": "2025-12-01T00:00:00Z",
-  "validUntil": "2025-12-31T23:59:59Z",
-  "description": "20% discount up to 50k"
+  "perUserLimit": 1
 }
 
-### Update Voucher
-PUT {{baseUrl}}/api/v1/admin/vouchers/{{code}}
-Authorization: Bearer {{adminToken}}
-Content-Type: application/json
-
-{
-  "value": 25,
-  "description": "Updated: 25% discount"
-}
-
-### Preview Voucher (Dry-run)
+### What the voucher gives for an amount
 POST {{baseUrl}}/api/v1/admin/vouchers/preview
 Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 {
-  "code": "DISC20",
-  "subtotal": 500000,
-  "userId": "user-uuid"
+  "code": "EXAMPLE20",
+  "cartTotal": 500000,
+  "items": [{ "productId": "{{productId}}", "subtotal": 500000 }]
 }
 
-### ============================================================================
-### ADMIN - FLASH SALES
-### ============================================================================
-
-### List Flash Sale Campaigns
-GET {{baseUrl}}/api/v1/admin/flash-sales?page=1&limit=20
+### Delete the voucher
+DELETE {{baseUrl}}/api/v1/admin/vouchers/EXAMPLE20
 Authorization: Bearer {{adminToken}}
 
-### Get Flash Sale Campaign
-GET {{baseUrl}}/api/v1/admin/flash-sales/{{campaignId}}
-Authorization: Bearer {{adminToken}}
-
-### Create Flash Sale Campaign
+### Create a flash sale. It starts and ends by itself.
 POST {{baseUrl}}/api/v1/admin/flash-sales
 Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 {
-  "name": "Summer Flash Sale",
-  "slug": "summer-flash-sale",
-  "startsAt": "2025-12-01T00:00:00Z",
-  "endsAt": "2025-12-05T23:59:59Z",
-  "items": [
-    {
-      "productId": "product-uuid",
-      "salePrice": 20000000,
-      "stockLimit": 10
-    }
-  ]
+  "name": "Year-end sale",
+  "slug": "year-end-sale",
+  "status": "SCHEDULED",
+  "startsAt": "2030-12-01T00:00:00+07:00",
+  "endsAt": "2030-12-05T23:59:59+07:00",
+  "items": [{ "productId": "{{productId}}", "salePrice": 1000, "stockLimit": 10 }]
 }
 
-### Update Flash Sale Campaign
-PATCH {{baseUrl}}/api/v1/admin/flash-sales/{{campaignId}}
+### Flash sales
+GET {{baseUrl}}/api/v1/admin/flash-sales?page=1&limit=20
+Authorization: Bearer {{adminToken}}
+
+### Paid orders of the store. Copy an id into @paidOrderId.
+GET {{baseUrl}}/api/v1/admin/orders?status=PAID&page=1&limit=20
+Authorization: Bearer {{adminToken}}
+
+### Next step of a paid order: PACKED, SHIPPED, OUT_FOR_DELIVERY, DELIVERED
+PATCH {{baseUrl}}/api/v1/admin/orders/{{paidOrderId}}/status
 Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 {
-  "name": "Updated Summer Sale",
-  "status": "ACTIVE",
-  "startsAt": "2025-12-01T00:00:00Z",
-  "endsAt": "2025-12-10T23:59:59Z",
-  "items": [
-    {
-      "id": "existing-item-uuid",
-      "productId": "product-uuid",
-      "salePrice": 19000000,
-      "stockLimit": 15
-    }
-  ]
+  "status": "PACKED"
 }
 
-### ============================================================================
-### ADMIN - ORDERS
-### ============================================================================
-
-### Update Order Status
-PATCH {{baseUrl}}/api/v1/admin/orders/{{orderId}}/status
-Authorization: Bearer {{adminToken}}
-Content-Type: application/json
-
-{
-  "status": "processing"
-}
-
-### Create Shipment
-POST {{baseUrl}}/api/v1/admin/orders/{{orderId}}/shipment
+### Create a shipment for a paid or packed order
+POST {{baseUrl}}/api/v1/admin/orders/{{paidOrderId}}/shipment
 Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 {
   "courier": "jne",
-  "service": "REG",
-  "trackingNumber": "JP1234567890",
-  "estimatedDelivery": "2-3 hari"
+  "trackingNumber": "JP1234567890"
 }
 
-### ============================================================================
-### HEALTH & MONITORING
-### ============================================================================
+### Sales by category as CSV
+GET {{baseUrl}}/api/v1/admin/reports/sales-by-category?format=csv
+Authorization: Bearer {{adminToken}}
 
-### Liveness Probe
+### ---------------------------------------------------------------- Operation
+
+### Is the process up
 GET {{baseUrl}}/health/live
 
-### Readiness Probe
+### Can it take requests
 GET {{baseUrl}}/health/ready
 
-### Prometheus Metrics
+### Prometheus metrics. Add "Authorization: Bearer <METRICS_TOKEN>" when the server has one.
 GET {{baseUrl}}/metrics

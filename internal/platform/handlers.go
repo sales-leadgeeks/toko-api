@@ -14,17 +14,23 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/noah-isme/backend-toko/internal/cart"
 	"github.com/noah-isme/backend-toko/internal/catalog"
 	"github.com/noah-isme/backend-toko/internal/common"
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/db/txretry"
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/payment"
+	"github.com/noah-isme/backend-toko/internal/rbac"
+	"github.com/noah-isme/backend-toko/internal/storefront"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
@@ -33,7 +39,8 @@ type Handler struct {
 	Providers map[string]payment.Provider
 	// Cache, when set, is invalidated after inventory writes.
 	Cache *catalog.Cache
-	// Events, when set, receives product.stock_changed events from InventoryUpdate.
+	// Events, when set, receives return.* events, and product.stock_changed events
+	// from InventoryUpdate.
 	Events *events.Bus
 	// Alerts, when set, is kicked after inventory writes so the alerts runner
 	// drains the outbox promptly. Kick never blocks.
@@ -54,127 +61,17 @@ type statusInput struct {
 	Status string `json:"status"`
 }
 
-type ticketInput struct {
-	Subject string `json:"subject"`
-	Message string `json:"message"`
-	OrderID string `json:"orderId"`
-}
-
-type messageInput struct {
-	Message string `json:"message"`
-}
+const (
+	maxStoreName = 100
+	// maxStoresPerOwner keeps one account from filling the server with stores.
+	maxStoresPerOwner = 10
+	// maxReturnText is the longest reason or note of a return.
+	maxReturnText = 2000
+)
 
 type tenantCreateInput struct {
 	Name string `json:"name"`
 	Slug string `json:"slug"`
-}
-
-type privacyPreferences struct {
-	MarketingEmails   bool   `json:"marketingEmails"`
-	OrderUpdates      bool   `json:"orderUpdates"`
-	SecurityAlerts    bool   `json:"securityAlerts"`
-	ProfileVisibility string `json:"profileVisibility"`
-	DataProcessing    bool   `json:"dataProcessing"`
-	AnalyticsTracking bool   `json:"analyticsTracking"`
-}
-
-func defaultPrivacyPreferences() privacyPreferences {
-	return privacyPreferences{MarketingEmails: true, OrderUpdates: true, SecurityAlerts: true, ProfileVisibility: "private", DataProcessing: true, AnalyticsTracking: true}
-}
-
-func (h *Handler) PrivacyGet(w http.ResponseWriter, r *http.Request) {
-	_, userID, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	preferences := defaultPrivacyPreferences()
-	err := h.Pool.QueryRow(r.Context(), `SELECT marketing_emails,order_updates,security_alerts,profile_visibility,data_processing,analytics_tracking FROM user_privacy_preferences WHERE user_id=$1`, userID).Scan(&preferences.MarketingEmails, &preferences.OrderUpdates, &preferences.SecurityAlerts, &preferences.ProfileVisibility, &preferences.DataProcessing, &preferences.AnalyticsTracking)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		common.JSONError(w, 500, "INTERNAL", "failed to load privacy preferences", nil)
-		return
-	}
-	common.JSON(w, 200, map[string]any{"data": preferences})
-}
-
-func (h *Handler) PrivacyUpdate(w http.ResponseWriter, r *http.Request) {
-	_, userID, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	var preferences privacyPreferences
-	if json.NewDecoder(r.Body).Decode(&preferences) != nil {
-		common.JSONError(w, 400, "BAD_REQUEST", "invalid privacy preferences", nil)
-		return
-	}
-	if preferences.ProfileVisibility != "public" && preferences.ProfileVisibility != "friends" && preferences.ProfileVisibility != "private" {
-		common.JSONError(w, 400, "BAD_REQUEST", "invalid profile visibility", nil)
-		return
-	}
-	_, err := h.Pool.Exec(r.Context(), `INSERT INTO user_privacy_preferences(user_id,marketing_emails,order_updates,security_alerts,profile_visibility,data_processing,analytics_tracking,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,now()) ON CONFLICT(user_id) DO UPDATE SET marketing_emails=EXCLUDED.marketing_emails,order_updates=EXCLUDED.order_updates,security_alerts=EXCLUDED.security_alerts,profile_visibility=EXCLUDED.profile_visibility,data_processing=EXCLUDED.data_processing,analytics_tracking=EXCLUDED.analytics_tracking,updated_at=now()`, userID, preferences.MarketingEmails, preferences.OrderUpdates, preferences.SecurityAlerts, preferences.ProfileVisibility, preferences.DataProcessing, preferences.AnalyticsTracking)
-	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to save privacy preferences", nil)
-		return
-	}
-	common.JSON(w, 200, map[string]any{"data": preferences})
-}
-
-func (h *Handler) DataExport(w http.ResponseWriter, r *http.Request) {
-	_, userID, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	var profile map[string]any
-	var id pgtype.UUID
-	var name, email string
-	var phone pgtype.Text
-	var created time.Time
-	if err := h.Pool.QueryRow(r.Context(), `SELECT id,name,email,phone,created_at FROM users WHERE id=$1`, userID).Scan(&id, &name, &email, &phone, &created); err != nil {
-		common.JSONError(w, 404, "NOT_FOUND", "user not found", nil)
-		return
-	}
-	profile = map[string]any{"id": cart.UUIDString(id), "name": name, "email": email, "phone": nullableText(phone), "createdAt": created}
-	orders := make([]map[string]any, 0)
-	rows, err := h.Pool.Query(r.Context(), `SELECT id,status::text,currency,pricing_total,created_at FROM orders WHERE user_id=$1 ORDER BY created_at DESC`, userID)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var orderID pgtype.UUID
-			var status, currency string
-			var total int64
-			var createdAt time.Time
-			if rows.Scan(&orderID, &status, &currency, &total, &createdAt) == nil {
-				orders = append(orders, map[string]any{"id": cart.UUIDString(orderID), "status": status, "currency": currency, "total": total, "createdAt": createdAt})
-			}
-		}
-	}
-	common.JSON(w, 200, map[string]any{"data": map[string]any{"profile": profile, "orders": orders, "exportedAt": time.Now().UTC()}})
-}
-
-func (h *Handler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
-	_, userID, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	tx, err := h.Pool.Begin(r.Context())
-	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to begin account deletion", nil)
-		return
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	// Orders remain for accounting, but are detached and their delivery PII is removed.
-	if _, err := tx.Exec(r.Context(), `UPDATE orders SET user_id=NULL,shipping_address=NULL,updated_at=now() WHERE user_id=$1`, userID); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to anonymize orders", nil)
-		return
-	}
-	if _, err := tx.Exec(r.Context(), `DELETE FROM users WHERE id=$1`, userID); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to delete account", nil)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to commit account deletion", nil)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // CreateTenant provisions a new store for the authenticated user and returns
@@ -198,35 +95,55 @@ func (h *Handler) CreateTenant(w http.ResponseWriter, r *http.Request) {
 	}
 	input.Name = strings.TrimSpace(input.Name)
 	input.Slug = strings.ToLower(strings.TrimSpace(input.Slug))
-	if input.Name == "" || !validTenantSlug(input.Slug) {
-		common.JSONError(w, 400, "BAD_REQUEST", "name and a valid slug are required", nil)
+	if input.Name == "" || utf8.RuneCountInString(input.Name) > maxStoreName || !validTenantSlug(input.Slug) {
+		common.JSONError(w, 400, "BAD_REQUEST", "a name of at most 100 characters and a valid slug are required", nil)
 		return
 	}
 	tx, err := h.Pool.Begin(r.Context())
 	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to begin tenant onboarding", nil)
+		common.WriteError(w, r, err, "begin tenant onboarding")
 		return
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
+	var owned int
+	if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM tenant_memberships WHERE user_id=$1 AND role='OWNER'`, userID).Scan(&owned); err != nil {
+		common.WriteError(w, r, err, "count stores")
+		return
+	}
+	if owned >= maxStoresPerOwner {
+		common.JSONError(w, 409, "LIMIT_REACHED", "this account already owns 10 stores", nil)
+		return
+	}
 	var tenantID pgtype.UUID
 	if err := tx.QueryRow(r.Context(), `INSERT INTO tenants(slug,name) VALUES($1,$2) RETURNING id`, input.Slug, input.Name).Scan(&tenantID); err != nil {
-		common.JSONError(w, 409, "TENANT_EXISTS", "tenant slug is already in use", nil)
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			common.JSONError(w, 409, "TENANT_EXISTS", "tenant slug is already in use", nil)
+			return
+		}
+		common.WriteError(w, r, err, "create tenant")
 		return
 	}
 	if _, err := tx.Exec(r.Context(), `INSERT INTO tenant_memberships(tenant_id,user_id,role,status) VALUES($1,$2,'OWNER','ACTIVE')`, tenantID, userID); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to create tenant membership", nil)
+		common.WriteError(w, r, err, "create tenant membership")
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to commit tenant onboarding", nil)
+		common.WriteError(w, r, err, "commit tenant onboarding")
 		return
 	}
 	w.Header().Set("X-Tenant-ID", cart.UUIDString(tenantID))
 	common.JSON(w, 201, map[string]any{"data": map[string]any{"id": cart.UUIDString(tenantID), "slug": input.Slug, "name": input.Name, "role": "OWNER"}})
 }
 
+// reservedSlugs are subdomains of the platform itself. The slug of a store is its
+// subdomain.
+var reservedSlugs = map[string]bool{
+	"admin": true, "api": true, "app": true, "assets": true, "cdn": true, "mail": true, "media": true, "smtp": true, "static": true, "www": true,
+}
+
 func validTenantSlug(value string) bool {
-	if len(value) < 2 || len(value) > 63 {
+	if len(value) < 2 || len(value) > 63 || reservedSlugs[value] {
 		return false
 	}
 	for i, char := range []byte(value) {
@@ -243,331 +160,51 @@ func (h *Handler) ReturnCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	orderID, err := cart.ToUUID(chi.URLParam(r, "orderId"))
-	if err != nil {
-		common.JSONError(w, 400, "BAD_REQUEST", "invalid order id", nil)
-		return
-	}
 	var input returnInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil || strings.TrimSpace(input.Reason) == "" {
 		common.JSONError(w, 400, "BAD_REQUEST", "reason is required", nil)
 		return
 	}
-	var exists pgtype.UUID
-	var orderStatus string
-	if err := h.Pool.QueryRow(r.Context(), `SELECT id, status::text FROM orders WHERE id=$1 AND user_id=$2 AND tenant_id=$3`, orderID, userID, tenantID).Scan(&exists, &orderStatus); err != nil {
+	if err := errors.Join(common.CheckLength("reason", input.Reason, maxReturnText), common.CheckLength("notes", input.Notes, maxReturnText)); err != nil {
+		common.WriteError(w, r, err, "read the return")
+		return
+	}
+	ref := chi.URLParam(r, "orderId")
+	refID, _ := common.ParseUUID(ref)
+	order, err := dbgen.New(h.Pool).FindOwnOrder(r.Context(), dbgen.FindOwnOrderParams{ID: refID, Number: common.OrderNumber(ref), UserID: userID, TenantID: tenantID})
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			common.JSONError(w, 404, "NOT_FOUND", "order not found", nil)
 		} else {
-			common.JSONError(w, 500, "INTERNAL", "failed to load order", nil)
+			common.WriteError(w, r, err, "load order")
 		}
 		return
 	}
-	if orderStatus != "DELIVERED" && orderStatus != "PAID" && orderStatus != "SHIPPED" {
+	if order.Status != dbgen.OrderStatusDELIVERED && order.Status != dbgen.OrderStatusPAID && order.Status != dbgen.OrderStatusSHIPPED {
 		common.JSONError(w, 409, "RETURN_NOT_ALLOWED", "order is not eligible for return", nil)
 		return
 	}
 	var id pgtype.UUID
 	var status string
 	var created time.Time
-	err = h.Pool.QueryRow(r.Context(), `INSERT INTO returns(tenant_id,order_id,user_id,reason,notes) VALUES($1,$2,$3,$4,NULLIF($5,'')) RETURNING id,status,created_at`, tenantID, orderID, userID, strings.TrimSpace(input.Reason), strings.TrimSpace(input.Notes)).Scan(&id, &status, &created)
+	var requested dbgen.DomainEvent
+	err = pgx.BeginFunc(r.Context(), h.Pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(r.Context(), `INSERT INTO returns(tenant_id,order_id,user_id,reason,notes) VALUES($1,$2,$3,$4,NULLIF($5,'')) RETURNING id,status,created_at`, tenantID, order.ID, userID, strings.TrimSpace(input.Reason), strings.TrimSpace(input.Notes)).Scan(&id, &status, &created); err != nil {
+			return err
+		}
+		requested, err = h.recordReturn(r.Context(), tx, tenantID, id, events.TopicReturnRequested, status, nil)
+		return err
+	})
 	if err != nil {
 		if strings.Contains(err.Error(), "idx_returns_one_open_per_order") {
 			common.JSONError(w, 409, "RETURN_EXISTS", "an active return already exists for this order", nil)
 			return
 		}
-		common.JSONError(w, 500, "INTERNAL", "failed to create return", nil)
+		common.WriteError(w, r, err, "create return")
 		return
 	}
-	common.JSON(w, http.StatusCreated, map[string]any{"data": map[string]any{"id": cart.UUIDString(id), "orderId": cart.UUIDString(orderID), "status": status, "reason": input.Reason, "createdAt": created}})
-}
-
-func (h *Handler) ReturnList(w http.ResponseWriter, r *http.Request) {
-	tenantID, userID, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	rows, err := h.Pool.Query(r.Context(), `SELECT id,order_id,status,reason,notes,created_at,updated_at FROM returns WHERE tenant_id=$1 AND user_id=$2 ORDER BY created_at DESC`, tenantID, userID)
-	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to list returns", nil)
-		return
-	}
-	defer rows.Close()
-	items := make([]map[string]any, 0)
-	for rows.Next() {
-		var id, orderID pgtype.UUID
-		var status, reason string
-		var notes pgtype.Text
-		var created, updated time.Time
-		if err := rows.Scan(&id, &orderID, &status, &reason, &notes, &created, &updated); err != nil {
-			common.JSONError(w, 500, "INTERNAL", "failed to read returns", nil)
-			return
-		}
-		items = append(items, map[string]any{"id": cart.UUIDString(id), "orderId": cart.UUIDString(orderID), "status": status, "reason": reason, "notes": nullableText(notes), "createdAt": created, "updatedAt": updated})
-	}
-	common.JSON(w, 200, map[string]any{"data": items})
-}
-
-func (h *Handler) ReturnGet(w http.ResponseWriter, r *http.Request) {
-	tenantID, userID, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	id, err := cart.ToUUID(chi.URLParam(r, "returnId"))
-	if err != nil {
-		common.JSONError(w, 400, "BAD_REQUEST", "invalid return id", nil)
-		return
-	}
-	var orderID pgtype.UUID
-	var status, reason string
-	var notes pgtype.Text
-	var created, updated time.Time
-	var refund refundSummaryRow
-	err = h.Pool.QueryRow(r.Context(), `SELECT r.order_id,r.status,r.reason,r.notes,r.created_at,r.updated_at,`+refundSummaryColumns+`
-	    FROM returns r LEFT JOIN refunds f ON f.return_id=r.id AND f.tenant_id=r.tenant_id
-	   WHERE r.id=$1 AND r.tenant_id=$2 AND r.user_id=$3`, id, tenantID, userID).Scan(append([]any{&orderID, &status, &reason, &notes, &created, &updated}, refund.dest()...)...)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			common.JSONError(w, 404, "NOT_FOUND", "return not found", nil)
-		} else {
-			common.JSONError(w, 500, "INTERNAL", "failed to load return", nil)
-		}
-		return
-	}
-	common.JSON(w, 200, map[string]any{"data": map[string]any{"id": cart.UUIDString(id), "orderId": cart.UUIDString(orderID), "status": status, "reason": reason, "notes": nullableText(notes), "createdAt": created, "updatedAt": updated, "refund": refund.customerView()}})
-}
-
-func (h *Handler) AdminReturnList(w http.ResponseWriter, r *http.Request) {
-	tenantID, _, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	rows, err := h.Pool.Query(r.Context(), `SELECT r.id,r.order_id,r.user_id,r.status,r.reason,r.notes,r.created_at,r.updated_at,`+refundSummaryColumns+`
-	    FROM returns r LEFT JOIN refunds f ON f.return_id=r.id AND f.tenant_id=r.tenant_id
-	   WHERE r.tenant_id=$1 ORDER BY r.created_at DESC`, tenantID)
-	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to list returns", nil)
-		return
-	}
-	defer rows.Close()
-	items := make([]map[string]any, 0)
-	for rows.Next() {
-		var id, orderID, userID pgtype.UUID
-		var status, reason string
-		var notes pgtype.Text
-		var created, updated time.Time
-		var refund refundSummaryRow
-		if err := rows.Scan(append([]any{&id, &orderID, &userID, &status, &reason, &notes, &created, &updated}, refund.dest()...)...); err != nil {
-			common.JSONError(w, 500, "INTERNAL", "failed to read returns", nil)
-			return
-		}
-		items = append(items, map[string]any{"id": cart.UUIDString(id), "orderId": cart.UUIDString(orderID), "userId": cart.UUIDString(userID), "status": status, "reason": reason, "notes": nullableText(notes), "createdAt": created, "updatedAt": updated, "refund": refund.adminView()})
-	}
-	common.JSON(w, 200, map[string]any{"data": items})
-}
-
-func (h *Handler) TicketCreate(w http.ResponseWriter, r *http.Request) {
-	tenantID, userID, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	var input ticketInput
-	if json.NewDecoder(r.Body).Decode(&input) != nil || strings.TrimSpace(input.Subject) == "" || strings.TrimSpace(input.Message) == "" {
-		common.JSONError(w, 400, "BAD_REQUEST", "subject and message are required", nil)
-		return
-	}
-	var orderID any
-	if input.OrderID != "" {
-		parsed, err := cart.ToUUID(input.OrderID)
-		if err != nil {
-			common.JSONError(w, 400, "BAD_REQUEST", "invalid order id", nil)
-			return
-		}
-		var ownedOrderID pgtype.UUID
-		if err := h.Pool.QueryRow(r.Context(), `SELECT id FROM orders WHERE id=$1 AND tenant_id=$2 AND user_id=$3`, parsed, tenantID, userID).Scan(&ownedOrderID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				common.JSONError(w, 404, "NOT_FOUND", "order not found", nil)
-			} else {
-				common.JSONError(w, 500, "INTERNAL", "failed to validate order", nil)
-			}
-			return
-		}
-		orderID = ownedOrderID
-	}
-	var ticketID pgtype.UUID
-	if err := h.Pool.QueryRow(r.Context(), `INSERT INTO support_tickets(tenant_id,user_id,order_id,subject) VALUES($1,$2,$3,$4) RETURNING id`, tenantID, userID, orderID, strings.TrimSpace(input.Subject)).Scan(&ticketID); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to create ticket", nil)
-		return
-	}
-	if _, err := h.Pool.Exec(r.Context(), `INSERT INTO support_messages(ticket_id,author_id,body) VALUES($1,$2,$3)`, ticketID, userID, strings.TrimSpace(input.Message)); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to create ticket message", nil)
-		return
-	}
-	common.JSON(w, 201, map[string]any{"data": map[string]any{"id": cart.UUIDString(ticketID), "subject": input.Subject, "status": "OPEN"}})
-}
-
-func (h *Handler) TicketList(w http.ResponseWriter, r *http.Request) {
-	tenantID, userID, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	rows, err := h.Pool.Query(r.Context(), `SELECT id,subject,status,priority,order_id,created_at,updated_at FROM support_tickets WHERE tenant_id=$1 AND user_id=$2 ORDER BY updated_at DESC`, tenantID, userID)
-	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to list tickets", nil)
-		return
-	}
-	defer rows.Close()
-	h.writeTickets(w, rows)
-}
-
-func (h *Handler) TicketMessages(w http.ResponseWriter, r *http.Request) {
-	h.ticketMessages(w, r, false)
-}
-
-func (h *Handler) AdminTicketList(w http.ResponseWriter, r *http.Request) {
-	tenantID, _, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	rows, err := h.Pool.Query(r.Context(), `SELECT id,subject,status,priority,order_id,created_at,updated_at FROM support_tickets WHERE tenant_id=$1 ORDER BY updated_at DESC`, tenantID)
-	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to list tickets", nil)
-		return
-	}
-	defer rows.Close()
-	h.writeTickets(w, rows)
-}
-
-func (h *Handler) AdminTicketMessages(w http.ResponseWriter, r *http.Request) {
-	h.ticketMessages(w, r, true)
-}
-
-func (h *Handler) ticketMessages(w http.ResponseWriter, r *http.Request, admin bool) {
-	tenantID, userID, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	ticketID, err := cart.ToUUID(chi.URLParam(r, "ticketId"))
-	if err != nil {
-		common.JSONError(w, 400, "BAD_REQUEST", "invalid ticket id", nil)
-		return
-	}
-	rows, err := h.Pool.Query(r.Context(), `
-		SELECT m.id,m.ticket_id,m.author_id,m.body,m.created_at,
-		       CASE WHEN m.author_id=t.user_id THEN 'customer' ELSE 'agent' END
-		FROM support_messages m
-		JOIN support_tickets t ON t.id=m.ticket_id
-		WHERE m.ticket_id=$1 AND t.tenant_id=$2 AND (t.user_id=$3 OR $4)
-		ORDER BY m.created_at ASC, m.id ASC`, ticketID, tenantID, userID, admin)
-	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to list ticket messages", nil)
-		return
-	}
-	defer rows.Close()
-	messages := make([]map[string]any, 0)
-	for rows.Next() {
-		var id, messageTicketID, authorID pgtype.UUID
-		var body, authorType string
-		var created time.Time
-		if err := rows.Scan(&id, &messageTicketID, &authorID, &body, &created, &authorType); err != nil {
-			common.JSONError(w, 500, "INTERNAL", "failed to read ticket messages", nil)
-			return
-		}
-		messages = append(messages, map[string]any{
-			"id":         cart.UUIDString(id),
-			"ticketId":   cart.UUIDString(messageTicketID),
-			"authorId":   cart.UUIDString(authorID),
-			"authorType": authorType,
-			"message":    body,
-			"createdAt":  created,
-		})
-	}
-	if err := rows.Err(); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to read ticket messages", nil)
-		return
-	}
-	common.JSON(w, 200, map[string]any{"data": messages})
-}
-
-func (h *Handler) writeTickets(w http.ResponseWriter, rows pgx.Rows) {
-	items := make([]map[string]any, 0)
-	for rows.Next() {
-		var id, orderID pgtype.UUID
-		var subject, status, priority string
-		var created, updated time.Time
-		if err := rows.Scan(&id, &subject, &status, &priority, &orderID, &created, &updated); err != nil {
-			common.JSONError(w, 500, "INTERNAL", "failed to read tickets", nil)
-			return
-		}
-		item := map[string]any{"id": cart.UUIDString(id), "subject": subject, "status": status, "priority": priority, "createdAt": created, "updatedAt": updated}
-		if orderID.Valid {
-			item["orderId"] = cart.UUIDString(orderID)
-		}
-		items = append(items, item)
-	}
-	common.JSON(w, 200, map[string]any{"data": items})
-}
-func (h *Handler) TicketMessage(w http.ResponseWriter, r *http.Request) {
-	h.ticketMessage(w, r, false)
-}
-
-func (h *Handler) AdminTicketMessage(w http.ResponseWriter, r *http.Request) {
-	h.ticketMessage(w, r, true)
-}
-
-func (h *Handler) ticketMessage(w http.ResponseWriter, r *http.Request, admin bool) {
-	tenantID, userID, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	ticketID, err := cart.ToUUID(chi.URLParam(r, "ticketId"))
-	if err != nil {
-		common.JSONError(w, 400, "BAD_REQUEST", "invalid ticket id", nil)
-		return
-	}
-	var input messageInput
-	if json.NewDecoder(r.Body).Decode(&input) != nil || strings.TrimSpace(input.Message) == "" {
-		common.JSONError(w, 400, "BAD_REQUEST", "message is required", nil)
-		return
-	}
-	var messageID pgtype.UUID
-	if err := h.Pool.QueryRow(r.Context(), `INSERT INTO support_messages(ticket_id,author_id,body) SELECT $1,$2,$3 WHERE EXISTS(SELECT 1 FROM support_tickets WHERE id=$1 AND tenant_id=$4 AND (user_id=$2 OR $5)) RETURNING id`, ticketID, userID, strings.TrimSpace(input.Message), tenantID, admin).Scan(&messageID); err != nil {
-		common.JSONError(w, 404, "NOT_FOUND", "ticket not found", nil)
-		return
-	}
-	nextStatus := "PENDING_AGENT"
-	if admin {
-		nextStatus = "PENDING_CUSTOMER"
-	}
-	_, _ = h.Pool.Exec(r.Context(), `UPDATE support_tickets SET status=$1,updated_at=now() WHERE id=$2 AND tenant_id=$3`, nextStatus, ticketID, tenantID)
-	common.JSON(w, 201, map[string]any{"data": map[string]any{"id": cart.UUIDString(messageID), "ticketId": cart.UUIDString(ticketID), "message": input.Message}})
-}
-func (h *Handler) AdminTicketStatus(w http.ResponseWriter, r *http.Request) {
-	tenantID, _, ok := h.identity(w, r)
-	if !ok {
-		return
-	}
-	ticketID, err := cart.ToUUID(chi.URLParam(r, "ticketId"))
-	if err != nil {
-		common.JSONError(w, 400, "BAD_REQUEST", "invalid ticket id", nil)
-		return
-	}
-	var input statusInput
-	if json.NewDecoder(r.Body).Decode(&input) != nil {
-		common.JSONError(w, 400, "BAD_REQUEST", "invalid payload", nil)
-		return
-	}
-	status := strings.ToUpper(strings.TrimSpace(input.Status))
-	allowed := map[string]bool{"OPEN": true, "PENDING_CUSTOMER": true, "PENDING_AGENT": true, "RESOLVED": true, "CLOSED": true}
-	if !allowed[status] {
-		common.JSONError(w, 400, "BAD_REQUEST", "unsupported ticket status", nil)
-		return
-	}
-	if _, err := h.Pool.Exec(r.Context(), `UPDATE support_tickets SET status=$1,updated_at=now() WHERE id=$2 AND tenant_id=$3`, status, ticketID, tenantID); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to update ticket", nil)
-		return
-	}
-	common.JSON(w, 200, map[string]any{"data": map[string]any{"id": cart.UUIDString(ticketID), "status": status}})
+	h.Events.DispatchLogged(r.Context(), requested)
+	common.JSON(w, http.StatusCreated, map[string]any{"data": map[string]any{"id": cart.UUIDString(id), "orderId": cart.UUIDString(order.ID), "status": status, "reason": input.Reason, "createdAt": created}})
 }
 
 // InventoryList handles GET /admin/inventory. Each variant carries its
@@ -606,40 +243,46 @@ func (h *Handler) InventoryList(w http.ResponseWriter, r *http.Request) {
 		tenantDefault = catalog.ParseLowStockThreshold(rawSetting)
 	case errors.Is(err, pgx.ErrNoRows):
 	default:
-		common.JSONError(w, 500, "INTERNAL", "failed to load inventory settings", nil)
+		common.WriteError(w, r, err, "load inventory settings")
 		return
 	}
-	rows, err := h.Pool.Query(ctx, `SELECT v.id,v.product_id,v.sku,v.price,v.stock,p.title,p.low_stock_threshold FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.tenant_id=$1 ORDER BY p.title,v.sku`, tenantID)
+	q, page := dbgen.New(h.Pool), common.OptionalPage(r)
+	limit, offset := page.Bounds()
+	search, status := common.SearchText(r), pgtype.Text{String: filter, Valid: filter != ""}
+	rows, err := q.AdminListInventory(ctx, dbgen.AdminListInventoryParams{
+		TenantID: tenantID, DefaultThreshold: tenantDefault, Search: search, StockStatus: status, LimitValue: limit, OffsetValue: offset,
+	})
 	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to list inventory", nil)
+		common.WriteError(w, r, err, "list inventory")
 		return
 	}
-	defer rows.Close()
-	items := make([]map[string]any, 0)
-	for rows.Next() {
-		var id, pid pgtype.UUID
-		var sku pgtype.Text
-		var price int64
-		var stock int32
-		var title string
-		var override pgtype.Int4
-		if err := rows.Scan(&id, &pid, &sku, &price, &stock, &title, &override); err != nil {
-			common.JSONError(w, 500, "INTERNAL", "failed to read inventory", nil)
+	items := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, map[string]any{
+			"variantId": cart.UUIDString(row.ID), "productId": cart.UUIDString(row.ProductID), "sku": nullableText(row.Sku), "productTitle": row.Title,
+			"price": row.Price, "stock": row.Stock, "stockStatus": row.StockStatus, "lowStockThreshold": row.Threshold,
+		})
+	}
+	h.writePage(w, r, items, page, func() (int64, error) {
+		return q.AdminCountInventory(ctx, dbgen.AdminCountInventoryParams{TenantID: tenantID, DefaultThreshold: tenantDefault, Search: search, StockStatus: status})
+	})
+}
+
+// writePage answers with a list, and with its place in the whole one when the
+// request asked for a page.
+func (h *Handler) writePage(w http.ResponseWriter, r *http.Request, items any, page common.Page, count func() (int64, error)) {
+	body := map[string]any{"data": items}
+	if !page.All {
+		total, err := count()
+		if err != nil {
+			common.WriteError(w, r, err, "count the list")
 			return
 		}
-		threshold := catalog.EffectiveThreshold(override, tenantDefault)
-		status := catalog.StockStatus(1, stock, threshold, true)
-		if filter != "" && status != filter {
-			continue
-		}
-		items = append(items, map[string]any{"variantId": cart.UUIDString(id), "productId": cart.UUIDString(pid), "sku": nullableText(sku), "productTitle": title, "price": price, "stock": stock, "stockStatus": status, "lowStockThreshold": threshold})
+		body["meta"] = page.Meta(total)
 	}
-	if err := rows.Err(); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to read inventory", nil)
-		return
-	}
-	common.JSON(w, 200, map[string]any{"data": items})
+	common.JSON(w, http.StatusOK, body)
 }
+
 func (h *Handler) InventoryUpdate(w http.ResponseWriter, r *http.Request) {
 	tenantID, _, ok := h.identity(w, r)
 	if !ok {
@@ -654,52 +297,47 @@ func (h *Handler) InventoryUpdate(w http.ResponseWriter, r *http.Request) {
 		Stock *int32 `json:"stock"`
 		Delta *int32 `json:"delta"`
 	}
-	if json.NewDecoder(r.Body).Decode(&input) != nil || (input.Stock == nil && input.Delta == nil) {
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		common.WriteError(w, r, common.BodyError(err, "stock or delta is required"), "read stock")
+		return
+	}
+	if input.Stock == nil && input.Delta == nil {
 		common.JSONError(w, 400, "BAD_REQUEST", "stock or delta is required", nil)
 		return
 	}
-	if input.Stock != nil && *input.Stock < 0 {
-		common.JSONError(w, 400, "BAD_REQUEST", "stock cannot be negative", nil)
+	if input.Stock != nil && (*input.Stock < 0 || *input.Stock > common.MaxStock) {
+		common.JSONError(w, 400, "BAD_REQUEST", "stock must be between 0 and 1000000000", nil)
 		return
 	}
 	ctx := r.Context()
-	tx, err := h.Pool.Begin(ctx)
-	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to update inventory", nil)
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	// Lock the variant first so the old value reported in the
-	// product.stock_changed event is the one this update replaced.
-	var oldStock int32
+	var oldStock, stock int32
 	var productID pgtype.UUID
 	var sku pgtype.Text
 	var slug string
-	err = tx.QueryRow(ctx, `SELECT v.stock,v.product_id,v.sku,p.slug FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=$1 AND p.tenant_id=$2 FOR UPDATE OF v`, id, tenantID).Scan(&oldStock, &productID, &sku, &slug)
+	// Another change of the product can hold the same rows the other way round.
+	err = txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
+		return pgx.BeginFunc(ctx, h.Pool, func(tx pgx.Tx) error {
+			// Lock the variant first so the old value reported in the
+			// product.stock_changed event is the one this update replaced.
+			if err := tx.QueryRow(ctx, `SELECT v.stock,v.product_id,v.sku,p.slug FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=$1 AND p.tenant_id=$2 FOR UPDATE OF v`, id, tenantID).Scan(&oldStock, &productID, &sku, &slug); errors.Is(err, pgx.ErrNoRows) {
+				return common.ErrNotFound("variant not found")
+			} else if err != nil {
+				return err
+			}
+			if input.Stock != nil {
+				stock = *input.Stock
+			} else {
+				stock = int32(min(max(int64(oldStock)+int64(*input.Delta), 0), common.MaxStock))
+			}
+			if _, err := tx.Exec(ctx, `UPDATE product_variants v SET stock=$1 FROM products p WHERE v.id=$2 AND p.id=v.product_id AND p.tenant_id=$3`, stock, id, tenantID); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `UPDATE products SET in_stock=EXISTS(SELECT 1 FROM product_variants WHERE product_id=products.id AND stock>0),updated_at=now() WHERE id=$1 AND tenant_id=$2`, productID, tenantID)
+			return err
+		})
+	})
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			common.JSONError(w, 404, "NOT_FOUND", "variant not found", nil)
-		} else {
-			common.JSONError(w, 500, "INTERNAL", "failed to update inventory", nil)
-		}
-		return
-	}
-	var stock int32
-	if input.Stock != nil {
-		err = tx.QueryRow(ctx, `UPDATE product_variants v SET stock=$1 FROM products p WHERE v.id=$2 AND p.id=v.product_id AND p.tenant_id=$3 RETURNING v.stock`, *input.Stock, id, tenantID).Scan(&stock)
-	} else {
-		err = tx.QueryRow(ctx, `UPDATE product_variants v SET stock=GREATEST(0,v.stock+$1) FROM products p WHERE v.id=$2 AND p.id=v.product_id AND p.tenant_id=$3 RETURNING v.stock`, *input.Delta, id, tenantID).Scan(&stock)
-	}
-	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to update inventory", nil)
-		return
-	}
-	if _, err := tx.Exec(ctx, `UPDATE products SET in_stock=EXISTS(SELECT 1 FROM product_variants WHERE product_id=products.id AND stock>0),updated_at=now() WHERE id=$1 AND tenant_id=$2`, productID, tenantID); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to update inventory", nil)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to update inventory", nil)
+		common.WriteError(w, r, err, "update inventory")
 		return
 	}
 	if h.Cache != nil {
@@ -722,24 +360,21 @@ func (h *Handler) Customers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := h.Pool.Query(r.Context(), `SELECT DISTINCT u.id,u.name,u.email,u.created_at FROM users u JOIN orders o ON o.user_id=u.id WHERE o.tenant_id=$1 ORDER BY u.created_at DESC`, tenantID)
+	q, page := dbgen.New(h.Pool), common.OptionalPage(r)
+	limit, offset := page.Bounds()
+	search := common.SearchText(r)
+	rows, err := q.AdminListCustomers(r.Context(), dbgen.AdminListCustomersParams{TenantID: tenantID, Search: search, LimitValue: limit, OffsetValue: offset})
 	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to list customers", nil)
+		common.WriteError(w, r, err, "list customers")
 		return
 	}
-	defer rows.Close()
-	items := make([]map[string]any, 0)
-	for rows.Next() {
-		var id pgtype.UUID
-		var name, email string
-		var created time.Time
-		if err := rows.Scan(&id, &name, &email, &created); err != nil {
-			common.JSONError(w, 500, "INTERNAL", "failed to read customers", nil)
-			return
-		}
-		items = append(items, map[string]any{"id": cart.UUIDString(id), "name": name, "email": email, "createdAt": created})
+	items := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, map[string]any{"id": cart.UUIDString(row.ID), "name": row.Name, "email": row.Email, "createdAt": row.CreatedAt.Time})
 	}
-	common.JSON(w, 200, map[string]any{"data": items})
+	h.writePage(w, r, items, page, func() (int64, error) {
+		return q.AdminCountOrderingCustomers(r.Context(), dbgen.AdminCountOrderingCustomersParams{TenantID: tenantID, Search: search})
+	})
 }
 
 func (h *Handler) Tenant(w http.ResponseWriter, r *http.Request) {
@@ -751,11 +386,16 @@ func (h *Handler) Tenant(w http.ResponseWriter, r *http.Request) {
 	var slug, name, status string
 	var settings []byte
 	if err := h.Pool.QueryRow(r.Context(), `SELECT id,slug::text,name,status,metadata FROM tenants WHERE id=$1`, tenantID).Scan(&id, &slug, &name, &status, &settings); err != nil {
-		common.JSONError(w, 404, "NOT_FOUND", "tenant not found", nil)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = common.ErrNotFound("tenant not found")
+		}
+		common.WriteError(w, r, err, "load tenant")
 		return
 	}
-	var metadata any
-	_ = json.Unmarshal(settings, &metadata)
+	metadata := any(map[string]any{})
+	if role, _ := rbac.RoleFromContext(r.Context()); role.IsStaff() { // notes about the store
+		_ = json.Unmarshal(settings, &metadata)
+	}
 	common.JSON(w, 200, map[string]any{"data": map[string]any{"id": cart.UUIDString(id), "slug": slug, "name": name, "status": status, "metadata": metadata}})
 }
 func (h *Handler) SettingsGet(w http.ResponseWriter, r *http.Request) {
@@ -765,7 +405,7 @@ func (h *Handler) SettingsGet(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := h.Pool.Query(r.Context(), `SELECT key,value FROM tenant_settings WHERE tenant_id=$1 ORDER BY key`, tenantID)
 	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to load settings", nil)
+		common.WriteError(w, r, err, "load settings")
 		return
 	}
 	defer rows.Close()
@@ -774,13 +414,17 @@ func (h *Handler) SettingsGet(w http.ResponseWriter, r *http.Request) {
 		var key string
 		var value []byte
 		if err := rows.Scan(&key, &value); err != nil {
-			common.JSONError(w, 500, "INTERNAL", "failed to read settings", nil)
+			common.WriteError(w, r, err, "read settings")
 			return
 		}
 		var decoded any
 		if json.Unmarshal(value, &decoded) == nil {
 			settings[key] = decoded
 		}
+	}
+	if err := rows.Err(); err != nil {
+		common.WriteError(w, r, err, "load settings")
+		return
 	}
 	common.JSON(w, 200, map[string]any{"data": settings})
 }
@@ -796,13 +440,19 @@ func (h *Handler) SettingsUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if raw, ok := settings[catalog.InventorySettingsKey]; ok {
 		if err := validateInventorySettings(raw); err != nil {
-			common.JSONError(w, 400, "BAD_REQUEST", err.Error(), nil)
+			common.WriteError(w, r, err, "read settings")
+			return
+		}
+	}
+	for key, raw := range settings {
+		if err := storefront.ValidateSetting(key, raw); err != nil {
+			common.WriteError(w, r, err, "read settings")
 			return
 		}
 	}
 	tx, err := h.Pool.Begin(r.Context())
 	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to begin settings update", nil)
+		common.WriteError(w, r, err, "begin settings update")
 		return
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
@@ -811,12 +461,12 @@ func (h *Handler) SettingsUpdate(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if _, err := tx.Exec(r.Context(), `INSERT INTO tenant_settings(tenant_id,key,value,updated_at) VALUES($1,$2,$3,now()) ON CONFLICT(tenant_id,key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()`, tenantID, key, []byte(value)); err != nil {
-			common.JSONError(w, 500, "INTERNAL", "failed to save settings", nil)
+			common.WriteError(w, r, err, "save settings")
 			return
 		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to commit settings", nil)
+		common.WriteError(w, r, err, "commit settings")
 		return
 	}
 	h.SettingsGet(w, r)
@@ -838,7 +488,7 @@ func (h *Handler) Onboarding(w http.ResponseWriter, r *http.Request) {
 	body, _ := json.Marshal(input)
 	_, err := h.Pool.Exec(r.Context(), `INSERT INTO tenant_settings(tenant_id,key,value,updated_at) VALUES($1,'onboarding',$2,now()) ON CONFLICT(tenant_id,key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()`, tenantID, body)
 	if err != nil {
-		common.JSONError(w, 500, "INTERNAL", "failed to save onboarding", nil)
+		common.WriteError(w, r, err, "save onboarding")
 		return
 	}
 	common.JSON(w, 200, map[string]any{"data": map[string]any{"completed": true, "settings": input}})
@@ -879,7 +529,13 @@ func nullableText(value pgtype.Text) any {
 func validateInventorySettings(raw json.RawMessage) error {
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
-		return errors.New("inventory must be an object")
+		return common.ErrBadRequest("inventory must be an object")
+	}
+	if raw, ok := doc["lowStockAlerts"]; ok {
+		var on bool
+		if err := json.Unmarshal(raw, &on); err != nil || string(raw) == "null" {
+			return common.ErrBadRequest("inventory.lowStockAlerts must be true or false")
+		}
 	}
 	value, ok := doc["lowStockThreshold"]
 	if !ok {
@@ -887,7 +543,7 @@ func validateInventorySettings(raw json.RawMessage) error {
 	}
 	var threshold float64
 	if err := json.Unmarshal(value, &threshold); err != nil || threshold != float64(int64(threshold)) || !catalog.ValidLowStockThreshold(int64(threshold)) {
-		return fmt.Errorf("inventory.lowStockThreshold must be an integer between 0 and %d", catalog.MaxLowStockThreshold)
+		return common.ErrBadRequest(fmt.Sprintf("inventory.lowStockThreshold must be an integer between 0 and %d", catalog.MaxLowStockThreshold))
 	}
 	return nil
 }

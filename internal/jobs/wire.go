@@ -11,8 +11,16 @@ import (
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/lock"
+	"github.com/noah-isme/backend-toko/internal/loyalty"
+	"github.com/noah-isme/backend-toko/internal/marketing"
+	"github.com/noah-isme/backend-toko/internal/media"
+	"github.com/noah-isme/backend-toko/internal/payment"
+	"github.com/noah-isme/backend-toko/internal/platform"
+	"github.com/noah-isme/backend-toko/internal/recommendations"
 	"github.com/noah-isme/backend-toko/internal/resilience"
+	"github.com/noah-isme/backend-toko/internal/search"
 	"github.com/noah-isme/backend-toko/internal/shipping"
+	"github.com/noah-isme/backend-toko/internal/stockalert"
 )
 
 // Deps are the worker's shared dependencies.
@@ -31,8 +39,12 @@ type Deps struct {
 // trackingJitter is the error-backoff jitter for carrier calls.
 const trackingJitter = 0.2
 
-// New builds the periodic job runner with the checkout_expiry and
-// shipment_tracking jobs.
+// Names lists the jobs New schedules.
+func Names() []string {
+	return []string{CheckoutExpiryJobName, ShipmentTrackingJobName, SearchAlertsJobName, LowStockJobName, CartRemindersJobName, LoyaltyJobName, RecommendationPairsJobName, RefundsJobName, HousekeepingJobName}
+}
+
+// New builds the periodic job runner with the jobs of Names.
 func New(d Deps) (*Runner, error) {
 	if d.Cfg == nil || d.Pool == nil || d.Queries == nil || d.Redis == nil {
 		return nil, fmt.Errorf("jobs: config, pool, queries and redis are required")
@@ -52,15 +64,9 @@ func New(d Deps) (*Runner, error) {
 		WithLogger(*logger)
 	shipSvc := &shipping.Service{
 		Q:        d.Queries,
+		Pool:     d.Pool,
 		Provider: provider,
-		// Mail stays nil: shipment emails come only from the event path
-		// (EmailNotifier -> email-delivery queue), as in cmd/api. Setting it
-		// would send each one twice.
-		Mail:                   nil,
-		NotifyOnShipped:        cfg.NotifyOnShipped,
-		NotifyOnOutForDelivery: cfg.NotifyOnOutForDelivery,
-		NotifyOnDelivered:      cfg.NotifyOnDelivered,
-		Events:                 d.Events,
+		Events:   d.Events,
 	}
 	expiry := &CheckoutExpiryJob{
 		Pool:        d.Pool,
@@ -87,6 +93,9 @@ func New(d Deps) (*Runner, error) {
 		Jitter:          trackingJitter,
 		Logger:          logger,
 	}
+	searchAlerts := &SearchAlertsJob{Alerts: &search.Alerts{
+		Pool: d.Pool, Q: d.Queries, CheckEvery: cfg.JobSearchAlertsInterval / 2, BatchSize: cfg.JobBatchSize, Logger: logger,
+	}}
 	return &Runner{
 		Locker:    lock.Locker{R: d.Redis, RetryBackoff: cfg.LockRetryBackoff},
 		LockTTL:   cfg.JobLockTTL,
@@ -95,6 +104,17 @@ func New(d Deps) (*Runner, error) {
 		Jobs: []Spec{
 			{Job: expiry, Interval: cfg.JobCheckoutExpiryInterval},
 			{Job: tracking, Interval: cfg.JobShipmentTrackingInterval},
+			{Job: searchAlerts, Interval: cfg.JobSearchAlertsInterval},
+			{Job: &LowStockJob{Alerts: &stockalert.Alerts{Pool: d.Pool, Q: d.Queries}}, Interval: cfg.JobLowStockInterval},
+			{Job: &CartRemindersJob{Enabled: cfg.Features.CartReminders, Reminders: &marketing.Reminders{
+				Pool: d.Pool, Q: d.Queries, Events: d.Events, After: cfg.CartReminderAfter, PerWeek: cfg.MarketingPerWeek(),
+			}}, Interval: cfg.JobCartRemindersInterval},
+			{Job: &LoyaltyJob{Points: &loyalty.Service{Pool: d.Pool, Q: d.Queries, Features: cfg.Features, Stores: cfg.LoyaltyStores}}, Interval: cfg.JobLoyaltyInterval},
+			{Job: &RecommendationPairsJob{
+				Pairs: &recommendations.Pairs{Pool: d.Pool, Q: d.Queries}, Enabled: cfg.Features.RecommendationsV2,
+			}, Interval: cfg.JobRecommendationsInterval},
+			{Job: &RefundsJob{FollowUp: &platform.RefundFollowUp{Pool: d.Pool, Providers: payment.NewProviders(cfg, *logger), Logger: logger}}, Interval: cfg.JobRefundsInterval},
+			{Job: &HousekeepingJob{Q: d.Queries, AuditRetention: cfg.AuditLogRetention, FailedTaskRetention: cfg.QueueDLQRetention, Media: media.New(cfg, d.Pool, d.Queries)}, Interval: cfg.JobHousekeepingInterval},
 		},
 	}, nil
 }

@@ -1,14 +1,14 @@
--- name: GetPushSubscription :one
-SELECT id, user_id, endpoint, p256dh, auth, created_at, updated_at
-FROM push_subscriptions
-WHERE user_id = $1 AND endpoint = $2;
-
 -- name: GetPushSubscriptionsByUser :many
 SELECT id, user_id, endpoint, p256dh, auth, created_at, updated_at
 FROM push_subscriptions
 WHERE user_id = $1;
 
 -- name: CreatePushSubscription :one
+-- A browser belongs to the account that subscribed last: the one before must not send its
+-- orders to whoever uses the browser now.
+WITH before AS (
+  DELETE FROM push_subscriptions WHERE endpoint = $2 AND user_id <> $1
+)
 INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (user_id, endpoint) DO UPDATE SET
@@ -30,13 +30,15 @@ FROM push_preferences
 WHERE user_id = $1;
 
 -- name: UpsertPushPreferences :one
+-- Changes what is given. Everything is on for a user without preferences.
 INSERT INTO push_preferences (user_id, enabled, order_updates, promo_updates, stock_updates)
-VALUES ($1, $2, $3, $4, $5)
+VALUES (sqlc.arg(user_id), COALESCE(sqlc.narg(enabled)::boolean, true), COALESCE(sqlc.narg(order_updates)::boolean, true),
+        COALESCE(sqlc.narg(promo_updates)::boolean, true), COALESCE(sqlc.narg(stock_updates)::boolean, true))
 ON CONFLICT (user_id) DO UPDATE SET
-    enabled = EXCLUDED.enabled,
-    order_updates = EXCLUDED.order_updates,
-    promo_updates = EXCLUDED.promo_updates,
-    stock_updates = EXCLUDED.stock_updates,
+    enabled = COALESCE(sqlc.narg(enabled)::boolean, push_preferences.enabled),
+    order_updates = COALESCE(sqlc.narg(order_updates)::boolean, push_preferences.order_updates),
+    promo_updates = COALESCE(sqlc.narg(promo_updates)::boolean, push_preferences.promo_updates),
+    stock_updates = COALESCE(sqlc.narg(stock_updates)::boolean, push_preferences.stock_updates),
     updated_at = NOW()
 RETURNING user_id, enabled, order_updates, promo_updates, stock_updates, updated_at;
 

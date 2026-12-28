@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,7 +27,9 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/obs"
 	"github.com/noah-isme/backend-toko/internal/queue"
 	"github.com/noah-isme/backend-toko/internal/resilience"
@@ -35,8 +38,11 @@ import (
 
 // Dispatcher coordinates webhook scheduling and delivery.
 type Dispatcher struct {
-	Store              Store
-	HTTP               *resilience.HTTPClient
+	Store Store
+	HTTP  *resilience.HTTPClient
+	// NewBreaker makes the breaker of an endpoint. Nil uses the one of HTTP for all.
+	NewBreaker         func() *resilience.Breaker
+	breakers           sync.Map // endpoint id to *resilience.Breaker
 	Queue              queue.Enqueuer
 	BackoffBaseSec     int
 	DefaultMaxAttempts int
@@ -56,7 +62,7 @@ func (d *Dispatcher) Schedule(ctx context.Context, event dbgen.DomainEvent) erro
 	if d == nil || !d.Enabled || d.Store == nil {
 		return nil
 	}
-	if strings.TrimSpace(event.Topic) == "" {
+	if strings.TrimSpace(event.Topic) == "" || events.IsCustomerOnly(event.Topic) {
 		return nil
 	}
 	// The event's own tenant (stamped by events.Bus) wins; ctx is the fallback
@@ -181,7 +187,8 @@ func (d *Dispatcher) DeliverByID(ctx context.Context, deliveryID string) error {
 		return nil
 	}
 	if delivery.NextAttemptAt.Valid && delivery.NextAttemptAt.Time.After(time.Now()) {
-		return d.EnqueueDelivery(ctx, deliveryID, time.Until(delivery.NextAttemptAt.Time), int(delivery.MaxAttempt))
+		// This task is replaced by the one queued here, so it needs no dedup key.
+		return d.enqueue(ctx, deliveryID, "", time.Until(delivery.NextAttemptAt.Time), int(delivery.MaxAttempt))
 	}
 	return d.processDelivery(ctx, delivery)
 }
@@ -253,7 +260,7 @@ func (d *Dispatcher) processDelivery(ctx context.Context, del dbgen.WebhookDeliv
 	if err := d.Store.MarkFailedWithBackoff(ctx, dbgen.MarkFailedWithBackoffParams{DelaySec: int32(delay), LastError: reasonText, ID: del.ID}); err != nil {
 		return err
 	}
-	return d.EnqueueDelivery(ctx, uuidFrom(del.ID), time.Duration(delay)*time.Second, int(del.MaxAttempt))
+	return d.enqueueRetry(ctx, del, time.Duration(delay)*time.Second)
 }
 
 func (d *Dispatcher) nextDelay(attempt int32) int {
@@ -291,11 +298,11 @@ func (d *Dispatcher) failDelivery(ctx context.Context, del dbgen.WebhookDelivery
 	if err := d.Store.MarkFailedWithBackoff(ctx, dbgen.MarkFailedWithBackoffParams{DelaySec: int32(delay), LastError: reasonText, ID: del.ID}); err != nil {
 		return err
 	}
-	return d.EnqueueDelivery(ctx, uuidFrom(del.ID), time.Duration(delay)*time.Second, int(del.MaxAttempt))
+	return d.enqueueRetry(ctx, del, time.Duration(delay)*time.Second)
 }
 
-func (d *Dispatcher) deliver(ctx context.Context, ep dbgen.WebhookEndpoint, ev dbgen.DomainEvent, del dbgen.WebhookDelivery) (int, string, error) {
-	httpClient := d.httpClient()
+func (d *Dispatcher) deliver(ctx context.Context, ep dbgen.WebhookEndpoint, ev dbgen.DomainEvent, del dbgen.WebhookDelivery) (status int, respBody string, err error) {
+	httpClient := d.clientFor(ep.ID)
 	ctx, span := otel.Tracer("notify.Dispatcher").Start(ctx, "Dispatcher.deliver")
 	defer span.End()
 	span.SetAttributes(
@@ -341,6 +348,14 @@ func (d *Dispatcher) deliver(ctx context.Context, ep dbgen.WebhookEndpoint, ev d
 			span.AddEvent("delivery replay prevented")
 			return http.StatusOK, "replay-suppressed", nil
 		}
+		// The key marks an event the endpoint has accepted. After any other
+		// outcome the retry must reach the endpoint, which can recognise a
+		// repeated delivery by X-Idempotency-Key.
+		defer func() {
+			if err != nil || status < 200 || status >= 300 {
+				_ = d.Replay.Release(context.WithoutCancel(ctx), key)
+			}
+		}()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep.Url, bytes.NewReader(body))
 	if err != nil {
@@ -363,20 +378,42 @@ func (d *Dispatcher) deliver(ctx context.Context, ep dbgen.WebhookEndpoint, ev d
 	defer func() {
 		_ = resp.Body.Close()
 	}()
-	responseBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		span.RecordError(err)
-		return resp.StatusCode, "", err
-	}
 	span.SetAttributes(attribute.Int("http.status_code", resp.StatusCode))
-	return resp.StatusCode, string(responseBody), nil
+	// The status decides; the body is only kept for the delivery log.
+	responseBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxStoredResponse))
+	if readErr != nil {
+		span.RecordError(readErr)
+	}
+	return resp.StatusCode, storableText(responseBody), nil
+}
+
+// storableText drops what a Postgres text column refuses: invalid UTF-8 and NUL.
+func storableText(b []byte) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(string(b), ""), "\x00", "")
+}
+
+// maxStoredResponse bounds what is kept of a receiver's answer.
+const maxStoredResponse = 16 << 10
+
+// clientFor is the HTTP client with a breaker of the endpoint's own, so that one
+// receiver that is down does not stop the deliveries to the others.
+func (d *Dispatcher) clientFor(endpoint pgtype.UUID) resilience.HTTPClient {
+	client := *d.httpClient()
+	if d.NewBreaker != nil {
+		breaker, ok := d.breakers.Load(endpoint)
+		if !ok {
+			breaker, _ = d.breakers.LoadOrStore(endpoint, d.NewBreaker())
+		}
+		client.Breaker = breaker.(*resilience.Breaker)
+	}
+	return client
 }
 
 func (d *Dispatcher) httpClient() *resilience.HTTPClient {
 	if d.HTTP != nil {
 		return d.HTTP
 	}
-	base := HttpClient(5000, false)
+	base := HttpClient(5*time.Second, false, false)
 	d.HTTP = &resilience.HTTPClient{
 		Client:      base,
 		Breaker:     resilience.NewBreaker(5, 0.5, 30*time.Second),
@@ -392,19 +429,19 @@ func (d *Dispatcher) httpClient() *resilience.HTTPClient {
 func validateURL(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("invalid endpoint url: %w", err)
+		return common.ErrBadRequest("webhook url is not a valid URL")
 	}
 	if parsed.Scheme != "https" && parsed.Scheme != "http" {
-		return errors.New("webhook url must be http or https")
+		return common.ErrBadRequest("webhook url must be http or https")
 	}
 	if parsed.Scheme == "http" {
 		host := parsed.Hostname()
 		if host != "localhost" && host != "127.0.0.1" {
-			return errors.New("http webhook only allowed for localhost")
+			return common.ErrBadRequest("http webhook only allowed for localhost")
 		}
 	}
 	if parsed.Host == "" {
-		return errors.New("webhook url must include host")
+		return common.ErrBadRequest("webhook url must include host")
 	}
 	return nil
 }
@@ -426,22 +463,16 @@ func ComputeSignature(secret string, ts int64, eventID string, body []byte) stri
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// HttpClient returns an HTTP client configured for webhook delivery.
-func HttpClient(timeoutMs int, insecure bool) *http.Client {
-	if timeoutMs <= 0 {
-		timeoutMs = 5000
+// HttpClient returns the client for webhook deliveries. It does not follow
+// redirects and connects to public addresses only, unless allowPrivate is set.
+func HttpClient(timeout time.Duration, insecureTLS, allowPrivate bool) *http.Client {
+	client := common.NewOutboundHTTPClient(timeout, allowPrivate)
+	if transport, ok := client.Transport.(*http.Transport); ok && insecureTLS {
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // opt-in, WEBHOOK_ALLOW_INSECURE_TLS
 	}
-	transport := &http.Transport{}
-	if insecure {
-		transport.TLSClientConfig = insecureTLSConfig
-	}
-	return &http.Client{
-		Timeout:   time.Duration(timeoutMs) * time.Millisecond,
-		Transport: otelhttp.NewTransport(transport),
-	}
+	client.Transport = otelhttp.NewTransport(client.Transport)
+	return client
 }
-
-var insecureTLSConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec
 
 // ReplayProtector guards against sending duplicate deliveries within a TTL.
 type ReplayProtector interface {

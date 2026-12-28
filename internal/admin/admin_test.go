@@ -132,6 +132,7 @@ func TestRangeWindow(t *testing.T) {
 		{"garbage", "30d", 30},
 		{"0d", "30d", 30},
 		{"-5d", "30d", 30},
+		{"99999999d", "30d", 30}, // no such date in the database
 	}
 	for _, tc := range cases {
 		label, start, end := rangeWindow(tc.input)

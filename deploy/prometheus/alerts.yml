@@ -1,3 +1,7 @@
+# Alerts of the API and its dependencies. docs/ops/RUNBOOK.md, "Alerts", says how to
+# scrape the metrics; every alert links to the section that says what to do.
+#
+# Tests: promtool test rules deploy/prometheus/alerts_test.yml
 groups:
   - name: backend-toko
     rules:
@@ -8,55 +12,84 @@ groups:
           severity: warning
         annotations:
           summary: "HTTP 5xx > SLO"
-          description: "5xx ratio exceeded 1% over the last 5 minutes."
+          description: "More than 1 % of the requests failed with a 5xx over the last 5 minutes."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#http-errors-and-slow-answers"
       - alert: HighErrorRateCritical
-        expr: sum(rate(toko_http_requests_total{status=~"5.."}[5m])) / sum(rate(toko_http_requests_total[5m])) > 0.03
+        expr: >-
+          sum(rate(toko_http_requests_total{status=~"5.."}[5m])) / sum(rate(toko_http_requests_total[5m])) > 0.03
+          and sum(increase(toko_http_requests_total{status=~"5.."}[5m])) > 5
         for: 3m
         labels:
           severity: critical
         annotations:
           summary: "HTTP 5xx critical"
-          description: "5xx ratio exceeded 3% over the last 3 minutes."
+          description: "More than 3 % of the requests failed with a 5xx over the last 5 minutes."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#http-errors-and-slow-answers"
+      # Routes of the shop with at least 15 requests in 5 minutes. Reports and exports for staff
+      # may take longer, and so do requests that wait for the courier or the payment provider. A few
+      # slow requests are not a trend. Prometheus 3 writes the limit of a bucket as 250.0.
       - alert: HighLatencyP95Warning
-        expr: histogram_quantile(0.95, sum(rate(toko_http_request_duration_ms_bucket[5m])) by (le, route)) > 250
+        expr: >-
+          histogram_quantile(0.95, sum by (le, route) (rate(toko_http_request_duration_ms_bucket{route=~"/api/v1/.*",route!~"/api/v1/(admin|analytics)/.*|/api/v1/checkout.*|/api/v1/payments/intent|.*/quote/shipping"}[5m]))) > 250
+          and on (route) sum by (route) (rate(toko_http_request_duration_ms_count[5m])) > 0.05
+          and on (route) (sum by (route) (increase(toko_http_request_duration_ms_count[5m])) - sum by (route) (increase(toko_http_request_duration_ms_bucket{le=~"250([.]0)?"}[5m]))) > 5
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "p95 latency > SLO"
-          description: "Route {{ $labels.route }} p95 above 250ms."
+          description: "Route {{ $labels.route }} p95 above 250 ms."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#http-errors-and-slow-answers"
       - alert: HighLatencyP95Critical
-        expr: histogram_quantile(0.95, sum(rate(toko_http_request_duration_ms_bucket[5m])) by (le, route)) > 350
+        expr: >-
+          histogram_quantile(0.95, sum by (le, route) (rate(toko_http_request_duration_ms_bucket{route=~"/api/v1/.*",route!~"/api/v1/(admin|analytics)/.*|/api/v1/checkout.*|/api/v1/payments/intent|.*/quote/shipping"}[5m]))) > 350
+          and on (route) sum by (route) (rate(toko_http_request_duration_ms_count[5m])) > 0.05
+          and on (route) (sum by (route) (increase(toko_http_request_duration_ms_count[5m])) - sum by (route) (increase(toko_http_request_duration_ms_bucket{le=~"350([.]0)?"}[5m]))) > 5
         for: 3m
         labels:
           severity: critical
         annotations:
           summary: "p95 latency severe"
-          description: "Route {{ $labels.route }} p95 above 350ms."
+          description: "Route {{ $labels.route }} p95 above 350 ms."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#http-errors-and-slow-answers"
       - alert: WebhookP99Slow
-        expr: histogram_quantile(0.99, sum(rate(toko_webhook_attempt_duration_ms_bucket[5m])) by (le)) > 1500
+        expr: histogram_quantile(0.99, sum by (le) (rate(toko_webhook_attempt_duration_ms_bucket[5m]))) > 1500
         for: 10m
         labels:
           severity: warning
         annotations:
           summary: "Webhook p99 > SLO"
-          description: "Webhook delivery p99 above 1.5s."
+          description: "The slowest 1 % of the webhook deliveries take more than 1.5 s."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#queues-and-dead-letters"
+      - alert: WebhookDeliveryGivenUp
+        expr: increase(toko_webhook_dispatch_dlq_total[1h]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Webhook deliveries were given up"
+          description: "{{ $value | humanize }} deliveries failed in all attempts within an hour. The receiver does not get them unless they are sent again."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#queues-and-dead-letters"
+      # The API serves at most HTTP_MAX_INFLIGHT (400) requests at once and lets the others wait,
+      # so the number never gets above the limit. Change both rules together with the variable.
       - alert: InFlightSaturationWarning
         expr: toko_http_in_flight_requests > 320
         for: 2m
         labels:
           severity: warning
         annotations:
-          summary: "In-flight requests high"
-          description: "In-flight requests exceeded 80% of configured limit."
+          summary: "Many requests at once"
+          description: "More than 80 % of HTTP_MAX_INFLIGHT (400) requests are being served."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#too-many-requests-at-once"
       - alert: InFlightSaturationCritical
-        expr: toko_http_in_flight_requests > 400
+        expr: toko_http_in_flight_requests > 380
         for: 1m
         labels:
           severity: critical
         annotations:
-          summary: "In-flight limit reached"
-          description: "In-flight requests exceeded concurrency budget."
+          summary: "Requests have to wait"
+          description: "More than 95 % of HTTP_MAX_INFLIGHT (400) requests are being served; new requests wait."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#too-many-requests-at-once"
       - alert: RedisCommandErrors
         expr: rate(redis_client_errors_total[5m]) > 0
         for: 5m
@@ -64,31 +97,53 @@ groups:
           severity: warning
         annotations:
           summary: "Redis command errors"
-          description: "Redis client has returned errors in the last 5 minutes."
+          description: "Redis commands of {{ $labels.instance }} have been failing for 5 minutes."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#redis-outage"
       - alert: RedisCommandErrorsCritical
         expr: rate(redis_client_errors_total[5m]) > 0.1
         for: 2m
         labels:
           severity: critical
         annotations:
-          summary: "Redis command errors spike"
-          description: "Redis errors above 0.1/s."
-      - alert: DBPoolSaturationWarning
-        expr: db_pool_in_use_ratio > 0.75
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "DB pool saturation"
-          description: "DB pool in-use ratio above 75%."
-      - alert: DBPoolSaturationCritical
-        expr: db_pool_in_use_ratio > 0.9
+          summary: "Many Redis command errors"
+          description: "More than one Redis command in 10 seconds fails on {{ $labels.instance }}."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#redis-outage"
+      - alert: RedisUnavailable
+        expr: breaker_state{target="redis"} != 0
         for: 2m
         labels:
           severity: critical
         annotations:
-          summary: "DB pool saturation critical"
-          description: "DB pool in-use ratio above 90%."
+          summary: "The API runs without Redis"
+          description: "Rate limits, idempotency keys and caches are off, payment callbacks are answered with 503 and emails wait."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#redis-outage"
+      - alert: PaymentCircuitOpen
+        expr: breaker_state{target=~"payment-.*"} != 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Payment provider unreachable ({{ $labels.target }})"
+          description: "Calls to the provider fail and are refused. Orders are still created, without a payment link. The state changes with the next call that succeeds."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#payment-provider-outage"
+      - alert: DBPoolSaturationWarning
+        expr: toko_db_pool_in_use_ratio > 0.75
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Database connections run out"
+          description: "{{ $labels.instance }} uses more than 75 % of its database connections."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#database-connections-used-up"
+      - alert: DBPoolSaturationCritical
+        expr: toko_db_pool_in_use_ratio > 0.9
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Database connections used up"
+          description: "{{ $labels.instance }} uses more than 90 % of its database connections; requests wait for one."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#database-connections-used-up"
       - alert: PaymentRefundNeeded
         expr: increase(toko_payment_refund_needed_total[1h]) > 0
         for: 0m
@@ -96,20 +151,32 @@ groups:
           severity: warning
         annotations:
           summary: "Payment needs a manual refund"
-          description: "A {{ $labels.provider }} payment reached PAID for an order that could not be settled (reason {{ $labels.reason }}). List them with GET /api/v1/admin/payments/refund-needed, refund at the provider, then POST /api/v1/admin/payments/{id}/mark-refunded."
+          description: "The money of a {{ $labels.provider }} payment must be returned (reason {{ $labels.reason }}: order_not_payable = late or second payment, order_cancelled = a paid order was cancelled; refund_failed = the provider gave up a refund, see the open returns). List the first two with GET /api/v1/admin/payments/refund-needed."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#late-payments"
+      - alert: PaymentAmountMismatch
+        expr: increase(toko_payment_amount_mismatch_total[1h]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Payment callback refused: wrong amount ({{ $labels.provider }})"
+          description: "A PAID callback of {{ $labels.provider }} was refused because its amount is missing or differs from the payment. The order is still unpaid here although the customer may have paid."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#payment-amount-mismatch"
       - alert: LockFailOpen
         expr: increase(toko_lock_fail_open_total[15m]) > 0
         for: 0m
         labels:
           severity: warning
         annotations:
-          summary: "Distributed lock failing open ({{ $labels.scope }})"
-          description: "Redis unavailable: intent locking / idempotency degraded to today's unlocked behaviour."
+          summary: "Work goes on without its lock ({{ $labels.scope }})"
+          description: "Redis did not answer. Two simultaneous requests may create two payment intents for one order."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#redis-outage"
       - alert: IdempotencyFailOpen
         expr: increase(toko_idempotency_fail_open_total[15m]) > 0
         for: 0m
         labels:
           severity: warning
         annotations:
-          summary: "Idempotency store failing open"
-          description: "Redis unavailable: intent locking / idempotency degraded to today's unlocked behaviour."
+          summary: "Idempotency keys are not checked"
+          description: "Redis did not answer. A repeated request is handled again."
+          runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#redis-outage"

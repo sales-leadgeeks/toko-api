@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
@@ -147,31 +149,27 @@ func TestIntegrationOldBinaryInsertIsNeverListed(t *testing.T) {
 	require.Equal(t, []pgtype.UUID{fresh.ID}, ids(listPending(t, q, topic, 0, 100)))
 }
 
+// The relay looks for a few events of the last day every 15 seconds. With a year of
+// dispatched ones in the table it must not read them all.
 func TestIntegrationListUndispatchedUsesTopicTimeIndex(t *testing.T) {
 	pool, topic := newOutboxPool(t)
 	ctx := context.Background()
-	// Force the planner off sequential scans so the test proves the predicate
-	// shape is indexable by idx_domain_events_topic_time (on a tiny test table
-	// the planner would otherwise pick a seq scan regardless).
-	conn, err := pool.Acquire(ctx)
+	tx, err := pool.Begin(ctx)
 	require.NoError(t, err)
-	defer conn.Release()
-	_, err = conn.Exec(ctx, `SET enable_seqscan = off`)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `INSERT INTO domain_events(topic, aggregate_id, payload, occurred_at, dispatched_at)
+		SELECT 'itest.' || n % 20, gen_random_uuid(), '{}', now() - n * interval '25 minutes', now() FROM generate_series(1, 20000) n`)
 	require.NoError(t, err)
-	defer func() { _, _ = conn.Exec(ctx, `RESET enable_seqscan`) }()
+	_, err = tx.Exec(ctx, `ANALYZE domain_events`)
+	require.NoError(t, err)
 
-	rows, err := conn.Query(ctx, `EXPLAIN SELECT id FROM domain_events
+	rows, err := tx.Query(ctx, `EXPLAIN SELECT id FROM domain_events
 		WHERE topic = ANY($1::text[]) AND occurred_at >= now() - interval '24 hours'
 		  AND occurred_at < now() - interval '30 seconds'
 		  AND dispatched_at IS NULL AND dispatch_attempts < 10
 		ORDER BY occurred_at ASC LIMIT 100`, []string{topic, "order.paid"})
 	require.NoError(t, err)
-	var plan string
-	for rows.Next() {
-		var line string
-		require.NoError(t, rows.Scan(&line))
-		plan += line + "\n"
-	}
-	require.NoError(t, rows.Err())
-	require.Contains(t, plan, "idx_domain_events_topic_time", plan)
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	require.Contains(t, strings.Join(lines, "\n"), "idx_domain_events_topic_time")
 }

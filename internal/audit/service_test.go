@@ -7,11 +7,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
-	"github.com/noah-isme/backend-toko/internal/obs"
 )
 
 type stubStore struct {
@@ -23,10 +23,6 @@ func (s *stubStore) InsertAuditLog(ctx context.Context, arg dbgen.InsertAuditLog
 	s.called = true
 	s.lastInsert = arg
 	return dbgen.InsertAuditLogRow{}, nil
-}
-
-func (s *stubStore) ListAuditLogs(ctx context.Context, arg dbgen.ListAuditLogsParams) ([]dbgen.AuditLog, error) {
-	return nil, nil
 }
 
 func (s *stubStore) ListAuditLogsFiltered(ctx context.Context, arg dbgen.ListAuditLogsFilteredParams) ([]dbgen.AuditLog, error) {
@@ -47,7 +43,9 @@ func TestServiceRecord(t *testing.T) {
 	req.Header.Set("X-Request-ID", "req-123")
 	req.RemoteAddr = "10.0.0.2:54321"
 	ctx := common.WithUserID(req.Context(), userID)
-	ctx = obs.WithRoutePattern(ctx, "/api/v1/admin/vouchers")
+	route := chi.NewRouteContext()
+	route.RoutePatterns = []string{"/api/v1/admin/vouchers"}
+	ctx = context.WithValue(ctx, chi.RouteCtxKey, route)
 	req = req.WithContext(ctx)
 
 	if err := svc.Record(req.Context(), Actor{Kind: ActorKindUser, UserID: &userID}, "", "", "", req, http.StatusCreated, nil); err != nil {

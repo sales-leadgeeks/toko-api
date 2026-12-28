@@ -109,3 +109,23 @@ func TestWebhookAttemptLatencySeriesName(t *testing.T) {
 		t.Fatalf("series name drifted from the alert expression:\n%s", out)
 	}
 }
+
+// The PaymentAmountMismatch alert (deploy/prometheus/alerts.yml) reads
+// toko_payment_amount_mismatch_total: every provider series exists from the
+// start, so the first refused callback is an increase.
+func TestPaymentAmountMismatchPreInitialised(t *testing.T) {
+	saved := PaymentAmountMismatchTotal
+	PaymentAmountMismatchTotal = nil
+	IncPaymentAmountMismatch("xendit") // must not panic before registration
+	PaymentAmountMismatchTotal = saved
+
+	MustRegisterDomainMetrics("toko", prometheus.NewRegistry())
+	if got := testutil.CollectAndCount(PaymentAmountMismatchTotal, "toko_payment_amount_mismatch_total"); got != len(AmountMismatchProviders) {
+		t.Fatalf("pre-initialised series = %d, want %d", got, len(AmountMismatchProviders))
+	}
+	before := testutil.ToFloat64(PaymentAmountMismatchTotal.WithLabelValues("xendit"))
+	IncPaymentAmountMismatch("xendit")
+	if got := testutil.ToFloat64(PaymentAmountMismatchTotal.WithLabelValues("xendit")) - before; got != 1 {
+		t.Fatalf("increment delta = %v, want 1", got)
+	}
+}

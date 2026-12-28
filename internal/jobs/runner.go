@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+
+	"github.com/noah-isme/backend-toko/internal/obs"
 )
 
 // Result holds a job run's counters, keyed by action (e.g. "orders_expired").
@@ -66,9 +68,10 @@ type jobState struct {
 }
 
 const (
-	statusSuccess = "success"
-	statusError   = "error"
-	statusSkipped = "skipped"
+	statusSuccess     = obs.JobSuccess
+	statusError       = obs.JobError
+	statusSkipped     = obs.JobSkipped
+	statusInterrupted = obs.JobInterrupted
 )
 
 // Run blocks until ctx is done. Each job runs once immediately and then every
@@ -89,6 +92,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.state = make(map[string]*jobState, len(r.Jobs))
 	for _, spec := range r.Jobs {
 		r.state[spec.Job.Name()] = &jobState{lastStatus: "never"}
+		obs.JobStarted(spec.Job.Name(), spec.Interval)
 	}
 	r.mu.Unlock()
 
@@ -131,7 +135,7 @@ func (r *Runner) loop(ctx context.Context, spec Spec) {
 }
 
 // RunOnce runs one tick of a job under its lock and records the outcome. It
-// returns the status (success, error or skipped).
+// returns the status (success, error, skipped or interrupted).
 func (r *Runner) RunOnce(ctx context.Context, job Job) string {
 	if ctx.Err() != nil {
 		return statusSkipped
@@ -154,21 +158,12 @@ func (r *Runner) RunOnce(ctx context.Context, job Job) string {
 	case !acquired && err == nil:
 		status = statusSkipped
 		logger.Debug().Str("reason", "lock_held").Msg("job run skipped")
+	case err != nil && ctx.Err() != nil:
+		status = statusInterrupted
 	case err != nil:
 		status = statusError
 	}
-	jobRunsTotal.WithLabelValues(name, status).Inc()
-	if acquired {
-		jobDuration.WithLabelValues(name).Observe(elapsed.Seconds())
-		for action, n := range result {
-			if n > 0 {
-				jobItemsTotal.WithLabelValues(name, action).Add(float64(n))
-			}
-		}
-	}
-	if status == statusSuccess {
-		jobLastSuccess.WithLabelValues(name).Set(float64(r.now().Unix()))
-	}
+	obs.JobRun(name, status, elapsed, result)
 	if status != statusSkipped {
 		ev := logger.Info()
 		if status == statusError {

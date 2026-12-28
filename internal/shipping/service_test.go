@@ -24,14 +24,8 @@ func TestStatusTransitions(t *testing.T) {
 	queries := newMockQueries()
 	queries.addOrder(dbgen.Order{ID: toPGUUID(orderID), UserID: toPGUUID(userID), Status: dbgen.OrderStatusPAID}, "buyer@example.com")
 
-	mailer := &recordingMailer{}
-	svc := &shipping.Service{
-		Q:                      queries,
-		Mail:                   mailer,
-		NotifyOnShipped:        true,
-		NotifyOnOutForDelivery: true,
-		NotifyOnDelivered:      true,
-	}
+	store := &recordingEventStore{}
+	svc := &shipping.Service{Q: queries, Events: &events.Bus{Store: store}}
 
 	shipment, err := svc.Create(ctx, testTenantID, toPGUUID(orderID), "jne", "TRACK123")
 	require.NoError(t, err)
@@ -50,7 +44,7 @@ func TestStatusTransitions(t *testing.T) {
 	require.Len(t, queries.events, 3)
 	require.Equal(t, dbgen.OrderStatusDELIVERED, queries.orders[orderID.String()].Status)
 	require.Equal(t, dbgen.ShipmentStatusDELIVERED, queries.shipments[orderID.String()].Status)
-	require.ElementsMatch(t, []string{"Pesanan dikirim", "Sedang dikirim", "Terkirim"}, mailer.Subjects())
+	require.Equal(t, []string{events.TopicShipmentShipped, events.TopicShipmentOutForDelivery, events.TopicShipmentDelivered}, store.topics)
 
 	_, _, err = svc.AppendEvent(ctx, toPGUUID(orderID), dbgen.ShipmentStatusOUTFORDELIVERY, nil, nil, nil, []byte(`{}`))
 	require.ErrorIs(t, err, shipping.ErrInvalidShipmentTransition)
@@ -111,7 +105,7 @@ func TestSyncOrderStatusStepsThroughSkippedStates(t *testing.T) {
 	require.Equal(t, []dbgen.OrderStatus{dbgen.OrderStatusOUTFORDELIVERY, dbgen.OrderStatusDELIVERED}, queries.statusUpdates)
 }
 
-func TestAppendEventOptsSilentSkipsNotifyAndEmit(t *testing.T) {
+func TestAppendEventOptsSilentEmitsNothing(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -124,22 +118,53 @@ func TestAppendEventOptsSilentSkipsNotifyAndEmit(t *testing.T) {
 		Status:     dbgen.ShipmentStatusOUTFORDELIVERY,
 		LastStatus: dbgen.NullShipmentStatus{ShipmentStatus: dbgen.ShipmentStatusOUTFORDELIVERY, Valid: true},
 	})
-	mailer := &recordingMailer{}
 	store := &recordingEventStore{}
-	svc := &shipping.Service{Q: queries, Mail: mailer, NotifyOnDelivered: true, Events: &events.Bus{Store: store}}
+	svc := &shipping.Service{Q: queries, Events: &events.Bus{Store: store}}
 
 	_, _, err := svc.AppendEventOpts(ctx, toPGUUID(orderID), dbgen.ShipmentStatusDELIVERED, nil, nil, nil, []byte(`{}`), shipping.AppendOptions{Silent: true})
 	require.NoError(t, err)
 	require.Len(t, queries.events, 1)
 	require.Equal(t, dbgen.OrderStatusDELIVERED, queries.orders[orderID.String()].Status)
-	require.Empty(t, mailer.Subjects())
 	require.Empty(t, store.topics)
 
-	// Non-silent appends still notify (same-status event is allowed).
 	_, _, err = svc.AppendEvent(ctx, toPGUUID(orderID), dbgen.ShipmentStatusDELIVERED, nil, nil, nil, []byte(`{}`))
 	require.NoError(t, err)
-	require.Equal(t, []string{"Terkirim"}, mailer.Subjects())
-	require.Equal(t, []string{events.TopicShipmentDelivered}, store.topics)
+	require.Empty(t, store.topics, "the parcel had arrived already")
+}
+
+// Couriers leave steps out and send one callback per hub.
+func TestShipmentsMoveForwardOnly(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	orderID := uuid.New()
+	queries := newMockQueries()
+	queries.addOrder(dbgen.Order{ID: toPGUUID(orderID), UserID: toPGUUID(uuid.New()), Status: dbgen.OrderStatusPACKED}, "buyer@example.com")
+	queries.storeShipment(dbgen.Shipment{ID: toPGUUID(uuid.New()), OrderID: toPGUUID(orderID), Status: dbgen.ShipmentStatusPENDING})
+	store := &recordingEventStore{}
+	svc := &shipping.Service{Q: queries, Events: &events.Bus{Store: store}}
+	for i, step := range []struct {
+		status dbgen.ShipmentStatus
+		ok     bool
+		order  dbgen.OrderStatus
+	}{
+		{dbgen.ShipmentStatusPICKED, true, dbgen.OrderStatusPACKED},
+		{dbgen.ShipmentStatusSHIPPED, true, dbgen.OrderStatusSHIPPED},
+		{dbgen.ShipmentStatusSHIPPED, true, dbgen.OrderStatusSHIPPED},
+		{dbgen.ShipmentStatusSHIPPED, true, dbgen.OrderStatusSHIPPED},
+		{dbgen.ShipmentStatusPICKED, false, dbgen.OrderStatusSHIPPED},
+		{dbgen.ShipmentStatusDELIVERED, true, dbgen.OrderStatusDELIVERED},
+		{dbgen.ShipmentStatusSHIPPED, false, dbgen.OrderStatusDELIVERED},
+	} {
+		_, _, err := svc.AppendEvent(ctx, toPGUUID(orderID), step.status, nil, nil, nil, []byte(`{}`))
+		if step.ok {
+			require.NoError(t, err, i)
+		} else {
+			require.ErrorIs(t, err, shipping.ErrInvalidShipmentTransition, i)
+		}
+		require.Equal(t, step.order, queries.orders[orderID.String()].Status, i)
+	}
+	require.Equal(t, []string{events.TopicShipmentShipped, events.TopicShipmentDelivered}, store.topics, "one mail per step, not per scan")
+	require.Len(t, queries.events, 5)
 }
 
 type recordingEventStore struct {
@@ -172,16 +197,14 @@ func TestAppendEventOptsRequireForwardRejectsSameStatus(t *testing.T) {
 		Status:     dbgen.ShipmentStatusDELIVERED,
 		LastStatus: dbgen.NullShipmentStatus{ShipmentStatus: dbgen.ShipmentStatusDELIVERED, Valid: true},
 	})
-	mailer := &recordingMailer{}
 	store := &recordingEventStore{}
-	svc := &shipping.Service{Q: queries, Mail: mailer, NotifyOnDelivered: true, Events: &events.Bus{Store: store}}
+	svc := &shipping.Service{Q: queries, Events: &events.Bus{Store: store}}
 
 	// A second tracking run that saw the same DELIVERED scan must not record
 	// it again or notify twice.
 	_, _, err := svc.AppendEventOpts(ctx, toPGUUID(orderID), dbgen.ShipmentStatusDELIVERED, nil, nil, nil, []byte(`{}`), shipping.AppendOptions{RequireForward: true})
 	require.ErrorIs(t, err, shipping.ErrInvalidShipmentTransition)
 	require.Empty(t, queries.events)
-	require.Empty(t, mailer.Subjects())
 	require.Empty(t, store.topics)
 }
 

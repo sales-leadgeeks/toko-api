@@ -11,6 +11,18 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const getOpenReturnStatus = `-- name: GetOpenReturnStatus :one
+SELECT COALESCE((SELECT status FROM returns WHERE order_id = $1 AND status IN ('REQUESTED', 'APPROVED', 'RECEIVED') LIMIT 1), '')::text
+`
+
+// At most one return of an order is open. "" without one.
+func (q *Queries) GetOpenReturnStatus(ctx context.Context, orderID pgtype.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getOpenReturnStatus, orderID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getOrderStatus = `-- name: GetOrderStatus :one
 SELECT status FROM orders WHERE id = $1
 `
@@ -20,6 +32,206 @@ func (q *Queries) GetOrderStatus(ctx context.Context, id pgtype.UUID) (OrderStat
 	var status OrderStatus
 	err := row.Scan(&status)
 	return status, err
+}
+
+const hasChargeback = `-- name: HasChargeback :one
+SELECT EXISTS (SELECT 1 FROM payment_events WHERE payment_id = $1 AND payload->>'transaction_status' = 'chargeback')
+`
+
+func (q *Queries) HasChargeback(ctx context.Context, paymentID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasChargeback, paymentID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const hasOpenRefund = `-- name: HasOpenRefund :one
+SELECT EXISTS (SELECT 1 FROM refunds WHERE order_id = $1 AND settled_at IS NULL AND status <> 'FAILED')
+`
+
+// A refund that is under way, or whose outcome is not known or not recorded.
+func (q *Queries) HasOpenRefund(ctx context.Context, orderID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasOpenRefund, orderID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const hasOutsidePartialRefund = `-- name: HasOutsidePartialRefund :one
+SELECT (EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = $1 AND e.payload->>'transaction_status' = 'partial_refund')
+   AND NOT EXISTS (SELECT 1 FROM refunds r JOIN payments p ON p.order_id = r.order_id
+                   WHERE p.id = $1 AND (r.payment_id = p.id OR r.payment_id IS NULL) AND r.status <> 'FAILED'))::boolean
+`
+
+// Somebody refunded a part in the provider's dashboard, and nothing was refunded here.
+func (q *Queries) HasOutsidePartialRefund(ctx context.Context, paymentID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasOutsidePartialRefund, paymentID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const hasRefunds = `-- name: HasRefunds :one
+SELECT EXISTS (SELECT 1 FROM refunds WHERE order_id = $1 AND (payment_id = $2 OR payment_id IS NULL) AND status <> 'FAILED')
+`
+
+type HasRefundsParams struct {
+	OrderID   pgtype.UUID `json:"order_id"`
+	PaymentID pgtype.UUID `json:"payment_id"`
+}
+
+// One that the provider refused moved no money, and is why staff go to its dashboard.
+func (q *Queries) HasRefunds(ctx context.Context, arg HasRefundsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasRefunds, arg.OrderID, arg.PaymentID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const isOrderRefunded = `-- name: IsOrderRefunded :one
+SELECT (EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status = 'REFUNDED')
+    AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+         AND NOT EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = p.id AND e.payload->>'event' = 'webhook.duplicate_capture')))::boolean AS refunded
+`
+
+// Everything the customer paid for the goods was returned. A second payment for the same
+// order is returned apart from that.
+func (q *Queries) IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, isOrderRefunded, orderID)
+	var refunded bool
+	err := row.Scan(&refunded)
+	return refunded, err
+}
+
+const listCapturedPayments = `-- name: ListCapturedPayments :many
+SELECT id FROM payments WHERE order_id = $1 AND status IN ('PAID', 'PARTIALLY_REFUNDED')
+`
+
+func (q *Queries) ListCapturedPayments(ctx context.Context, orderID pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listCapturedPayments, orderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReversedOrders = `-- name: ListReversedOrders :many
+SELECT DISTINCT p.order_id FROM payments p
+JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'
+JOIN payment_events back ON back.payment_id = p.id
+  AND (back.status = 'FAILED' OR back.status = 'REFUNDED' AND back.payload->>'transaction_status' = 'refund'
+       AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.order_id = p.order_id AND (r.payment_id = p.id OR r.payment_id IS NULL) AND r.status <> 'FAILED'
+                       AND (p.status <> 'PARTIALLY_REFUNDED' OR r.settled_at IS NULL)))
+  AND (back.created_at > paid.created_at
+       OR back.payload->>'transaction_status' IN ('cancel', 'chargeback', 'refund') AND back.payload->>'transaction_id' = paid.payload->>'transaction_id')
+WHERE p.order_id = ANY($1::uuid[]) AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+  AND NOT EXISTS (SELECT 1 FROM payment_events known WHERE known.payment_id = p.id AND known.status = 'PAID'
+                  AND known.payload->>'transaction_id' <> back.payload->>'transaction_id')
+  AND NOT EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = p.id AND e.payload->>'event' = 'webhook.duplicate_capture')
+`
+
+// Those of ids for which the provider took back the payment of the goods after it was
+// captured (ListReversedPayments). A second payment for the same order does not count.
+func (q *Queries) ListReversedOrders(ctx context.Context, ids []pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listReversedOrders, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var order_id pgtype.UUID
+		if err := rows.Scan(&order_id); err != nil {
+			return nil, err
+		}
+		items = append(items, order_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReversedPayments = `-- name: ListReversedPayments :many
+SELECT paid.payment_id, bool_and(back.status = 'REFUNDED')::boolean AS only_refunded
+FROM payment_events paid
+JOIN payment_events back ON back.payment_id = paid.payment_id
+  AND (back.status = 'FAILED' OR back.status = 'REFUNDED' AND back.payload->>'transaction_status' = 'refund'
+       AND NOT EXISTS (SELECT 1 FROM payments p JOIN refunds r ON r.order_id = p.order_id AND (r.payment_id = p.id OR r.payment_id IS NULL) AND r.status <> 'FAILED'
+                       AND (p.status <> 'PARTIALLY_REFUNDED' OR r.settled_at IS NULL) WHERE p.id = paid.payment_id))
+  AND (back.created_at > paid.created_at
+       OR back.payload->>'transaction_status' IN ('cancel', 'chargeback', 'refund') AND back.payload->>'transaction_id' = paid.payload->>'transaction_id')
+WHERE paid.payment_id = ANY($1::uuid[]) AND paid.status = 'PAID'
+  AND NOT EXISTS (SELECT 1 FROM payment_events known WHERE known.payment_id = paid.payment_id AND known.status = 'PAID'
+                  AND known.payload->>'transaction_id' <> back.payload->>'transaction_id')
+GROUP BY paid.payment_id
+`
+
+type ListReversedPaymentsRow struct {
+	PaymentID    pgtype.UUID `json:"payment_id"`
+	OnlyRefunded bool        `json:"only_refunded"`
+}
+
+// Those of ids that the provider took back after they were captured. What happened to
+// another try than the one that was paid does not count: when staff confirm a payment, the
+// provider can name the paid one later. The end of the paid try counts also when its callback
+// came before the one that said paid.
+// A refund that somebody made in the provider's dashboard counts as well. One made here has a
+// row in refunds before the provider hears of it. The provider says 'refund' only when
+// everything is gone, so with a part refunded here the rest was refunded there.
+// only_refunded tells that nothing else than such a refund happened.
+func (q *Queries) ListReversedPayments(ctx context.Context, ids []pgtype.UUID) ([]ListReversedPaymentsRow, error) {
+	rows, err := q.db.Query(ctx, listReversedPayments, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReversedPaymentsRow
+	for rows.Next() {
+		var i ListReversedPaymentsRow
+		if err := rows.Scan(&i.PaymentID, &i.OnlyRefunded); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const paymentOrigin = `-- name: PaymentOrigin :one
+SELECT EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = $1 AND e.status = 'PAID' AND e.payload->>'source' = 'admin')::boolean AS by_staff,
+       EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = $1 AND e.payload->>'event' = 'webhook.duplicate_capture')::boolean AS is_second,
+       COALESCE((SELECT e.payload->>'transaction_id' FROM payment_events e
+                 WHERE e.payment_id = $1 AND e.status = 'PAID' AND e.payload ? 'transaction_id' ORDER BY e.created_at DESC LIMIT 1), '')::text AS transaction_id
+`
+
+type PaymentOriginRow struct {
+	ByStaff       bool   `json:"by_staff"`
+	IsSecond      bool   `json:"is_second"`
+	TransactionID string `json:"transaction_id"`
+}
+
+// by_staff: staff confirmed it. is_second: the order was paid by another payment.
+// transaction_id: the try that was paid, as the provider named it.
+func (q *Queries) PaymentOrigin(ctx context.Context, id pgtype.UUID) (PaymentOriginRow, error) {
+	row := q.db.QueryRow(ctx, paymentOrigin, id)
+	var i PaymentOriginRow
+	err := row.Scan(&i.ByStaff, &i.IsSecond, &i.TransactionID)
+	return i, err
 }
 
 const updateOrderStatusIfAllowed = `-- name: UpdateOrderStatusIfAllowed :one

@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/rs/zerolog"
 
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/lock"
@@ -45,6 +47,10 @@ func (w DeliveryWorker) Handle(ctx context.Context, payload []byte) error {
 		}
 		id := pgtype.UUID{Bytes: [16]byte(parsed), Valid: true}
 		delivery, err := w.Dispatcher.Store.GetDeliveryByID(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			zerolog.Ctx(ctx).Info().Str("delivery_id", deliveryID).Msg("webhook task dropped: its endpoint was deleted")
+			return nil
+		}
 		if err != nil {
 			return err
 		}

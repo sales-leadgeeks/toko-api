@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -27,6 +28,9 @@ type HTTPConfig struct {
 	ActorFunc       func(*http.Request) Actor
 }
 
+// recordTimeout bounds the write of one entry.
+const recordTimeout = 5 * time.Second
+
 // Middleware returns a chi-compatible middleware that records audit entries.
 func (r HTTPRecorder) Middleware(cfg HTTPConfig) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -46,7 +50,7 @@ func (r HTTPRecorder) Middleware(cfg HTTPConfig) func(http.Handler) http.Handler
 				actor = cfg.ActorFunc(req)
 			}
 
-			resourceID := ""
+			resourceID := firstParam(req)
 			if cfg.ResourceIDParam != "" {
 				resourceID = chi.URLParam(req, cfg.ResourceIDParam)
 			}
@@ -66,11 +70,27 @@ func (r HTTPRecorder) Middleware(cfg HTTPConfig) func(http.Handler) http.Handler
 				}
 			}
 
-			if err := r.Service.Record(req.Context(), actor, cfg.Action, cfg.ResourceType, resourceID, req, recorder.Status(), metadata); err != nil && r.OnError != nil {
+			// The entry does not depend on the client waiting for its answer.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), recordTimeout)
+			defer cancel()
+			if err := r.Service.Record(ctx, actor, cfg.Action, cfg.ResourceType, resourceID, req, recorder.Status(), metadata); err != nil && r.OnError != nil {
 				r.OnError(err)
 			}
 		})
 	}
+}
+
+// firstParam is what a request is about: the first variable of its route, such as the order
+// of /orders/{id}/payment-proofs/{proofId}.
+func firstParam(req *http.Request) string {
+	if rc := chi.RouteContext(req.Context()); rc != nil {
+		for i, key := range rc.URLParams.Keys {
+			if key != "*" && i < len(rc.URLParams.Values) {
+				return rc.URLParams.Values[i]
+			}
+		}
+	}
+	return ""
 }
 
 func (r HTTPRecorder) actor(req *http.Request) Actor {
@@ -106,6 +126,9 @@ func (s *statusRecorder) Status() int {
 func (s *statusRecorder) Write(b []byte) (int, error) {
 	return s.ResponseWriter.Write(b)
 }
+
+// Unwrap lets http.ResponseController reach the server's writer.
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 type annotationsKey struct{}
 

@@ -2,14 +2,17 @@ package checkout
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/noah-isme/backend-toko/internal/common"
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 )
 
 func TestWriteErrorMapsLockConflictsToRetryable409(t *testing.T) {
@@ -17,7 +20,7 @@ func TestWriteErrorMapsLockConflictsToRetryable409(t *testing.T) {
 		t.Run(code, func(t *testing.T) {
 			rec := httptest.NewRecorder()
 			err := fmt.Errorf("reserve stock: %w", &pgconn.PgError{Code: code, Message: "deadlock detected"})
-			(&Handler{}).writeError(rec, err)
+			(&Handler{}).writeError(rec, httptest.NewRequest(http.MethodPost, "/checkout", nil), err)
 			if rec.Code != http.StatusConflict {
 				t.Fatalf("status = %d, want 409", rec.Code)
 			}
@@ -41,15 +44,29 @@ func TestWriteErrorMapsLockConflictsToRetryable409(t *testing.T) {
 	}
 }
 
-func TestWriteErrorKeepsOtherErrorsAs400(t *testing.T) {
-	rec := httptest.NewRecorder()
-	(&Handler{}).writeError(rec, errors.New("insufficient stock for Shirt"))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400", rec.Code)
-	}
-	rec = httptest.NewRecorder()
-	(&Handler{}).writeError(rec, &pgconn.PgError{Code: "23505"})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("unique violation status = %d, want 400", rec.Code)
+func TestWriteErrorTellsClientErrorsFromServerErrors(t *testing.T) {
+	item := dbgen.ListCartItemsRow{Title: "Shirt", Slug: "shirt"}
+	for name, tc := range map[string]struct {
+		err       error
+		status    int
+		body      string
+		notInBody string
+	}{
+		"out of stock":     {errOutOfStock("insufficient stock for Shirt", item), 400, `"code":"OUT_OF_STOCK","message":"insufficient stock for Shirt"`, ""},
+		"bad request":      {fmt.Errorf("checkout: %w", common.ErrBadRequest("cart is empty")), 400, `"code":"BAD_REQUEST","message":"cart is empty"`, "checkout:"},
+		"unique violation": {&pgconn.PgError{Code: "23505", Message: "duplicate key"}, 500, `"code":"INTERNAL","message":"failed to check out"`, "duplicate key"},
+		"no rows":          {fmt.Errorf("load cart: %w", pgx.ErrNoRows), 500, `"code":"INTERNAL"`, "no rows"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			(&Handler{}).writeError(rec, httptest.NewRequest(http.MethodPost, "/checkout", nil), tc.err)
+			body := rec.Body.String()
+			if rec.Code != tc.status || !strings.Contains(body, tc.body) {
+				t.Fatalf("got %d %s, want %d with %s", rec.Code, body, tc.status, tc.body)
+			}
+			if tc.notInBody != "" && strings.Contains(body, tc.notInBody) {
+				t.Fatalf("the answer holds the internal text %q: %s", tc.notInBody, body)
+			}
+		})
 	}
 }

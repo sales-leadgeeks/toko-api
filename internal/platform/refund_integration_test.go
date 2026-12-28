@@ -158,17 +158,15 @@ func (noRefundProvider) VerifyWebhook(*http.Request, []byte) (payment.WebhookVer
 // Harness
 
 type rtest struct {
-	t         *testing.T
-	pool      *pgxpool.Pool
-	router    http.Handler
-	handler   *platform.Handler
-	gw        *fakeGateway
-	tenA      string
-	tenB      string
-	userA     string
-	userB     string
-	midtransS *httptest.Server
-	xenditS   *httptest.Server
+	t       *testing.T
+	pool    *pgxpool.Pool
+	router  http.Handler
+	handler *platform.Handler
+	gw      *fakeGateway
+	tenA    string
+	tenB    string
+	userA   string
+	userB   string
 }
 
 type seeded struct {
@@ -239,6 +237,8 @@ func newRTest(t *testing.T) *rtest {
 	r.Patch("/admin/returns/{returnId}", e.handler.AdminReturnStatus)
 	r.Post("/admin/returns/{returnId}/refund", e.handler.AdminRefund)
 	r.Get("/returns/{returnId}", e.handler.ReturnGet)
+	r.Get("/returns", e.handler.ReturnList)
+	r.Post("/orders/{orderId}/returns", e.handler.ReturnCreate)
 	e.router = r
 	return e
 }
@@ -480,6 +480,151 @@ func TestAdminRefundRejectsOverRefund(t *testing.T) {
 	require.Equal(t, 0, e.refundCount(second))
 }
 
+// openSecondReturn closes the first return and approves a second one for the
+// same order. The database allows one open return per order, so this is how two
+// returns of one payment overlap: the refund of the first one is unsettled.
+func (e *rtest) openSecondReturn(s seeded) string {
+	e.t.Helper()
+	e.exec(`UPDATE returns SET status='CANCELLED' WHERE id=$1`, s.ret)
+	return e.addReturn(e.tenA, e.userA, s.order, "APPROVED")
+}
+
+// blockGateway makes gateway calls wait. entered is closed when the first call
+// arrives; closing release lets them answer.
+func (e *rtest) blockGateway() (entered, release chan struct{}) {
+	entered, release = make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	e.gw.beforeReply = func(context.Context, payment.RefundRequest) error {
+		once.Do(func() { close(entered) })
+		<-release
+		return nil
+	}
+	return entered, release
+}
+
+// waitForLockWaiters waits until n sessions of this database wait for a lock.
+func (e *rtest) waitForLockWaiters(n int) {
+	e.t.Helper()
+	require.Eventually(e.t, func() bool {
+		var waiting int
+		err := e.pool.QueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting)
+		return err == nil && waiting >= n
+	}, 5*time.Second, 10*time.Millisecond, "no %d sessions waiting for a lock", n)
+}
+
+// While the gateway has not answered the refund of one return, a refund of
+// another return of the same payment only gets what is not reserved.
+func TestAdminRefundReservesInFlightRefundOfAnotherReturn(t *testing.T) {
+	e := newRTest(t)
+	s := e.seed(e.tenA, e.userA, "fake")
+	entered, release := e.blockGateway()
+	first := make(chan resp, 1)
+	go func() { first <- e.refund(e.tenA, s.ret, map[string]any{"amount": 70000}) }()
+	<-entered
+	second := e.openSecondReturn(s)
+
+	res := e.refund(e.tenA, second, map[string]any{"amount": 40000})
+	require.Equal(t, http.StatusConflict, res.Status, res.Raw)
+	require.Equal(t, "REFUND_EXCEEDS_REFUNDABLE", res.errCode())
+	require.Equal(t, map[string]any{
+		"requested": float64(40000), "refundable": float64(30000), "refunded": float64(0), "reserved": float64(70000),
+	}, res.details())
+	require.Equal(t, 0, e.refundCount(second))
+
+	close(release)
+	require.Equal(t, http.StatusOK, (<-first).Status)
+	require.Equal(t, 1, e.gw.callCount(), "the gateway is called once")
+
+	// Settled: the reservation has become part of the refunded amount.
+	res = e.refund(e.tenA, second, map[string]any{"amount": 40000})
+	require.Equal(t, http.StatusConflict, res.Status, res.Raw)
+	require.Equal(t, map[string]any{
+		"requested": float64(40000), "refundable": float64(30000), "refunded": float64(70000), "reserved": float64(0),
+	}, res.details())
+	e.gw.beforeReply = nil
+	res = e.refund(e.tenA, second, nil)
+	require.Equal(t, http.StatusOK, res.Status, res.Raw)
+	require.Equal(t, int64(30000), num(res.data()["amount"]))
+	status, refunded := e.paymentRow(s.payment)
+	require.Equal(t, "REFUNDED", status)
+	require.Equal(t, orderTotal, refunded)
+}
+
+// The bookkeeping of one refund and the reservation of another one race for
+// the payment row. Whichever gets it first, the gateway is called once.
+func TestAdminRefundOfTwoReturnsRacesOnPaymentRow(t *testing.T) {
+	for i := 0; i < 5; i++ {
+		e := newRTest(t)
+		s := e.seed(e.tenA, e.userA, "fake")
+		entered, release := e.blockGateway()
+		first, second := make(chan resp, 1), make(chan resp, 1)
+		go func() { first <- e.refund(e.tenA, s.ret, nil) }()
+		<-entered
+		other := e.openSecondReturn(s)
+
+		ctx := context.Background()
+		tx, err := e.pool.Begin(ctx)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `SELECT 1 FROM payments WHERE id=$1 FOR UPDATE`, s.payment)
+		require.NoError(t, err)
+		go func() { second <- e.refund(e.tenA, other, nil) }()
+		close(release)
+		e.waitForLockWaiters(2)
+		require.NoError(t, tx.Rollback(ctx))
+
+		require.Equal(t, http.StatusOK, (<-first).Status)
+		res := <-second
+		require.Equal(t, http.StatusConflict, res.Status, res.Raw)
+		require.Contains(t, []string{"REFUND_EXCEEDS_REFUNDABLE", "PAYMENT_NOT_REFUNDABLE"}, res.errCode())
+		require.Equal(t, 0, e.refundCount(other))
+		require.Equal(t, 1, e.gw.callCount())
+		status, refunded := e.paymentRow(s.payment)
+		require.Equal(t, "REFUNDED", status)
+		require.Equal(t, orderTotal, refunded)
+	}
+}
+
+// Only refunds that can still move money are reserved: a rejected refund and
+// a refund of another payment are not, an accepted but unrecorded one is.
+func TestAdminRefundReservationCountsOnlyUnsettledRefunds(t *testing.T) {
+	e := newRTest(t)
+	s := e.seed(e.tenA, e.userA, "fake")
+	id := e.seedRefundRow(e.tenA, s, "FAILED", "", "INSUFFICIENT_BALANCE", "fake")
+	second := e.openSecondReturn(s)
+	otherOrder := e.seed(e.tenA, e.userA, "fake")
+	e.seedRefundRow(e.tenA, otherOrder, "PENDING", "", "UNKNOWN", "fake")
+
+	e.exec(`UPDATE refunds SET status='SUCCEEDED', provider_ref='rfd-x', amount=60000 WHERE id=$1`, id)
+	res := e.refund(e.tenA, second, nil)
+	require.Equal(t, http.StatusOK, res.Status, res.Raw)
+	require.Equal(t, int64(40000), num(res.data()["amount"]), "an accepted refund that is not recorded yet stays reserved")
+
+	f := e.seed(e.tenA, e.userA, "fake")
+	e.seedRefundRow(e.tenA, f, "FAILED", "", "INSUFFICIENT_BALANCE", "fake")
+	res = e.refund(e.tenA, e.openSecondReturn(f), nil)
+	require.Equal(t, http.StatusOK, res.Status, res.Raw)
+	require.Equal(t, orderTotal, num(res.data()["amount"]))
+}
+
+// A return is refunded from the payment that settled the order, not from a
+// second payment that was captured for the same order.
+func TestAdminRefundUsesPaymentThatSettledOrder(t *testing.T) {
+	e := newRTest(t)
+	s := e.seed(e.tenA, e.userA, "fake")
+	ctx := context.Background()
+	var duplicate string
+	require.NoError(t, e.pool.QueryRow(ctx, `INSERT INTO payments(order_id,provider,status,intent_token,amount,tenant_id,created_at)
+	    VALUES($1,'fake','PAID','inv-2',$2,$3,now()+interval '1 minute') RETURNING id::text`, s.order, orderTotal, e.tenA).Scan(&duplicate))
+	e.exec(`INSERT INTO payment_events(payment_id,status,payload) VALUES($1,'PAID',jsonb_build_object('event',$2::text))`, duplicate, payment.DuplicateCaptureEvent)
+	res := e.refund(e.tenA, s.ret, nil)
+	require.Equal(t, http.StatusOK, res.Status, res.Raw)
+	require.Equal(t, "inv-1", e.gw.requests[0].PaymentRef)
+	status, _ := e.paymentRow(s.payment)
+	require.Equal(t, "REFUNDED", status)
+	status, _ = e.paymentRow(duplicate)
+	require.Equal(t, "PAID", status)
+}
+
 func TestAdminRefundRejectsBadAmount(t *testing.T) {
 	e := newRTest(t)
 	s := e.seed(e.tenA, e.userA, "fake")
@@ -548,6 +693,38 @@ func TestAdminRefundUnsupportedProvider(t *testing.T) {
 	require.Equal(t, http.StatusConflict, res.Status)
 	require.Equal(t, "REFUND_UNSUPPORTED", res.errCode())
 	require.Equal(t, 0, e.refundCount(s.ret))
+}
+
+// The customer paid by transfer, so staff transfer the money back and record it.
+func TestAdminRefundByHand(t *testing.T) {
+	e := newRTest(t)
+	s := e.seed(e.tenA, e.userA, "manual")
+	require.Equal(t, http.StatusBadRequest, e.refund(e.tenA, s.ret, map[string]any{"method": "cash"}).Status)
+	res := e.refund(e.tenA, s.ret, map[string]any{"method": "manual", "amount": 1000, "reason": "BCA 123"})
+	require.Equal(t, http.StatusOK, res.Status, res.Raw)
+	require.Zero(t, e.gw.callCount(), "no gateway is asked")
+	row := e.refundRow(s.ret)
+	require.Equal(t, "SUCCEEDED", row.status)
+	require.Equal(t, "manual", row.providerStatus)
+	require.Equal(t, "REFUNDED", e.returnStatus(s.ret))
+	status, refunded := e.paymentRow(s.payment)
+	require.Equal(t, "PARTIALLY_REFUNDED", status)
+	require.EqualValues(t, 1000, refunded)
+	require.Equal(t, "REFUND_ALREADY_ISSUED", e.refund(e.tenA, s.ret, map[string]any{"method": "manual"}).errCode())
+
+	// The gateway refused the refund for good: the same return can be paid back by hand.
+	s = e.seed(e.tenA, e.userA, "fake")
+	e.gw.set(payment.RefundResult{}, &payment.RefundError{Definite: true, Code: "NOT_SUPPORTED", Message: "channel"})
+	require.Equal(t, http.StatusBadGateway, e.refund(e.tenA, s.ret, nil).Status)
+	require.Equal(t, http.StatusOK, e.refund(e.tenA, s.ret, map[string]any{"method": "manual"}).Status)
+
+	// But not while the gateway may still pay: the customer would get it twice.
+	s = e.seed(e.tenA, e.userA, "fake")
+	e.gw.set(payment.RefundResult{}, context.DeadlineExceeded)
+	require.Equal(t, http.StatusBadGateway, e.refund(e.tenA, s.ret, nil).Status)
+	res = e.refund(e.tenA, s.ret, map[string]any{"method": "manual"})
+	require.Equal(t, http.StatusConflict, res.Status)
+	require.Equal(t, "REFUND_IN_PROGRESS", res.errCode())
 }
 
 func TestAdminRefundDefiniteFailureRotatesKey(t *testing.T) {
@@ -652,6 +829,32 @@ func TestAdminRefundUnknownOutcomeUsesLookup(t *testing.T) {
 		require.Equal(t, http.StatusOK, res.Status, res.Raw)
 		require.Equal(t, 1, e.gw.lookups)
 		require.Equal(t, []string{"rf-" + id + "-0"}, e.gw.keys())
+	})
+	t.Run("found, and the provider took the payment back since", func(t *testing.T) {
+		e := newRTest(t)
+		s := e.seed(e.tenA, e.userA, "fakelookup")
+		e.exec(`INSERT INTO tenant_memberships(tenant_id, user_id, role, status) VALUES ($1, $2, 'OWNER', 'ACTIVE') ON CONFLICT (tenant_id, user_id) DO UPDATE SET role = 'OWNER'`, e.tenA, e.userB)
+		id := e.seedRefundRow(e.tenA, s, "PENDING", "", "UNKNOWN", "fakelookup")
+		e.gw.lookupResults["rf-"+id+"-0"] = payment.RefundResult{ProviderRef: "rf", Status: payment.RefundStatusSucceeded}
+		e.exec(`INSERT INTO payment_events(payment_id, status, payload, created_at) VALUES ($1, 'PAID', '{}', now() - interval '1 hour'), ($1, 'FAILED', '{}', now())`, s.payment)
+		require.Equal(t, http.StatusOK, e.refund(e.tenA, s.ret, nil).Status)
+		var body string
+		require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT body FROM notifications WHERE user_id = $1 AND type = 'payment.reversed'`, e.userB).Scan(&body))
+		require.Contains(t, body, "membayar dua kali")
+	})
+	t.Run("not found, and the provider took the payment back since", func(t *testing.T) {
+		e := newRTest(t)
+		s := e.seed(e.tenA, e.userA, "fakelookup")
+		e.seedRefundRow(e.tenA, s, "PENDING", "", "UNKNOWN", "fakelookup")
+		e.exec(`INSERT INTO payment_events(payment_id, status, payload, created_at) VALUES ($1, 'PAID', '{}', now() - interval '1 hour'), ($1, 'FAILED', '{}', now())`, s.payment)
+		res := e.refund(e.tenA, s.ret, nil)
+		require.Equal(t, http.StatusBadGateway, res.Status, res.Raw)
+		require.Equal(t, false, res.details()["retryable"])
+		require.Equal(t, 0, e.gw.callCount(), "nobody is paid")
+		require.Equal(t, "FAILED", e.refundRow(s.ret).status)
+		require.Equal(t, http.StatusConflict, e.refund(e.tenA, s.ret, nil).Status)
+		res = e.doCtx(context.Background(), http.MethodPatch, "/admin/returns/"+s.ret, e.tenA, map[string]any{"status": "REJECTED"})
+		require.Equal(t, http.StatusOK, res.Status, res.Raw)
 	})
 	t.Run("lookup error stays unknown", func(t *testing.T) {
 		e := newRTest(t)
@@ -994,6 +1197,34 @@ func TestReturnReadsIncludeRefund(t *testing.T) {
 	require.NotContains(t, customer, "providerStatus", "gateway diagnostics are admin-only")
 }
 
+func TestReturnListsShowTheRefundAndPages(t *testing.T) {
+	e := newRTest(t)
+	first, second := e.seed(e.tenA, e.userA, "fake"), e.seed(e.tenA, e.userA, "fake")
+	require.Equal(t, http.StatusOK, e.refund(e.tenA, first.ret, map[string]any{"amount": 40000}).Status)
+	get := func(path string) map[string]any {
+		t.Helper()
+		res := e.doCtx(context.Background(), http.MethodGet, path, e.tenA, nil)
+		require.Equal(t, http.StatusOK, res.Status, res.Raw)
+		return res.Body
+	}
+	byID := map[string]map[string]any{}
+	for _, item := range get("/returns")["data"].([]any) {
+		byID[item.(map[string]any)["id"].(string)] = item.(map[string]any)
+	}
+	refund := byID[first.ret]["refund"].(map[string]any)
+	require.Equal(t, "SUCCEEDED", refund["status"])
+	require.Equal(t, "IDR", refund["currency"])
+	require.NotEmpty(t, refund["updatedAt"])
+	require.Nil(t, byID[second.ret]["refund"])
+
+	page := get("/admin/returns?page=2&limit=1")
+	require.Len(t, page["data"], 1)
+	require.Equal(t, map[string]any{"page": 2.0, "perPage": 1.0, "totalItems": 2.0}, page["pagination"])
+	require.Len(t, get("/admin/returns?status=refunded")["data"], 1)
+	require.Len(t, get("/admin/returns")["data"], 2, "without a page every row comes")
+	require.Equal(t, http.StatusBadRequest, e.doCtx(context.Background(), http.MethodGet, "/admin/returns?status=x", e.tenA, nil).Status)
+}
+
 func TestAdminRefundPendingGatewayStatus(t *testing.T) {
 	e := newRTest(t)
 	s := e.seed(e.tenA, e.userA, "fake")
@@ -1071,7 +1302,8 @@ func TestAdminRefundReconcilesRowWithoutPaymentID(t *testing.T) {
 	require.Equal(t, "REFUNDED", e.returnStatus(s.ret))
 }
 
-// webhookProvider verifies every callback as a settlement of orderID.
+// webhookProvider verifies every callback as a settlement of orderID for the
+// full amount.
 type webhookProvider struct {
 	noRefundProvider
 	orderID string
@@ -1079,7 +1311,7 @@ type webhookProvider struct {
 }
 
 func (p webhookProvider) VerifyWebhook(*http.Request, []byte) (payment.WebhookVerifyResult, error) {
-	return payment.WebhookVerifyResult{Valid: true, OrderID: p.orderID, Status: p.status}, nil
+	return payment.WebhookVerifyResult{Valid: true, OrderID: p.orderID, Amount: orderTotal, Status: p.status}, nil
 }
 
 func TestWebhookSettlementDoesNotRegressRefundedPayment(t *testing.T) {
@@ -1089,12 +1321,12 @@ func TestWebhookSettlementDoesNotRegressRefundedPayment(t *testing.T) {
 			s := e.seed(e.tenA, e.userA, "fake")
 			e.exec(`UPDATE payments SET status=$2::payment_status, refunded_amount=$3 WHERE id=$1`, s.payment, refundedStatus, orderTotal/2)
 			wh := payment.Webhook{Q: dbgen.New(e.pool), Pool: e.pool, Providers: map[string]payment.Provider{
-				"wh": webhookProvider{orderID: s.order, status: "PAID"},
+				"fake": webhookProvider{orderID: s.order, status: "PAID"},
 			}}
 			r := chi.NewRouter()
 			r.Post("/webhooks/{provider}", wh.Handle)
 			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/webhooks/wh", strings.NewReader(`{"transaction_status":"settlement"}`)))
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/webhooks/fake", strings.NewReader(`{"transaction_status":"settlement"}`)))
 			require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 			status, refunded := e.paymentRow(s.payment)
 			require.Equal(t, refundedStatus, status)

@@ -27,3 +27,11 @@ Configuration via environment:
 - **Positive:** Prometheus metrics (`breaker_state{target}`, `breaker_transition_total{target,from,to}`, and `breaker_open_total{target}`) enable observability when the `/metrics` endpoint is enabled.
 - **Negative:** In-process state is not shared across replicas — each pod tracks failure independently.
 - **Negative:** Tuning thresholds requires load testing and production observation.
+
+## Updates
+
+- 2026-12: The payment gateways, shipping prices, courier tracking, image storage and the Redis client of the API
+  have breakers too: `payment-midtrans`, `payment-xendit`, `shipping-rates`, `shipping-track`, `media-storage`,
+  `redis`. Settings: `CB_PAYMENT_*` and `CB_SHIPPING_*`. Payment intents and refunds are not repeated by the client,
+  because the gateway may have done them.
+- 2026-12: Every webhook endpoint has a breaker of its own, so that one receiver that is down does not stop the others.

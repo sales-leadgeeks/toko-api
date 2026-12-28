@@ -12,13 +12,14 @@ import (
 )
 
 const adminCountCustomers = `-- name: AdminCountCustomers :one
-SELECT COUNT(DISTINCT u.id)::bigint
-FROM users u
-JOIN tenant_memberships tm ON tm.user_id = u.id
+SELECT COUNT(*)::bigint
+FROM tenant_memberships tm
+JOIN users u ON u.id = tm.user_id
 WHERE tm.tenant_id = $1
   AND NOT ('admin' = ANY(u.roles))
 `
 
+// A user has one membership per store.
 func (q *Queries) AdminCountCustomers(ctx context.Context, tenantID pgtype.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, adminCountCustomers, tenantID)
 	var column_1 int64
@@ -26,17 +27,35 @@ func (q *Queries) AdminCountCustomers(ctx context.Context, tenantID pgtype.UUID)
 	return column_1, err
 }
 
+const adminCountOrderingCustomers = `-- name: AdminCountOrderingCustomers :one
+SELECT COUNT(*)
+FROM users u
+WHERE EXISTS (SELECT 1 FROM orders o WHERE o.tenant_id = $1 AND o.user_id = u.id)
+  AND ($2::text IS NULL OR u.name ILIKE '%' || $2::text || '%' OR u.email::text ILIKE '%' || $2::text || '%')
+`
+
+type AdminCountOrderingCustomersParams struct {
+	TenantID pgtype.UUID `json:"tenant_id"`
+	Search   pgtype.Text `json:"search"`
+}
+
+func (q *Queries) AdminCountOrderingCustomers(ctx context.Context, arg AdminCountOrderingCustomersParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminCountOrderingCustomers, arg.TenantID, arg.Search)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const adminCountOrders = `-- name: AdminCountOrders :one
 
 SELECT COUNT(*)
 FROM orders o
-LEFT JOIN users u ON u.id = o.user_id
 WHERE o.tenant_id = $1
   AND ($2::order_status IS NULL OR o.status = $2::order_status)
   AND ($3::text IS NULL
        OR o.order_number ILIKE '%' || $3::text || '%'
-       OR u.email ILIKE '%' || $3::text || '%'
-       OR u.name ILIKE '%' || $3::text || '%')
+       OR o.user_id IN (SELECT u.id FROM users u
+                        WHERE u.email ILIKE '%' || $3::text || '%' OR u.name ILIKE '%' || $3::text || '%'))
   AND ($4::timestamptz IS NULL OR o.created_at >= $4::timestamptz)
   AND ($5::timestamptz IS NULL OR o.created_at < $5::timestamptz)
 `
@@ -79,23 +98,28 @@ func (q *Queries) AdminCountProductsTotal(ctx context.Context, tenantID pgtype.U
 }
 
 const adminCountRefundNeededPayments = `-- name: AdminCountRefundNeededPayments :one
-WITH latest AS (
-    SELECT DISTINCT ON (order_id) id, order_id, provider, status, provider_payload, created_at, updated_at, channel, intent_token, redirect_url, amount, expires_at, tenant_id, refunded_amount
-    FROM payments
-    WHERE tenant_id = $1
-    ORDER BY order_id, created_at DESC, id DESC
+WITH needed AS (
+    SELECT p.id
+    FROM orders o
+    JOIN payments p ON p.order_id = o.id AND p.tenant_id = o.tenant_id AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+    WHERE o.tenant_id = $1 AND o.status IN ('PENDING_PAYMENT', 'EXPIRED', 'CANCELLED')
+    UNION
+    SELECT p.id
+    FROM payment_events e
+    JOIN payments p ON p.id = e.payment_id AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+    WHERE p.tenant_id = $1 AND e.payload ->> 'event' = 'webhook.duplicate_capture'
 )
-SELECT COUNT(*)
-FROM latest p
-JOIN orders o ON o.id = p.order_id AND o.tenant_id = $1
-WHERE p.status = 'PAID'
-  AND o.status NOT IN ('PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED')
+SELECT COUNT(*) FROM needed
 `
 
-// Refund-needed payments: the latest payment per order (same "latest" rule as
-// GetLatestPaymentByOrder, plus id as a deterministic tie-break) is PAID while
-// the order is outside the paid lineage. Predicate identical to the
-// REFUND_PENDING derivation in payment.ConsolidatedStatus.
+// Refund-needed payments: captured payments (PAID, or PARTIALLY_REFUNDED with
+// the rest still to return) whose money the shop must give back by hand,
+// because the order is outside the paid lineage (expired or cancelled) or
+// because another payment had already settled the order. The webhook records
+// the second case with a payment_events row whose payload "event" is
+// payment.DuplicateCaptureEvent. All three queries use the same predicate.
+// The money of an order that is not paid, and second payments of a paid order. Two
+// small sets with an index each, instead of a look at every payment.
 func (q *Queries) AdminCountRefundNeededPayments(ctx context.Context, tenantID pgtype.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, adminCountRefundNeededPayments, tenantID)
 	var count int64
@@ -125,18 +149,21 @@ func (q *Queries) AdminCountVouchers(ctx context.Context, arg AdminCountVouchers
 }
 
 const adminDeleteVoucher = `-- name: AdminDeleteVoucher :execrows
-DELETE FROM vouchers
-WHERE code = $1
-  AND tenant_id = $2
+DELETE FROM vouchers v
+WHERE v.tenant_id = $1
+  AND v.code = COALESCE((SELECT e.code FROM vouchers e WHERE e.code = $2 AND e.tenant_id = $1), upper($2))
+  -- Its uses would go with it, and with them the limit per customer.
+  AND NOT EXISTS (SELECT 1 FROM voucher_usages u WHERE u.voucher_id = v.id)
 `
 
 type AdminDeleteVoucherParams struct {
-	Code     string      `json:"code"`
 	TenantID pgtype.UUID `json:"tenant_id"`
+	Code     string      `json:"code"`
 }
 
+// The code as given, or else in capitals, which is how codes are stored today.
 func (q *Queries) AdminDeleteVoucher(ctx context.Context, arg AdminDeleteVoucherParams) (int64, error) {
-	result, err := q.db.Exec(ctx, adminDeleteVoucher, arg.Code, arg.TenantID)
+	result, err := q.db.Exec(ctx, adminDeleteVoucher, arg.TenantID, arg.Code)
 	if err != nil {
 		return 0, err
 	}
@@ -163,7 +190,7 @@ SELECT o.id,
        u.name  AS customer_name,
        u.email AS customer_email,
        COALESCE((SELECT SUM(qty) FROM order_items WHERE order_id = o.id), 0)::int AS items_count,
-       COALESCE((SELECT status::text FROM payments WHERE order_id = o.id AND tenant_id = o.tenant_id ORDER BY created_at DESC LIMIT 1), '')::text AS payment_status,
+       COALESCE((SELECT status::text FROM payments WHERE order_id = o.id AND tenant_id = o.tenant_id ORDER BY CASE status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END, created_at DESC LIMIT 1), '')::text AS payment_status,
        (SELECT courier FROM shipments WHERE order_id = o.id AND tenant_id = o.tenant_id LIMIT 1) AS courier,
        (SELECT tracking_number FROM shipments WHERE order_id = o.id AND tenant_id = o.tenant_id LIMIT 1) AS tracking_number
 FROM orders o
@@ -233,7 +260,76 @@ func (q *Queries) AdminGetOrder(ctx context.Context, arg AdminGetOrderParams) (A
 	return i, err
 }
 
+const adminListCustomers = `-- name: AdminListCustomers :many
+SELECT u.id, u.name, u.email, u.created_at
+FROM users u
+WHERE EXISTS (SELECT 1 FROM orders o WHERE o.tenant_id = $1 AND o.user_id = u.id)
+  AND ($2::text IS NULL OR u.name ILIKE '%' || $2::text || '%' OR u.email::text ILIKE '%' || $2::text || '%')
+ORDER BY u.created_at DESC, u.id
+LIMIT $4::int OFFSET $3::int
+`
+
+type AdminListCustomersParams struct {
+	TenantID    pgtype.UUID `json:"tenant_id"`
+	Search      pgtype.Text `json:"search"`
+	OffsetValue int32       `json:"offset_value"`
+	LimitValue  pgtype.Int4 `json:"limit_value"`
+}
+
+type AdminListCustomersRow struct {
+	ID        pgtype.UUID        `json:"id"`
+	Name      string             `json:"name"`
+	Email     string             `json:"email"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+// Customers with an order in the store, newest first. Without a limit it lists all
+// of them, as clients from before the paging expect.
+func (q *Queries) AdminListCustomers(ctx context.Context, arg AdminListCustomersParams) ([]AdminListCustomersRow, error) {
+	rows, err := q.db.Query(ctx, adminListCustomers,
+		arg.TenantID,
+		arg.Search,
+		arg.OffsetValue,
+		arg.LimitValue,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminListCustomersRow
+	for rows.Next() {
+		var i AdminListCustomersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Email,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const adminListOrders = `-- name: AdminListOrders :many
+WITH page AS (
+  SELECT o.id
+  FROM orders o
+  WHERE o.tenant_id = $1
+    AND ($2::order_status IS NULL OR o.status = $2::order_status)
+    AND ($3::text IS NULL
+         OR o.order_number ILIKE '%' || $3::text || '%'
+         OR o.user_id IN (SELECT u.id FROM users u
+                          WHERE u.email ILIKE '%' || $3::text || '%' OR u.name ILIKE '%' || $3::text || '%'))
+    AND ($4::timestamptz IS NULL OR o.created_at >= $4::timestamptz)
+    AND ($5::timestamptz IS NULL OR o.created_at < $5::timestamptz)
+  ORDER BY o.created_at DESC, o.id
+  LIMIT $7 OFFSET $6
+)
 SELECT o.id,
        o.order_number,
        o.user_id,
@@ -250,21 +346,13 @@ SELECT o.id,
        u.name  AS customer_name,
        u.email AS customer_email,
        COALESCE((SELECT SUM(qty) FROM order_items WHERE order_id = o.id), 0)::int AS items_count,
-       COALESCE((SELECT status::text FROM payments WHERE order_id = o.id AND tenant_id = o.tenant_id ORDER BY created_at DESC LIMIT 1), '')::text AS payment_status,
+       COALESCE((SELECT status::text FROM payments WHERE order_id = o.id AND tenant_id = o.tenant_id ORDER BY CASE status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END, created_at DESC LIMIT 1), '')::text AS payment_status,
        (SELECT courier FROM shipments WHERE order_id = o.id AND tenant_id = o.tenant_id LIMIT 1) AS courier,
        (SELECT tracking_number FROM shipments WHERE order_id = o.id AND tenant_id = o.tenant_id LIMIT 1) AS tracking_number
-FROM orders o
+FROM page
+JOIN orders o ON o.id = page.id
 LEFT JOIN users u ON u.id = o.user_id
-WHERE o.tenant_id = $1
-  AND ($2::order_status IS NULL OR o.status = $2::order_status)
-  AND ($3::text IS NULL
-       OR o.order_number ILIKE '%' || $3::text || '%'
-       OR u.email ILIKE '%' || $3::text || '%'
-       OR u.name ILIKE '%' || $3::text || '%')
-  AND ($4::timestamptz IS NULL OR o.created_at >= $4::timestamptz)
-  AND ($5::timestamptz IS NULL OR o.created_at < $5::timestamptz)
 ORDER BY o.created_at DESC, o.id
-LIMIT $7 OFFSET $6
 `
 
 type AdminListOrdersParams struct {
@@ -299,6 +387,7 @@ type AdminListOrdersRow struct {
 	TrackingNumber     pgtype.Text        `json:"tracking_number"`
 }
 
+// The page is picked first, so that the parts of the orders before it are not read.
 func (q *Queries) AdminListOrders(ctx context.Context, arg AdminListOrdersParams) ([]AdminListOrdersRow, error) {
 	rows, err := q.db.Query(ctx, adminListOrders,
 		arg.TenantID,
@@ -348,25 +437,34 @@ func (q *Queries) AdminListOrders(ctx context.Context, arg AdminListOrdersParams
 }
 
 const adminListRefundNeededPayments = `-- name: AdminListRefundNeededPayments :many
-WITH latest AS (
-    SELECT DISTINCT ON (order_id) id, order_id, provider, status, provider_payload, created_at, updated_at, channel, intent_token, redirect_url, amount, expires_at, tenant_id, refunded_amount
-    FROM payments
-    WHERE tenant_id = $1
-    ORDER BY order_id, created_at DESC, id DESC
+WITH needed AS (
+    SELECT p.id
+    FROM orders o
+    JOIN payments p ON p.order_id = o.id AND p.tenant_id = o.tenant_id AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+    WHERE o.tenant_id = $1 AND o.status IN ('PENDING_PAYMENT', 'EXPIRED', 'CANCELLED')
+    UNION
+    SELECT p.id
+    FROM payment_events e
+    JOIN payments p ON p.id = e.payment_id AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+    WHERE p.tenant_id = $1 AND e.payload ->> 'event' = 'webhook.duplicate_capture'
 )
 SELECT p.id,
        p.order_id,
        o.order_number,
        p.provider,
-       p.amount,
+       (COALESCE(p.amount, o.pricing_total) - p.refunded_amount)::bigint AS amount,
        o.status AS order_status,
        p.updated_at AS paid_at,
+       (CASE WHEN p.provider = 'midtrans' THEN COALESCE(NULLIF(p.provider_reference, ''), p.order_id::text) ELSE COALESCE(p.intent_token, '') END)::text AS reference,
+       EXISTS (SELECT 1 FROM refunds rf WHERE rf.order_id = p.order_id AND (rf.payment_id = p.id OR rf.payment_id IS NULL)
+               AND rf.settled_at IS NULL AND rf.status <> 'FAILED')::boolean AS refund_open,
+       EXISTS (SELECT 1 FROM returns rt WHERE rt.order_id = p.order_id AND rt.status IN ('REQUESTED', 'APPROVED'))::boolean AS return_open,
+       EXISTS (SELECT 1 FROM returns rt WHERE rt.order_id = p.order_id AND rt.status = 'RECEIVED')::boolean AS goods_back,
        u.email
-FROM latest p
+FROM needed
+JOIN payments p ON p.id = needed.id
 JOIN orders o ON o.id = p.order_id AND o.tenant_id = $1
 LEFT JOIN users u ON u.id = o.user_id
-WHERE p.status = 'PAID'
-  AND o.status NOT IN ('PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED')
 ORDER BY p.updated_at DESC, p.id
 LIMIT $3 OFFSET $2
 `
@@ -382,12 +480,17 @@ type AdminListRefundNeededPaymentsRow struct {
 	OrderID     pgtype.UUID        `json:"order_id"`
 	OrderNumber pgtype.Text        `json:"order_number"`
 	Provider    pgtype.Text        `json:"provider"`
-	Amount      pgtype.Int8        `json:"amount"`
+	Amount      int64              `json:"amount"`
 	OrderStatus OrderStatus        `json:"order_status"`
 	PaidAt      pgtype.Timestamptz `json:"paid_at"`
+	Reference   string             `json:"reference"`
+	RefundOpen  bool               `json:"refund_open"`
+	ReturnOpen  bool               `json:"return_open"`
+	GoodsBack   bool               `json:"goods_back"`
 	Email       pgtype.Text        `json:"email"`
 }
 
+// amount is what is still to be returned.
 func (q *Queries) AdminListRefundNeededPayments(ctx context.Context, arg AdminListRefundNeededPaymentsParams) ([]AdminListRefundNeededPaymentsRow, error) {
 	rows, err := q.db.Query(ctx, adminListRefundNeededPayments, arg.TenantID, arg.OffsetValue, arg.LimitValue)
 	if err != nil {
@@ -405,6 +508,10 @@ func (q *Queries) AdminListRefundNeededPayments(ctx context.Context, arg AdminLi
 			&i.Amount,
 			&i.OrderStatus,
 			&i.PaidAt,
+			&i.Reference,
+			&i.RefundOpen,
+			&i.ReturnOpen,
+			&i.GoodsBack,
 			&i.Email,
 		); err != nil {
 			return nil, err
@@ -518,6 +625,28 @@ func (q *Queries) AdminListVouchers(ctx context.Context, arg AdminListVouchersPa
 	return items, nil
 }
 
+const adminLockPaymentForRefund = `-- name: AdminLockPaymentForRefund :one
+SELECT p.refunded_amount
+FROM payments p
+WHERE p.id = $1
+  AND p.tenant_id = $2
+FOR UPDATE
+`
+
+type AdminLockPaymentForRefundParams struct {
+	ID       pgtype.UUID `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+// Locks the payment row before AdminMarkPaymentRefunded reads the refunds of
+// the payment, so a gateway refund being reserved under the same lock is seen.
+func (q *Queries) AdminLockPaymentForRefund(ctx context.Context, arg AdminLockPaymentForRefundParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminLockPaymentForRefund, arg.ID, arg.TenantID)
+	var refunded_amount int64
+	err := row.Scan(&refunded_amount)
+	return refunded_amount, err
+}
+
 const adminMarkPaymentRefunded = `-- name: AdminMarkPaymentRefunded :one
 UPDATE payments p
 SET status = 'REFUNDED',
@@ -528,15 +657,17 @@ WHERE p.id = $1
   AND p.tenant_id = $2
   AND o.id = p.order_id
   AND o.tenant_id = $2
-  AND p.status = 'PAID'
-  AND o.status NOT IN ('PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED')
-  AND p.id = (
-      SELECT id FROM payments
-      WHERE order_id = p.order_id AND tenant_id = $2
-      ORDER BY created_at DESC, id DESC
-      LIMIT 1
-  )
-RETURNING p.id, p.order_id, p.status, p.amount
+  AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+  AND (o.status NOT IN ('PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED')
+       OR EXISTS (SELECT 1 FROM payment_events e
+                  WHERE e.payment_id = p.id AND e.payload ->> 'event' = 'webhook.duplicate_capture'))
+  AND NOT EXISTS (SELECT 1 FROM refunds rf
+                  WHERE rf.tenant_id = $2
+                    AND rf.order_id = p.order_id
+                    AND (rf.payment_id = p.id OR rf.payment_id IS NULL)
+                    AND rf.settled_at IS NULL
+                    AND rf.status <> 'FAILED')
+RETURNING p.id, p.order_id, p.status, p.refunded_amount
 `
 
 type AdminMarkPaymentRefundedParams struct {
@@ -545,15 +676,15 @@ type AdminMarkPaymentRefundedParams struct {
 }
 
 type AdminMarkPaymentRefundedRow struct {
-	ID      pgtype.UUID   `json:"id"`
-	OrderID pgtype.UUID   `json:"order_id"`
-	Status  PaymentStatus `json:"status"`
-	Amount  pgtype.Int8   `json:"amount"`
+	ID             pgtype.UUID   `json:"id"`
+	OrderID        pgtype.UUID   `json:"order_id"`
+	Status         PaymentStatus `json:"status"`
+	RefundedAmount int64         `json:"refunded_amount"`
 }
 
 // Drains one refund-needed payment (manual ops: no provider refund is called).
-// Only the latest payment of a non-paid-lineage order that is still PAID
-// qualifies; anything else matches no row (ErrNoRows -> 409 NOT_REFUNDABLE).
+// Anything outside the refund-needed set, or with a gateway refund still
+// unsettled, matches no row (ErrNoRows -> 409 NOT_REFUNDABLE).
 // refunded_amount is set to the paid amount, keeping the refund lifecycle rule
 // (REFUNDED <=> refunded_amount equals the paid amount, migration 000044).
 func (q *Queries) AdminMarkPaymentRefunded(ctx context.Context, arg AdminMarkPaymentRefundedParams) (AdminMarkPaymentRefundedRow, error) {
@@ -563,7 +694,7 @@ func (q *Queries) AdminMarkPaymentRefunded(ctx context.Context, arg AdminMarkPay
 		&i.ID,
 		&i.OrderID,
 		&i.Status,
-		&i.Amount,
+		&i.RefundedAmount,
 	)
 	return i, err
 }
@@ -639,22 +770,23 @@ WITH refunded AS (
     FROM refunds rf
     WHERE rf.tenant_id = $1 AND rf.status <> 'FAILED'
     GROUP BY rf.order_id
+), top AS (
+    SELECT oi.product_id, SUM(oi.qty)::bigint AS units_sold, SUM(oi.subtotal)::bigint AS revenue
+    FROM order_items oi
+    JOIN orders o ON o.id = oi.order_id
+    LEFT JOIN refunded r ON r.order_id = o.id
+    WHERE o.tenant_id = $1
+      AND o.status IN ('PAID','PACKED','SHIPPED','OUT_FOR_DELIVERY','DELIVERED') AND (r.order_id IS NULL OR r.amount < o.pricing_total)
+      AND ($2::timestamptz IS NULL OR o.created_at >= $2::timestamptz)
+      AND ($3::timestamptz IS NULL OR o.created_at < $3::timestamptz)
+    GROUP BY oi.product_id
+    ORDER BY revenue DESC, oi.product_id
+    LIMIT $4
 )
-SELECT oi.product_id,
-       MIN(oi.title)::text            AS title,
-       MIN(oi.slug)::text             AS slug,
-       SUM(oi.qty)::bigint            AS units_sold,
-       SUM(oi.subtotal)::bigint       AS revenue
-FROM order_items oi
-JOIN orders o ON o.id = oi.order_id
-LEFT JOIN refunded r ON r.order_id = o.id
-WHERE o.tenant_id = $1
-  AND o.status IN ('PAID','PACKED','SHIPPED','OUT_FOR_DELIVERY','DELIVERED') AND (r.order_id IS NULL OR r.amount < o.pricing_total)
-  AND ($2::timestamptz IS NULL OR o.created_at >= $2::timestamptz)
-  AND ($3::timestamptz IS NULL OR o.created_at < $3::timestamptz)
-GROUP BY oi.product_id
-ORDER BY revenue DESC, oi.product_id
-LIMIT $4
+SELECT top.product_id, name.title::text AS title, name.slug::text AS slug, top.units_sold, top.revenue
+FROM top
+CROSS JOIN LATERAL (SELECT MIN(oi.title) AS title, MIN(oi.slug) AS slug FROM order_items oi WHERE oi.product_id = top.product_id) name
+ORDER BY top.revenue DESC, top.product_id
 `
 
 type AdminTopProductsByRevenueParams struct {
@@ -673,6 +805,7 @@ type AdminTopProductsByRevenueRow struct {
 }
 
 // Item-level gross subtotal of revenue orders (fully refunded orders excluded).
+// The names are looked up for the winners only.
 func (q *Queries) AdminTopProductsByRevenue(ctx context.Context, arg AdminTopProductsByRevenueParams) ([]AdminTopProductsByRevenueRow, error) {
 	rows, err := q.db.Query(ctx, adminTopProductsByRevenue,
 		arg.TenantID,
@@ -702,6 +835,22 @@ func (q *Queries) AdminTopProductsByRevenue(ctx context.Context, arg AdminTopPro
 		return nil, err
 	}
 	return items, nil
+}
+
+const adminVoucherExists = `-- name: AdminVoucherExists :one
+SELECT EXISTS (SELECT 1 FROM vouchers WHERE tenant_id = $1 AND code IN ($2, upper($2)))
+`
+
+type AdminVoucherExistsParams struct {
+	TenantID pgtype.UUID `json:"tenant_id"`
+	Code     string      `json:"code"`
+}
+
+func (q *Queries) AdminVoucherExists(ctx context.Context, arg AdminVoucherExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, adminVoucherExists, arg.TenantID, arg.Code)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const adminVoucherStats = `-- name: AdminVoucherStats :one

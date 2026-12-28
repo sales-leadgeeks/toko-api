@@ -7,3 +7,6 @@ SELECT id
 FROM tenants
 WHERE status = 'active'
 ORDER BY created_at, id;
+
+-- name: GetStorefrontTenant :one
+SELECT slug::text AS slug, name FROM tenants WHERE id = $1 AND status = 'active';

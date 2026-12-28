@@ -20,10 +20,22 @@ const (
 	TopicShipmentShipped        = "shipment.shipped"
 	TopicShipmentOutForDelivery = "shipment.out_for_delivery"
 	TopicShipmentDelivered      = "shipment.delivered"
+	// Return topics follow a return through its statuses. Like payment events
+	// they carry the order as the aggregate id, and the return in the payload.
+	TopicReturnRequested = "return.requested"
+	TopicReturnApproved  = "return.approved"
+	TopicReturnRejected  = "return.rejected"
+	TopicReturnReceived  = "return.received"
+	TopicReturnCanceled  = "return.canceled"
+	// TopicReturnRefunded is emitted once the refund of a return is on record. A
+	// refund the gateway refused emits nothing: staff see it and try again.
+	TopicReturnRefunded = "return.refunded"
 	// Alert topics are emitted only on the dedicated alerts bus (no webhook
 	// scheduler); see internal/alerts.
 	TopicAlertBackInStock = "alert.back_in_stock"
 	TopicAlertPriceDrop   = "alert.price_drop"
+	// TopicCartReminder reminds a customer of a cart they left (internal/marketing).
+	TopicCartReminder = "cart.reminder"
 
 	// Catalog topics, emitted by the admin catalog handlers (single, bulk and
 	// import paths) through Bus.EmitForTenant so webhook deliveries are scoped
@@ -45,14 +57,21 @@ func DefaultTopics() []string {
 		TopicShipmentShipped,
 		TopicShipmentOutForDelivery,
 		TopicShipmentDelivered,
+		TopicReturnRequested,
+		TopicReturnApproved,
+		TopicReturnRejected,
+		TopicReturnReceived,
+		TopicReturnCanceled,
+		TopicReturnRefunded,
 		TopicAlertBackInStock,
 		TopicAlertPriceDrop,
+		TopicCartReminder,
 	}
 }
 
 // RelayTopics are the topics the outbox relay re-dispatches: DefaultTopics
-// without the alert topics, plus the catalog (product.*) topics, whose only
-// consumers are tenant-scoped webhook endpoints. Alert events are inserted by internal/alerts in
+// without the alert topics, plus the topics whose only consumers are the webhook
+// endpoints of the store: payment.late, payment.proof_unreviewed and product.*. Alert events are inserted by internal/alerts in
 // its own transaction and delivered through their own durable outbox
 // (product_alert_deliveries) on a bus with only the email notifier; the
 // relay's bus would also schedule webhooks (alert payloads carry customer
@@ -65,8 +84,12 @@ func RelayTopics() []string {
 		}
 		out = append(out, topic)
 	}
-	return append(out, TopicProductPriceChanged, TopicProductStockChanged, TopicProductStatusChanged)
+	return append(out, TopicPaymentLate, TopicPaymentProofUnreviewed, TopicProductPriceChanged, TopicProductStockChanged, TopicProductStatusChanged)
 }
+
+// IsCustomerOnly reports whether a topic is a message to one customer and nothing
+// that happened in the store. Webhook endpoints never receive it.
+func IsCustomerOnly(topic string) bool { return topic == TopicCartReminder }
 
 // IsCustomerSilent reports whether a topic is an internal/ops signal that must
 // never produce a customer notification, whatever its payload carries.

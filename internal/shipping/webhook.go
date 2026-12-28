@@ -26,6 +26,7 @@ import (
 
 type replayStore interface {
 	SetNX(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.BoolCmd
+	Del(ctx context.Context, keys ...string) *redis.IntCmd
 }
 
 // Webhook handles courier callbacks and synchronises shipment state.
@@ -85,11 +86,12 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 			obs.ShippingWebhookTotal.WithLabelValues(courierLabel, outcome).Inc()
 		}
 	}()
-	key := fmt.Sprintf("shwh:%s:%s", courier, common.Sha256Hex(string(body)))
+	// Some couriers send everything in the query and no body.
+	key := fmt.Sprintf("shwh:%s:%s", courier, common.Sha256Hex(r.URL.RawQuery+"\n"+string(body)))
 	ok, err := h.Replay.SetNX(r.Context(), key, "1", h.ReplayTTL).Result()
 	if err != nil {
 		span.RecordError(err)
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "replay protection failed", nil)
+		common.WriteError(w, r, err, "check callback replay")
 		return
 	}
 	if !ok {
@@ -97,10 +99,18 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusConflict, "REPLAY", "duplicate webhook payload", nil)
 		return
 	}
+	// Only a recorded event is remembered: when this request fails, the
+	// courier's retry with the same body must be processed.
+	recorded := false
+	defer func() {
+		if !recorded {
+			_ = h.Replay.Del(context.WithoutCancel(ctx), key).Err()
+		}
+	}()
 	payload, err := decodeWebhookPayload(body, r)
 	if err != nil {
 		span.RecordError(err)
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read courier callback")
 		return
 	}
 	orderID, err := parseUUID(payload.OrderID)
@@ -117,11 +127,17 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	span.SetAttributes(attribute.String("shipping.webhook.status", string(status)))
+	if !json.Valid(body) { // the column takes only JSON; everything came in the query
+		if body, err = json.Marshal(payload); err != nil {
+			common.WriteError(w, r, err, "store the courier's callback")
+			return
+		}
+	}
 	if _, _, err := h.Svc.AppendEvent(r.Context(), orderID, status, payload.Description, payload.Location, payload.OccurredAt, body); err != nil {
 		switch {
 		case errors.Is(err, ErrInvalidShipmentTransition):
 			span.RecordError(err)
-			common.JSONError(w, http.StatusConflict, "INVALID_STATE", err.Error(), nil)
+			common.JSONError(w, http.StatusConflict, "INVALID_STATE", "invalid shipment status transition", nil)
 			return
 		case errors.Is(err, pgx.ErrNoRows):
 			span.RecordError(err)
@@ -129,11 +145,12 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 			return
 		default:
 			span.RecordError(err)
-			common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to record shipment event", nil)
+			common.WriteError(w, r, err, "record shipment event")
 			return
 		}
 	}
 	outcome = "success"
+	recorded = true
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -192,10 +209,10 @@ func decodeWebhookPayload(body []byte, r *http.Request) (webhookPayload, error) 
 		}
 	}
 	if payload.OrderID == "" {
-		return webhookPayload{}, errors.New("orderId is required")
+		return webhookPayload{}, common.ErrBadRequest("orderId is required")
 	}
 	if payload.ExternalStatus == "" {
-		return webhookPayload{}, errors.New("status is required")
+		return webhookPayload{}, common.ErrBadRequest("status is required")
 	}
 	return payload, nil
 }

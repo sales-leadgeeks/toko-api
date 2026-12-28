@@ -1,7 +1,7 @@
 package recommendations
 
 import (
-	"errors"
+	"context"
 	"net/http"
 	"strconv"
 
@@ -9,14 +9,22 @@ import (
 	"github.com/noah-isme/backend-toko/internal/common"
 )
 
+// Recommender answers the recommendation lists. A product is named by its id or slug.
+type Recommender interface {
+	Personalized(ctx context.Context, limit int) ([]ProductListItem, error)
+	Trending(ctx context.Context, limit int) ([]ProductListItem, error)
+	FrequentlyBoughtTogether(ctx context.Context, product string) ([]ProductListItem, error)
+	CustomersAlsoViewed(ctx context.Context, product string) ([]ProductListItem, error)
+}
+
 // Handler exposes recommendation endpoints.
 type Handler struct {
-	service *Service
+	service Recommender
 }
 
 // HandlerConfig configures the Handler dependencies.
 type HandlerConfig struct {
-	Service *Service
+	Service Recommender
 }
 
 // NewHandler constructs a Handler.
@@ -39,7 +47,7 @@ func (h *Handler) Personalized(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	items, err := h.service.Personalized(ctx, limit)
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "load recommendations")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": items})
@@ -60,7 +68,7 @@ func (h *Handler) Trending(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	items, err := h.service.Trending(ctx, limit)
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "load recommendations")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": items})
@@ -80,7 +88,7 @@ func (h *Handler) FrequentlyBoughtTogether(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	items, err := h.service.FrequentlyBoughtTogether(ctx, productID)
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "load recommendations")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": items})
@@ -100,33 +108,8 @@ func (h *Handler) CustomersAlsoViewed(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	items, err := h.service.CustomersAlsoViewed(ctx, productID)
 	if err != nil {
-		h.writeError(w, err)
+		common.WriteError(w, r, err, "load recommendations")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": items})
-}
-
-func (h *Handler) writeError(w http.ResponseWriter, err error) {
-	var appErr *common.AppError
-	if errors.As(err, &appErr) {
-		status := appErr.HTTPStatus
-		if status == 0 {
-			status = http.StatusInternalServerError
-		}
-		code := appErr.Code
-		if code == "" {
-			code = "INTERNAL"
-		}
-		message := appErr.Message
-		if message == "" {
-			message = "internal error"
-		}
-		var details any
-		if appErr.Details != nil {
-			details = appErr.Details
-		}
-		common.JSONError(w, status, code, message, details)
-		return
-	}
-	common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "internal error", nil)
 }

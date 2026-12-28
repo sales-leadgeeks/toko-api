@@ -178,7 +178,7 @@ func TestIntegrationSearchFuzzyFallback(t *testing.T) {
 	require.Empty(t, res.Suggestions)
 
 	// Fuzzy still honours the other filters.
-	res = f.list(catalog.ListParams{Query: "spatu", Category: f.terms["pakaian"]})
+	res = f.list(catalog.ListParams{Query: "spatu", Categories: []string{f.terms["pakaian"]}})
 	require.EqualValues(t, 0, res.Total)
 }
 
@@ -236,7 +236,7 @@ func TestIntegrationSearchLongJunkQuery(t *testing.T) {
 
 func TestIntegrationSearchFacets(t *testing.T) {
 	f := newSearchFixture(t)
-	res := f.list(catalog.ListParams{Category: f.terms["pakaian"], IncludeFacets: true})
+	res := f.list(catalog.ListParams{Categories: []string{f.terms["pakaian"]}, IncludeFacets: true})
 	require.EqualValues(t, 2, res.Total)
 	require.NotNil(t, res.Facets)
 
@@ -324,10 +324,8 @@ func (f *searchFixture) refresh() {
 // unitsSold returns -1 when the product has no product_sales row.
 func (f *searchFixture) unitsSold(key string) int64 {
 	f.t.Helper()
-	var productID, tenantID pgtype.UUID
-	require.NoError(f.t, productID.Scan(f.ids[key]))
-	require.NoError(f.t, tenantID.Scan(f.tenantOf[key]))
-	units, err := dbgen.New(f.pool).GetProductSalesUnits(context.Background(), dbgen.GetProductSalesUnitsParams{ProductID: productID, TenantID: tenantID})
+	var units int64
+	err := f.pool.QueryRow(context.Background(), `SELECT units_sold FROM product_sales WHERE product_id = $1 AND tenant_id = $2`, f.ids[key], f.tenantOf[key]).Scan(&units)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return -1
 	}
@@ -488,16 +486,9 @@ func TestIntegrationRatingSort(t *testing.T) {
 	require.Equal(t, 2, res.Items[0].ReviewCount)
 }
 
-// Cross-stream guard (catalog-ops adds products.status): when the column exists,
-// a non-published product must not appear in data, facets or suggestions.
+// A product that is not published must not appear in data, facets or suggestions.
 func TestIntegrationSearchHidesUnpublishedProducts(t *testing.T) {
 	f := newSearchFixture(t)
-	var hasStatus bool
-	require.NoError(t, f.pool.QueryRow(context.Background(),
-		`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'products' AND column_name = 'status')`).Scan(&hasStatus))
-	if !hasStatus {
-		t.Skip("products.status not present on this branch (added by catalog-ops); nothing to hide")
-	}
 	_, err := f.pool.Exec(context.Background(), `UPDATE products SET status = 'draft' WHERE id = $1`, f.ids["kemeja"])
 	require.NoError(t, err)
 

@@ -1,35 +1,47 @@
 # Returns & Support
 
-> **Last Updated:** 2026-10-25
+> **Last Updated:** 2026-12-27
 
-Customer endpoints require authentication and tenant membership:
+Customer endpoints need a signed-in member of the store and show only the caller's own rows. Staff endpoints need
+the permission in the table. A row that does not exist, or belongs to another store or customer, is `404 NOT_FOUND`.
 
-- `POST /api/v1/orders/{orderId}/returns`
-- `GET /api/v1/returns` and `GET /api/v1/returns/{returnId}`
-- `GET/POST /api/v1/support/tickets`
-- `GET /api/v1/support/tickets/{ticketId}/messages`
-- `POST /api/v1/support/tickets/{ticketId}/messages`
+| Endpoint | Who |
+|---|---|
+| `POST /api/v1/orders/{orderId}/returns` | customer |
+| `GET /api/v1/returns`, `GET /api/v1/returns/{returnId}` | customer |
+| `GET /api/v1/admin/returns` | `returns:read` |
+| `PATCH /api/v1/admin/returns/{returnId}` | `returns:write` |
+| `POST /api/v1/admin/returns/{returnId}/refund` | `refunds:write` |
+| `GET`/`POST /api/v1/support/tickets` | customer |
+| `GET`/`POST /api/v1/support/tickets/{ticketId}/messages` | customer |
+| `GET /api/v1/admin/support/tickets`, `GET /api/v1/admin/support/tickets/{ticketId}/messages` | `support:read` |
+| `PATCH /api/v1/admin/support/tickets/{ticketId}`, `POST /api/v1/admin/support/tickets/{ticketId}/messages` | `support:write` |
+| `GET .../events`, `POST .../read` of a ticket | see [Live Updates](realtime.md) |
 
-Admin workflows are available under `/api/v1/admin/returns` and `/api/v1/admin/support/tickets`, including status updates, refunds, message history, and agent messages. Both customer and admin ticket message endpoints return chronological transcripts.
+Requesting a return and refunding one accept an optional [`Idempotency-Key`](README.md#idempotency-key).
 
-## Idempotency-Key
+## Support tickets
 
-`POST /api/v1/orders/{orderId}/cancel`, `POST /api/v1/orders/{orderId}/returns` and
-`POST /api/v1/admin/returns/{returnId}/refund` accept an optional `Idempotency-Key` header
-(same middleware as carts, checkout and payment intent).
-
-- No header: the request is processed as before.
-- Within `IDEMPOTENCY_TTL_SEC` (default 600 s) a repeated key answers `409 IDEMPOTENT_REPLAY`
-  without running the handler.
-- **Exception:** a 5xx response releases the key immediately, so the same key can be reused to
-  retry a failed request (this applies to every route using the middleware). A handler panic,
-  which ends as a 500, releases it too.
-- Keys are global, not scoped per user or route: generate a fresh key (e.g. a UUID) per logical
-  operation and reuse it only to retry that operation.
+- `POST /api/v1/support/tickets` takes `{"subject", "message", "orderId"?}` (`orderId` is the id or the number of an own order): at most 200 and 10,000 characters
+  (`400 VALIDATION_ERROR`), and an order of the caller. A new ticket is `OPEN`.
+- A message of the customer sets the status to `PENDING_AGENT`, a message of staff to `PENDING_CUSTOMER`. This also
+  opens a `RESOLVED` or `CLOSED` ticket again.
+- `PATCH` takes `{"status"}` with any of `OPEN`, `PENDING_CUSTOMER`, `PENDING_AGENT`, `RESOLVED`, `CLOSED`.
+- The lists have the latest activity first and take `status`, `page` and `limit` ([paging](README.md#pagination)).
+  Messages come in the order they were written, the last 200 of a ticket, or fewer
+  when they have more than 200,000 characters together.
 
 ## Returns
 
-Each return in `GET /api/v1/admin/returns` and `GET /api/v1/returns/{returnId}` has a `refund`
+`POST /api/v1/orders/{orderId}/returns` (the id or the number of the order) takes `{"reason", "notes"?}`, each at most 2000 characters. The order must be `PAID`, `SHIPPED` or
+`DELIVERED` (`409 RETURN_NOT_ALLOWED` otherwise). An order has one open return at a time (`409 RETURN_EXISTS`).
+
+`GET /api/v1/returns` lists all returns of the customer, newest first. `GET /api/v1/admin/returns`
+accepts `status`, `page` and `limit` (default 20, at most 100) and returns `pagination`;
+without `page` and `limit` it lists every return. A return whose customer deleted the account
+has no `userId`.
+
+Each return in `GET /api/v1/admin/returns`, `GET /api/v1/returns` and `GET /api/v1/returns/{returnId}` has a `refund`
 field, `null` when the return has no refund:
 
 ```json
@@ -39,7 +51,9 @@ field, `null` when the return has no refund:
   "amount": 40000,
   "providerRef": "rfd-...",
   "settled": true,
+  "currency": "IDR",
   "createdAt": "2026-10-18T10:00:00Z",
+  "updatedAt": "2026-10-18T10:00:05Z",
   "providerStatus": "SUCCEEDED",
   "attempt": 0
 }
@@ -56,14 +70,18 @@ field, `null` when the return has no refund:
 
 ### `PATCH /api/v1/admin/returns/{returnId}`
 
-Body `{"status": "APPROVED" | "REJECTED" | "RECEIVED" | "CANCELLED"}`. New refusals:
+Body `{"status": "APPROVED" | "REJECTED" | "RECEIVED" | "CANCELLED"}`. Any order of these is allowed. Refusals:
 
 | HTTP | code | when |
 |---|---|---|
 | 409 | `RETURN_REFUND_PENDING` | the return has a refund in flight, with an unknown outcome, or accepted by the gateway but not recorded. Details `{refundId, refundStatus}`. Retry the refund first. |
 | 409 | `REFUND_ALREADY_ISSUED` | the return is `REFUNDED`; its status can no longer change. |
+| 409 | `RETURN_EXISTS` | the change would open this return again, and the order has another open one. |
 
 A `FAILED` refund does not block status changes.
+
+The customer gets a mail when a return is requested, changes its status or is refunded
+([notifications](notifications.md)). Saving the status it already has sends nothing.
 
 ## Refunds
 
@@ -78,10 +96,13 @@ Request body (optional, `Content-Type: application/json`):
 ```
 
 - `amount` (integer, IDR, optional): defaults to the remaining refundable amount of the order's
-  payment. Must be `> 0` and `<= refundableAmount`.
+  payment. Must be `> 0` and at most that amount. Refunds of other returns that are still in
+  progress are already deducted from it.
 - `reason` (string, optional, at most 500 characters): defaults to `customer return`. Sent to the
   gateway (Midtrans `reason`, Xendit `metadata.note`).
-- No body (or `{}`) keeps the old behaviour: refund everything that is left.
+- `method` (string, optional): `gateway` (default) or `manual`, which records a refund that staff already paid by hand
+  and sends nothing to a gateway.
+- No body (or `{}`) refunds everything that is left.
 
 One refund per return. An order can have several returns over time (one open at a time), so it
 can be refunded in parts: the payment becomes `PARTIALLY_REFUNDED` while
@@ -121,13 +142,22 @@ Errors (`{"error": {"code", "message", "details"}}`):
 | 409 | `REFUND_NOT_ALLOWED` | return status is not `APPROVED`/`RECEIVED` |
 | 409 | `REFUND_ALREADY_ISSUED` | this return already has a recorded refund |
 | 409 | `PAYMENT_NOT_REFUNDABLE` | no `PAID`/`PARTIALLY_REFUNDED` payment for the order |
-| 409 | `REFUND_EXCEEDS_REFUNDABLE` | `amount > refundableAmount`, or nothing left. Details `{requested, refundable}` |
+| 409 | `PAYMENT_REVERSED` | the provider took the payment back already, for example after a chargeback: do not pay the customer, reject the return. When somebody refunded it in the provider's dashboard, record it with `method: "manual"` and without an amount |
+| 409 | `REFUNDED_OUTSIDE` | a part of the payment was refunded in the provider's dashboard, and the request has no `method`, or `manual` without an `amount`: record that part with `method: "manual"` and its `amount`, or send `method: "gateway"` to refund more |
+| 409 | `REFUND_EXCEEDS_REFUNDABLE` | `amount` is more than what is left, or nothing is left. Details `{requested, refundable, refunded, reserved}` (see below) |
 | 409 | `REFUND_IN_PROGRESS` | another request for this return is calling the gateway (retry in about 60 s); or the previous attempt has an unknown outcome and the body `amount` differs from it (details `{refundId, pendingAmount}`: retry with that amount or without a body); or message "refund state requires reconciliation by an operator" (details `{refundId}`): the refunds row cannot be resolved by the API (payment provider changed since the unknown-outcome attempt, or no payment for an accepted refund); retrying does not help, an operator must reconcile it with the gateway |
-| 409 | `REFUND_UNSUPPORTED` | the payment provider has no refund support |
-| 409 | `IDEMPOTENT_REPLAY` | same `Idempotency-Key` within the TTL after a 2xx/4xx response |
-| 502 | `REFUND_FAILED` | gateway rejected or did not answer; `message` carries the gateway error. Details `{refundId, retryable}` (see below) |
+| 409 | `REFUND_UNSUPPORTED` | the payment provider has no refund support, or the money came by bank transfer. Pay the customer back by hand and send `method: "manual"` |
+| 409 | `IDEMPOTENT_REPLAY` | the first request with this `Idempotency-Key` is still running or succeeded |
+| 502 | `REFUND_FAILED` | gateway rejected or did not answer; `message` says which, with the gateway's error code (e.g. `INSUFFICIENT_BALANCE`). The gateway's own text is in the server log and in `refunds.failure_reason`. Details `{refundId, retryable}` (see below) |
 | 500 | `REFUND_RECORD_FAILED` | gateway accepted but local records were not finalised. Details `{refundId, providerRef}`. Retry the same request to complete it |
 | 500 | `INTERNAL` | database error before the gateway was called |
+
+`REFUND_EXCEEDS_REFUNDABLE.details`: `refunded` is what the payment has already returned,
+`reserved` is the total of **other** returns' refunds of the same payment that can still move money
+(in flight, unknown outcome, or accepted by the gateway but not recorded), and
+`refundable = paid amount - refunded - reserved`. A rejected (`FAILED`) refund reserves nothing.
+When `reserved > 0`, finish or retry the other refund first; what it does not use becomes
+refundable again.
 
 `REFUND_FAILED.details.retryable`:
 
@@ -142,9 +172,8 @@ Errors (`{"error": {"code", "message", "details"}}`):
   money cannot move twice. The return stays locked (`RETURN_REFUND_PENDING`) until a retry
   resolves it.
 
-**Retry rules.** The route is safe to retry. After any 5xx the same `Idempotency-Key` may be
-reused (5xx releases it). `REFUND_RECORD_FAILED` is completed by a retry without a second
-gateway call (reconcile). After a 409 the key stays locked for the TTL.
+**Retry rules.** The request is safe to send again, after an error also with the same
+`Idempotency-Key`. A retry completes `REFUND_RECORD_FAILED` without a second gateway call.
 
 **Gateway keys.** Each attempt uses `rf-<refundId>-<attempt>`: Midtrans `refund_key`, Xendit
 `idempotency-key` header and `reference_id`. Xendit refunds address the payment by

@@ -56,7 +56,7 @@ func (h *Handler) PublicList(w http.ResponseWriter, r *http.Request) {
 		  AND (usage_limit IS NULL OR used_count < usage_limit)
 		ORDER BY priority ASC, valid_to ASC NULLS LAST, created_at DESC`, tenantUUID)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to list vouchers", nil)
+		common.WriteError(w, r, err, "list vouchers")
 		return
 	}
 	defer rows.Close()
@@ -73,7 +73,7 @@ func (h *Handler) PublicList(w http.ResponseWriter, r *http.Request) {
 		var productIDs, categoryIDs, brandIDs []pgtype.UUID
 		var createdAt, updatedAt time.Time
 		if err := rows.Scan(&id, &code, &value, &kind, &percent, &minSpend, &usageLimit, &used, &perUserLimit, &validFrom, &validTo, &combinable, &priority, &productIDs, &categoryIDs, &brandIDs, &createdAt, &updatedAt); err != nil {
-			common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to read vouchers", nil)
+			common.WriteError(w, r, err, "read vouchers")
 			return
 		}
 		items = append(items, map[string]any{
@@ -87,7 +87,7 @@ func (h *Handler) PublicList(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if err := rows.Err(); err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to read vouchers", nil)
+		common.WriteError(w, r, err, "read vouchers")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": items})
@@ -164,7 +164,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	params, err := buildCreateParams(payload, h.DefaultPriority)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		writeVoucherInputError(w, r, err)
 		return
 	}
 	params.TenantID = tenantID
@@ -176,7 +176,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusConflict, "CONFLICT", "voucher code already exists", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to create voucher", nil)
+		common.WriteError(w, r, err, "create voucher")
 		return
 	}
 	h.invalidateCaches(ctx)
@@ -206,7 +206,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	params, err := buildUpdateParams(code, payload, h.DefaultPriority)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		writeVoucherInputError(w, r, err)
 		return
 	}
 	// A voucher of another tenant matches no row and is reported as 404.
@@ -218,7 +218,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "voucher not found", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to update voucher", nil)
+		common.WriteError(w, r, err, "update voucher")
 		return
 	}
 	h.invalidateCaches(ctx)
@@ -238,7 +238,7 @@ func (h *Handler) Preview(w http.ResponseWriter, r *http.Request) {
 	}
 	items, err := toEngineItems(req.Items)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read items")
 		return
 	}
 	if h.Q == nil {
@@ -254,7 +254,7 @@ func (h *Handler) Preview(w http.ResponseWriter, r *http.Request) {
 	// reads as missing (404), exactly like an unknown code.
 	exists, err := h.Q.AdminVoucherExistsForTenant(r.Context(), dbgen.AdminVoucherExistsForTenantParams{TenantID: tenantID, Code: strings.TrimSpace(req.Code)})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load voucher", nil)
+		common.WriteError(w, r, err, "load voucher")
 		return
 	}
 	if !exists {
@@ -263,7 +263,7 @@ func (h *Handler) Preview(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := h.Svc.Preview(r.Context(), tenantID, req.Code, req.UserID, req.CartTotal, items)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "NOT_ELIGIBLE", err.Error(), nil)
+		common.WriteError(w, r, previewError(err), "preview voucher")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": result})
@@ -282,10 +282,71 @@ func tenantUUIDFromRequest(r *http.Request) (pgtype.UUID, bool) {
 	return pgtype.UUID{Bytes: parsed, Valid: true}, true
 }
 
+// discountError is a discount that cannot work; field is the request field to
+// correct.
+type discountError struct {
+	field   string
+	message string
+}
+
+func (e *discountError) Error() string { return e.message }
+
+// writeVoucherInputError answers 400: VALIDATION_ERROR with details.field for
+// an unusable discount, BAD_REQUEST for any other input error.
+func writeVoucherInputError(w http.ResponseWriter, r *http.Request, err error) {
+	var de *discountError
+	if errors.As(err, &de) {
+		common.JSONError(w, http.StatusBadRequest, "VALIDATION_ERROR", de.message, map[string]any{"field": de.field})
+		return
+	}
+	common.WriteError(w, r, err, "read voucher")
+}
+
+// previewError turns a voucher that does not apply into a 400 NOT_ELIGIBLE and
+// passes every other error through.
+func previewError(err error) error {
+	message := ""
+	switch {
+	case errors.Is(err, ErrUsageLimitReached):
+		message = "voucher usage limit reached"
+	case errors.Is(err, ErrPerUserLimitReached):
+		message = "voucher per-user usage limit reached"
+	case errors.Is(err, ErrVoucherInactive):
+		message = "voucher not active"
+	case errors.Is(err, ErrVoucherExpired):
+		message = "voucher expired"
+	case errors.Is(err, ErrMinimumSpendUnmet):
+		message = "voucher minimum spend not met"
+	case errors.Is(err, ErrNotEligible):
+		message = "voucher not eligible"
+	default:
+		return err
+	}
+	return common.NewAppError("NOT_ELIGIBLE", message, http.StatusBadRequest, err)
+}
+
+const maxPercentBps = 10000 // 100%
+
+// validateDiscount checks the discount exactly as it will be stored. An update
+// replaces every column, so the same check covers its result.
+func validateDiscount(p dbgen.CreateVoucherParams) error {
+	switch p.Kind {
+	case dbgen.DiscountKindPercent:
+		if !p.PercentBps.Valid || p.PercentBps.Int32 < 1 || p.PercentBps.Int32 > maxPercentBps {
+			return &discountError{field: "percentBps", message: "percentBps must be from 1 to 10000 for a percent voucher"}
+		}
+	default:
+		if p.Value <= 0 {
+			return &discountError{field: "value", message: "value must be greater than 0 for a fixed_amount voucher"}
+		}
+	}
+	return nil
+}
+
 func buildCreateParams(payload voucherPayload, defaultPriority int) (dbgen.CreateVoucherParams, error) {
 	code := strings.TrimSpace(payload.Code)
 	if code == "" {
-		return dbgen.CreateVoucherParams{}, errors.New("code is required")
+		return dbgen.CreateVoucherParams{}, common.ErrBadRequest("code is required")
 	}
 	kind := strings.TrimSpace(payload.Kind)
 	if kind == "" {
@@ -295,7 +356,7 @@ func buildCreateParams(payload voucherPayload, defaultPriority int) (dbgen.Creat
 	switch dk {
 	case dbgen.DiscountKindFixedAmount, dbgen.DiscountKindPercent:
 	default:
-		return dbgen.CreateVoucherParams{}, errors.New("invalid kind")
+		return dbgen.CreateVoucherParams{}, common.ErrBadRequest("invalid kind")
 	}
 	percent := pgtype.Int4{}
 	if payload.PercentBps != nil {
@@ -331,7 +392,7 @@ func buildCreateParams(payload voucherPayload, defaultPriority int) (dbgen.Creat
 	if payload.Combinable != nil {
 		combinable = *payload.Combinable
 	}
-	return dbgen.CreateVoucherParams{
+	params := dbgen.CreateVoucherParams{
 		Code:         code,
 		Value:        payload.Value,
 		Kind:         dk,
@@ -346,7 +407,11 @@ func buildCreateParams(payload voucherPayload, defaultPriority int) (dbgen.Creat
 		Combinable:   combinable,
 		Priority:     priority,
 		PerUserLimit: perUser,
-	}, nil
+	}
+	if err := validateDiscount(params); err != nil {
+		return dbgen.CreateVoucherParams{}, err
+	}
+	return params, nil
 }
 
 func buildUpdateParams(code string, payload voucherPayload, defaultPriority int) (dbgen.UpdateVoucherParams, error) {
@@ -369,6 +434,10 @@ func buildUpdateParams(code string, payload voucherPayload, defaultPriority int)
 		Combinable:   params.Combinable,
 		Priority:     params.Priority,
 		PerUserLimit: params.PerUserLimit,
+
+		SetProducts:   payload.ProductIDs != nil,
+		SetCategories: payload.CategoryIDs != nil,
+		SetBrands:     payload.BrandIDs != nil,
 	}, nil
 }
 
@@ -384,7 +453,7 @@ func toUUIDArray(values []string) ([]pgtype.UUID, error) {
 		}
 		parsed, err := parseUUID(trimmed)
 		if err != nil {
-			return nil, err
+			return nil, common.ErrBadRequest("productIds, categoryIds and brandIds must be UUIDs")
 		}
 		out = append(out, parsed)
 	}
@@ -400,7 +469,7 @@ func timeToNullable(v *time.Time) pgtype.Timestamptz {
 
 func toEngineItems(items []previewRequestItem) ([]Item, error) {
 	if len(items) == 0 {
-		return nil, errors.New("items are required for preview")
+		return nil, common.ErrBadRequest("items are required for preview")
 	}
 	out := make([]Item, 0, len(items))
 	for _, it := range items {
@@ -432,7 +501,7 @@ func toEngineItems(items []previewRequestItem) ([]Item, error) {
 		out = append(out, item)
 	}
 	if len(out) == 0 {
-		return nil, errors.New("no valid items provided")
+		return nil, common.ErrBadRequest("no valid items provided")
 	}
 	return out, nil
 }
@@ -440,7 +509,7 @@ func toEngineItems(items []previewRequestItem) ([]Item, error) {
 func uuidFromString(value string) (uuid.UUID, error) {
 	parsed, err := uuid.Parse(strings.TrimSpace(value))
 	if err != nil {
-		return uuid.UUID{}, err
+		return uuid.UUID{}, common.ErrBadRequest("productId, categoryId and brandId must be UUIDs")
 	}
 	return parsed, nil
 }

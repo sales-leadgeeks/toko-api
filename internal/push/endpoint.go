@@ -2,7 +2,6 @@ package push
 
 import (
 	"errors"
-	"fmt"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -11,6 +10,13 @@ import (
 // ErrInvalidEndpoint is returned when a subscription endpoint is not an https
 // URL of an allowed push service.
 var ErrInvalidEndpoint = errors.New("push: invalid subscription endpoint")
+
+// endpointError is an ErrInvalidEndpoint with the reason shown to the client.
+type endpointError struct{ reason string }
+
+func (e *endpointError) Error() string { return ErrInvalidEndpoint.Error() + ": " + e.reason }
+
+func (e *endpointError) Unwrap() error { return ErrInvalidEndpoint }
 
 // ValidateEndpoint checks a subscription endpoint before it is stored. The
 // server later POSTs to this URL, so it must be an absolute https URL without
@@ -23,11 +29,11 @@ func ValidateEndpoint(raw string, allowedHosts []string) error {
 		return err
 	}
 	if u.User != nil {
-		return fmt.Errorf("%w: credentials are not allowed", ErrInvalidEndpoint)
+		return &endpointError{reason: "credentials are not allowed"}
 	}
 	host := strings.ToLower(u.Hostname())
 	if _, err := netip.ParseAddr(host); err == nil {
-		return fmt.Errorf("%w: IP address hosts are not allowed", ErrInvalidEndpoint)
+		return &endpointError{reason: "IP address hosts are not allowed"}
 	}
 	if len(allowedHosts) == 1 && allowedHosts[0] == "*" {
 		return nil
@@ -47,7 +53,7 @@ func ValidateEndpoint(raw string, allowedHosts []string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("%w: host is not a known push service", ErrInvalidEndpoint)
+	return &endpointError{reason: "host is not a known push service"}
 }
 
 // SendableEndpoint is the send-time check for stored rows (including rows
@@ -60,17 +66,17 @@ func SendableEndpoint(raw string) error {
 func parseHTTPS(raw string) (*url.URL, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil, fmt.Errorf("%w: empty", ErrInvalidEndpoint)
+		return nil, &endpointError{reason: "empty"}
 	}
 	u, err := url.Parse(raw)
 	if err != nil || !u.IsAbs() {
-		return nil, fmt.Errorf("%w: not an absolute URL", ErrInvalidEndpoint)
+		return nil, &endpointError{reason: "not an absolute URL"}
 	}
 	if u.Scheme != "https" {
-		return nil, fmt.Errorf("%w: scheme must be https", ErrInvalidEndpoint)
+		return nil, &endpointError{reason: "scheme must be https"}
 	}
 	if u.Hostname() == "" {
-		return nil, fmt.Errorf("%w: missing host", ErrInvalidEndpoint)
+		return nil, &endpointError{reason: "missing host"}
 	}
 	return u, nil
 }

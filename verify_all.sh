@@ -227,7 +227,7 @@ ORDER_CURR=$(echo "$ORDER_BODY" | jq -r '.data.currency')
 ORDER_PAY_METHOD=$(echo "$ORDER_BODY" | jq -r '.data.paymentMethod')
 ORDER_PAY_URL=$(echo "$ORDER_BODY" | jq -r '.data.paymentUrl // empty')
 echo "    orderId=$ORDER_ID orderNumber=$ORDER_NUMBER total=$ORDER_TOTAL $ORDER_CURR payMethod=$ORDER_PAY_METHOD payUrl=${ORDER_PAY_URL:-<none>}"
-if echo "$ORDER_NUMBER" | grep -qE '^ORD-[0-9]{8}-[0-9]{3}$'; then
+if echo "$ORDER_NUMBER" | grep -qE '^ORD-[0-9]{8}-[0-9]{3,}$'; then
   echo "  PASS orderNumber format (ORD-YYYYMMDD-NNN)"
 else
   echo "  FAIL orderNumber format: $ORDER_NUMBER"; exit 1

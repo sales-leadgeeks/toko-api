@@ -12,6 +12,9 @@ import (
 )
 
 const createPushSubscription = `-- name: CreatePushSubscription :one
+WITH before AS (
+  DELETE FROM push_subscriptions WHERE endpoint = $2 AND user_id <> $1
+)
 INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (user_id, endpoint) DO UPDATE SET
@@ -28,6 +31,8 @@ type CreatePushSubscriptionParams struct {
 	Auth     string      `json:"auth"`
 }
 
+// A browser belongs to the account that subscribed last: the one before must not send its
+// orders to whoever uses the browser now.
 func (q *Queries) CreatePushSubscription(ctx context.Context, arg CreatePushSubscriptionParams) (PushSubscription, error) {
 	row := q.db.QueryRow(ctx, createPushSubscription,
 		arg.UserID,
@@ -92,32 +97,6 @@ func (q *Queries) GetPushPreferences(ctx context.Context, userID pgtype.UUID) (P
 	return i, err
 }
 
-const getPushSubscription = `-- name: GetPushSubscription :one
-SELECT id, user_id, endpoint, p256dh, auth, created_at, updated_at
-FROM push_subscriptions
-WHERE user_id = $1 AND endpoint = $2
-`
-
-type GetPushSubscriptionParams struct {
-	UserID   pgtype.UUID `json:"user_id"`
-	Endpoint string      `json:"endpoint"`
-}
-
-func (q *Queries) GetPushSubscription(ctx context.Context, arg GetPushSubscriptionParams) (PushSubscription, error) {
-	row := q.db.QueryRow(ctx, getPushSubscription, arg.UserID, arg.Endpoint)
-	var i PushSubscription
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.Endpoint,
-		&i.P256dh,
-		&i.Auth,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const getPushSubscriptionsByUser = `-- name: GetPushSubscriptionsByUser :many
 SELECT id, user_id, endpoint, p256dh, auth, created_at, updated_at
 FROM push_subscriptions
@@ -177,24 +156,26 @@ func (q *Queries) TrimPushSubscriptions(ctx context.Context, arg TrimPushSubscri
 
 const upsertPushPreferences = `-- name: UpsertPushPreferences :one
 INSERT INTO push_preferences (user_id, enabled, order_updates, promo_updates, stock_updates)
-VALUES ($1, $2, $3, $4, $5)
+VALUES ($1, COALESCE($2::boolean, true), COALESCE($3::boolean, true),
+        COALESCE($4::boolean, true), COALESCE($5::boolean, true))
 ON CONFLICT (user_id) DO UPDATE SET
-    enabled = EXCLUDED.enabled,
-    order_updates = EXCLUDED.order_updates,
-    promo_updates = EXCLUDED.promo_updates,
-    stock_updates = EXCLUDED.stock_updates,
+    enabled = COALESCE($2::boolean, push_preferences.enabled),
+    order_updates = COALESCE($3::boolean, push_preferences.order_updates),
+    promo_updates = COALESCE($4::boolean, push_preferences.promo_updates),
+    stock_updates = COALESCE($5::boolean, push_preferences.stock_updates),
     updated_at = NOW()
 RETURNING user_id, enabled, order_updates, promo_updates, stock_updates, updated_at
 `
 
 type UpsertPushPreferencesParams struct {
 	UserID       pgtype.UUID `json:"user_id"`
-	Enabled      bool        `json:"enabled"`
-	OrderUpdates bool        `json:"order_updates"`
-	PromoUpdates bool        `json:"promo_updates"`
-	StockUpdates bool        `json:"stock_updates"`
+	Enabled      pgtype.Bool `json:"enabled"`
+	OrderUpdates pgtype.Bool `json:"order_updates"`
+	PromoUpdates pgtype.Bool `json:"promo_updates"`
+	StockUpdates pgtype.Bool `json:"stock_updates"`
 }
 
+// Changes what is given. Everything is on for a user without preferences.
 func (q *Queries) UpsertPushPreferences(ctx context.Context, arg UpsertPushPreferencesParams) (PushPreference, error) {
 	row := q.db.QueryRow(ctx, upsertPushPreferences,
 		arg.UserID,

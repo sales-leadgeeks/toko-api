@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/rs/zerolog"
 
 	"github.com/noah-isme/backend-toko/internal/audit"
 	"github.com/noah-isme/backend-toko/internal/common"
@@ -28,9 +29,10 @@ type StaffStore interface {
 	ListTenantStaff(ctx context.Context, arg dbgen.ListTenantStaffParams) ([]dbgen.ListTenantStaffRow, error)
 	CountTenantStaff(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	GetTenantStaffMember(ctx context.Context, arg dbgen.GetTenantStaffMemberParams) (dbgen.GetTenantStaffMemberRow, error)
-	GetTenantMemberUserIDByEmail(ctx context.Context, arg dbgen.GetTenantMemberUserIDByEmailParams) (pgtype.UUID, error)
+	GetTenantMemberByEmail(ctx context.Context, arg dbgen.GetTenantMemberByEmailParams) (dbgen.GetTenantMemberByEmailRow, error)
 	GetTenantMembershipForUpdate(ctx context.Context, arg dbgen.GetTenantMembershipForUpdateParams) (dbgen.TenantMembership, error)
 	CountTenantOwners(ctx context.Context, tenantID pgtype.UUID) (int64, error)
+	RequireNewPassword(ctx context.Context, arg dbgen.RequireNewPasswordParams) (int64, error)
 	UpdateTenantMembershipRole(ctx context.Context, arg dbgen.UpdateTenantMembershipRoleParams) (dbgen.TenantMembership, error)
 	ActivateTenantMembershipRole(ctx context.Context, arg dbgen.ActivateTenantMembershipRoleParams) (dbgen.TenantMembership, error)
 	LockTenantStaff(ctx context.Context, tenantID pgtype.UUID) error
@@ -43,6 +45,12 @@ type StaffHandler struct {
 	// RunInTx runs fn inside one database transaction. When nil, a
 	// transaction is opened on Pool. Unit tests inject a fake.
 	RunInTx func(ctx context.Context, fn func(StaffStore) error) error
+	// VerifiedOnly gives a role only to accounts with a confirmed email address. It
+	// needs mail to work.
+	VerifiedOnly bool
+	// Invite, when set, mails a new staff member a link to choose a password. The old one
+	// stops working, because somebody else may have registered the address.
+	Invite func(ctx context.Context, email string) error
 }
 
 const (
@@ -86,20 +94,23 @@ func newStaffError(status int, code, message string) *staffError {
 var (
 	errStaffNotFound = newStaffError(http.StatusNotFound, "STAFF_NOT_FOUND", "staff member not found")
 	errUserNotFound  = newStaffError(http.StatusNotFound, "USER_NOT_FOUND", "no member of this tenant has that email")
-	errStaffExists   = newStaffError(http.StatusConflict, "STAFF_EXISTS", "user is already staff; change the role instead")
-	errOwnerRequired = newStaffError(http.StatusForbidden, "OWNER_REQUIRED", "only an owner can grant or change the owner role")
-	errLastOwner     = newStaffError(http.StatusConflict, "LAST_OWNER", "the tenant must keep at least one active owner")
-	errActorRevoked  = newStaffError(http.StatusForbidden, "TENANT_FORBIDDEN", "user is not an active member of this tenant")
-	errActorNoManage = &staffError{status: http.StatusForbidden, code: "FORBIDDEN", message: "insufficient permissions", details: map[string]string{"required": string(PermStaffManage)}}
+	// errEmailNotVerified: anybody can register an address and wait for its owner to
+	// be made staff.
+	errEmailNotVerified = newStaffError(http.StatusConflict, "EMAIL_NOT_VERIFIED", "this person has not confirmed the email address yet; they can ask for a new confirmation mail on the page /verify-email")
+	errStaffExists      = newStaffError(http.StatusConflict, "STAFF_EXISTS", "user is already staff; change the role instead")
+	errOwnerRequired    = newStaffError(http.StatusForbidden, "OWNER_REQUIRED", "only an owner can grant or change the owner role")
+	errLastOwner        = newStaffError(http.StatusConflict, "LAST_OWNER", "the tenant must keep at least one active owner")
+	errActorRevoked     = newStaffError(http.StatusForbidden, "TENANT_FORBIDDEN", "user is not an active member of this tenant")
+	errActorNoManage    = &staffError{status: http.StatusForbidden, code: "FORBIDDEN", message: "insufficient permissions", details: map[string]string{"required": string(PermStaffManage)}}
 )
 
-func writeStaffError(w http.ResponseWriter, err error) {
+func writeStaffError(w http.ResponseWriter, r *http.Request, err error) {
 	var se *staffError
 	if errors.As(err, &se) {
 		common.JSONError(w, se.status, se.code, se.message, se.details)
 		return
 	}
-	common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to update staff", nil)
+	common.WriteError(w, r, err, "update staff")
 }
 
 func validationError(w http.ResponseWriter, message string) {
@@ -135,12 +146,12 @@ func (h *StaffHandler) List(w http.ResponseWriter, r *http.Request) {
 		PageOffset: int32((page - 1) * limit),
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to list staff", nil)
+		common.WriteError(w, r, err, "list staff")
 		return
 	}
 	total, err := h.Q.CountTenantStaff(ctx, tenantID)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to count staff", nil)
+		common.WriteError(w, r, err, "count staff")
 		return
 	}
 	out := make([]StaffMember, 0, len(rows))
@@ -193,6 +204,7 @@ func (h *StaffHandler) Assign(w http.ResponseWriter, r *http.Request) {
 	audit.Annotate(ctx, "newRole", string(newRole))
 
 	var member StaffMember
+	var invited bool // has to choose a password
 	err := h.inTx(ctx, func(q StaffStore) error {
 		actorRole, err := lockAndLoadActor(ctx, q, scope)
 		if err != nil {
@@ -203,13 +215,17 @@ func (h *StaffHandler) Assign(w http.ResponseWriter, r *http.Request) {
 		}
 		// Only users who already belong to this tenant can be found, so an
 		// email of another tenant's account reads exactly like an unknown one.
-		userID, err := q.GetTenantMemberUserIDByEmail(ctx, dbgen.GetTenantMemberUserIDByEmailParams{TenantID: scope.tenantID, Email: email})
+		found, err := q.GetTenantMemberByEmail(ctx, dbgen.GetTenantMemberByEmailParams{TenantID: scope.tenantID, Email: email})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errUserNotFound
 			}
 			return fmt.Errorf("resolve member email: %w", err)
 		}
+		if h.VerifiedOnly && !found.Verified {
+			return errEmailNotVerified
+		}
+		userID := found.UserID
 		audit.Annotate(ctx, "targetUserId", uuidString(userID))
 		target, err := q.GetTenantMembershipForUpdate(ctx, dbgen.GetTenantMembershipForUpdateParams{TenantID: scope.tenantID, UserID: userID})
 		if err != nil {
@@ -228,12 +244,24 @@ func (h *StaffHandler) Assign(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			return fmt.Errorf("grant role: %w", err)
 		}
+		if h.Invite != nil {
+			ended, err := q.RequireNewPassword(ctx, dbgen.RequireNewPasswordParams{ID: userID, Now: pgtype.Timestamptz{Time: time.Now(), Valid: true}})
+			if err != nil {
+				return fmt.Errorf("end the old password: %w", err)
+			}
+			invited = ended > 0
+		}
 		member, err = loadMember(ctx, q, scope.tenantID, userID)
 		return err
 	})
 	if err != nil {
-		writeStaffError(w, err)
+		writeStaffError(w, r, err)
 		return
+	}
+	if invited {
+		if err := h.Invite(ctx, member.Email); err != nil {
+			zerolog.Ctx(ctx).Error().Err(err).Msg("mail the new staff member") // "forgot password" does the same
+		}
 	}
 	common.JSON(w, http.StatusCreated, map[string]any{"data": member})
 }
@@ -261,7 +289,7 @@ func (h *StaffHandler) ChangeRole(w http.ResponseWriter, r *http.Request) {
 	}
 	member, err := h.setRole(r.Context(), scope, targetID, newRole)
 	if err != nil {
-		writeStaffError(w, err)
+		writeStaffError(w, r, err)
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": member})
@@ -279,7 +307,7 @@ func (h *StaffHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.setRole(r.Context(), scope, targetID, RoleCustomer); err != nil {
-		writeStaffError(w, err)
+		writeStaffError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

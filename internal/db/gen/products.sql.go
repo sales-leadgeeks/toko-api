@@ -22,32 +22,43 @@ WHERE p.tenant_id = $1
        OR ($3::text = 'fuzzy' AND $2::text <% p.title)
        OR ($3::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', $2)))
-  AND ($4::text IS NULL OR c.slug = $4)
-  AND ($5::text IS NULL OR b.slug = $5)
+  AND (COALESCE(cardinality($4::text[]), 0) = 0 OR c.slug = ANY($4::text[]))
+  AND (COALESCE(cardinality($5::text[]), 0) = 0 OR b.slug = ANY($5::text[]))
   AND ($6::bigint IS NULL OR p.price >= $6)
   AND ($7::bigint IS NULL OR p.price <= $7)
   AND ($8::boolean IS NULL OR p.in_stock = $8)
+  AND ($9::float8 IS NULL
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = $1 AND pr.average >= $9))
+  AND (NOT $10::boolean
+       OR p.compare_at > p.price
+       OR EXISTS (
+         SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
+           AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published'
 `
 
 type CountProductsPublicParams struct {
-	TenantID     pgtype.UUID `json:"tenant_id"`
-	Q            pgtype.Text `json:"q"`
-	MatchMode    string      `json:"match_mode"`
-	CategorySlug pgtype.Text `json:"category_slug"`
-	BrandSlug    pgtype.Text `json:"brand_slug"`
-	MinPrice     pgtype.Int8 `json:"min_price"`
-	MaxPrice     pgtype.Int8 `json:"max_price"`
-	InStock      pgtype.Bool `json:"in_stock"`
+	TenantID      pgtype.UUID   `json:"tenant_id"`
+	Q             pgtype.Text   `json:"q"`
+	MatchMode     string        `json:"match_mode"`
+	CategorySlugs []string      `json:"category_slugs"`
+	BrandSlugs    []string      `json:"brand_slugs"`
+	MinPrice      pgtype.Int8   `json:"min_price"`
+	MaxPrice      pgtype.Int8   `json:"max_price"`
+	InStock       pgtype.Bool   `json:"in_stock"`
+	MinRating     pgtype.Float8 `json:"min_rating"`
+	OnSale        bool          `json:"on_sale"`
 }
 
 // Search predicate shared by every public list/facet query below:
 //
 //	match_mode 'fts'   -> websearch_to_tsquery('simple', q) against the stored
-//	                      products.search_vector_simple column (title weight A, description B),
+//	                      products.search_vector_simple column (title A, names B, description C),
 //	                      kept current by trg_products_search_vector_simple and served by
 //	                      idx_products_search_simple (migration 000049). Ranking reads the same
 //	                      stored column, so neither the filter nor ts_rank rebuilds tsvectors.
+//	                      The vector also holds the brand and category names (migration 000086).
 //	match_mode 'fuzzy' -> pg_trgm word similarity (q <% title), served by idx_products_title_trgm;
 //	                      the caller sets pg_trgm.word_similarity_threshold with SET LOCAL.
 //
@@ -59,11 +70,13 @@ func (q *Queries) CountProductsPublic(ctx context.Context, arg CountProductsPubl
 		arg.TenantID,
 		arg.Q,
 		arg.MatchMode,
-		arg.CategorySlug,
-		arg.BrandSlug,
+		arg.CategorySlugs,
+		arg.BrandSlugs,
 		arg.MinPrice,
 		arg.MaxPrice,
 		arg.InStock,
+		arg.MinRating,
+		arg.OnSale,
 	)
 	var count int64
 	err := row.Scan(&count)
@@ -80,10 +93,18 @@ WHERE p.tenant_id = $1
        OR ($3::text = 'fuzzy' AND $2::text <% p.title)
        OR ($3::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', $2)))
-  AND ($4::text IS NULL OR c.slug = $4)
+  AND (COALESCE(cardinality($4::text[]), 0) = 0 OR c.slug = ANY($4::text[]))
   AND ($5::bigint IS NULL OR p.price >= $5)
   AND ($6::bigint IS NULL OR p.price <= $6)
   AND ($7::boolean IS NULL OR p.in_stock = $7)
+  AND ($8::float8 IS NULL
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = $1 AND pr.average >= $8))
+  AND (NOT $9::boolean
+       OR p.compare_at > p.price
+       OR EXISTS (
+         SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
+           AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published'
 GROUP BY b.id, b.name, b.slug
 ORDER BY count DESC, b.name ASC
@@ -91,13 +112,15 @@ LIMIT 50
 `
 
 type FacetBrandsPublicParams struct {
-	TenantID     pgtype.UUID `json:"tenant_id"`
-	Q            pgtype.Text `json:"q"`
-	MatchMode    string      `json:"match_mode"`
-	CategorySlug pgtype.Text `json:"category_slug"`
-	MinPrice     pgtype.Int8 `json:"min_price"`
-	MaxPrice     pgtype.Int8 `json:"max_price"`
-	InStock      pgtype.Bool `json:"in_stock"`
+	TenantID      pgtype.UUID   `json:"tenant_id"`
+	Q             pgtype.Text   `json:"q"`
+	MatchMode     string        `json:"match_mode"`
+	CategorySlugs []string      `json:"category_slugs"`
+	MinPrice      pgtype.Int8   `json:"min_price"`
+	MaxPrice      pgtype.Int8   `json:"max_price"`
+	InStock       pgtype.Bool   `json:"in_stock"`
+	MinRating     pgtype.Float8 `json:"min_rating"`
+	OnSale        bool          `json:"on_sale"`
 }
 
 type FacetBrandsPublicRow struct {
@@ -112,10 +135,12 @@ func (q *Queries) FacetBrandsPublic(ctx context.Context, arg FacetBrandsPublicPa
 		arg.TenantID,
 		arg.Q,
 		arg.MatchMode,
-		arg.CategorySlug,
+		arg.CategorySlugs,
 		arg.MinPrice,
 		arg.MaxPrice,
 		arg.InStock,
+		arg.MinRating,
+		arg.OnSale,
 	)
 	if err != nil {
 		return nil, err
@@ -151,10 +176,18 @@ WHERE p.tenant_id = $1
        OR ($3::text = 'fuzzy' AND $2::text <% p.title)
        OR ($3::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', $2)))
-  AND ($4::text IS NULL OR b.slug = $4)
+  AND (COALESCE(cardinality($4::text[]), 0) = 0 OR b.slug = ANY($4::text[]))
   AND ($5::bigint IS NULL OR p.price >= $5)
   AND ($6::bigint IS NULL OR p.price <= $6)
   AND ($7::boolean IS NULL OR p.in_stock = $7)
+  AND ($8::float8 IS NULL
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = $1 AND pr.average >= $8))
+  AND (NOT $9::boolean
+       OR p.compare_at > p.price
+       OR EXISTS (
+         SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
+           AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published'
 GROUP BY c.id, c.name, c.slug
 ORDER BY count DESC, c.name ASC
@@ -162,13 +195,15 @@ LIMIT 50
 `
 
 type FacetCategoriesPublicParams struct {
-	TenantID  pgtype.UUID `json:"tenant_id"`
-	Q         pgtype.Text `json:"q"`
-	MatchMode string      `json:"match_mode"`
-	BrandSlug pgtype.Text `json:"brand_slug"`
-	MinPrice  pgtype.Int8 `json:"min_price"`
-	MaxPrice  pgtype.Int8 `json:"max_price"`
-	InStock   pgtype.Bool `json:"in_stock"`
+	TenantID   pgtype.UUID   `json:"tenant_id"`
+	Q          pgtype.Text   `json:"q"`
+	MatchMode  string        `json:"match_mode"`
+	BrandSlugs []string      `json:"brand_slugs"`
+	MinPrice   pgtype.Int8   `json:"min_price"`
+	MaxPrice   pgtype.Int8   `json:"max_price"`
+	InStock    pgtype.Bool   `json:"in_stock"`
+	MinRating  pgtype.Float8 `json:"min_rating"`
+	OnSale     bool          `json:"on_sale"`
 }
 
 type FacetCategoriesPublicRow struct {
@@ -184,10 +219,12 @@ func (q *Queries) FacetCategoriesPublic(ctx context.Context, arg FacetCategories
 		arg.TenantID,
 		arg.Q,
 		arg.MatchMode,
-		arg.BrandSlug,
+		arg.BrandSlugs,
 		arg.MinPrice,
 		arg.MaxPrice,
 		arg.InStock,
+		arg.MinRating,
+		arg.OnSale,
 	)
 	if err != nil {
 		return nil, err
@@ -222,22 +259,32 @@ WHERE p.tenant_id = $1
        OR ($3::text = 'fuzzy' AND $2::text <% p.title)
        OR ($3::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', $2)))
-  AND ($4::text IS NULL OR c.slug = $4)
-  AND ($5::text IS NULL OR b.slug = $5)
+  AND (COALESCE(cardinality($4::text[]), 0) = 0 OR c.slug = ANY($4::text[]))
+  AND (COALESCE(cardinality($5::text[]), 0) = 0 OR b.slug = ANY($5::text[]))
   AND ($6::bigint IS NULL OR p.price >= $6)
   AND ($7::bigint IS NULL OR p.price <= $7)
+  AND ($8::float8 IS NULL
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = $1 AND pr.average >= $8))
+  AND (NOT $9::boolean
+       OR p.compare_at > p.price
+       OR EXISTS (
+         SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
+           AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published'
 GROUP BY p.in_stock
 `
 
 type FacetInStockPublicParams struct {
-	TenantID     pgtype.UUID `json:"tenant_id"`
-	Q            pgtype.Text `json:"q"`
-	MatchMode    string      `json:"match_mode"`
-	CategorySlug pgtype.Text `json:"category_slug"`
-	BrandSlug    pgtype.Text `json:"brand_slug"`
-	MinPrice     pgtype.Int8 `json:"min_price"`
-	MaxPrice     pgtype.Int8 `json:"max_price"`
+	TenantID      pgtype.UUID   `json:"tenant_id"`
+	Q             pgtype.Text   `json:"q"`
+	MatchMode     string        `json:"match_mode"`
+	CategorySlugs []string      `json:"category_slugs"`
+	BrandSlugs    []string      `json:"brand_slugs"`
+	MinPrice      pgtype.Int8   `json:"min_price"`
+	MaxPrice      pgtype.Int8   `json:"max_price"`
+	MinRating     pgtype.Float8 `json:"min_rating"`
+	OnSale        bool          `json:"on_sale"`
 }
 
 type FacetInStockPublicRow struct {
@@ -250,10 +297,12 @@ func (q *Queries) FacetInStockPublic(ctx context.Context, arg FacetInStockPublic
 		arg.TenantID,
 		arg.Q,
 		arg.MatchMode,
-		arg.CategorySlug,
-		arg.BrandSlug,
+		arg.CategorySlugs,
+		arg.BrandSlugs,
 		arg.MinPrice,
 		arg.MaxPrice,
+		arg.MinRating,
+		arg.OnSale,
 	)
 	if err != nil {
 		return nil, err
@@ -284,22 +333,32 @@ WHERE p.tenant_id = $2
        OR ($4::text = 'fuzzy' AND $3::text <% p.title)
        OR ($4::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', $3)))
-  AND ($5::text IS NULL OR c.slug = $5)
-  AND ($6::text IS NULL OR b.slug = $6)
+  AND (COALESCE(cardinality($5::text[]), 0) = 0 OR c.slug = ANY($5::text[]))
+  AND (COALESCE(cardinality($6::text[]), 0) = 0 OR b.slug = ANY($6::text[]))
   AND ($7::boolean IS NULL OR p.in_stock = $7)
+  AND ($8::float8 IS NULL
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = $2 AND pr.average >= $8))
+  AND (NOT $9::boolean
+       OR p.compare_at > p.price
+       OR EXISTS (
+         SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
+           AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published'
 GROUP BY 1
 ORDER BY 1
 `
 
 type FacetPriceBucketsPublicParams struct {
-	Edges        []int64     `json:"edges"`
-	TenantID     pgtype.UUID `json:"tenant_id"`
-	Q            pgtype.Text `json:"q"`
-	MatchMode    string      `json:"match_mode"`
-	CategorySlug pgtype.Text `json:"category_slug"`
-	BrandSlug    pgtype.Text `json:"brand_slug"`
-	InStock      pgtype.Bool `json:"in_stock"`
+	Edges         []int64       `json:"edges"`
+	TenantID      pgtype.UUID   `json:"tenant_id"`
+	Q             pgtype.Text   `json:"q"`
+	MatchMode     string        `json:"match_mode"`
+	CategorySlugs []string      `json:"category_slugs"`
+	BrandSlugs    []string      `json:"brand_slugs"`
+	InStock       pgtype.Bool   `json:"in_stock"`
+	MinRating     pgtype.Float8 `json:"min_rating"`
+	OnSale        bool          `json:"on_sale"`
 }
 
 type FacetPriceBucketsPublicRow struct {
@@ -314,9 +373,11 @@ func (q *Queries) FacetPriceBucketsPublic(ctx context.Context, arg FacetPriceBuc
 		arg.TenantID,
 		arg.Q,
 		arg.MatchMode,
-		arg.CategorySlug,
-		arg.BrandSlug,
+		arg.CategorySlugs,
+		arg.BrandSlugs,
 		arg.InStock,
+		arg.MinRating,
+		arg.OnSale,
 	)
 	if err != nil {
 		return nil, err
@@ -349,7 +410,7 @@ SELECT id,
        brand_id,
        category_id,
        created_at,
-       COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = products.id), 0)::int AS total_stock
+       (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = products.id)::int AS total_stock
 FROM products
 WHERE slug = $1
   AND products.tenant_id = $2
@@ -446,6 +507,28 @@ func (q *Queries) GetProductForCart(ctx context.Context, arg GetProductForCartPa
 	return i, err
 }
 
+const getPublishedProductID = `-- name: GetPublishedProductID :one
+SELECT id
+FROM products
+WHERE tenant_id = $1
+  AND status = 'published'
+  AND (id = $2::uuid OR ($2::uuid IS NULL AND slug = $3::text))
+`
+
+type GetPublishedProductIDParams struct {
+	TenantID pgtype.UUID `json:"tenant_id"`
+	ID       pgtype.UUID `json:"id"`
+	Slug     string      `json:"slug"`
+}
+
+// A published product of the store by id or slug.
+func (q *Queries) GetPublishedProductID(ctx context.Context, arg GetPublishedProductIDParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getPublishedProductID, arg.TenantID, arg.ID, arg.Slug)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getVariantForCart = `-- name: GetVariantForCart :one
 SELECT v.id,
        v.product_id,
@@ -486,26 +569,45 @@ const listImagesByProduct = `-- name: ListImagesByProduct :many
 SELECT id,
        product_id,
        url,
-       sort_order
+       sort_order,
+       alt_text,
+       width,
+       height,
+       variants
 FROM product_images
 WHERE product_id = $1
 ORDER BY sort_order ASC, id
 `
 
-func (q *Queries) ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]ProductImage, error) {
+type ListImagesByProductRow struct {
+	ID        pgtype.UUID `json:"id"`
+	ProductID pgtype.UUID `json:"product_id"`
+	Url       string      `json:"url"`
+	SortOrder int32       `json:"sort_order"`
+	AltText   string      `json:"alt_text"`
+	Width     pgtype.Int4 `json:"width"`
+	Height    pgtype.Int4 `json:"height"`
+	Variants  []byte      `json:"variants"`
+}
+
+func (q *Queries) ListImagesByProduct(ctx context.Context, productID pgtype.UUID) ([]ListImagesByProductRow, error) {
 	rows, err := q.db.Query(ctx, listImagesByProduct, productID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ProductImage
+	var items []ListImagesByProductRow
 	for rows.Next() {
-		var i ProductImage
+		var i ListImagesByProductRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ProductID,
 			&i.Url,
 			&i.SortOrder,
+			&i.AltText,
+			&i.Width,
+			&i.Height,
+			&i.Variants,
 		); err != nil {
 			return nil, err
 		}
@@ -531,36 +633,40 @@ SELECT p.id,
        c.name AS category_name,
        b.id   AS brand_id,
        b.name AS brand_name,
-       COALESCE(rv.avg_rating, 0)::float8 AS rating,
-       COALESCE(rv.review_count, 0)::int AS review_count,
-       COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id = p.id), 0)::int AS total_stock
+       COALESCE(rv.average, 0)::float8 AS rating,
+       COALESCE(rv.reviews, 0)::int AS review_count,
+       (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = p.id)::int AS total_stock
 FROM products p
 LEFT JOIN brands b ON b.id = p.brand_id AND b.tenant_id = p.tenant_id
 LEFT JOIN categories c ON c.id = p.category_id AND c.tenant_id = p.tenant_id
-LEFT JOIN LATERAL (
-    SELECT AVG(r.rating)::float8 AS avg_rating, COUNT(*)::int AS review_count
-    FROM reviews r
-    WHERE r.product_id = p.id AND r.tenant_id = p.tenant_id
-) rv ON true
+LEFT JOIN product_ratings rv ON rv.product_id = p.id
 LEFT JOIN product_sales ps ON ps.product_id = p.id AND ps.tenant_id = p.tenant_id
 WHERE p.tenant_id = $1
   AND ($2::text IS NULL
        OR ($3::text = 'fuzzy' AND $2::text <% p.title)
        OR ($3::text <> 'fuzzy'
            AND p.search_vector_simple @@ websearch_to_tsquery('simple', $2)))
-  AND ($4::text IS NULL OR c.slug = $4)
-  AND ($5::text IS NULL OR b.slug = $5)
+  AND (COALESCE(cardinality($4::text[]), 0) = 0 OR c.slug = ANY($4::text[]))
+  AND (COALESCE(cardinality($5::text[]), 0) = 0 OR b.slug = ANY($5::text[]))
   AND ($6::bigint IS NULL OR p.price >= $6)
   AND ($7::bigint IS NULL OR p.price <= $7)
   AND ($8::boolean IS NULL OR p.in_stock = $8)
+  AND ($9::float8 IS NULL
+       OR p.id IN (SELECT pr.product_id FROM product_ratings pr WHERE pr.tenant_id = $1 AND pr.average >= $9))
+  AND (NOT $10::boolean
+       OR p.compare_at > p.price
+       OR EXISTS (
+         SELECT 1 FROM flash_sale_items fi JOIN flash_sale_campaigns fc ON fc.id = fi.campaign_id
+         WHERE fi.product_id = p.id AND fc.tenant_id = p.tenant_id AND fc.status IN ('SCHEDULED', 'ACTIVE')
+           AND now() >= fc.starts_at AND now() < fc.ends_at))
   AND p.status = 'published'
-ORDER BY CASE WHEN $9::text = 'price:asc' THEN p.price END ASC,
-         CASE WHEN $9::text = 'price:desc' THEN p.price END DESC,
-         CASE WHEN $9::text = 'title:asc' THEN p.title END ASC,
-         CASE WHEN $9::text = 'title:desc' THEN p.title END DESC,
-         CASE WHEN $9::text = 'popularity:desc' THEN COALESCE(ps.units_sold, 0) END DESC,
-         CASE WHEN $9::text = 'rating:desc' THEN COALESCE(rv.avg_rating, 0) END DESC,
-         CASE WHEN $9::text = 'rating:desc' THEN COALESCE(rv.review_count, 0) END DESC,
+ORDER BY CASE WHEN $11::text = 'price:asc' THEN p.price END ASC,
+         CASE WHEN $11::text = 'price:desc' THEN p.price END DESC,
+         CASE WHEN $11::text = 'title:asc' THEN p.title END ASC,
+         CASE WHEN $11::text = 'title:desc' THEN p.title END DESC,
+         CASE WHEN $11::text = 'popularity:desc' THEN COALESCE(ps.units_sold, 0) END DESC,
+         CASE WHEN $11::text = 'rating:desc' THEN COALESCE(rv.average, 0) END DESC,
+         CASE WHEN $11::text = 'rating:desc' THEN COALESCE(rv.reviews, 0) END DESC,
          CASE
            WHEN $2::text IS NULL THEN NULL
            WHEN $3::text = 'fuzzy' THEN word_similarity($2::text, p.title)::float8
@@ -568,21 +674,23 @@ ORDER BY CASE WHEN $9::text = 'price:asc' THEN p.price END ASC,
          END DESC,
          p.created_at DESC,
          p.id
-LIMIT $11 OFFSET $10
+LIMIT $13 OFFSET $12
 `
 
 type ListProductsPublicParams struct {
-	TenantID     pgtype.UUID `json:"tenant_id"`
-	Q            pgtype.Text `json:"q"`
-	MatchMode    string      `json:"match_mode"`
-	CategorySlug pgtype.Text `json:"category_slug"`
-	BrandSlug    pgtype.Text `json:"brand_slug"`
-	MinPrice     pgtype.Int8 `json:"min_price"`
-	MaxPrice     pgtype.Int8 `json:"max_price"`
-	InStock      pgtype.Bool `json:"in_stock"`
-	Sort         string      `json:"sort"`
-	OffsetValue  int32       `json:"offset_value"`
-	LimitValue   int32       `json:"limit_value"`
+	TenantID      pgtype.UUID   `json:"tenant_id"`
+	Q             pgtype.Text   `json:"q"`
+	MatchMode     string        `json:"match_mode"`
+	CategorySlugs []string      `json:"category_slugs"`
+	BrandSlugs    []string      `json:"brand_slugs"`
+	MinPrice      pgtype.Int8   `json:"min_price"`
+	MaxPrice      pgtype.Int8   `json:"max_price"`
+	InStock       pgtype.Bool   `json:"in_stock"`
+	MinRating     pgtype.Float8 `json:"min_rating"`
+	OnSale        bool          `json:"on_sale"`
+	Sort          string        `json:"sort"`
+	OffsetValue   int32         `json:"offset_value"`
+	LimitValue    int32         `json:"limit_value"`
 }
 
 type ListProductsPublicRow struct {
@@ -609,11 +717,13 @@ func (q *Queries) ListProductsPublic(ctx context.Context, arg ListProductsPublic
 		arg.TenantID,
 		arg.Q,
 		arg.MatchMode,
-		arg.CategorySlug,
-		arg.BrandSlug,
+		arg.CategorySlugs,
+		arg.BrandSlugs,
 		arg.MinPrice,
 		arg.MaxPrice,
 		arg.InStock,
+		arg.MinRating,
+		arg.OnSale,
 		arg.Sort,
 		arg.OffsetValue,
 		arg.LimitValue,
@@ -662,8 +772,12 @@ SELECT p.id,
        p.in_stock,
        p.thumbnail,
        p.badges,
-       p.created_at
+       p.created_at,
+       COALESCE(pr.average, 0)::float8 AS rating,
+       COALESCE(pr.reviews, 0)::int AS review_count,
+       (SELECT LEAST(COALESCE(SUM(stock), 0), 2147483647) FROM product_variants WHERE product_id = p.id)::int AS total_stock
 FROM products p
+LEFT JOIN product_ratings pr ON pr.product_id = p.id
 WHERE p.category_id = $1
   AND p.slug <> $2
   AND p.tenant_id = $3
@@ -679,15 +793,18 @@ type ListRelatedByCategoryParams struct {
 }
 
 type ListRelatedByCategoryRow struct {
-	ID        pgtype.UUID        `json:"id"`
-	Title     string             `json:"title"`
-	Slug      string             `json:"slug"`
-	Price     int64              `json:"price"`
-	CompareAt pgtype.Int8        `json:"compare_at"`
-	InStock   bool               `json:"in_stock"`
-	Thumbnail pgtype.Text        `json:"thumbnail"`
-	Badges    []string           `json:"badges"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID          pgtype.UUID        `json:"id"`
+	Title       string             `json:"title"`
+	Slug        string             `json:"slug"`
+	Price       int64              `json:"price"`
+	CompareAt   pgtype.Int8        `json:"compare_at"`
+	InStock     bool               `json:"in_stock"`
+	Thumbnail   pgtype.Text        `json:"thumbnail"`
+	Badges      []string           `json:"badges"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	Rating      float64            `json:"rating"`
+	ReviewCount int32              `json:"review_count"`
+	TotalStock  int32              `json:"total_stock"`
 }
 
 func (q *Queries) ListRelatedByCategory(ctx context.Context, arg ListRelatedByCategoryParams) ([]ListRelatedByCategoryRow, error) {
@@ -709,6 +826,9 @@ func (q *Queries) ListRelatedByCategory(ctx context.Context, arg ListRelatedByCa
 			&i.Thumbnail,
 			&i.Badges,
 			&i.CreatedAt,
+			&i.Rating,
+			&i.ReviewCount,
+			&i.TotalStock,
 		); err != nil {
 			return nil, err
 		}
@@ -762,7 +882,8 @@ SELECT id,
        price,
        stock,
        attributes,
-       tenant_id
+       tenant_id,
+       weight_gram
 FROM product_variants
 WHERE product_id = $1
 ORDER BY sku NULLS LAST, id
@@ -785,6 +906,7 @@ func (q *Queries) ListVariantsByProduct(ctx context.Context, productID pgtype.UU
 			&i.Stock,
 			&i.Attributes,
 			&i.TenantID,
+			&i.WeightGram,
 		); err != nil {
 			return nil, err
 		}

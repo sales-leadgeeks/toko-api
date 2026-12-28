@@ -33,6 +33,34 @@ func (q *Queries) CountAlertSubscriptionsForUser(ctx context.Context, arg CountA
 	return count, err
 }
 
+const countOtherAlertSubscriptions = `-- name: CountOtherAlertSubscriptions :one
+SELECT COUNT(*) FROM product_alert_subscriptions s
+WHERE s.tenant_id = $1 AND s.user_id = $2
+  AND NOT (s.product_id = $3 AND s.variant_id IS NOT DISTINCT FROM $4::uuid AND s.alert_type = $5)
+`
+
+type CountOtherAlertSubscriptionsParams struct {
+	TenantID  pgtype.UUID `json:"tenant_id"`
+	UserID    pgtype.UUID `json:"user_id"`
+	ProductID pgtype.UUID `json:"product_id"`
+	VariantID pgtype.UUID `json:"variant_id"`
+	AlertType string      `json:"alert_type"`
+}
+
+// Those a customer has besides the one for this target, which can be armed again.
+func (q *Queries) CountOtherAlertSubscriptions(ctx context.Context, arg CountOtherAlertSubscriptionsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOtherAlertSubscriptions,
+		arg.TenantID,
+		arg.UserID,
+		arg.ProductID,
+		arg.VariantID,
+		arg.AlertType,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteAlertSubscription = `-- name: DeleteAlertSubscription :execrows
 DELETE FROM product_alert_subscriptions
 WHERE id = $1
@@ -93,6 +121,7 @@ FROM products p
 LEFT JOIN product_variants v ON v.id = $1::uuid AND v.product_id = p.id
 WHERE p.id = $2
   AND p.tenant_id = $3
+  AND p.status = 'published'
 `
 
 type GetAlertTargetParams struct {
@@ -369,17 +398,19 @@ SELECT s.id,
        s.user_id,
        s.product_id,
        s.variant_id,
-       u.email AS user_email,
+       -- Anybody can open a store and register a stranger's address there. Mail about
+       -- products of such a store needs a confirmed address; the app shows the alert.
+       (CASE WHEN u.email_verified_at IS NULL AND s.tenant_id IS DISTINCT FROM $1 THEN '' ELSE u.email END)::text AS user_email,
        u.name AS user_name,
        p.title AS product_title,
        p.slug AS product_slug,
        (CASE WHEN s.variant_id IS NULL THEN p.price ELSE v.price END)::bigint AS current_price
 FROM product_alert_subscriptions s
 JOIN users u ON u.id = s.user_id
-JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id
+JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id AND p.status = 'published' -- the link leads there
 LEFT JOIN product_variants v ON v.id = s.variant_id AND v.product_id = s.product_id
-WHERE s.tenant_id = $1
-  AND s.product_id = $2
+WHERE s.tenant_id = $2
+  AND s.product_id = $3
   AND s.alert_type = 'BACK_IN_STOCK'
   AND s.notified_at IS NULL
   AND (
@@ -387,11 +418,12 @@ WHERE s.tenant_id = $1
      OR (s.variant_id IS NULL AND p.in_stock)
   )
 ORDER BY s.created_at, s.id
-LIMIT $3
+LIMIT $4
 FOR UPDATE OF s SKIP LOCKED
 `
 
 type ListPendingBackInStockSubscriptionsParams struct {
+	Home      pgtype.UUID `json:"home"`
 	TenantID  pgtype.UUID `json:"tenant_id"`
 	ProductID pgtype.UUID `json:"product_id"`
 	MaxRows   int32       `json:"max_rows"`
@@ -418,7 +450,12 @@ type ListPendingBackInStockSubscriptionsRow struct {
 // stock > 0 (products.in_stock is not consulted); a product-level line needs
 // products.in_stock.
 func (q *Queries) ListPendingBackInStockSubscriptions(ctx context.Context, arg ListPendingBackInStockSubscriptionsParams) ([]ListPendingBackInStockSubscriptionsRow, error) {
-	rows, err := q.db.Query(ctx, listPendingBackInStockSubscriptions, arg.TenantID, arg.ProductID, arg.MaxRows)
+	rows, err := q.db.Query(ctx, listPendingBackInStockSubscriptions,
+		arg.Home,
+		arg.TenantID,
+		arg.ProductID,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -455,27 +492,30 @@ SELECT s.id,
        s.product_id,
        s.variant_id,
        s.price_at_subscribe,
-       u.email AS user_email,
+       -- Anybody can open a store and register a stranger's address there. Mail about
+       -- products of such a store needs a confirmed address; the app shows the alert.
+       (CASE WHEN u.email_verified_at IS NULL AND s.tenant_id IS DISTINCT FROM $1 THEN '' ELSE u.email END)::text AS user_email,
        u.name AS user_name,
        p.title AS product_title,
        p.slug AS product_slug,
        (CASE WHEN s.variant_id IS NULL THEN p.price ELSE v.price END)::bigint AS current_price
 FROM product_alert_subscriptions s
 JOIN users u ON u.id = s.user_id
-JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id
+JOIN products p ON p.id = s.product_id AND p.tenant_id = s.tenant_id AND p.status = 'published' -- the link leads there
 LEFT JOIN product_variants v ON v.id = s.variant_id AND v.product_id = s.product_id
-WHERE s.tenant_id = $1
-  AND s.product_id = $2
+WHERE s.tenant_id = $2
+  AND s.product_id = $3
   AND s.alert_type = 'PRICE_DROP'
   AND s.notified_at IS NULL
   AND s.price_at_subscribe IS NOT NULL
   AND (CASE WHEN s.variant_id IS NULL THEN p.price ELSE v.price END) < s.price_at_subscribe
 ORDER BY s.created_at, s.id
-LIMIT $3
+LIMIT $4
 FOR UPDATE OF s SKIP LOCKED
 `
 
 type ListPendingPriceDropSubscriptionsParams struct {
+	Home      pgtype.UUID `json:"home"`
 	TenantID  pgtype.UUID `json:"tenant_id"`
 	ProductID pgtype.UUID `json:"product_id"`
 	MaxRows   int32       `json:"max_rows"`
@@ -498,7 +538,12 @@ type ListPendingPriceDropSubscriptionsRow struct {
 // Returns ONLY actionable rows (current effective price below the price at
 // subscribe time); see ListPendingBackInStockSubscriptions for why.
 func (q *Queries) ListPendingPriceDropSubscriptions(ctx context.Context, arg ListPendingPriceDropSubscriptionsParams) ([]ListPendingPriceDropSubscriptionsRow, error) {
-	rows, err := q.db.Query(ctx, listPendingPriceDropSubscriptions, arg.TenantID, arg.ProductID, arg.MaxRows)
+	rows, err := q.db.Query(ctx, listPendingPriceDropSubscriptions,
+		arg.Home,
+		arg.TenantID,
+		arg.ProductID,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}

@@ -29,9 +29,12 @@ func TestServiceParseAccessTokenSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign access token: %v", err)
 	}
-	subject, err := svc.ParseAccessToken(token)
+	subject, issued, err := svc.ParseAccessToken(token)
 	if err != nil {
 		t.Fatalf("parse access token: %v", err)
+	}
+	if !issued.Equal(fixed.Truncate(time.Second)) {
+		t.Fatalf("issued at %s, want %s", issued, fixed)
 	}
 	if subject != "user-id" {
 		t.Fatalf("unexpected subject: %s", subject)
@@ -70,7 +73,7 @@ func TestServiceParseAccessTokenRejectsAlgorithmMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign token: %v", err)
 	}
-	if _, err := svc.ParseAccessToken(string(signed)); err == nil {
+	if _, _, err := svc.ParseAccessToken(string(signed)); err == nil {
 		t.Fatal("expected algorithm mismatch error")
 	}
 }

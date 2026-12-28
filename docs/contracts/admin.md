@@ -1,41 +1,28 @@
 # Admin Endpoints
 
-> **Last Updated:** 2026-10-25
+> **Last Updated:** 2026-12-27
 
-All admin endpoints require a bearer token, a resolved tenant (`X-Tenant-ID` or
-subdomain), an ACTIVE membership in that tenant with a **staff role**, and the
-endpoint's **permission** (see [Permissions per endpoint](#permissions-per-endpoint)
-and [auth.md 1.12](auth.md#112-roles--permissions)). A missing permission
-returns `403 FORBIDDEN` with `details.required` naming it:
+All admin endpoints need a bearer token, the store in `X-Tenant-ID`, an ACTIVE membership in that store with a **staff
+role**, and the **permission** of the endpoint ([list](#permissions-per-endpoint),
+[roles](auth.md#112-roles--permissions)). Without the permission the answer is `403 FORBIDDEN`, and
+`details.required` names it:
 
 ```json
 { "error": { "code": "FORBIDDEN", "message": "insufficient permissions", "details": { "required": "orders:write" } } }
 ```
 
-`details.required` is `"staff"` for a member whose role is `customer` and
-`"platform-admin"` for the platform-global endpoints. Reading, changing or
-deleting a resource of another tenant by id or code returns `404`, never `403`,
-a product cannot reference another tenant's brand or category, and a category
-cannot have another tenant's category as `parentId` (`400`).
+`details.required` is `"staff"` for a member whose role is `customer`, and `"platform-admin"` for the endpoints that
+belong to the whole server. A resource of another store is `404`, never `403`, and a product or category cannot
+refer to a brand or category of another store (`400`).
 
-Voucher codes, product slugs, category slugs, brand names and slugs, and
-variant SKUs are unique **per tenant** (decision: per-tenant uniqueness,
-migrations 000057–000070; see ADR-011, Consequences). Two tenants may use the
-same value. A `409 CONFLICT` on create or rename therefore only ever means that
-another resource of the **same** tenant already uses the value, and its message
-never names or describes another tenant's data. Every lookup by code or slug
-(voucher preview, apply, checkout pricing, payment settlement, catalog reads,
-CSV import) resolves within the request's tenant only.
+Voucher codes, product slugs, category slugs, brand names and slugs, and variant SKUs are unique in one store. A
+`409 CONFLICT` always means that this store already uses the value.
 
-Every `/api/v1/admin/*` request from an ACTIVE member of the tenant is audited
-with `resource_type = "admin"`, the route, actor and final status, including
-requests denied with `403 FORBIDDEN` (staff, platform-admin or permission
-denials, for example a customer probing `/admin`). Requests rejected before
-that (`401 UNAUTHORIZED`, `403 TENANT_FORBIDDEN`) are not audited. Mutations are
-never dropped by audit sampling (only GET/HEAD/OPTIONS can be sampled); staff
-changes also record `metadata.targetUserId`, `email`, `previousRole` and
-`newRole`. `/api/v1/analytics/*` requests are audited the same way with
-`resource_type = "analytics"`.
+Every request of an active member to `/api/v1/admin/*` is written to the audit log with its route, user and
+status, also when it is refused with `403 FORBIDDEN`. Requests with `401 UNAUTHORIZED` or `403 TENANT_FORBIDDEN` are not. Reads can be sampled
+(`AUDIT_SAMPLING_RATE`), changes never are.
+
+All error tables below leave out the errors of every endpoint ([README](README.md#common-error-codes)).
 
 Dashboard overview, order stats and the reports (`/api/v1/admin/analytics/overview`, `/api/v1/admin/orders/stats`, `/api/v1/admin/reports/*`, including CSV export and the revenue rule) are documented in [Analytics](analytics.md).
 
@@ -50,8 +37,8 @@ Returns a paginated list of flash sale campaigns with their items.
 
 **Query parameters:**
 
-- `page` — page number (default: 1)
-- `limit` — page size, capped at `100` (default: 20)
+- `page`: page number (default: 1)
+- `limit`: page size, capped at `100` (default: 20)
 
 **Response:** `200 OK`
 
@@ -63,6 +50,7 @@ Returns a paginated list of flash sale campaigns with their items.
       "name": "Summer Flash Sale",
       "slug": "summer-flash-sale",
       "status": "ACTIVE",
+      "phase": "live",
       "startsAt": "2025-12-01T00:00:00Z",
       "endsAt": "2025-12-05T23:59:59Z",
       "createdAt": "2025-12-01T00:00:00Z",
@@ -94,17 +82,18 @@ Returns a paginated list of flash sale campaigns with their items.
 
 **Campaign status values:**
 
-- `DRAFT` — not yet published
-- `SCHEDULED` — scheduled for future start
-- `ACTIVE` — currently running
-- `ENDED` — campaign has ended
+- `DRAFT`: not visible to customers
+- `SCHEDULED`, `ACTIVE`: published. The times decide: the sale runs from `startsAt` to `endsAt` with either status
+- `ENDED`: ended by staff
+
+`phase` tells where the campaign stands now: `draft`, `upcoming`, `live` or `ended`.
 
 **Item fields:**
 
-- `stock` — remaining available stock (stockLimit - soldCount, or total variant stock if no limit)
-- `stockLimit` — optional per-campaign stock cap (nullable)
-- `soldCount` — number of units sold in this campaign
-- `discountBps` — discount in basis points (e.g., 2000 = 20%)
+- `stock`: remaining available stock (stockLimit - soldCount, or total variant stock if no limit)
+- `stockLimit`: optional per-campaign stock cap (nullable)
+- `soldCount`: number of units sold in this campaign
+- `discountBps`: discount in basis points (e.g., 2000 = 20%)
 
 Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `INTERNAL`.
 
@@ -121,7 +110,7 @@ Returns a single flash sale campaign with all its items.
 
 **Path parameter:**
 
-- `id` — campaign UUID
+- `id`: campaign UUID
 
 **Response:** `200 OK`
 
@@ -132,6 +121,7 @@ Returns a single flash sale campaign with all its items.
     "name": "Summer Flash Sale",
     "slug": "summer-flash-sale",
     "status": "ACTIVE",
+    "phase": "live",
     "startsAt": "2025-12-01T00:00:00Z",
     "endsAt": "2025-12-05T23:59:59Z",
     "createdAt": "2025-12-01T00:00:00Z",
@@ -189,30 +179,19 @@ Creates a new flash sale campaign with product items.
 }
 ```
 
-- `name` — required, campaign name
-- `slug` — required, unique URL-friendly identifier
-- `startsAt` / `endsAt` — required, ISO 8601 timestamps
-- `items` — required array of product items
-  - `productId` — required, product UUID
-  - `salePrice` — required, sale price in IDR
-  - `stockLimit` — optional, per-campaign stock cap, integer >= 1; `null` or absent means unlimited (product variant stock applies). `0` is rejected with `400`.
+- `name`: required, campaign name
+- `slug`: required, unique in the store
+- `status`: optional, `DRAFT` by default
+- `startsAt` / `endsAt`: required, RFC 3339 with a timezone
+- `items`: required array of product items
+  - `productId`: required, product UUID
+  - `salePrice`: required, sale price in IDR
+  - `stockLimit`: optional, per-campaign stock cap, integer >= 1; `null` or absent means unlimited (product variant stock applies). `0` is rejected with `400`.
 
 **Response:** `201 Created`
 
 ```json
-{
-  "data": {
-    "id": "campaign-uuid",
-    "name": "Summer Flash Sale",
-    "slug": "summer-flash-sale",
-    "status": "DRAFT",
-    "startsAt": "2025-12-01T00:00:00Z",
-    "endsAt": "2025-12-05T23:59:59Z",
-    "createdAt": "2025-12-01T00:00:00Z",
-    "updatedAt": "2025-12-01T00:00:00Z",
-    "items": [...]
-  }
-}
+{ "data": { "id": "campaign-uuid" } }
 ```
 
 Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `CONFLICT` (duplicate slug), `INTERNAL`.
@@ -227,7 +206,7 @@ Content-Type: application/json
 Authorization: Bearer <admin_token>
 ```
 
-Updates a flash sale campaign. All fields are optional (absent = unchanged, at least one is required), so a bare `{ "status": "ENDED" }` body still works. The update is applied in a single transaction, scoped to the caller's tenant.
+Updates a flash sale campaign. All fields are optional (absent = unchanged, at least one is required), so `{ "status": "ENDED" }` is enough to end it. The update is applied in a single transaction, scoped to the caller's tenant.
 
 **Request:**
 
@@ -252,16 +231,16 @@ Updates a flash sale campaign. All fields are optional (absent = unchanged, at l
 
 Rules:
 
-- `name`, `slug` — optional, non-empty when present.
-- `status` — optional, one of `DRAFT`, `SCHEDULED`, `ACTIVE`, `ENDED` (any transition is allowed; an empty string is rejected). `SCHEDULED` and `ACTIVE` require the resulting `endsAt` to be in the future. `ENDED` campaigns can still be edited and rescheduled.
-- `startsAt`, `endsAt` — optional, **RFC 3339 with a timezone** (e.g. `2025-12-01T00:00:00Z`, `2025-12-10T23:59:59+07:00`). Values without a timezone (e.g. `2025-12-01T00:00`) are rejected with `400`. The resulting `endsAt` must be after `startsAt`.
-- `items` — optional; when present it is a **full replacement** keyed by item `id`:
+- `name`, `slug`: optional, non-empty when present.
+- `status`: optional, one of `DRAFT`, `SCHEDULED`, `ACTIVE`, `ENDED` (any transition is allowed; an empty string is rejected). `SCHEDULED` and `ACTIVE` require the resulting `endsAt` to be in the future. `ENDED` campaigns can still be edited and rescheduled.
+- `startsAt`, `endsAt`: optional, **RFC 3339 with a timezone** (e.g. `2025-12-01T00:00:00Z`, `2025-12-10T23:59:59+07:00`). Values without a timezone (e.g. `2025-12-01T00:00`) are rejected with `400`. The resulting `endsAt` must be after `startsAt`.
+- `items`: optional; when present it is a **full replacement** keyed by item `id`:
   - an entry with `id` updates that existing item (the `id` must belong to this campaign);
   - an entry without `id` adds a new item;
   - existing items missing from the list are removed.
   - At least one item is required (`items: []` is rejected). `productId` values must be unique within the request and must belong to the caller's tenant.
-- `salePrice` — integer >= 0 and **lower than the product's current price**.
-- `stockLimit` — `null` = unlimited; for an entry with `id`, an absent key keeps the item's current limit; for a new entry absent = unlimited. An integer must be >= 1 and >= the item's `soldCount`; `0` is rejected with `400`.
+- `salePrice`: integer >= 0 and **lower than the product's current price**.
+- `stockLimit`: `null` = unlimited; for an entry with `id`, an absent key keeps the item's current limit; for a new entry absent = unlimited. An integer must be >= 1 and >= the item's `soldCount`; `0` is rejected with `400`.
 - Items with sales (`soldCount > 0`) cannot be removed (`409`) or re-pointed to another product (`400`). Their `salePrice` can change, which affects future carts only.
 - Products cannot be swapped between two existing items in one request (`400`); remove one item and add it again. Moving an item to a product freed by another item in the same request is allowed.
 - Removing an item without sales also discards its released reservation history (`RELEASED` rows of abandoned checkouts). Items with active (`RESERVED`) or committed reservations cannot be removed.
@@ -276,6 +255,7 @@ Rules:
     "name": "Updated Summer Sale",
     "slug": "updated-summer-sale",
     "status": "ACTIVE",
+    "phase": "upcoming",
     "startsAt": "2025-12-01T00:00:00Z",
     "endsAt": "2025-12-10T16:59:59Z",
     "createdAt": "2025-11-01T08:00:00Z",
@@ -301,9 +281,9 @@ Rules:
 
 **Errors:**
 
-- `400 BAD_REQUEST` — invalid payload, non-RFC 3339 timestamps, no updatable fields, invalid status, bad date range, empty `items`, duplicate `productId`/`id`, unknown item `id`, product not found in this tenant, `salePrice` not lower than the product price, `stockLimit` below 1 or `soldCount`, product change on an item with sales, product swap.
-- `404 NOT_FOUND` — campaign does not exist for this tenant.
-- `409 CONFLICT` — slug already used in this tenant; product already in this campaign; removing an item that has sales or active reservations (`details.itemId`); campaign busy (lock timeout or deadlock), retry.
+- `400 BAD_REQUEST`: invalid payload, non-RFC 3339 timestamps, no updatable fields, invalid status, bad date range, empty `items`, duplicate `productId`/`id`, unknown item `id`, product not found in this tenant, `salePrice` not lower than the product price, `stockLimit` below 1 or `soldCount`, product change on an item with sales, product swap.
+- `404 NOT_FOUND`: campaign does not exist for this tenant.
+- `409 CONFLICT`: slug already used in this tenant; product already in this campaign; removing an item that has sales or active reservations (`details.itemId`); campaign busy (lock timeout or deadlock), retry.
 - Also `UNAUTHORIZED`, `FORBIDDEN`, `INTERNAL`.
 
 ---
@@ -339,17 +319,17 @@ Creates a new voucher rule.
 }
 ```
 
-- `code` — required, unique voucher code
-- `kind` — required, either `fixed_amount` or `percent`
-- `value` — discount value in IDR (used when `kind` is `fixed_amount`)
-- `percentBps` — basis points (e.g. `2000` = 20%) when `kind` is `percent`
-- `minSpend` — minimum cart total to apply the voucher
-- `usageLimit` — global usage cap (optional)
-- `perUserLimit` — usage cap per user (optional)
-- `validFrom` / `validTo` — ISO 8601 timestamps (optional)
-- `productIds`, `categoryIds`, `brandIds` — restriction lists (optional)
-- `combinable` — whether the voucher can be combined with others (default `false`)
-- `priority` — evaluation priority (optional, server default applies if omitted)
+- `code`: required, unique in the store. Capital and small letters are different; use capitals only (see 6.47)
+- `kind`: `fixed_amount` (default) or `percent`
+- `value`: discount value in IDR; must be above `0` when `kind` is `fixed_amount`, unused for `percent`
+- `percentBps`: basis points (e.g. `2000` = 20%); must be from `1` to `10000` when `kind` is `percent`
+- `minSpend`: minimum cart total to apply the voucher
+- `usageLimit`: how often it can be used in all (optional; no limit without it)
+- `perUserLimit`: how often one customer can use it (optional; `VOUCHER_PER_USER_LIMIT_DEFAULT` (1) without it, `0` means no limit)
+- `validFrom` / `validTo`: RFC 3339 (optional)
+- `productIds`, `categoryIds`, `brandIds`: restriction lists (optional)
+- `combinable`: stored, but without effect: a cart has one voucher
+- `priority`: order in `GET /vouchers` (optional, `VOUCHER_DEFAULT_PRIORITY` (100) without it)
 
 **Response:** `201 Created`
 
@@ -379,7 +359,22 @@ Creates a new voucher rule.
 }
 ```
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `CONFLICT` (this tenant already has a voucher with this code; codes are unique per tenant, so another tenant's codes never conflict), `INTERNAL`.
+An unusable discount returns `400 VALIDATION_ERROR` and names the field to correct:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "percentBps must be from 1 to 10000 for a percent voucher",
+    "details": { "field": "percentBps" }
+  }
+}
+```
+
+`details.field` is `percentBps` for a `percent` voucher and `value` for a `fixed_amount` one. Other
+invalid input (malformed body, missing `code`, unknown `kind`, invalid ids) returns `400 BAD_REQUEST`.
+
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `VALIDATION_ERROR`, `CONFLICT` (this tenant already has a voucher with this code; codes are unique per tenant, so another tenant's codes never conflict), `INTERNAL`.
 
 ---
 
@@ -391,7 +386,7 @@ Content-Type: application/json
 Authorization: Bearer <admin_token>
 ```
 
-Updates the voucher identified by its `code`. The request body uses the same shape as creation.
+Replaces the voucher identified by its `code`. The request body uses the same shape as creation: a field that is left out gets the same default as on create, except `productIds`, `categoryIds` and `brandIds`, which stay (an empty list removes the restriction), and the discount is validated as in 6.5 (`400 VALIDATION_ERROR` with `details.field`). The body needs a `code` too, but the one in the path counts; it cannot be changed.
 
 **Response:** `200 OK`
 
@@ -401,7 +396,7 @@ Updates the voucher identified by its `code`. The request body uses the same sha
 }
 ```
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_FOUND`, `INTERNAL`.
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `VALIDATION_ERROR`, `NOT_FOUND`, `INTERNAL`.
 
 ---
 
@@ -433,10 +428,10 @@ Dry-run evaluation of a voucher for a given cart context without persisting stat
 }
 ```
 
-- `code` — required
-- `cartTotal` — required, cart total in IDR
-- `userId` — optional, used for per-user limit checks
-- `items` — required, at least one valid item with `subtotal > 0`
+- `code`: required
+- `cartTotal`: required, cart total in IDR
+- `userId`: optional, used for per-user limit checks
+- `items`: required, at least one valid item with `subtotal > 0`
 
 **Response:** `200 OK`
 
@@ -450,7 +445,7 @@ Dry-run evaluation of a voucher for a given cart context without persisting stat
 }
 ```
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_ELIGIBLE` (voucher cannot be applied), `INTERNAL`.
+`400 NOT_ELIGIBLE` when the voucher does not apply (`message` says why), `404 NOT_FOUND` for an unknown code.
 
 ---
 
@@ -484,7 +479,7 @@ Advances the order status using state-machine validation. The `{id}` path parame
 
 - `PENDING_PAYMENT` → `CANCELLED` (to mark a pending order paid, use 6.8a, which also settles stock)
 - `PAID` → `PACKED`, `CANCELLED`
-- `PACKED` → `SHIPPED`
+- `PACKED` → `SHIPPED`, and `CANCELLED` once the payment was refunded in full or taken back by the provider
 - `SHIPPED` → `OUT_FOR_DELIVERY`
 - `OUT_FOR_DELIVERY` → `DELIVERED`
 
@@ -495,7 +490,8 @@ The order must belong to the admin's tenant; an order of another tenant is repor
 **Cancellation:**
 
 - `PENDING_PAYMENT` → `CANCELLED` runs in one transaction under the order row lock (lock order: order, payments, reservations): `PENDING` payments become `EXPIRED`, still-`RESERVED` inventory reservations become `RELEASED` and their stock is returned, the flash-sale quota is released, and the order is cancelled. If the order left `PENDING_PAYMENT` before its row was locked (paid or expired concurrently), nothing is written and the response is `409 ORDER_STATUS_CHANGED`.
-- `PAID` → `CANCELLED` only changes the order status. Committed stock is not restocked and no refund is issued: refund and restock are manual.
+- `PAID` → `CANCELLED` runs in one transaction with the same locks: the order is cancelled, its `COMMITTED` reservations become `RELEASED` and their stock is returned, its flash-sale quota is released, and intents that are still `PENDING` become `EXPIRED`. If the order left `PAID` before its row was locked (packed or cancelled concurrently), nothing is written and the response is `409 ORDER_STATUS_CHANGED`. Stock and quota are returned exactly once.
+- Cancelling a paid order **never calls the payment provider**. The captured payment stays `PAID` and appears in [6.35](#635-payments-needing-refund) with the amount still to be refunded, and `toko_payment_refund_needed_total{provider,reason="order_cancelled"}` is incremented (alert `PaymentRefundNeeded`). Refund the customer at the provider, then record it with [6.36](#636-mark-payment-refunded). A payment that was already fully refunded is not listed. The voucher usage of a paid order is kept.
 - Both emit the `order.canceled` event after the change is committed, with payload `{orderId, tenantId, status: "CANCELLED", userId?, email?, source: "admin"}`.
 
 `EXPIRED` is a system-only terminal status (set by the worker when the payment deadline passed, or
@@ -507,7 +503,20 @@ whose `paymentStatus` is `PAID` received a late payment and needs a manual refun
 
 **Response:** `204 No Content`
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `MISSING_TENANT`, `NOT_FOUND` (unknown order or another tenant's order), `INVALID_STATE` (transition not allowed), `ORDER_STATUS_CHANGED` (409, the order left `PENDING_PAYMENT` during cancellation), `INTERNAL`.
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `MISSING_TENANT`, `NOT_FOUND` (unknown order or another tenant's order), `INVALID_STATE` (transition not allowed), `ORDER_STATUS_CHANGED` (409, the order's status changed during cancellation; reload and retry), `ORDER_REFUNDED` and `PAYMENT_REVERSED` (409, an order that was refunded in full, or whose payment the provider took back, cannot be packed or shipped; cancel it. `PACKED` can become `CANCELLED` only then), `REFUND_IN_PROGRESS` (409, a refund of the order is not finished, so it is not packed or shipped yet), `INTERNAL`.
+
+---
+
+## 6.37 Payment Proofs
+
+| Endpoint | Answer |
+|---|---|
+| `GET /api/v1/admin/orders/{id}/payment-proofs` | `{"data": [{"id", "filename", "contentType", "size", "createdAt"}]}`, oldest first |
+| `GET /api/v1/admin/orders/{id}/payment-proofs/{proofId}` | the file, as an attachment |
+
+Permission `orders:read`. The files need the bearer token, so load them with `fetch`
+and show a blob URL; an `<img src>` to the API does not work. An order or proof of
+another store answers `404 NOT_FOUND`.
 
 ---
 
@@ -521,8 +530,10 @@ Authorization: Bearer <admin_token>
 
 Marks a `PENDING_PAYMENT` order as paid after an admin has verified a manual bank transfer
 (usually from the customer's uploaded payment proof). It settles the order exactly like a provider
-`PAID` callback, under the order row lock: the latest payment becomes `PAID` (a `manual` payment is
-created when the order has none) with a `payment_events` row
+`PAID` callback, under the order row lock: a payment of the provider `manual` is recorded as `PAID` and
+the open payment links of the order are closed. With `"method": "gateway"` the provider's own payment
+becomes `PAID` instead, for money the provider has although its callback is missing. When one of the
+order's payments is already `PAID`, that one is used and no second capture is recorded. There is a `payment_events` row
 `{source: "admin", reason: "manual_confirmation", actorId, note}`, the order moves
 `PENDING_PAYMENT` → `PAID` through the status guard, reservations and flash-sale quota are
 committed, the voucher is settled and `order.paid` is emitted (customer email, in-app
@@ -536,7 +547,12 @@ audit-logged like other admin routes. Only orders of the caller's tenant can be 
 { "note": "BCA transfer verified, ref 123456" }
 ```
 
-- `note` — optional, at most 500 characters, stored on the payment event.
+- `note`: optional, at most 500 characters, stored on the payment event.
+- `method`: optional, `transfer` (default) or `gateway`. It decides how a refund goes: money that came by transfer is
+  returned by hand and recorded with `method: "manual"`, the rest goes through the provider.
+- `paymentId`: with `gateway`, the payment that was paid. Required when the order has several at the provider: without it
+  the answer is `409 PAYMENT_AMBIGUOUS` with `details.payments` (`paymentId`, `provider`, `reference`, `status`,
+  `createdAt`).
 
 **Response:** `200 OK`
 
@@ -553,24 +569,13 @@ audit-logged like other admin routes. Only orders of the caller's tenant can be 
 
 **Errors:**
 
-- `400 BAD_REQUEST` — invalid order id or malformed JSON; `400 VALIDATION_ERROR` — note too long;
-  `400 TENANT_REQUIRED` — no tenant resolved.
-- `404 NOT_FOUND` — order does not exist or belongs to another tenant.
-- `409 INVALID_STATE` — the order is not `PENDING_PAYMENT` (e.g. already `PAID`, `CANCELLED` or
-  `EXPIRED`; expired orders have had their stock released and cannot be revived), or the latest
-  payment was refunded.
+- `400 BAD_REQUEST`: invalid order id or malformed JSON; `400 VALIDATION_ERROR`: note too long or an unknown `method`;
+  `400 TENANT_REQUIRED`: no tenant resolved.
+- `404 NOT_FOUND`: order does not exist or belongs to another tenant.
+- `409 INVALID_STATE`: the order is not `PENDING_PAYMENT` (e.g. already `PAID`, `CANCELLED` or
+  `EXPIRED`; expired orders have had their stock released and cannot be revived), the latest
+  payment was refunded, or a payment of the order was partially refunded.
 - `401 UNAUTHORIZED`, `403 FORBIDDEN`, `500 INTERNAL`.
-
----
-
-## 6.8b Order Stats and Analytics Overview
-
-`GET /api/v1/admin/orders/stats` and `GET /api/v1/admin/analytics/overview` gain
-`"expiredOrders": <int>` (orders in `EXPIRED`). `cancelledOrders` no longer includes
-provider-expired orders (those are now `EXPIRED`). `totalRevenue`, `averageOrderValue` and the
-top-products figures exclude `CANCELLED` and `EXPIRED` orders (`totalOrders` and the per-status
-counts still include them). Before this release `totalRevenue` and `averageOrderValue` summed
-every status, so the values drop for tenants with cancelled orders.
 
 ---
 
@@ -582,7 +587,8 @@ Content-Type: application/json
 Authorization: Bearer <admin_token>
 ```
 
-Registers courier and tracking data for an order. The `{id}` path parameter is the order UUID.
+Registers the parcel of an order that is `PAID` or `PACKED`, and moves a paid order to `PACKED` in the same transaction.
+Both fields are optional.
 
 **Request:**
 
@@ -600,17 +606,17 @@ Registers courier and tracking data for an order. The `{id}` path parameter is t
   "data": {
     "id": "shipment-uuid",
     "orderId": "order-uuid",
-    "status": "pending",
+    "status": "PENDING",
     "courier": "jne",
     "trackingNumber": "JP1234567890",
-    "lastStatus": null,
-    "lastEventAt": null,
+    "lastStatus": "PENDING",
+    "lastEventAt": "2026-03-01T03:00:00Z",
     "events": []
   }
 }
 ```
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_FOUND`, `INVALID_STATE` (order not eligible), `ALREADY_EXISTS`, `INTERNAL`.
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_FOUND`, `INVALID_STATE` (order not eligible), `ALREADY_EXISTS`, `ORDER_REFUNDED` and `PAYMENT_REVERSED` (refunded in full, or the provider took the payment back: cancel it instead), `REFUND_IN_PROGRESS` (a refund of the order is not finished), `INTERNAL`.
 
 ---
 
@@ -634,13 +640,14 @@ that tenant's domain events (see [Webhooks](webhooks.md)).
   "url": "https://partner.example.com/webhooks",
   "secret": "webhook-secret",
   "active": true,
-  "topics": ["order.paid", "order.shipped"]
+  "topics": ["order.paid", "shipment.shipped"]
 }
 ```
 
-- `name`, `url`, `secret` — required
-- `active` — optional, defaults to `true`
-- `topics` — optional array of topic strings; empty means all topics (except `alert.back_in_stock` / `alert.price_drop`, which are never delivered to webhooks; see [Product Alerts](alerts.md))
+- `name`, `url`, `secret`: required
+- `active`: optional, defaults to `true`
+- `url`: https; http only for localhost
+- `topics`: optional array of [topics](webhooks.md#outbound-webhooks-domain-events); the server does not check their names. Empty means all topics (except `alert.back_in_stock` / `alert.price_drop`, which are never delivered to webhooks; see [Product Alerts](alerts.md))
 
 **Response:** `201 Created`
 
@@ -653,7 +660,7 @@ Note: the backend returns the endpoint object directly, not wrapped in `{ "data"
   "url": "https://partner.example.com/webhooks",
   "secret": "webhook-secret",
   "active": true,
-  "topics": ["order.paid", "order.shipped"],
+  "topics": ["order.paid", "shipment.shipped"],
   "created_at": "2025-12-01T00:00:00Z",
   "updated_at": "2025-12-01T00:00:00Z",
   "tenant_id": "tenant-uuid"
@@ -696,8 +703,8 @@ Returns the request tenant's webhook endpoints (never another tenant's).
 
 **Query parameters:**
 
-- `limit` — page size, capped at `200` (default `50`)
-- `offset` — items to skip (default `0`)
+- `limit`: page size, capped at `200` (default `50`)
+- `offset`: items to skip (default `0`)
 
 **Response:** `200 OK`
 
@@ -746,15 +753,14 @@ GET /api/v1/admin/webhook-deliveries?endpointId=&eventId=&status=&limit=50&offse
 Authorization: Bearer <admin_token>
 ```
 
-Returns webhook delivery attempts with optional filtering.
+The deliveries of all stores.
 
 **Query parameters:**
 
-- `endpointId` — optional UUID filter
-- `eventId` — optional UUID filter
-- `status` — optional status filter
-- `limit` — page size, capped at `200` (default `50`)
-- `offset` — items to skip (default `0`)
+- `endpointId`, `eventId`: optional filters; a value that is not a UUID is ignored
+- `status`: optional: `PENDING`, `DELIVERING`, `DELIVERED`, `FAILED` or `DLQ`
+- `limit`: page size, capped at `200` (default `50`)
+- `offset`: items to skip (default `0`)
 
 **Response:** `200 OK`
 
@@ -774,7 +780,10 @@ Returns webhook delivery attempts with optional filtering.
       "response_body": null,
       "created_at": "2025-12-01T00:00:00Z",
       "updated_at": "2025-12-01T00:00:00Z",
-      "tenant_id": "tenant-uuid"
+      "tenant_id": "tenant-uuid",
+      "endpoint_name": "ERP",
+      "endpoint_url": "https://erp.example.com/hooks",
+      "endpoint_active": true
     }
   ],
   "total": 42
@@ -792,7 +801,8 @@ POST /api/v1/admin/webhook-deliveries/{id}/replay
 Authorization: Bearer <admin_token>
 ```
 
-Resets the delivery identified by `{id}` for retry and releases any related DLQ lock.
+Resets the delivery and queues it now. `503 QUEUE_UNAVAILABLE`: it was reset but could not be queued; send the
+request again.
 
 **Response:** `200 OK`
 
@@ -805,7 +815,7 @@ Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_FOUND`, `IN
 ## 6.16 List Dead-Letter Queue (DLQ) Items
 
 ```http
-GET /api/v1/admin/queue/dlq?kind=webhook&limit=50&offset=0
+GET /api/v1/admin/queue/dlq?kind=webhook-delivery&limit=50&offset=0
 Authorization: Bearer <admin_token>
 ```
 
@@ -813,9 +823,9 @@ Returns DLQ entries filtered by kind with pagination.
 
 **Query parameters:**
 
-- `kind` — optional queue kind filter. Kinds produced by the worker: `webhook-delivery`, `email-delivery`, `push-delivery`
-- `limit` — page size, capped at `200` (handler default `50`)
-- `offset` — items to skip (default `0`)
+- `kind`: optional queue kind filter. Kinds produced by the worker: `webhook-delivery`, `email-delivery`, `push-delivery`
+- `limit`: page size, capped at `200` (handler default `50`)
+- `offset`: items to skip (default `0`)
 
 For `email-delivery` and `push-delivery` the `message.payload` is only `{ "eventId": "<uuid>", "topic": "<topic>" }` (no recipient, subject, body, user id or endpoint), and `lastError` is a redacted failure class such as `email-delivery: smtp data failed (smtp 451) via smtp.example.com` or `push-delivery: 1 of 1 subscription(s) failed: push: status 503 from fcm.googleapis.com` (host and status only, never the endpoint URL). Replaying such an entry re-renders the message from the stored domain event.
 
@@ -826,13 +836,13 @@ For `email-delivery` and `push-delivery` the `message.payload` is only `{ "event
   "data": [
     {
       "id": "dlq-uuid",
-      "kind": "webhook",
+      "kind": "webhook-delivery",
       "idempotencyKey": "idem-key",
       "attempts": 3,
       "lastError": "connection timeout",
       "createdAt": "2025-12-01T00:00:00Z",
       "message": {
-        "kind": "webhook",
+        "kind": "webhook-delivery",
         "key": "idem-key",
         "payload": {},
         "attempt": 3,
@@ -842,7 +852,7 @@ For `email-delivery` and `push-delivery` the `message.payload` is only `{ "event
     }
   ],
   "total": 12,
-  "kind": "webhook"
+  "kind": "webhook-delivery"
 }
 ```
 
@@ -866,15 +876,13 @@ Re-enqueues DLQ entries either by ID list or by batch kind.
 
 ```json
 {
-  "ids": ["dlq-uuid-1", "dlq-uuid-2"],
-  "kind": "webhook",
-  "limit": 20
+  "ids": ["dlq-uuid-1", "dlq-uuid-2"]
 }
 ```
 
-- `ids` — optional array of DLQ entry UUIDs to replay individually
-- `kind` — optional queue kind to replay in batch (`webhook-delivery`, `email-delivery`, `push-delivery`)
-- `limit` — cap for batch replay when using `kind` (default handler page size)
+- `ids`: optional array of DLQ entry UUIDs to replay individually
+- `kind`: optional queue kind to replay in batch (`webhook-delivery`, `email-delivery`, `push-delivery`)
+- `limit`: cap for batch replay when using `kind` (default handler page size)
 
 At least one of `ids` or `kind` is required. When `ids` is provided, `kind` is ignored for those IDs.
 
@@ -884,10 +892,12 @@ At least one of `ids` or `kind` is required. When `ids` is provided, `kind` is i
 {
   "replayed": ["dlq-uuid-1"],
   "failed": {
-    "dlq-uuid-2": "invalid payload"
+    "dlq-uuid-2": "not found"
   }
 }
 ```
+
+A reason in `failed` is `invalid uuid`, `not found` or `could not be replayed` (the cause is in the server log).
 
 Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `INTERNAL`.
 
@@ -896,7 +906,7 @@ Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `INTERNAL`.
 ## 6.18 Get Queue Stats
 
 ```http
-GET /api/v1/admin/queue/stats?kind=webhook
+GET /api/v1/admin/queue/stats?kind=webhook-delivery
 Authorization: Bearer <admin_token>
 ```
 
@@ -904,13 +914,13 @@ Returns queue depth, in-flight count, DLQ size, and oldest lag for a given queue
 
 **Query parameters:**
 
-- `kind` — required queue kind (e.g. `webhook`)
+- `kind`: required, one of the kinds of 6.16
 
 **Response:** `200 OK`
 
 ```json
 {
-  "kind": "webhook",
+  "kind": "webhook-delivery",
   "ready": 15,
   "processing": 2,
   "dlq": 3,
@@ -919,11 +929,11 @@ Returns queue depth, in-flight count, DLQ size, and oldest lag for a given queue
 }
 ```
 
-- `ready` — tasks waiting in the queue
-- `processing` — tasks currently being processed
-- `dlq` — dead-lettered tasks
-- `oldest_lag_ms` — lag of the oldest ready task in milliseconds
-- `visibility_timeout` — configured visibility timeout in seconds
+- `ready`: tasks waiting in the queue
+- `processing`: tasks currently being processed
+- `dlq`: dead-lettered tasks
+- `oldest_lag_ms`: lag of the oldest ready task in milliseconds
+- `visibility_timeout`: configured visibility timeout in seconds
 
 Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `INTERNAL`.
 
@@ -932,42 +942,49 @@ Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `INTERNAL`.
 ## 6.19 List Audit Logs
 
 ```http
-GET /api/v1/admin/audit-logs?limit=50&offset=0
+GET /api/v1/admin/audit-logs?page=1&limit=50
 Authorization: Bearer <admin_token>
 ```
 
-Returns a paginated list of audit logs.
+Returns a page of audit logs, newest first.
 
 **Query parameters:**
 
-- `limit` — page size, capped at `200` (default `50`)
-- `offset` — items to skip (default `0`)
+- `page`: page number (default `1`)
+- `limit`: page size, capped at `200` (default `50`)
+- `offset`: items to skip; overrides `page`
+- `userId`, `resourceType`: exact filters
+- `action`: a part of the action or of the path, such as an order id
+- `startDate`, `endDate`: RFC3339 timestamps
 
 **Response:** `200 OK`
 
-Note: the backend currently returns a raw array, not the standard `{ "data": ... }` envelope.
-
 ```json
-[
-  {
-    "id": "audit-uuid",
-    "actor_kind": "user",
-    "actor_user_id": "user-uuid",
-    "action": "UPDATE",
-    "resource_type": "order",
-    "resource_id": "order-uuid",
-    "method": "PATCH",
-    "path": "/api/v1/admin/orders/order-uuid/status",
-    "route": "/api/v1/admin/orders/{id}/status",
-    "status": 204,
-    "ip": "127.0.0.1",
-    "user_agent": "Mozilla/5.0",
-    "request_id": "req-uuid",
-    "metadata": {},
-    "created_at": "2025-12-01T00:00:00Z"
-  }
-]
+{
+  "data": [
+    {
+      "id": "audit-uuid",
+      "actorKind": "user",
+      "userId": "user-uuid",
+      "action": "PATCH /api/v1/admin/orders/{id}/status",
+      "resourceType": "admin",
+      "resourceId": null,
+      "method": "PATCH",
+      "path": "/api/v1/admin/orders/order-uuid/status",
+      "route": "/api/v1/admin/orders/{id}/status",
+      "status": 204,
+      "ipAddress": "127.0.0.1",
+      "userAgent": "Mozilla/5.0",
+      "requestId": "req-uuid",
+      "metadata": null,
+      "createdAt": "2025-12-01T00:00:00Z"
+    }
+  ],
+  "pagination": { "page": 1, "perPage": 50, "totalItems": 1 }
+}
 ```
+
+`400` with `INVALID_USER_ID`, `INVALID_START_DATE` or `INVALID_END_DATE` reports a malformed filter.
 
 Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `AUDIT_NOT_CONFIGURED`, `AUDIT_QUERY_FAILED`, `INTERNAL`.
 
@@ -975,22 +992,7 @@ Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `AUDIT_NOT_CONFIGURED`, `AUDIT_
 
 # Catalog operations (6.20–6.28)
 
-All routes below are under `/api/v1/admin`, need a bearer token of a staff member and `X-Tenant-ID`, and use the standard envelope `{"data": ...}` / `{"error": {"code", "message", "details"}}`. Money is in minor units (integers); timestamps are RFC3339 UTC. Full schemas: `openapi.yaml` (each route carries `x-permission`).
-
-### Required permissions
-
-Each route is guarded as below (see also [Permissions per endpoint](#permissions-per-endpoint)); a route listing two permissions needs both, and a denial names the first one missing in `details.required`:
-
-| Route | Permission(s) |
-|---|---|
-| `POST /admin/products/bulk/price`, `POST /admin/products/bulk/status` | `catalog:write` |
-| `POST /admin/products/bulk/stock` | `inventory:write` |
-| `GET /admin/products/export` | `catalog:read` |
-| `POST /admin/products/import` | `catalog:write` **and** `inventory:write` |
-| `GET /admin/orders/export` | `orders:read` **and** `customers:read` (the file has customer name/email) |
-| `GET /admin/inventory` (new filters), `GET /admin/analytics/overview` (new counts) | unchanged (`inventory:read`, `analytics:read`) |
-
-The frontend should hide bulk/import/export controls when `/auth/me.permissions` lacks them.
+Money is in whole rupiah; timestamps are RFC 3339 in UTC. Full schemas: [`openapi.yaml`](../../openapi.yaml).
 
 ## 6.20 Product List: Sort, Status and Stock Filters
 
@@ -998,19 +1000,19 @@ The frontend should hide bulk/import/export controls when `/auth/me.permissions`
 GET /api/v1/admin/products?page=1&limit=20&sort=price:asc&status=published&stockStatus=low
 ```
 
-Backward compatible: existing parameters keep their meaning; omitting `sort` keeps the previous order.
+Other filters: `search` (title or slug), `category` and `brand` (slugs), `inStock`.
 
-- `sort` — `name|price|stock|created|updated`, optional `:asc|:desc`. Bare `name|price|stock` sort ascending, bare `created|updated` descending. Default `created:desc`. `stock` = sum of variant stock. Invalid → `400 BAD_REQUEST`.
-- `status` — `draft|published|archived` (omit for all). Invalid → 400.
-- `stockStatus` — `in|low|out` (see 6.26). Invalid → 400.
+- `sort`: `name|price|stock|created|updated`, optional `:asc|:desc`. Bare `name|price|stock` sort ascending, bare `created|updated` descending. Default `created:desc`. `stock` = sum of variant stock. Invalid → `400 BAD_REQUEST`.
+- `status`: `draft|published|archived` (omit for all). Invalid → 400.
+- `stockStatus`: `in|low|out` (see 6.26). Invalid → 400.
 
-Each `AdminProduct` (list and detail) gains:
+Each `AdminProduct` (list and detail) has:
 
 ```json
 { "status": "published", "stockStatus": "low", "lowStockThreshold": null }
 ```
 
-`lowStockThreshold` is the product override (`null` = tenant default). `POST /admin/products` and `PATCH /admin/products/{id}` accept `status` (default `published`) and `lowStockThreshold` (0..1000000; `null` on PATCH clears the override). A draft or archived product disappears from the storefront (list, detail → 404, search, related, recommendations, favourites, flash sales) and cannot be added to a cart (`400 BAD_REQUEST`, "product is not available"); a line added earlier fails at checkout with `409 PRODUCT_UNAVAILABLE`, `details: {productId, slug}`, and nothing is reserved or ordered.
+`lowStockThreshold` is the product override (`null` = tenant default). `POST /admin/products` and `PATCH /admin/products/{id}` accept `status` (default `published`) and `lowStockThreshold` (0..1000000; `null` on PATCH clears the override). Both also accept `weightGram`, the shipping weight of one unit (1..100000; `null` clears it), on the product and on each variant; `GET /admin/products/{id}` returns both. A draft or archived product disappears from the storefront (list, detail → 404, search, related, recommendations, favourites, flash sales) and cannot be added to a cart (`400 BAD_REQUEST`, "product is not available"); a line added earlier fails at checkout with `409 PRODUCT_UNAVAILABLE`, `details: {productId, slug}`, and nothing is reserved or ordered.
 
 ## 6.21 Bulk Price Update
 
@@ -1056,9 +1058,9 @@ POST /api/v1/admin/products/bulk/stock
 { "items": [ { "variantId": "v-uuid-1", "stock": 40 }, { "variantId": "v-uuid-2", "delta": -3 } ] }
 ```
 
-Each item sends exactly one of `stock` (absolute, ≥ 0) or `delta`. Deltas apply against the **live** stock after the row is locked, so concurrent checkouts are respected (stock 10, a checkout reserves 3, `delta +5` → 12). A result below zero rejects the row (`NEGATIVE_RESULT`); nothing is clamped. A result above 2147483647 is `OUT_OF_RANGE`. Products are locked before their variants (the same order as bulk price and import), so concurrent catalog writers do not deadlock; see the lock rules below for how this interacts with checkout. `inStock` of each touched product is recomputed.
+Each item sends exactly one of `stock` (absolute, ≥ 0) or `delta`. Deltas apply against the **live** stock after the row is locked, so concurrent checkouts are respected (stock 10, a checkout reserves 3, `delta +5` → 12). A result below zero rejects the row (`NEGATIVE_RESULT`); nothing is clamped. A result above 1000000000, or such a `stock`, is `OUT_OF_RANGE`. Products are locked before their variants (the same order as bulk price and import), so concurrent catalog writers do not deadlock; see the lock rules below for how this interacts with checkout. `inStock` of each touched product is recomputed.
 
-**Response:** `200 OK` — `{"data": {"updated": 2, "items": [{"variantId", "productId", "sku", "stock", "inStock"}]}}` (`stock` after the update; `inStock` is `null` for products that did not change).
+**Response:** `200 OK`: `{"data": {"updated": 2, "items": [{"variantId", "productId", "sku", "stock", "inStock"}]}}` (`stock` after the update; `inStock` is `null` for products that did not change).
 
 ## 6.23 Bulk Status (Publish / Draft / Archive)
 
@@ -1068,7 +1070,7 @@ POST /api/v1/admin/products/bulk/status
 { "items": [ { "productId": "p-uuid-1", "status": "draft" } ] }
 ```
 
-**Response:** `200 OK` — `{"data": {"updated": 1, "items": [{"productId", "slug", "status"}]}}`. Visibility effects as in 6.20.
+**Response:** `200 OK`: `{"data": {"updated": 1, "items": [{"productId", "slug", "status"}]}}`. Visibility effects as in 6.20.
 
 ### Bulk rules (6.21–6.23)
 
@@ -1079,7 +1081,7 @@ POST /api/v1/admin/products/bulk/status
 - Errors (nothing is changed in any error case):
   - `400 BAD_REQUEST` (malformed, empty `items`) or `400 TOO_MANY_ROWS` (`details: {max, got}`)
   - `413 PAYLOAD_TOO_LARGE` (JSON envelope; the global `SECURITY_BODY_LIMIT_BYTES` cap, 1 MiB by default, answers in the same shape)
-  - `409 CONFLICT` — a concurrent change held a lock > 5 s or a deadlock was detected; retry
+  - `409 CONFLICT`: a concurrent change held a lock > 5 s or a deadlock was detected; retry
   - `422 VALIDATION_FAILED` with every bad item:
 
 ```json
@@ -1092,7 +1094,7 @@ POST /api/v1/admin/products/bulk/status
 }
 ```
 
-  Row codes: `MISSING`, `AMBIGUOUS` (both ids, or both `stock` and `delta`), `INVALID_UUID`, `NEGATIVE`, `NOT_FOUND` (missing or another store's id; never distinguished), `DUPLICATE`, `INVALID_STATUS`, `INVALID_APPLY_TO`, `NEGATIVE_RESULT`, `OUT_OF_RANGE`, `NOT_ALLOWED`.
+  A number that does not fit the field, such as a barcode, is `400 BAD_REQUEST` for the whole request. Row codes: `MISSING`, `AMBIGUOUS` (both ids, or both `stock` and `delta`), `INVALID_UUID`, `NEGATIVE`, `NOT_FOUND` (missing or another store's id; never distinguished), `DUPLICATE`, `INVALID_STATUS`, `INVALID_APPLY_TO`, `NEGATIVE_RESULT`, `OUT_OF_RANGE`, `NOT_ALLOWED`.
 - Side effects match single updates: catalog cache invalidation and one `product.*` event per changed value (6.28).
 - Audit: besides the `/admin` middleware row, each bulk request that changed something writes one explicit row (`catalog.bulk.price|stock|status`, resource `catalog_bulk`) **in the same transaction**, with `metadata.items[] = {productId, variantId?, sku?, slug, changes: {field: {from, to}}}`, the actor user id and the server request id (chi's request id; a client-sent `X-Request-ID` is reused, which is how the row can be correlated with the client's request). The same request id and actor appear in the `product.*` event payloads.
 
@@ -1118,7 +1120,7 @@ POST /api/v1/admin/products/import?type=products&dryRun=true
 Content-Type: multipart/form-data   (field "file")
 ```
 
-- `type` — `products` or `stock` (required). `dryRun` — default `true`; send `false` to apply.
+- `type`: `products` or `stock` (required). `dryRun`: default `true`; send `false` to apply.
 - File ≤ 5 MiB, ≤ 5000 data rows, CSV only (an `.xlsx` is `400 UNSUPPORTED_FILE`; non-UTF-8 is `400 INVALID_ENCODING`). This route is exempt from the global 1 MiB request-body cap (`SECURITY_BODY_LIMIT_BYTES`); the handler caps the multipart body at 5 MiB + 64 KiB and answers `413 PAYLOAD_TOO_LARGE` as JSON. Held in memory only; contents are never logged.
 - Optional BOM; `,` or `;` delimiter detected on the header line; headers lower-case, any order. Unknown / duplicate / missing required header → `400 INVALID_HEADER | DUPLICATE_HEADER | MISSING_HEADER` with `details.header`; zero writes.
 - `type=products`: required `sku`; optional `variant_id, product_id, title, slug, status, price, compare_at, variant_price, stock, stock_baseline, low_stock_threshold, category_slug, brand_slug, description, attributes`; ignored `in_stock, stock_status, created_at, updated_at` (so an export re-imports as is).
@@ -1134,9 +1136,9 @@ Content-Type: multipart/form-data   (field "file")
 
 A row carrying `variant_id` or `product_id` never creates a product. Keys must be unique in the file (`DUPLICATE_SKU`, `DUPLICATE_VARIANT`). Rows of one product must carry identical product-level cells (`CONFLICTING_PRODUCT_VALUES`); product-level changes appear on the product's first row.
 
-**Empty cells:** `compare_at`, `low_stock_threshold`, `description`, `category_slug`, `brand_slug` — empty clears. Every other column — empty leaves the value unchanged (create defaults: status `published`, stock `0`, variant price = product price, attributes `{}`; `title` and `price` are required to create: `MISSING_FOR_CREATE`). `0` is a value, never "empty". A `'` before a formula trigger is removed, so `'=X` stores `=X` (text that literally starts with `'` plus a trigger cannot be stored through an import). `title` and `description` are compared ignoring CR characters (a CSV round trip turns CRLF into LF and drops a lone CR), so an unchanged export re-imports as `unchanged`.
+**Empty cells:** `compare_at`, `low_stock_threshold`, `description`, `category_slug`, `brand_slug`: empty clears. Every other column: empty leaves the value unchanged (create defaults: status `published`, stock `0`, variant price = product price, attributes `{}`; `title` and `price` are required to create: `MISSING_FOR_CREATE`). `0` is a value, never "empty". A `'` before a formula trigger is removed, so `'=X` stores `=X` (text that literally starts with `'` plus a trigger cannot be stored through an import). `title` and `description` are compared ignoring CR characters (a CSV round trip turns CRLF into LF and drops a lone CR), so an unchanged export re-imports as `unchanged`.
 
-**Prices:** `price` is the product (listing) price only; `variant_price` is what the cart charges. Editing only `price` leaves variant prices as they are, so listing and cart disagree — edit `variant_price` on every row of that product too (or use bulk price with `applyTo=both`).
+**Prices:** `price` is the product (listing) price only; `variant_price` is what the cart charges. Editing only `price` leaves variant prices as they are, so listing and cart disagree: edit `variant_price` on every row of that product too (or use bulk price with `applyTo=both`).
 
 **Stock and sales since the export** (no silent overselling):
 
@@ -1170,7 +1172,7 @@ Without `stock_baseline`: `type=stock` sets absolute counts (its purpose); `type
 
 Actions: `create`, `create_variant`, `update`, `unchanged`, `reject`. `row` is the spreadsheet row (header = row 1; blank rows count). Row codes: `MISSING`, `INVALID_ROW`, `INVALID_NUMBER`, `INVALID_UUID`, `NEGATIVE`, `OUT_OF_RANGE`, `INVALID_STATUS`, `INVALID_JSON`, `INVALID_SLUG`, `DUPLICATE_SKU`, `DUPLICATE_VARIANT`, `SKU_TAKEN`, `SKU_MISMATCH`, `PRODUCT_MISMATCH`, `SLUG_TAKEN`, `UNKNOWN_SKU`, `UNKNOWN_VARIANT`, `UNKNOWN_PRODUCT`, `MISSING_FOR_CREATE`, `UNKNOWN_CATEGORY`, `UNKNOWN_BRAND`, `CONFLICTING_PRODUCT_VALUES`, `NO_VARIANT`, `STALE_STOCK`, `STOCK_BASELINE_REQUIRED`.
 
-Other errors: `400` (bad `type`/`dryRun`, missing file, `UNSUPPORTED_FILE`, `INVALID_ENCODING`, `EMPTY_FILE`, `INVALID_CSV` with `details.row`, `TOO_MANY_ROWS`, header errors), `413 PAYLOAD_TOO_LARGE`, `409 CONFLICT` (lock timeout, deadlock or a unique slug/SKU race — retry).
+Other errors: `400` (bad `type`/`dryRun`, missing file, `UNSUPPORTED_FILE`, `INVALID_ENCODING`, `EMPTY_FILE`, `INVALID_CSV` with `details.row`, `TOO_MANY_ROWS`, header errors), `413 PAYLOAD_TOO_LARGE`, `409 CONFLICT` (lock timeout, deadlock or a unique slug/SKU race: retry).
 
 The preview is not stored: a commit re-plans the file in the transaction that writes, so show the **commit** response as the source of truth. Re-importing an unchanged file reports every row `unchanged`, writes nothing, emits no events and writes no audit row. A committed import writes one `catalog.import.commit` audit row (`resource_type: catalog_import`, metadata `{type, summary, rows: [...changed rows with from/to]}`) in the same transaction; a rejected run (either mode) writes `catalog.import.rejected` (`{type, dryRun, summary, rejected}`).
 
@@ -1182,7 +1184,7 @@ Classification (`internal/catalog/lowstock.go`): `out` at stock 0, `low` at 1..t
 GET /api/v1/admin/inventory?stockStatus=low      (or ?lowStock=true)
 ```
 
-Items gain `stockStatus` and `lowStockThreshold` (effective):
+Items have `stockStatus` and `lowStockThreshold` (effective):
 
 ```json
 { "data": [ { "variantId": "v", "productId": "p", "sku": "A-1", "productTitle": "Topi", "price": 1000, "stock": 3, "stockStatus": "low", "lowStockThreshold": 5 } ] }
@@ -1190,7 +1192,7 @@ Items gain `stockStatus` and `lowStockThreshold` (effective):
 
 Tenant default: `GET /api/v1/admin/settings` → `data.inventory.lowStockThreshold` (absent = 5); `PATCH /api/v1/admin/settings` with `{"inventory": {"lowStockThreshold": 10}}` (integer 0..1000000, else 400).
 
-Overview: `GET /api/v1/admin/analytics/overview` adds `lowStockProducts` and `outOfStockProducts` (all other fields unchanged).
+Overview: `GET /api/v1/admin/analytics/overview` has `lowStockProducts` and `outOfStockProducts`.
 
 ## 6.27 Export Orders (CSV)
 
@@ -1242,8 +1244,8 @@ GET /api/v1/admin/roles
 Authorization: Bearer <token>
 ```
 
-Permission: `staff:read`. Returns the seven staff roles in rank order with
-their permissions (the server's matrix; render role pickers from it). `owner`
+Permission: `staff:read`. The seven staff roles in rank order with
+their permissions; build role pickers from it. `owner`
 can be granted only by an owner; every other role by any holder of
 `staff:manage`.
 
@@ -1321,16 +1323,21 @@ only exists in another tenant both return `404 USER_NOT_FOUND`, and nobody is
 enrolled into the tenant by this call. There is no invitation flow. A
 `SUSPENDED` membership is reactivated.
 
-**Response:** `201 Created` — `{ "data": StaffMember }` (shape as in 6.31).
+**Response:** `201 Created`: `{ "data": StaffMember }` (shape as in 6.31).
 
 **Errors:**
 
-- `400 VALIDATION_ERROR` — invalid JSON, missing email, unknown role, or role `customer`.
-- `403 FORBIDDEN` (`details.required = "staff:manage"`) — no `staff:manage`.
-- `403 OWNER_REQUIRED` — role `owner` requested by a non-owner.
-- `403 TENANT_FORBIDDEN` — the caller's own membership stopped being ACTIVE.
-- `404 USER_NOT_FOUND` — no member of this tenant has that email.
-- `409 STAFF_EXISTS` — the user is already staff; use 6.33.
+- `400 VALIDATION_ERROR`: invalid JSON, missing email, unknown role, or role `customer`.
+- `403 FORBIDDEN` (`details.required = "staff:manage"`): no `staff:manage`.
+- `403 OWNER_REQUIRED`: role `owner` requested by a non-owner.
+- `403 TENANT_FORBIDDEN`: the caller's own membership stopped being ACTIVE.
+- `404 USER_NOT_FOUND`: no member of this tenant has that email.
+- `409 STAFF_EXISTS`: the user is already staff; use 6.33.
+- `409 EMAIL_NOT_VERIFIED`: the person has not confirmed the mail address yet; ask them to do so first.
+
+When the server sends mail, somebody who becomes staff for the first time gets one with a link to choose a password, and is
+signed out everywhere: the password they had as a customer no longer works, because somebody else may have registered their
+address. Whoever has chosen a password through a mailed link before keeps it, and so does a platform administrator.
 
 ---
 
@@ -1348,15 +1355,15 @@ Permission: `staff:manage`.
 { "role": "support" }
 ```
 
-**Response:** `200 OK` — `{ "data": StaffMember }`.
+**Response:** `200 OK`: `{ "data": StaffMember }`.
 
 **Errors:**
 
-- `400 VALIDATION_ERROR` — `userId` is not a UUID, unknown role, or role `customer` (use 6.34).
-- `403 FORBIDDEN` / `403 TENANT_FORBIDDEN` — as in 6.32.
-- `403 OWNER_REQUIRED` — the target is an `owner`, or the new role is `owner`, and the caller is not an owner.
-- `404 STAFF_NOT_FOUND` — the user has no staff membership in this tenant.
-- `409 LAST_OWNER` — the target is the only ACTIVE owner. A `SUSPENDED` owner is never protected and never counted.
+- `400 VALIDATION_ERROR`: `userId` is not a UUID, unknown role, or role `customer` (use 6.34).
+- `403 FORBIDDEN` / `403 TENANT_FORBIDDEN`: as in 6.32.
+- `403 OWNER_REQUIRED`: the target is an `owner`, or the new role is `owner`, and the caller is not an owner.
+- `404 STAFF_NOT_FOUND`: the user has no staff membership in this tenant.
+- `409 LAST_OWNER`: the target is the only ACTIVE owner. A `SUSPENDED` owner is never protected and never counted.
 
 Callers may change their own role, subject to `LAST_OWNER`.
 
@@ -1391,7 +1398,16 @@ GET /api/v1/admin/payments/refund-needed?page=1&limit=20
 Authorization: Bearer <admin_token>
 ```
 
-Requires `refunds:write`. Lists the tenant's payments that need a manual refund: for each order, the **latest** payment (newest `created_at`, then `id`) is `PAID` while the order is not in `paid`, `packed`, `shipped`, `out_for_delivery` or `delivered` (typically `cancelled`). This is the same rule that makes `GET /payments/{orderId}/status` report `REFUND_PENDING`. Newest first (`paidAt` descending).
+Requires `refunds:write`. Lists the tenant's payments that need a manual refund: captured payments (`PAID`, or `PARTIALLY_REFUNDED` with money left to return) where
+
+- the order is not in `paid`, `packed`, `shipped`, `out_for_delivery` or `delivered`: a late payment, or a paid order that staff cancelled (6.8); or
+- another payment had already settled the order (a second payment for a paid order). `orderStatus` is then `paid` or later.
+
+With `reversed: true` **do not pay the customer**, only record it (6.36): the provider took the money back already, for
+example after a chargeback, or the payment pays for goods that were sent, because the other payment of the order was taken
+back. With `refundInProgress: true` wait for a return of the order: its refund has an unknown outcome, so repeat it; or it is not
+known whether the goods come back. Once they are `RECEIVED` the payment is the customer's, and once the return is
+rejected it pays for the goods. Pay it back and mark it before the return is rejected. Any payment of an order can qualify, not only its latest one, so an order can appear more than once. Newest first (`paidAt` descending).
 
 **Query parameters:** `page` (default `1`), `limit` (default `20`, capped at `100`).
 
@@ -1405,9 +1421,12 @@ Requires `refunds:write`. Lists the tenant's payments that need a manual refund:
       "orderId": "order-uuid",
       "orderNumber": "ORD-20261001-0001",
       "provider": "midtrans",
+      "reference": "order-uuid",
       "amount": 150000,
       "orderStatus": "cancelled",
       "paidAt": "2026-10-01T08:30:00Z",
+      "reversed": false,
+      "refundInProgress": false,
       "customerEmail": "buyer@example.com"
     }
   ],
@@ -1415,7 +1434,7 @@ Requires `refunds:write`. Lists the tenant's payments that need a manual refund:
 }
 ```
 
-`orderNumber` and `customerEmail` are omitted when unknown. `paidAt` is the payment's last update time (when it became `PAID`).
+`reference` is the id of the payment in the provider's dashboard; an order that was paid twice has two. `amount` is what is still to be refunded: the paid amount less what return refunds already gave back. `orderNumber` and `customerEmail` are omitted when unknown. `paidAt` is the payment's last update time (when it became `PAID`).
 
 Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `INTERNAL`.
 
@@ -1428,7 +1447,7 @@ POST /api/v1/admin/payments/{id}/mark-refunded
 Authorization: Bearer <admin_token>
 ```
 
-Requires `refunds:write`. Records that a refund-needed payment (6.35) has been refunded. This is a **manual operations action**: no provider refund is triggered; refund the money at the provider first, then call this. The payment moves `PAID -> REFUNDED` and a `payment_events` row (`status: REFUNDED`, payload `event: "admin.mark_refunded"`) is written in the same transaction. Only a payment in the refund-needed set of the caller's tenant qualifies. The action is audited (`audit_logs.action = "payment.mark_refunded"`, `resource_type = "payment"`, metadata `tenantId`, `orderId`, `amount`). Afterwards `GET /payments/{orderId}/status` reports `REFUNDED`, and the payment webhook treats `REFUNDED` as terminal (see [webhooks](webhooks.md)).
+Requires `refunds:write`. Records that a refund-needed payment (6.35) has been refunded. This is a **manual operations action**: no provider refund is triggered; refund the money at the provider first, then call this. The payment becomes `REFUNDED` and a `payment_events` row (`status: REFUNDED`, payload `event: "admin.mark_refunded"`) is written in the same transaction. Only a payment in the refund-needed set of the caller's tenant qualifies. The action is audited (`audit_logs.action = "payment.mark_refunded"`, `resource_type = "payment"`, metadata `tenantId`, `orderId`, `amount` = what this call recorded as refunded). Afterwards `GET /payments/{orderId}/status` reports `REFUNDED`, and the payment webhook treats `REFUNDED` as terminal (see [webhooks](webhooks.md)).
 
 **Response:** `200 OK`
 
@@ -1440,60 +1459,204 @@ Requires `refunds:write`. Records that a refund-needed payment (6.35) has been r
 
 **Errors:**
 
-- `400 BAD_REQUEST` — `id` is not a UUID
-- `409 NOT_REFUNDABLE` — the payment is not in the refund-needed set (already refunded, not `PAID`, not the order's latest payment, the order is in the paid lineage, or the payment belongs to another tenant)
+- `400 BAD_REQUEST`: `id` is not a UUID
+- `409 NOT_REFUNDABLE`: the payment is not in the refund-needed set (already refunded, never paid, it is the payment that settled a paid order, or it belongs to another tenant), or a return of the order is open: the refund of the same payment is not finished, or its goods are not `RECEIVED` yet (`refundInProgress`, 6.35)
 
 Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_REFUNDABLE`, `INTERNAL`.
 
-The refund-needed payments are the late payments of the payment webhook (`payment.late`, see [webhooks](webhooks.md)): a `PAID` notification for an order that had already expired or been cancelled, or a second payment for a paid order. Mark-refunded also sets the payment's `refundedAmount` to the paid amount, as the refund flow does for a full refund.
+The refund-needed payments are the late payments of the payment webhook (`payment.late`, see [webhooks](webhooks.md)) and the payments of paid orders that staff cancelled. Mark-refunded also sets the payment's `refundedAmount` to the paid amount, as the refund flow does for a full refund.
+
+---
+
+## 6.38 Product Images
+
+| Endpoint | Request | Answer |
+|---|---|---|
+| `GET /api/v1/admin/products/{id}/images` | | `{"data": [ProductImage]}` in display order |
+| `POST /api/v1/admin/products/{id}/images` | multipart: `file`, `altText`?, `position`? | `201 {"data": ProductImage}` |
+| `PATCH /api/v1/admin/products/{id}/images/{imageId}` | `{"altText"?, "position"?}` | `200 {"data": ProductImage}` |
+| `DELETE /api/v1/admin/products/{id}/images/{imageId}` | | `204` |
+
+`ProductImage` is `{"id", "url", "altText", "position", "width"?, "height"?, "variants": {"thumb", "medium", "large"}}`,
+each variant `{"url", "width", "height"}` with a longest side of 320, 800 and 1600 pixels.
+An image is never enlarged. Images that were only linked have empty `variants`.
+
+A JPEG, PNG, WebP or GIF of at most 5 MB and 6000 pixels per side; at most 10 images per
+product. Positions have no gaps; a position past the end means the end. The image at
+position 0 becomes the thumbnail. `PATCH /admin/products/{id}` with `images` (a list of
+addresses) keeps the uploaded images whose address is in the list and removes the others.
+
+Errors: `400 VALIDATION_ERROR`, `404 NOT_FOUND`, `409 LIMIT_REACHED`, `413
+PAYLOAD_TOO_LARGE`, `415 UNSUPPORTED_MEDIA_TYPE`, `503 STORAGE_UNAVAILABLE`.
+
+---
+
+## 6.39 Bulk Order Status
+
+`POST /api/v1/admin/orders/bulk/status` with `{"orderIds": [...], "status": "PACKED"}`, 1 to
+100 ids, status `PACKED`, `SHIPPED`, `OUT_FOR_DELIVERY`, `DELIVERED` or `CANCELLED`. Each order follows
+the rules of 6.8 on its own:
+
+```json
+{ "data": { "updated": ["0d1a..."],
+  "failed": [{ "orderId": "77fe...", "code": "INVALID_STATE", "message": "cannot transition to equal or previous state" }] } }
+```
+
+The answer is `200` even when every order failed. `CANCELLED` is for unpaid orders only; a paid one is listed in
+`failed` with `INVALID_STATE`, because it needs a refund and a decision of its own.
+
+## 6.40 Export Customers and Inventory (CSV)
+
+| Endpoint | Columns |
+|---|---|
+| `GET /api/v1/admin/customers/export` | `customer_id, name, email, phone, marketing_emails, orders, paid_total, first_order_at, last_order_at` |
+| `GET /api/v1/admin/inventory/export` | `sku, title, product_id, variant_id, status, price, stock, low_stock_threshold, stock_status` |
+
+The conventions of 6.24 apply. `paid_total` counts orders that were paid and not cancelled.
+Send marketing mail only to customers with `marketing_emails = true`.
+
+## 6.41 Low-Stock Alerts
+
+With `PATCH /api/v1/admin/settings` `{"inventory": {"lowStockThreshold": 5, "lowStockAlerts": true}}`
+the worker job `low_stock` (`JOB_LOW_STOCK_INTERVAL_SEC`, 300) tells active staff with
+`inventory:read` once when a published variant falls to its threshold: an in-app notification of
+type `inventory.low_stock` with `data` `{productId, variantId, sku, stock, threshold}`. The next one
+follows after the variant was above the threshold. More than 10 variants in one check share a
+notification with `data` `{count}`. Settings replace the whole `inventory` object.
+
+## 6.42 Reviews
+
+`GET /api/v1/admin/reviews` (`productId`, `rating`, `withPhotos`, `page`, `limit`) lists reviews
+newest first with product, customer and photos. `DELETE /api/v1/admin/reviews/{id}` takes one down
+with its photos and votes; it is audit-logged. `DELETE /api/v1/admin/questions/{id}` does the same with a product question,
+its answer and votes. Both answer `204`, or `404 NOT_FOUND`.
+
+## 6.43 Branding, Contact and Social Links
+
+`PATCH /api/v1/admin/settings` with any of these keys changes what the public
+`GET /api/v1/storefront/config` shows. A key is replaced as a whole and takes no other fields;
+`null` or `""` clears a value. Invalid values answer `400 VALIDATION_ERROR` with `details.field`.
+
+| Key | Fields |
+|---|---|
+| `branding` | `logoUrl`, `faviconUrl` (https), `primaryColor` (`#rrggbb`), `tagline` (at most 160 characters) |
+| `contact` | `email`, `phone`, `whatsapp`, `address` (at most 500 characters) |
+| `social` | `instagram`, `facebook`, `tiktok` (https) |
+
+## 6.44 Loyalty Program
+
+`GET` and `PUT /api/v1/admin/loyalty/program` read and replace the rules for points, tiers and
+referrals. Fields and limits: [Loyalty](loyalty.md#5-set-the-program-staff). Both answer `404
+FEATURE_DISABLED` while `LOYALTY_PROGRAM_ENABLED` is off and for stores that
+`LOYALTY_PROGRAM_STORES` does not allow.
+
+## 6.45 Products, Categories and Brands
+
+| Endpoint | Answer |
+|---|---|
+| `GET /api/v1/admin/products` | a page of products, see 6.20 |
+| `POST /api/v1/admin/products` | `201 {"data": {"id", "slug"}}` |
+| `GET /api/v1/admin/products/{id}` | `200` with images, specs and variants |
+| `PATCH /api/v1/admin/products/{id}` | `204` |
+| `DELETE /api/v1/admin/products/{id}` | `204`; `409 CONFLICT` when an order has the product: archive it instead |
+| `PATCH /api/v1/admin/products/{id}/stock` | `200 {"data": {"id", "inStock", "stock"}}` |
+| `GET /api/v1/admin/categories`, `GET /api/v1/admin/brands` | all, with `productCount`, without paging |
+| `POST /api/v1/admin/categories`, `POST /api/v1/admin/brands` | `201` with the new one |
+| `PATCH /api/v1/admin/categories/{id}`, `PATCH /api/v1/admin/brands/{id}` | `200` with the changed one |
+| `DELETE /api/v1/admin/categories/{id}`, `DELETE /api/v1/admin/brands/{id}` | `204`; its products and child categories stay, without it |
+
+- `{id}` of a product is its id or its slug.
+- `title` and `price` (or `name`) are required to create. Without a `slug` the server makes one from the title or name.
+- `PATCH` changes only the fields that are sent; `null` clears a field that may be empty.
+- A product has at most 500 `variants`, `images` and `specs` in a request (`400 VALIDATION_ERROR`), and a variant a stock of at
+  most 1,000,000,000. A price is at most 1,000,000,000,000. Saving a product or its stock, the bulk
+  changes (6.21 to 6.23) and imports (6.25) take turns, so that the shop stays fast: when others run for more than 15 seconds,
+  the answer is `503 UNAVAILABLE` and nothing has changed. Send it again.
+- `images` and `specs` replace the whole list. `variants` does not: an entry with an `id` changes that variant, one without
+  adds a new variant, and the variants that are not listed stay. No endpoint deletes a single variant.
+- A new variant without a `price` costs what the product does. The cart charges the price of the variant: when `price` of the
+  product changes, the variants that cost the same as the product before get the new price too, and an only variant always
+  does. Another variant with a price of its own keeps it. A price that is sent with the stored value counts as left out. When
+  the product and a variant get new prices in one request while another variant is sent with the old price of the product, the
+  answer is `409 PRICE_UNCLEAR` and nothing is saved: leave the price of that variant out, or save the product first.
+- Send `stockBaseline` with the `stock` of a variant: the stock the form was opened with. When both are equal the stock
+  stays; when the stock changed since, the answer is `409 STOCK_CHANGED` (`details: {variantId, stock}`) and
+  nothing is saved. Without it, a `stock` that could be the one before orders took or gave back pieces in the last 12 hours is refused with the
+  same code, because the form may only have repeated it. The message says what to do and can be shown.
+- `PATCH .../stock` with `{"stock"}` sets the stock of the first variant, and creates it when the product has none.
+  `{"inStock"}` sets the flag of the product. For one certain variant use `PATCH /admin/inventory/{variantId}`.
+
+## 6.46 Order List and Detail
+
+`GET /api/v1/admin/orders` lists the orders newest first, with customer, payment and shipment. Filters: `status` (`all` or
+a status in capitals), `search` (order number, name or email of the customer), `startDate` (inclusive) and
+`endDate` (exclusive), as RFC 3339 or `YYYY-MM-DD` in UTC. `page` and `limit` as usual (default 20, at most 100).
+
+`GET /api/v1/admin/orders/{id}` adds the items, `shippingAddress`, `shippingOption` (`{courier, service, etd, cost,
+weightGram}` as quoted at the checkout) and `notes`. Statuses are in capitals here, unlike in the customer's endpoints.
+
+## 6.47 Voucher List, Statistics and Deletion
+
+- `GET /api/v1/admin/vouchers` takes `search` (part of the code), `kind`, `page` and `limit`.
+- `GET /api/v1/admin/vouchers/stats` answers `{"data": {"totalVouchers", "activeVouchers", "totalUsage"}}`.
+- `DELETE /api/v1/admin/vouchers/{code}` answers `204`, or `409 CONFLICT` for a voucher that was used: set its `validTo`
+  instead. It looks for the code as given, then in upper case.
+
+## 6.48 Customers, Inventory and Settings
+
+- `GET /api/v1/admin/customers` lists the customers who have ordered in this store, newest first. `q` is a part of the name or
+  email.
+- `GET /api/v1/admin/inventory` lists every variant. Filters: `q`, `stockStatus`, `lowStock` (6.26). Both lists are complete
+  without `page` and `limit` ([paging](README.md#pagination)).
+- `PATCH /api/v1/admin/inventory/{variantId}` takes `{"stock": 10}` or `{"delta": -2}` and answers with the new stock. A
+  negative `stock` is `400 BAD_REQUEST`; a `delta` below zero stops at 0.
+- `GET /api/v1/admin/settings` answers `{"data": {...}}` with every saved key. `PATCH` saves the keys that are sent, each as a whole,
+  all or none, and answers like `GET`. The server checks `inventory` (6.26, 6.41), `branding`, `contact` and `social` (6.43); other keys are
+  stored as they are.
+- `POST /api/v1/admin/onboarding` saves its body, with `"completed": true`, as the setting `onboarding`.
 
 ---
 
 ## Permissions per endpoint
 
-`owner` and `admin` hold every tenant permission. Rows marked
-**platform-admin** are outside the tenant matrix: they require the global
-`users.roles` to contain `admin` (`403 FORBIDDEN`, `details.required =
-"platform-admin"` otherwise), so no tenant role grants them.
+`owner` and `admin` hold every permission of the store. Rows marked **platform-admin** need `admin` in the global
+`users.roles` as well as a staff role in the store; no role of a store grants them.
 
 | Endpoint | Permission |
 |---|---|
 | `GET /admin/products`, `GET /admin/products/{id}`, `GET /admin/categories`, `GET /admin/brands` | `catalog:read` |
 | `POST /admin/products`, `PATCH/DELETE /admin/products/{id}`, `POST /admin/categories`, `PATCH/DELETE /admin/categories/{id}`, `POST /admin/brands`, `PATCH/DELETE /admin/brands/{id}` | `catalog:write` |
 | `POST /admin/products/bulk/price`, `POST /admin/products/bulk/status` | `catalog:write` |
-| `GET /admin/products/export` | `catalog:read` |
+| `GET /admin/products/export`, `GET /admin/products/{id}/images` | `catalog:read` |
+| `POST /admin/products/{id}/images`, `PATCH/DELETE /admin/products/{id}/images/{imageId}` | `catalog:write` |
 | `POST /admin/products/import` | `catalog:write` **and** `inventory:write` |
-| `GET /admin/inventory` | `inventory:read` |
+| `GET /admin/inventory`, `GET /admin/inventory/export` | `inventory:read` |
 | `PATCH /admin/products/{id}/stock`, `PATCH /admin/inventory/{variantId}`, `POST /admin/products/bulk/stock` | `inventory:write` |
-| `GET /admin/orders`, `GET /admin/orders/stats`, `GET /admin/orders/{id}`, `GET /admin/orders/{id}/invoice` | `orders:read` |
-| `GET /admin/orders/export` | `orders:read` **and** `customers:read` |
-| `PATCH /admin/orders/{id}/status`, `POST /admin/orders/{id}/shipment` | `orders:write` |
+| `GET /admin/orders`, `GET /admin/orders/stats`, `GET /admin/orders/{id}`, `GET /admin/orders/{id}/invoice`, `GET /admin/orders/{id}/payment-proofs`, `GET /admin/orders/{id}/payment-proofs/{proofId}` | `orders:read` |
+| `GET /admin/orders/export` (the file has names and emails) | `orders:read` **and** `customers:read` |
+| `POST /admin/orders/bulk/status`, `PATCH /admin/orders/{id}/status`, `POST /admin/orders/{id}/shipment` | `orders:write` |
 | `GET /admin/returns` | `returns:read` |
 | `PATCH /admin/returns/{returnId}` | `returns:write` |
 | `POST /admin/returns/{returnId}/refund`, `POST /admin/orders/{id}/confirm-payment`, `GET /admin/payments/refund-needed`, `POST /admin/payments/{id}/mark-refunded` | `refunds:write` |
-| `GET /admin/customers`, `GET /admin/newsletter/subscribers` | `customers:read` |
-| `GET /admin/support/tickets`, `GET /admin/support/tickets/{ticketId}/messages` | `support:read` |
-| `PATCH /admin/support/tickets/{ticketId}`, `POST /admin/support/tickets/{ticketId}/messages` | `support:write` |
-| `GET /admin/vouchers`, `GET /admin/vouchers/stats`, `POST /admin/vouchers/preview`, `GET /admin/flash-sales`, `GET /admin/flash-sales/{id}` | `promotions:read` |
-| `POST /admin/vouchers`, `PUT /admin/vouchers/{code}`, `DELETE /admin/vouchers/{code}`, `POST /admin/flash-sales`, `PATCH /admin/flash-sales/{id}` | `promotions:write` |
+| `GET /admin/customers`, `GET /admin/customers/export`, `GET /admin/newsletter/subscribers` | `customers:read` |
+| `GET /admin/support/tickets`, `GET /admin/support/tickets/{ticketId}/messages`, `GET /admin/support/tickets/{ticketId}/events`, `GET /admin/reviews` | `support:read` |
+| `PATCH /admin/support/tickets/{ticketId}`, `POST /admin/support/tickets/{ticketId}/messages`, `POST /admin/support/tickets/{ticketId}/read`, `DELETE /admin/reviews/{id}`, `DELETE /admin/questions/{id}` | `support:write` |
+| `GET /admin/vouchers`, `GET /admin/vouchers/stats`, `POST /admin/vouchers/preview`, `GET /admin/flash-sales`, `GET /admin/flash-sales/{id}`, `GET /admin/bundles`, `GET /admin/bundles/{id}`, `GET /admin/products/{id}/price-tiers` | `promotions:read` |
+| `POST /admin/vouchers`, `PUT /admin/vouchers/{code}`, `DELETE /admin/vouchers/{code}`, `POST /admin/flash-sales`, `PATCH /admin/flash-sales/{id}`, `POST /admin/bundles`, `PATCH/DELETE /admin/bundles/{id}`, `PUT /admin/products/{id}/price-tiers` | `promotions:write` |
 | `GET /admin/analytics/overview`, `GET /admin/reports/sales-by-category`, `GET /admin/reports/sales-by-product`, `GET /admin/reports/conversion`, `GET /admin/reports/customers` | `analytics:read` |
 | `GET /analytics/sales`, `GET /analytics/top-products`, `GET /analytics/overview` | `analytics:read` |
-| `GET /admin/settings` | `settings:read` |
-| `PATCH /admin/settings`, `POST /admin/onboarding` | `settings:write` |
+| `GET /admin/settings`, `GET /admin/loyalty/program`, `GET /admin/features`, `GET /admin/experiments` ([experiments.md](experiments.md)) | `settings:read` |
+| `PATCH /admin/settings`, `POST /admin/onboarding`, `PUT /admin/loyalty/program`, `PUT /admin/features/{key}`, `PUT /admin/experiments/{key}` | `settings:write` |
 | `GET /admin/roles`, `GET /admin/staff` | `staff:read` |
 | `POST /admin/staff`, `PATCH /admin/staff/{userId}`, `DELETE /admin/staff/{userId}` | `staff:manage` |
 | `POST/GET /admin/webhooks`, `PUT/DELETE /admin/webhooks/{id}`, `GET /admin/webhook-deliveries`, `POST /admin/webhook-deliveries/{id}/replay`, `GET /admin/queue/dlq`, `POST /admin/queue/dlq/replay`, `GET /admin/queue/stats`, `GET /admin/audit-logs` | **platform-admin** |
 
 Each operation in `openapi.yaml` carries the same value as `x-permission` (a list when every listed permission is required).
 
-Voucher, order-status and shipment writes are tenant-scoped: a voucher code or
-order id of another tenant returns `404`, and a voucher can only be redeemed
-(cart, checkout, payment settlement) in the tenant that created it.
-
 ### Adding an admin route (backend)
 
 Register every new `/api/v1/admin` or `/api/v1/analytics` route in
-`cmd/api/routes_admin.go` with chi's `Method`, which accepts an
+`internal/app/routes_admin.go` with chi's `Method`, which accepts an
 `http.Handler` (`Get`/`Post`/... only accept an `http.HandlerFunc` and will not
 compile with a guard):
 
@@ -1506,6 +1669,6 @@ a.Method(http.MethodPost, "/import", rbac.RequireAll(d.Import.Run, rbac.PermCata
 Pick a permission from the list above (extend the matrix in
 `internal/rbac/roles.go` and this table if none fits). A route registered
 any other way is still blocked for customers by the group-level
-`rbac.RequireStaff`, and `TestAdminRoutesAreGuarded` (`cmd/api/routes_test.go`)
+`rbac.RequireStaff`, and `TestAdminRoutesAreGuarded` (`internal/app/routes_test.go`)
 fails until it is wrapped and added to the test's expected-route table. Add
 `x-permission` to its `openapi.yaml` operation.

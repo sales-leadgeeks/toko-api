@@ -1,0 +1,12 @@
+-- The shipment of an order: order pages, tracking and the admin's order list, which
+-- read all shipments of the store for every row without it.
+--
+-- This file must contain exactly one statement: CREATE INDEX CONCURRENTLY refuses
+-- to run inside a transaction block.
+--
+-- Recovery: if the build is interrupted, golang-migrate marks version 96 dirty and
+-- Postgres may leave an INVALID index behind. Fix with:
+--   migrate force 95
+--   psql -c 'DROP INDEX CONCURRENTLY IF EXISTS idx_shipments_order;'
+--   migrate up
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_shipments_order ON shipments (order_id);

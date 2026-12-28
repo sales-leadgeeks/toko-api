@@ -1,0 +1,19 @@
+# Scrape jobs and rule files for prometheus.yml on the host of the API and the worker.
+# Check: promtool check config --syntax-only deploy/prometheus/scrape.example.yml
+rule_files:
+  - /etc/prometheus/toko/alerts.yml
+  - /etc/prometheus/toko/alerts_jobs.yml
+  - /etc/prometheus/toko/alerts_queue_breaker.yml
+
+scrape_configs:
+  - job_name: toko-api
+    honor_labels: true # the metrics worker_job_* have a label "job" of their own
+    # Only when METRICS_TOKEN is set (OP-11):
+    # authorization:
+    #   credentials_file: /etc/prometheus/toko/metrics-token
+    static_configs:
+      - targets: ["127.0.0.1:8080"]
+  - job_name: toko-worker
+    honor_labels: true
+    static_configs:
+      - targets: ["127.0.0.1:8081"]

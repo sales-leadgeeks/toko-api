@@ -8,8 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	"github.com/noah-isme/backend-toko/internal/httpserver"
 )
 
 // CSV conventions shared by the catalog/orders exports and the catalog import
@@ -40,6 +44,7 @@ func csvSafeCell(s string) string {
 	if s == "" {
 		return s
 	}
+	s = afterSeparator.ReplaceAllString(s, ";'$1")
 	first, _ := utf8.DecodeRuneInString(s)
 	if isFormulaTrigger(first) {
 		return "'" + s
@@ -47,9 +52,17 @@ func csvSafeCell(s string) string {
 	return s
 }
 
+// A spreadsheet program with Indonesian settings may split a line at semicolons too, so
+// that the text after one becomes a cell.
+var (
+	afterSeparator        = regexp.MustCompile(`;([=+\-@\t\r])`)
+	escapedAfterSeparator = regexp.MustCompile(`;'([=+\-@\t\r])`)
+)
+
 // csvUnescapeCell reverses csvSafeCell: a leading quote followed by a formula
 // trigger loses the quote. Any other text is returned unchanged.
 func csvUnescapeCell(s string) string {
+	s = escapedAfterSeparator.ReplaceAllString(s, ";$1")
 	if len(s) < 2 || s[0] != '\'' {
 		return s
 	}
@@ -62,10 +75,13 @@ func csvUnescapeCell(s string) string {
 
 // csvStream writes a streamed CSV download.
 type csvStream struct {
-	w       http.ResponseWriter
-	csv     *csv.Writer
-	flusher http.Flusher
+	w   http.ResponseWriter
+	csv *csv.Writer
 }
+
+// csvBatchTimeout is how long one batch of rows may take to load and send. A
+// large export takes longer than the server's write timeout as a whole.
+const csvBatchTimeout = time.Minute
 
 // newCSVStream sets the download headers, writes the BOM and the header row.
 // Nothing is sent to the client until the first Flush.
@@ -81,9 +97,6 @@ func newCSVStream(w http.ResponseWriter, filename string, columns []string) (*cs
 	cw := csv.NewWriter(w)
 	cw.UseCRLF = true
 	s := &csvStream{w: w, csv: cw}
-	if f, ok := w.(http.Flusher); ok {
-		s.flusher = f
-	}
 	if err := cw.Write(columns); err != nil {
 		return nil, err
 	}
@@ -94,12 +107,15 @@ func (s *csvStream) write(record []string) error { return s.csv.Write(record) }
 
 // flush pushes the buffered rows to the client (once per batch).
 func (s *csvStream) flush() error {
+	if err := httpserver.KeepOpen(s.w, csvBatchTimeout); err != nil {
+		return err
+	}
 	s.csv.Flush()
 	if err := s.csv.Error(); err != nil {
 		return err
 	}
-	if s.flusher != nil {
-		s.flusher.Flush()
+	if err := http.NewResponseController(s.w).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
 	}
 	return nil
 }
@@ -171,12 +187,16 @@ func parseCSVUpload(data []byte, maxRows int) ([]string, []csvRecord, rune, erro
 	return header, records, delimiter, nil
 }
 
+// csvErrMessage says what is wrong with a line of the file.
 func csvErrMessage(err error) string {
-	var parseErr *csv.ParseError
-	if errors.As(err, &parseErr) {
-		return parseErr.Err.Error()
+	switch {
+	case errors.Is(err, csv.ErrBareQuote):
+		return "a quote appears in a field that is not quoted"
+	case errors.Is(err, csv.ErrQuote):
+		return "a quoted field is not closed or has extra text"
+	default:
+		return "the line is not valid CSV"
 	}
-	return err.Error()
 }
 
 // sniffDelimiter picks ';' when the header line has semicolons and no commas

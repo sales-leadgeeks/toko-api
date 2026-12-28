@@ -19,7 +19,7 @@ import (
 // RoleStore loads the caller's ACTIVE membership role. *dbgen.Queries
 // satisfies it.
 type RoleStore interface {
-	GetTenantMembershipRole(ctx context.Context, arg dbgen.GetTenantMembershipRoleParams) (string, error)
+	GetTenantMembershipRole(ctx context.Context, arg dbgen.GetTenantMembershipRoleParams) (dbgen.GetTenantMembershipRoleRow, error)
 }
 
 // UserStore loads a user's global roles. *dbgen.Queries satisfies it.
@@ -48,7 +48,8 @@ func forbidden(w http.ResponseWriter, message, required string) {
 // RequireMembership prevents an authenticated user from selecting an
 // arbitrary tenant with X-Tenant-ID: every authenticated workflow requires an
 // ACTIVE membership row. On success the caller's role in the tenant is stored
-// on the request context (RoleFromContext).
+// on the request context (RoleFromContext). A token from before the last forced change of
+// the password counts as expired.
 func RequireMembership(store RoleStore) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -68,16 +69,20 @@ func RequireMembership(store RoleStore) func(http.Handler) http.Handler {
 				common.JSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "invalid authentication or tenant context", nil)
 				return
 			}
-			role, err := store.GetTenantMembershipRole(r.Context(), dbgen.GetTenantMembershipRoleParams{TenantID: tid, UserID: uid})
+			member, err := store.GetTenantMembershipRole(r.Context(), dbgen.GetTenantMembershipRoleParams{TenantID: tid, UserID: uid})
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					common.JSONError(w, http.StatusForbidden, "TENANT_FORBIDDEN", "user is not a member of this tenant", nil)
 					return
 				}
-				common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to validate tenant membership", nil)
+				common.WriteError(w, r, err, "validate tenant membership")
 				return
 			}
-			next.ServeHTTP(w, r.WithContext(WithRole(r.Context(), RoleFromDB(role))))
+			if common.TokenTime(r.Context()).Before(member.TokensValidFrom.Time) {
+				common.JSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "missing or invalid token", nil) // like an expired one
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(WithRole(r.Context(), RoleFromDB(member.Role))))
 		})
 	}
 }
@@ -121,7 +126,7 @@ func RequirePlatformAdmin(store UserStore) func(http.Handler) http.Handler {
 					forbidden(w, "insufficient permissions", RequiredPlatformAdmin)
 					return
 				}
-				common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load user roles", nil)
+				common.WriteError(w, r, err, "load user roles")
 				return
 			}
 			if !slices.Contains(user.Roles, "admin") {

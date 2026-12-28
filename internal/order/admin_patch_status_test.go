@@ -25,6 +25,18 @@ type fakeAdminOrderStore struct {
 	updates  int
 }
 
+func (*fakeAdminOrderStore) ListReversedOrders(context.Context, []pgtype.UUID) ([]pgtype.UUID, error) {
+	return nil, nil
+}
+
+func (*fakeAdminOrderStore) HasOpenRefund(context.Context, pgtype.UUID) (bool, error) {
+	return false, nil
+}
+
+func (*fakeAdminOrderStore) IsOrderRefunded(context.Context, pgtype.UUID) (bool, error) {
+	return false, nil
+}
+
 func (f *fakeAdminOrderStore) AdminGetOrderStatus(_ context.Context, arg dbgen.AdminGetOrderStatusParams) (dbgen.OrderStatus, error) {
 	if arg.ID != f.orderID || arg.TenantID != f.tenantID {
 		return "", pgx.ErrNoRows

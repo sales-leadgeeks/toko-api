@@ -1,0 +1,240 @@
+{{/* Wording of every mail in English. See id.tmpl for how it works. */}}
+
+{{define "label.greeting"}}Hello{{end}}
+{{define "label.order"}}Order{{end}}
+{{define "label.item"}}Item{{end}}
+{{define "label.amount"}}Amount{{end}}
+{{define "label.subtotal"}}Subtotal{{end}}
+{{define "label.discount"}}Discount{{end}}
+{{define "label.shipping"}}Shipping{{end}}
+{{define "label.tax"}}Tax{{end}}
+{{define "label.total"}}Total{{end}}
+{{define "label.address"}}Delivery address{{end}}
+{{define "label.courier"}}Courier{{end}}
+{{define "label.tracking"}}Tracking number{{end}}
+{{define "label.fallback"}}If the button does not work, copy this address into your browser:{{end}}
+{{define "label.sentby"}}This email was sent automatically by{{end}}
+{{define "label.questions"}}Questions? Write to{{end}}
+{{define "label.unsubscribe"}}Unsubscribe{{end}}
+
+{{define "order.created.subject"}}We received your order {{.Order.Number}}{{end}}
+{{define "order.created.body"}}
+Thank you for shopping at {{.Store}}. We received your order.
+
+Please pay{{if not .Order.PayBefore.IsZero}} before {{datetime .Order.PayBefore}}{{end}} so that we can
+process it.
+{{end}}
+{{define "order.created.button"}}View order{{end}}
+
+{{define "order.paid.subject"}}Payment received for order {{.Order.Number}}{{end}}
+{{define "order.paid.body"}}
+We received your payment of {{rupiah .Order.Total}} and are preparing your order.
+
+You can follow its progress on the order page.
+{{end}}
+{{define "order.paid.button"}}View order{{end}}
+
+{{define "order.canceled.subject"}}Order {{.Order.Number}} was cancelled{{end}}
+{{define "order.canceled.body"}}
+This order was cancelled on {{datetime .At}}.
+{{if not .Order.Settled}}
+If you have already paid for it, we will refund the payment.
+{{end}}{{end}}
+{{define "order.canceled.button"}}View order{{end}}
+
+{{define "payment.failed.subject"}}Payment failed for order {{.Order.Number}}{{end}}
+{{define "payment.failed.body"}}
+The payment of {{rupiah .Order.Total}} for this order did not succeed, so we cannot process the order yet.
+
+The order page shows its current status. You can also place a new order at any time.
+{{end}}
+{{define "payment.failed.button"}}View order{{end}}
+
+{{define "payment.expired.subject"}}The time to pay for order {{.Order.Number}} has passed{{end}}
+{{define "payment.expired.body"}}
+We did not receive the payment of {{rupiah .Order.Total}} in time, so we are not processing this order.
+
+Have you already transferred the money? Contact us and include the proof of payment.
+{{end}}
+{{define "payment.expired.button"}}View order{{end}}
+
+{{define "shipment.shipped.subject"}}Order {{.Order.Number}} is on its way{{end}}
+{{define "shipment.shipped.body"}}
+We handed your order to the courier. It is on its way to you.
+{{end}}
+{{define "shipment.shipped.button"}}Track order{{end}}
+
+{{define "shipment.out_for_delivery.subject"}}Order {{.Order.Number}} is out for delivery{{end}}
+{{define "shipment.out_for_delivery.body"}}
+The courier is bringing your order. Please make sure that somebody can receive the parcel.
+{{end}}
+{{define "shipment.out_for_delivery.button"}}Track order{{end}}
+
+{{define "shipment.delivered.subject"}}Order {{.Order.Number}} was delivered{{end}}
+{{define "shipment.delivered.body"}}
+Your order has arrived. Thank you for shopping at {{.Store}}.
+
+Is something wrong with the items? You can request a return from your account.
+{{end}}
+{{define "shipment.delivered.button"}}View order{{end}}
+
+{{define "return.requested.subject"}}We received your return request for order {{.Order.Number}}{{end}}
+{{define "return.requested.body"}}
+We received your return request. We are looking into it and will let you know by email.
+
+{{with .Return}}{{with .Reason}}The reason you gave: {{.}}{{end}}{{end}}
+{{end}}
+{{define "return.requested.button"}}View return{{end}}
+
+{{define "return.approved.subject"}}Return approved for order {{.Order.Number}}{{end}}
+{{define "return.approved.body"}}
+We approved your return request.
+
+If the items need to be sent back, pack them well and keep the proof of shipping. We will let you know
+once the refund has been processed.
+{{end}}
+{{define "return.approved.button"}}View return{{end}}
+
+{{define "return.rejected.subject"}}Return not approved for order {{.Order.Number}}{{end}}
+{{define "return.rejected.body"}}
+We are sorry, but we cannot approve the return request for this order.
+
+If you have questions, contact us through the support page in your account.
+{{end}}
+{{define "return.rejected.button"}}View return{{end}}
+
+{{define "return.received.subject"}}We received the returned items of order {{.Order.Number}}{{end}}
+{{define "return.received.body"}}
+The items you sent back have arrived. We are checking them and will then process the refund.
+{{end}}
+{{define "return.received.button"}}View return{{end}}
+
+{{define "return.refunded.subject"}}Refund processed for order {{.Order.Number}}{{end}}
+{{define "return.refunded.body"}}
+We processed the refund{{with .Return}}{{with .RefundAmount}} of {{rupiah .}}{{end}}{{end}} for this order.
+
+The money goes back through the payment method you used. How long that takes depends on your bank or
+payment provider, usually a few working days.
+{{end}}
+{{define "return.refunded.button"}}View return{{end}}
+
+{{define "return.canceled.subject"}}Return cancelled for order {{.Order.Number}}{{end}}
+{{define "return.canceled.body"}}
+The return request for this order was cancelled.
+
+If this is not what you expected, contact us through the support page in your account.
+{{end}}
+{{define "return.canceled.button"}}View return{{end}}
+
+{{define "alert.back_in_stock.subject"}}{{.Product.Title}} is back in stock{{end}}
+{{define "alert.back_in_stock.body"}}
+{{.Product.Title}} is available again{{with .Product.Price}} for {{rupiah .}}{{end}}.
+
+You receive this email because you asked to be notified about this product.
+{{end}}
+{{define "alert.back_in_stock.button"}}View product{{end}}
+
+{{define "alert.price_drop.subject"}}Price drop: {{.Product.Title}}{{end}}
+{{define "alert.price_drop.body"}}
+The price of {{.Product.Title}} dropped{{with .Product.PreviousPrice}} from {{rupiah .}}{{end}} to {{rupiah .Product.Price}}.
+
+You receive this email because you asked to be notified about this product.
+{{end}}
+{{define "alert.price_drop.button"}}View product{{end}}
+
+{{define "cart.reminder.subject"}}Your cart at {{.Store}} is still waiting{{end}}
+{{define "cart.reminder.body"}}
+You left something in your cart:
+
+{{range .Cart}}{{.Qty}} x {{.Title}}: {{rupiah .Subtotal}}
+
+{{end}}
+We do not hold the stock for you, and prices can change.
+
+You receive this email because you switched on cart reminders.
+{{end}}
+{{define "cart.reminder.button"}}Open cart{{end}}
+
+{{define "account.verify_email.subject"}}Confirm your email address{{end}}
+{{define "account.verify_email.body"}}
+Press the button below to confirm that this email address is yours. The link works for
+{{duration .ValidFor}}.
+
+If you did not sign up at {{.Store}}, ignore this email.
+{{end}}
+{{define "account.verify_email.button"}}Confirm email{{end}}
+
+{{define "account.reset_password.subject"}}Reset your password{{end}}
+{{define "account.reset_password.body"}}
+We received a request to reset the password of your account at {{.Store}}. The link below works once,
+for {{duration .ValidFor}}.
+
+If you did not ask for this, ignore this email. Your password stays the same.
+{{end}}
+{{define "account.reset_password.button"}}Reset password{{end}}
+
+{{define "account.staff_invited.subject"}}You are now on the staff of {{.Store}}{{end}}
+{{define "account.staff_invited.body"}}
+You now have access to the admin area of {{.Store}}. Choose a new password with the link below before you sign
+in; the old one no longer works. The link works once, for {{duration .ValidFor}}. After that, use "Forgot
+password" on the sign-in page.
+{{end}}
+{{define "account.staff_invited.button"}}Choose a password{{end}}
+
+{{define "account.password_changed.subject"}}Your password was changed{{end}}
+{{define "account.password_changed.body"}}
+The password of your account at {{.Store}} was changed on {{datetime .At}}. Every device that was signed
+in will be signed out within minutes.
+
+Was it not you? Reset your password now.
+{{end}}
+{{define "account.password_changed.button"}}Reset password{{end}}
+
+{{define "account.two_factor_enabled.subject"}}Two-factor sign-in is on{{end}}
+{{define "account.two_factor_enabled.body"}}
+Two-factor sign-in was switched on for your account at {{.Store}} on {{datetime .At}}. From now on you need
+a code from your authenticator app to sign in. Keep your recovery codes in a safe place.
+
+Was it not you? Reset your password now.
+{{end}}
+{{define "account.two_factor_enabled.button"}}Reset password{{end}}
+
+{{define "account.two_factor_disabled.subject"}}Two-factor sign-in is off{{end}}
+{{define "account.two_factor_disabled.body"}}
+Two-factor sign-in was switched off for your account at {{.Store}} on {{datetime .At}}. The password alone is
+now enough to sign in.
+
+Was it not you? Reset your password now.
+{{end}}
+{{define "account.two_factor_disabled.button"}}Reset password{{end}}
+
+{{define "account.deleted.subject"}}Your account was deleted{{end}}
+{{define "account.deleted.body"}}
+Your account at {{.Store}} was deleted on {{datetime .At}}, together with your personal data. We keep the
+records of orders and payments for our books, without your name and address.
+
+Thank you for having shopped with us.
+{{end}}
+
+{{define "newsletter.confirm.subject"}}Confirm your subscription to the {{.Store}} newsletter{{end}}
+{{define "newsletter.confirm.body"}}
+This address was signed up for the {{.Store}} newsletter. Press the button below to start receiving it. The
+link works for {{duration .ValidFor}}.
+
+If it was not you, ignore this email. Without a confirmation you will not receive the newsletter.
+{{end}}
+{{define "newsletter.confirm.button"}}Confirm subscription{{end}}
+
+{{define "newsletter.welcome.subject"}}Welcome to the {{.Store}} newsletter{{end}}
+{{define "newsletter.welcome.body"}}
+Thank you for subscribing. We will write to you about offers, new products and flash sales.
+
+{{with .Voucher}}As a welcome, use the voucher code {{.Code}} to get {{rupiah .Amount}} off.{{end}}
+{{end}}
+{{define "newsletter.welcome.button"}}Start shopping{{end}}
+
+{{define "newsletter.already_subscribed.subject"}}You already receive the {{.Store}} newsletter{{end}}
+{{define "newsletter.already_subscribed.body"}}
+This address was just signed up for the {{.Store}} newsletter again. You are already subscribed, so there is
+nothing to do.
+{{end}}

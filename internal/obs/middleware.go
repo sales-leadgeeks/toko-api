@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -37,6 +36,10 @@ func (sr *StatusRecorder) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// Unwrap lets http.ResponseController reach the server's writer (flush,
+// deadlines).
+func (sr *StatusRecorder) Unwrap() http.ResponseWriter { return sr.ResponseWriter }
+
 // Status returns the response status code.
 func (sr *StatusRecorder) Status() int { return sr.status }
 
@@ -55,37 +58,29 @@ func (o HTTPObs) Middleware(next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		recorder := NewStatusRecorder(w)
-		o.Metrics.InFlight.Inc()
 		start := time.Now()
 		next.ServeHTTP(recorder, r)
-		o.Metrics.InFlight.Dec()
 
 		route := RoutePatternFromContext(r.Context())
 		if route == "" {
-			if rc := chi.RouteContext(r.Context()); rc != nil {
-				route = rc.RoutePattern()
-			}
-		}
-		if route == "" {
 			route = "unknown"
 		}
-		status := strconv.Itoa(recorder.Status())
-		o.Metrics.ReqTotal.WithLabelValues(r.Method, route, status).Inc()
-		o.Metrics.ReqDur.WithLabelValues(r.Method, route).Observe(DurationMillis(time.Since(start)))
+		status, method := strconv.Itoa(recorder.Status()), methodLabel(r.Method)
+		o.Metrics.ReqTotal.WithLabelValues(method, route, status).Inc()
+		// How long an event stream was open says nothing about latency.
+		if recorder.Header().Get("Content-Type") != "text/event-stream" {
+			o.Metrics.ReqDur.WithLabelValues(method, route).Observe(DurationMillis(time.Since(start)))
+		}
 	})
 }
 
-// RoutePatternMiddleware injects the matched route pattern into request context.
-func RoutePatternMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		if rc := chi.RouteContext(ctx); rc != nil {
-			if pattern := rc.RoutePattern(); pattern != "" {
-				ctx = WithRoutePattern(ctx, pattern)
-			}
-		}
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
+// methodLabel keeps the methods a client invents from making a metric each.
+func methodLabel(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions:
+		return method
+	}
+	return "other"
 }
 
 // TracingMiddleware starts an OpenTelemetry span for each incoming request.
@@ -93,11 +88,6 @@ func TracingMiddleware(next http.Handler) http.Handler {
 	tracer := otel.Tracer("http.server")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		route := RoutePatternFromContext(r.Context())
-		if route == "" {
-			if rc := chi.RouteContext(r.Context()); rc != nil {
-				route = rc.RoutePattern()
-			}
-		}
 		if route == "" {
 			route = r.URL.Path
 		}

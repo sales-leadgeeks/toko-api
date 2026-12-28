@@ -1,7 +1,6 @@
 package admin
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -9,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/noah-isme/backend-toko/internal/catalog"
+	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 )
 
@@ -73,13 +73,13 @@ func parseProductSort(raw string) (string, error) {
 	case "created", "updated":
 		defaultDir = "desc"
 	default:
-		return "", fmt.Errorf("invalid sort field %q (use name, price, stock, created or updated)", field)
+		return "", common.ErrBadRequest(fmt.Sprintf("invalid sort field %q (use name, price, stock, created or updated)", field))
 	}
 	if !hasDir {
 		dir = defaultDir
 	}
 	if dir != "asc" && dir != "desc" {
-		return "", fmt.Errorf("invalid sort direction %q (use asc or desc)", dir)
+		return "", common.ErrBadRequest(fmt.Sprintf("invalid sort direction %q (use asc or desc)", dir))
 	}
 	return field + ":" + dir, nil
 }
@@ -91,7 +91,7 @@ func parseStockStatus(raw string) (pgtype.Text, error) {
 		return pgtype.Text{}, nil
 	}
 	if !catalog.ValidStockStatus(value) {
-		return pgtype.Text{}, errors.New("stockStatus must be in, low or out")
+		return pgtype.Text{}, common.ErrBadRequest("stockStatus must be in, low or out")
 	}
 	return pgtype.Text{String: value, Valid: true}, nil
 }
@@ -105,7 +105,7 @@ func parseProductStatus(raw string) (pgtype.Text, error) {
 	case productStatusDraft, productStatusPublished, productStatusArchived:
 		return pgtype.Text{String: value, Valid: true}, nil
 	}
-	return pgtype.Text{}, errors.New("status must be draft, published or archived")
+	return pgtype.Text{}, common.ErrBadRequest("status must be draft, published or archived")
 }
 
 // payloadLowStockThreshold validates lowStockThreshold (0..1_000_000 or null).
@@ -114,7 +114,7 @@ func payloadLowStockThreshold(payload productPayload) (pgtype.Int4, error) {
 		return pgtype.Int4{}, nil
 	}
 	if !catalog.ValidLowStockThreshold(*payload.LowStockThreshold) {
-		return pgtype.Int4{}, fmt.Errorf("lowStockThreshold must be between 0 and %d", catalog.MaxLowStockThreshold)
+		return pgtype.Int4{}, common.ErrBadRequest(fmt.Sprintf("lowStockThreshold must be between 0 and %d", catalog.MaxLowStockThreshold))
 	}
 	return pgtype.Int4{Int32: int32(*payload.LowStockThreshold), Valid: true}, nil
 }

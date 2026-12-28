@@ -1,14 +1,19 @@
 package common
 
 import (
+	"bytes"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"maps"
 	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
 	"net"
 	"net/mail"
 	"net/smtp"
 	"net/textproto"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,7 +35,7 @@ var ErrInvalidRecipient = errors.New("smtp: invalid recipient address")
 // rather than Error().
 type SendError struct {
 	// Stage is one of: dial, greet, starttls, auth, mail from, rcpt to, data,
-	// write body, close body, quit, set deadline.
+	// write body, close body, set deadline.
 	Stage string
 	// Addr is the relay host:port for dial/greet failures.
 	Addr string
@@ -114,7 +119,27 @@ func (s *SMTPSender) Send(to, subject, body string) error {
 		return fmt.Errorf("%w: %v", ErrInvalidRecipient, err)
 	}
 
-	msg := s.buildMessage(recipient.Address, subject, body)
+	return s.deliver(recipient.Address, s.buildMessage(recipient.Address, subject, body))
+}
+
+// SendMessage implements MessageSender.
+func (s *SMTPSender) SendMessage(msg EmailMessage) error {
+	if s == nil {
+		return errors.New("smtp: sender not configured")
+	}
+	recipient, err := mail.ParseAddress(msg.To)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecipient, err)
+	}
+	raw, err := s.buildMultipart(recipient.Address, msg)
+	if err != nil {
+		return fmt.Errorf("smtp: build message: %w", err)
+	}
+	return s.deliver(recipient.Address, raw)
+}
+
+// deliver runs the SMTP conversation for one message.
+func (s *SMTPSender) deliver(to string, msg []byte) error {
 	addr := net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
 
 	conn, err := net.DialTimeout("tcp", addr, s.Timeout)
@@ -160,7 +185,7 @@ func (s *SMTPSender) Send(to, subject, body string) error {
 	if err := client.Mail(s.fromAddress()); err != nil {
 		return &SendError{Stage: "mail from", Err: err}
 	}
-	if err := client.Rcpt(recipient.Address); err != nil {
+	if err := client.Rcpt(to); err != nil {
 		return &SendError{Stage: "rcpt to", Err: err}
 	}
 
@@ -176,9 +201,9 @@ func (s *SMTPSender) Send(to, subject, body string) error {
 		return &SendError{Stage: "close body", Err: err}
 	}
 
-	if err := client.Quit(); err != nil {
-		return &SendError{Stage: "quit", Err: err}
-	}
+	// The relay has accepted the message. Reporting a failed goodbye as an
+	// error would make the caller send it again.
+	_ = client.Quit()
 	return nil
 }
 
@@ -197,16 +222,57 @@ func (s *SMTPSender) buildMessage(to, subject, body string) []byte {
 		contentType = `text/html; charset="UTF-8"`
 	}
 
-	var b strings.Builder
-	fmt.Fprintf(&b, "From: %s\r\n", s.From)
-	fmt.Fprintf(&b, "To: %s\r\n", to)
-	fmt.Fprintf(&b, "Subject: %s\r\n", mime.QEncoding.Encode("UTF-8", subject))
-	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
-	b.WriteString("MIME-Version: 1.0\r\n")
+	var b bytes.Buffer
+	s.writeHeaders(&b, to, subject)
 	fmt.Fprintf(&b, "Content-Type: %s\r\n", contentType)
 	b.WriteString("\r\n")
 	b.WriteString(normaliseNewlines(body))
-	return []byte(b.String())
+	return b.Bytes()
+}
+
+func (s *SMTPSender) writeHeaders(b *bytes.Buffer, to, subject string) {
+	fmt.Fprintf(b, "From: %s\r\n", s.From)
+	fmt.Fprintf(b, "To: %s\r\n", to)
+	fmt.Fprintf(b, "Subject: %s\r\n", mime.QEncoding.Encode("UTF-8", subject))
+	fmt.Fprintf(b, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
+	b.WriteString("MIME-Version: 1.0\r\n")
+}
+
+// buildMultipart renders msg as multipart/alternative. The HTML comes last, since
+// mail programs show the last part they understand.
+func (s *SMTPSender) buildMultipart(to string, msg EmailMessage) ([]byte, error) {
+	var b bytes.Buffer
+	s.writeHeaders(&b, to, msg.Subject)
+	for _, name := range slices.Sorted(maps.Keys(msg.Headers)) {
+		if value := msg.Headers[name]; !strings.ContainsAny(name+value, "\r\n") {
+			fmt.Fprintf(&b, "%s: %s\r\n", name, value)
+		}
+	}
+	parts := multipart.NewWriter(&b)
+	fmt.Fprintf(&b, "Content-Type: multipart/alternative; boundary=%q\r\n\r\n", parts.Boundary())
+	for _, part := range []struct{ contentType, body string }{
+		{`text/plain; charset="UTF-8"`, msg.Text},
+		{`text/html; charset="UTF-8"`, msg.HTML},
+	} {
+		w, err := parts.CreatePart(textproto.MIMEHeader{
+			"Content-Type":              {part.contentType},
+			"Content-Transfer-Encoding": {"quoted-printable"}, // SMTP limits the length of a line
+		})
+		if err != nil {
+			return nil, err
+		}
+		encoder := quotedprintable.NewWriter(w)
+		if _, err := encoder.Write([]byte(part.body)); err != nil {
+			return nil, err
+		}
+		if err := encoder.Close(); err != nil {
+			return nil, err
+		}
+	}
+	if err := parts.Close(); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
 }
 
 // looksLikeHTML decides the content type. The EmailSender contract names the

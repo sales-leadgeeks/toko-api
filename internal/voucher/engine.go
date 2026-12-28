@@ -2,6 +2,7 @@ package voucher
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,11 +55,10 @@ type Item struct {
 	Subtotal   int64
 }
 
-// Validate ensures the rule can be applied at the provided instant and order total.
+// Validate ensures the rule can be applied at the provided instant and order
+// total. The active window is checked first, then the usage limits, then the
+// minimum spend, so the reason a customer cannot fix is reported first.
 func (r Rule) Validate(now time.Time, cartTotal int64) error {
-	if cartTotal < r.MinSpend {
-		return ErrMinimumSpendUnmet
-	}
 	if r.ValidFrom != nil && now.Before(*r.ValidFrom) {
 		return ErrVoucherInactive
 	}
@@ -70,6 +70,9 @@ func (r Rule) Validate(now time.Time, cartTotal int64) error {
 	}
 	if r.EffectiveLimit > 0 && r.PerUserUsed >= r.EffectiveLimit {
 		return ErrPerUserLimitReached
+	}
+	if cartTotal < r.MinSpend {
+		return ErrMinimumSpendUnmet
 	}
 	return nil
 }
@@ -89,39 +92,13 @@ func EligibleSubtotal(items []Item, r Rule) int64 {
 	return total
 }
 
+// ruleMatchesItem reports whether the item is in any of the rule's product,
+// category or brand scopes.
 func ruleMatchesItem(r Rule, it Item) bool {
-	if len(r.ProductIDs) > 0 {
-		if it.ProductID == nil {
-			return false
-		}
-		for _, id := range r.ProductIDs {
-			if it.ProductID != nil && id == *it.ProductID {
-				return true
-			}
-		}
+	in := func(id *uuid.UUID, scope []uuid.UUID) bool {
+		return id != nil && slices.Contains(scope, *id)
 	}
-	if len(r.CategoryIDs) > 0 {
-		if it.CategoryID == nil {
-			return false
-		}
-		for _, id := range r.CategoryIDs {
-			if it.CategoryID != nil && id == *it.CategoryID {
-				return true
-			}
-		}
-	}
-	if len(r.BrandIDs) > 0 {
-		if it.BrandID == nil {
-			return false
-		}
-		for _, id := range r.BrandIDs {
-			if it.BrandID != nil && id == *it.BrandID {
-				return true
-			}
-		}
-	}
-	// If specific scopes exist but none matched explicitly, the item is not applicable.
-	return len(r.ProductIDs) == 0 && len(r.CategoryIDs) == 0 && len(r.BrandIDs) == 0
+	return in(it.ProductID, r.ProductIDs) || in(it.CategoryID, r.CategoryIDs) || in(it.BrandID, r.BrandIDs)
 }
 
 // Compute determines the discount amount based on the rule and eligible subtotal.

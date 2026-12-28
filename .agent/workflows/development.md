@@ -5,7 +5,7 @@ description: Workflow for developing, building, and maintaining the Toko API
 # Pre-requisites
 
 Ensure you have the following installed:
-- Go 1.22+
+- Go 1.26 (see `go.mod`)
 - Docker & Docker Compose
 - Air (for live reload): `go install github.com/air-verse/air@latest`
 - golang-migrate (for DB migrations): `go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest`

@@ -176,3 +176,18 @@ func (r Role) Rank() int {
 	}
 	return len(AllRoles())
 }
+
+// StaffOrderKey is the key of an order in the data of a notification for staff. With
+// orderId the storefront opens the order page of the customer, which staff cannot see.
+const StaffOrderKey = "adminOrderId"
+
+// RolesWith returns the database names of the roles that hold p.
+func RolesWith(p Permission) []string {
+	var roles []string
+	for _, role := range AllRoles() {
+		if role.Has(p) {
+			roles = append(roles, role.DB())
+		}
+	}
+	return roles
+}

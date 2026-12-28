@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/textproto"
-	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +18,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
+	"github.com/noah-isme/backend-toko/internal/mail"
 	"github.com/noah-isme/backend-toko/internal/notify"
 	"github.com/noah-isme/backend-toko/internal/queue"
 )
@@ -45,6 +45,22 @@ type stubEventLoader struct {
 func (s stubEventLoader) GetDomainEvent(context.Context, pgtype.UUID) (dbgen.DomainEvent, error) {
 	return s.event, s.err
 }
+
+type stubContent struct {
+	content notify.Content
+	ok      bool
+	err     error
+}
+
+func (s stubContent) Load(context.Context, dbgen.DomainEvent) (notify.Content, bool, error) {
+	return s.content, s.ok, s.err
+}
+
+// anyContent is enough for the mail of every order, payment and shipment event.
+var anyContent = stubContent{ok: true, content: notify.Content{
+	Locale: "id",
+	Data:   mail.Data{Store: "Toko", Order: &mail.Order{Number: "ORD-1", Total: 150000}},
+}}
 
 type failingMailer struct{ err error }
 
@@ -113,18 +129,19 @@ func TestMergeShipmentTogglesAndsNotifyOnFlags(t *testing.T) {
 	require.Len(t, in, 2, "input map must not be modified")
 }
 
-func TestRenderEmailShipmentBodyUsesShippingCopy(t *testing.T) {
-	ev := orderEvent(events.TopicShipmentShipped, `{"email":"`+recipient+`","orderId":"o-1","shipmentId":"s-1"}`)
-	to, subject, body, ok := notify.RenderEmail(ev)
-	require.True(t, ok)
-	require.Equal(t, recipient, to)
-	require.Equal(t, "Pesanan dikirim", subject)
-	require.True(t, strings.HasPrefix(body, "Pesanan Anda telah dikirim.\n"), body)
-	require.Contains(t, body, "ID Pesanan: o-1")
-	require.Contains(t, body, "ID Pengiriman: s-1")
-
-	_, _, delivered, _ := notify.RenderEmail(orderEvent(events.TopicShipmentDelivered, `{"email":"`+recipient+`"}`))
-	require.True(t, strings.HasPrefix(delivered, "Pesanan Anda telah diterima."))
+func TestEmailWorkerSendsShipmentWording(t *testing.T) {
+	for topic, wording := range map[string]string{
+		events.TopicShipmentShipped:   "serahkan kepada kurir",
+		events.TopicShipmentDelivered: "sudah sampai di tujuan",
+	} {
+		ev := orderEvent(topic, `{"email":"`+recipient+`"}`)
+		outbox := &common.InMemoryEmail{}
+		w := &notify.EmailWorker{Events: stubEventLoader{event: ev}, Content: anyContent, Mail: outbox, Enabled: true}
+		require.NoError(t, w.Handle(context.Background(), taskPayload(t, ev)))
+		require.Len(t, outbox.Outbox, 1)
+		require.Contains(t, outbox.Outbox[0].Text, wording)
+		require.Contains(t, outbox.Outbox[0].HTML, wording)
+	}
 }
 
 func TestEmailQueueEnqueuesToRedis(t *testing.T) {
@@ -165,27 +182,47 @@ func taskPayload(t *testing.T, ev dbgen.DomainEvent) []byte {
 
 func TestEmailWorkerRendersAndSendsViaMailer(t *testing.T) {
 	ev := orderEvent(events.TopicOrderPaid, `{"email":"`+recipient+`","orderId":"o-1"}`)
-	mail := &common.InMemoryEmail{}
-	w := &notify.EmailWorker{Events: stubEventLoader{event: ev}, Mail: mail, Enabled: true}
+	outbox := &common.InMemoryEmail{}
+	w := &notify.EmailWorker{Events: stubEventLoader{event: ev}, Content: anyContent, Mail: outbox, Enabled: true}
 
 	require.NoError(t, w.Handle(context.Background(), taskPayload(t, ev)))
-	require.Len(t, mail.Outbox, 1)
-	require.Equal(t, recipient, mail.Outbox[0].To)
-	require.Equal(t, "Pembayaran berhasil", mail.Outbox[0].Subject)
-	require.Contains(t, mail.Outbox[0].HTML, "ID Pesanan: o-1")
+	require.Len(t, outbox.Outbox, 1)
+	require.Equal(t, recipient, outbox.Outbox[0].To)
+	require.Equal(t, "Pembayaran pesanan ORD-1 berhasil", outbox.Outbox[0].Subject)
+	require.Contains(t, outbox.Outbox[0].HTML, "ORD-1")
+	require.NotContains(t, outbox.Outbox[0].HTML+outbox.Outbox[0].Text, "o-1", "customers know the order by its number")
+}
+
+func TestEmailWorkerSkipsWhenNobodyShouldGetTheMail(t *testing.T) {
+	ev := orderEvent(events.TopicOrderPaid, `{"email":"`+recipient+`"}`)
+	outbox := &common.InMemoryEmail{}
+	w := &notify.EmailWorker{Events: stubEventLoader{event: ev}, Content: stubContent{}, Mail: outbox, Enabled: true}
+	require.NoError(t, w.Handle(context.Background(), taskPayload(t, ev)))
+	require.Empty(t, outbox.Outbox)
+
+	w.Content = stubContent{err: errors.New("db down")}
+	require.Error(t, w.Handle(context.Background(), taskPayload(t, ev)), "the queue tries again")
+}
+
+func TestEmailWorkerNeverMailsSilentTopics(t *testing.T) {
+	ev := orderEvent(events.TopicPaymentLate, `{"email":"`+recipient+`"}`)
+	outbox := &common.InMemoryEmail{}
+	w := &notify.EmailWorker{Events: stubEventLoader{event: ev}, Content: anyContent, Mail: outbox, Enabled: true}
+	require.NoError(t, w.Handle(context.Background(), taskPayload(t, ev)))
+	require.Empty(t, outbox.Outbox)
 }
 
 func TestEmailWorkerDropsMissingEvent(t *testing.T) {
 	ev := orderEvent(events.TopicOrderPaid, `{}`)
-	mail := &common.InMemoryEmail{}
-	w := &notify.EmailWorker{Events: stubEventLoader{err: pgx.ErrNoRows}, Mail: mail, Enabled: true}
+	outbox := &common.InMemoryEmail{}
+	w := &notify.EmailWorker{Events: stubEventLoader{err: pgx.ErrNoRows}, Content: anyContent, Mail: outbox, Enabled: true}
 	require.NoError(t, w.Handle(context.Background(), taskPayload(t, ev)))
-	require.Empty(t, mail.Outbox)
+	require.Empty(t, outbox.Outbox)
 }
 
 func TestEmailWorkerRetriesOnEventLoadError(t *testing.T) {
 	ev := orderEvent(events.TopicOrderPaid, `{}`)
-	w := &notify.EmailWorker{Events: stubEventLoader{err: errors.New("db down")}, Mail: &common.InMemoryEmail{}, Enabled: true}
+	w := &notify.EmailWorker{Events: stubEventLoader{err: errors.New("db down")}, Content: anyContent, Mail: &common.InMemoryEmail{}, Enabled: true}
 	require.Error(t, w.Handle(context.Background(), taskPayload(t, ev)))
 }
 
@@ -202,7 +239,7 @@ func TestEmailWorkerReturnsRedactedErrorWhenSendFails(t *testing.T) {
 	}
 	for name, sendErr := range cases {
 		t.Run(name, func(t *testing.T) {
-			w := &notify.EmailWorker{Events: stubEventLoader{event: ev}, Mail: failingMailer{err: sendErr}, Enabled: true, RelayHost: "smtp.example.com"}
+			w := &notify.EmailWorker{Events: stubEventLoader{event: ev}, Content: anyContent, Mail: failingMailer{err: sendErr}, Enabled: true, RelayHost: "smtp.example.com"}
 			err := w.Handle(context.Background(), taskPayload(t, ev))
 			require.Error(t, err)
 			require.NotContains(t, err.Error(), recipient)
@@ -212,6 +249,30 @@ func TestEmailWorkerReturnsRedactedErrorWhenSendFails(t *testing.T) {
 	}
 }
 
+// A mail counts when it was sent, so an outage of the mail server uses nothing up. Above the
+// limit it waits, and becomes a dead letter at last.
+func TestEmailWorkerCountsWhatItSends(t *testing.T) {
+	ev := orderEvent(events.TopicOrderPaid, `{"email":"`+recipient+`"}`)
+	verdict, counted := notify.MailNow, 0
+	w := &notify.EmailWorker{
+		Events: stubEventLoader{event: ev}, Content: anyContent, Mail: failingMailer{err: errors.New("down")}, Enabled: true,
+		MayMail: func(context.Context, string, string) (notify.Verdict, func(), error) {
+			return verdict, func() { counted++ }, nil
+		},
+	}
+	require.Error(t, w.Handle(context.Background(), taskPayload(t, ev)))
+	require.Zero(t, counted)
+	outbox := &common.InMemoryEmail{}
+	w.Mail = outbox
+	require.NoError(t, w.Handle(context.Background(), taskPayload(t, ev)))
+	require.Equal(t, 1, counted)
+	verdict = notify.MailLater
+	require.ErrorContains(t, w.Handle(context.Background(), taskPayload(t, ev)), "RATE_LIMIT_UNCONFIRMED_MAIL")
+	verdict = notify.MailNever
+	require.NoError(t, w.Handle(context.Background(), taskPayload(t, ev)))
+	require.Len(t, outbox.Outbox, 1)
+}
+
 func TestEmailWorkerDropsPermanentRecipientFailures(t *testing.T) {
 	ev := orderEvent(events.TopicOrderPaid, `{"email":"`+recipient+`"}`)
 	for name, sendErr := range map[string]error{
@@ -219,32 +280,33 @@ func TestEmailWorkerDropsPermanentRecipientFailures(t *testing.T) {
 		"rcpt 550":          &common.SendError{Stage: "rcpt to", Err: &textproto.Error{Code: 550, Msg: "5.1.1 <" + recipient + "> unknown user"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			w := &notify.EmailWorker{Events: stubEventLoader{event: ev}, Mail: failingMailer{err: sendErr}, Enabled: true}
+			w := &notify.EmailWorker{Events: stubEventLoader{event: ev}, Content: anyContent, Mail: failingMailer{err: sendErr}, Enabled: true}
 			require.NoError(t, w.Handle(context.Background(), taskPayload(t, ev)), "permanent failures are dropped, not retried into the DLQ")
 		})
 	}
 }
 
 func TestEmailWorkerRejectsInvalidPayload(t *testing.T) {
-	w := &notify.EmailWorker{Events: stubEventLoader{}, Mail: &common.InMemoryEmail{}, Enabled: true}
+	w := &notify.EmailWorker{Events: stubEventLoader{}, Content: anyContent, Mail: &common.InMemoryEmail{}, Enabled: true}
 	require.Error(t, w.Handle(context.Background(), []byte("not json")))
 	require.Error(t, w.Handle(context.Background(), []byte(`{"eventId":"nope","topic":"order.paid"}`)))
 }
 
 func TestEmailWorkerHonoursTopicToggle(t *testing.T) {
 	ev := orderEvent(events.TopicShipmentShipped, `{"email":"`+recipient+`"}`)
-	mail := &common.InMemoryEmail{}
+	outbox := &common.InMemoryEmail{}
 	w := &notify.EmailWorker{
 		Events:       stubEventLoader{event: ev},
-		Mail:         mail,
+		Content:      anyContent,
+		Mail:         outbox,
 		Enabled:      true,
 		TopicToggles: notify.MergeShipmentToggles(nil, false, true, true),
 	}
 	require.NoError(t, w.Handle(context.Background(), taskPayload(t, ev)))
-	require.Empty(t, mail.Outbox)
+	require.Empty(t, outbox.Outbox)
 
 	w.TopicToggles = nil
 	w.Enabled = false
 	require.NoError(t, w.Handle(context.Background(), taskPayload(t, ev)))
-	require.Empty(t, mail.Outbox)
+	require.Empty(t, outbox.Outbox)
 }

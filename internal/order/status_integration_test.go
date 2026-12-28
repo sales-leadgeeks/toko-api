@@ -1,9 +1,8 @@
-//go:build integration
-
 package order
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -18,14 +17,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
-// Run: DATABASE_URL=... go test -tags integration ./internal/order -run 'Status|Cancel'
+// Run: TEST_DATABASE_URL=... go test ./internal/order -run 'Status|Cancel'
 
 func statusTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
+	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("DATABASE_URL not set")
 	}
@@ -168,10 +168,14 @@ type recordedEvent struct {
 
 type recordingEmitter struct{ events []recordedEvent }
 
-func (e *recordingEmitter) Emit(_ context.Context, topic string, aggregateID pgtype.UUID, payload any) (dbgen.DomainEvent, error) {
-	data, _ := payload.(map[string]any)
-	e.events = append(e.events, recordedEvent{topic: topic, orderID: aggregateID, payload: data})
-	return dbgen.DomainEvent{}, nil
+// Notify records an event the bus dispatched.
+func (e *recordingEmitter) Notify(_ context.Context, ev dbgen.DomainEvent) error {
+	var data map[string]any
+	if err := json.Unmarshal(ev.Payload, &data); err != nil {
+		return err
+	}
+	e.events = append(e.events, recordedEvent{topic: ev.Topic, orderID: ev.AggregateID, payload: data})
+	return nil
 }
 
 type cancelFixture struct {
@@ -256,7 +260,7 @@ func TestAdminCancelPendingOrderReleasesReservations(t *testing.T) {
 	// The fixture's stock (10 per variant) is what is left after the reservations.
 
 	em := &recordingEmitter{}
-	h := &AdminHandler{Q: dbgen.New(pool), Pool: pool, Events: em}
+	h := &AdminHandler{Q: dbgen.New(pool), Pool: pool, Events: &events.Bus{Store: dbgen.New(pool), Notifiers: []events.Notifier{em}}}
 	rr := patchStatusIT(t, h, tenantID, f.orderID, `{"status":"CANCELLED"}`)
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("status code = %d, want 204; body %s", rr.Code, rr.Body.String())
@@ -279,15 +283,16 @@ func TestAdminCancelPendingOrderReleasesReservations(t *testing.T) {
 	assertOneCanceledEvent(t, em, f.orderID)
 }
 
-// TestAdminCancelPaidOrderKeepsCommittedStock: PAID -> CANCELLED is a plain
-// transition; committed stock stays committed (restock/refund are manual).
-func TestAdminCancelPaidOrderKeepsCommittedStock(t *testing.T) {
+// TestAdminCancelPaidOrderReturnsCommittedStock: cancelling a PAID order gives
+// its committed stock back; the captured payment stays PAID until it has been
+// refunded by hand.
+func TestAdminCancelPaidOrderReturnsCommittedStock(t *testing.T) {
 	pool := statusTestPool(t)
 	tenantID := newStatusTenant(t, pool)
 	f := newCancelFixture(t, pool, tenantID, "PAID", "COMMITTED", "PAID")
 
 	em := &recordingEmitter{}
-	h := &AdminHandler{Q: dbgen.New(pool), Pool: pool, Events: em}
+	h := &AdminHandler{Q: dbgen.New(pool), Pool: pool, Events: &events.Bus{Store: dbgen.New(pool), Notifiers: []events.Notifier{em}}}
 	rr := patchStatusIT(t, h, tenantID, f.orderID, `{"status":"CANCELLED"}`)
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("status code = %d, want 204; body %s", rr.Code, rr.Body.String())
@@ -297,12 +302,12 @@ func TestAdminCancelPaidOrderKeepsCommittedStock(t *testing.T) {
 		t.Errorf("order status = %s, want CANCELLED", order)
 	}
 	for i, s := range res {
-		if s != "COMMITTED" {
-			t.Errorf("reservation %d status = %s, want COMMITTED", i, s)
+		if s != "RELEASED" {
+			t.Errorf("reservation %d status = %s, want RELEASED", i, s)
 		}
 	}
-	if stock != 20 {
-		t.Errorf("total stock = %d, want 20 (unchanged)", stock)
+	if stock != 24 {
+		t.Errorf("total stock = %d, want 24 (2 x 10 + 2 released reservations of 2)", stock)
 	}
 	if pay != "PAID" {
 		t.Errorf("payment status = %s, want PAID", pay)

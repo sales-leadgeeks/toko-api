@@ -22,7 +22,7 @@ func (m Middleware) Authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, err := m.authenticateRequest(r)
 		if err != nil && !errors.Is(err, errNoToken) {
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, r.WithContext(common.WithRejectedToken(r.Context())))
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -54,6 +54,16 @@ func (m Middleware) RequireAuth(next http.Handler) http.Handler {
 	})
 }
 
+// CallerID returns the user of a valid access token, or "".
+func (m Middleware) CallerID(r *http.Request) string {
+	ctx, err := m.authenticateRequest(r)
+	if err != nil {
+		return ""
+	}
+	userID, _ := common.UserID(ctx)
+	return userID
+}
+
 func (m Middleware) authenticateRequest(r *http.Request) (context.Context, error) {
 	if m.Service == nil {
 		return r.Context(), errors.New("auth: service not configured")
@@ -62,11 +72,11 @@ func (m Middleware) authenticateRequest(r *http.Request) (context.Context, error
 	if token == "" {
 		return r.Context(), errNoToken
 	}
-	userID, err := m.Service.ParseAccessToken(token)
+	userID, issued, err := m.Service.ParseAccessToken(token)
 	if err != nil {
 		return r.Context(), err
 	}
-	return common.WithUserID(r.Context(), userID), nil
+	return common.WithTokenTime(common.WithUserID(r.Context(), userID), issued), nil
 }
 
 func (m Middleware) extractToken(r *http.Request) string {

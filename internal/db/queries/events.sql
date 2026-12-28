@@ -9,15 +9,6 @@ INSERT INTO domain_events (topic, aggregate_id, payload, dispatched_at, tenant_i
 VALUES (sqlc.arg(topic), sqlc.arg(aggregate_id), sqlc.arg(payload), NULL, sqlc.narg(tenant_id))
 RETURNING id, topic, aggregate_id, payload, occurred_at, tenant_id, dispatched_at, dispatch_attempts, last_dispatch_error;
 
--- name: ListDomainEventsByTopic :many
--- Like every query here, it lists all domain_events columns in table order so
--- sqlc maps rows onto dbgen.DomainEvent.
-SELECT id, topic, aggregate_id, payload, occurred_at, tenant_id, dispatched_at, dispatch_attempts, last_dispatch_error
-FROM domain_events
-WHERE topic = $1
-ORDER BY occurred_at DESC
-LIMIT $2 OFFSET $3;
-
 -- name: MarkDomainEventDispatched :exec
 UPDATE domain_events
 SET dispatched_at = now(), last_dispatch_error = NULL

@@ -1,21 +1,13 @@
 # Product Alerts (Back in Stock / Price Drop)
 
-> **Last Updated:** 2026-10-25
+> **Last Updated:** 2026-12-27
 
 Signed-in customers can subscribe to a product, or to one variant of it, and get
 told once when it becomes available again (`BACK_IN_STOCK`) or when its price
 drops below the price at subscribe time (`PRICE_DROP`).
 
-All endpoints require a Bearer token and an active membership in the tenant
-(`X-Tenant-ID` resolved as usual). Every read and write is scoped to the caller
-**and** the active tenant: another user's or another tenant's subscription
-behaves as if it does not exist (`404`).
-
-Base path: `/api/v1/alerts`
-
-Money: every price field is in **whole currency units** (rupiah), exactly like
-`products.price` and the cart/order responses. Format it with the existing
-`formatCurrency`. Do not divide it by 100.
+All endpoints need a signed-in member of the store. A subscription of another
+customer or store is `404 NOT_FOUND`. Prices are whole rupiah.
 
 ## AlertSubscription object
 
@@ -105,18 +97,14 @@ return `{ "data": AlertSubscription }`.
 |--------|--------------------|------|
 | 400    | `BAD_REQUEST`      | Invalid JSON, invalid `productId`/`variantId`, or `type` not `BACK_IN_STOCK`/`PRICE_DROP`. |
 | 401    | `UNAUTHORIZED`     | No/invalid token. |
-| 404    | `NOT_FOUND`        | Product not in this tenant, or `variantId` is not a variant of `productId`. |
+| 404    | `NOT_FOUND`        | Product not in this tenant or not published, or `variantId` is not a variant of `productId`. An alert that exists waits while its product is not published. |
 | 409    | `ALREADY_IN_STOCK` | `BACK_IN_STOCK` requested while the target can already be bought. Hide the "notify me" button when the product or variant is sellable. |
+| 409    | `LIMIT_REACHED`    | The customer has 200 alerts in this store (`details.limit`). |
 
 "Sellable" is exactly the rule the cart uses when adding a line. A variant is
 sellable when its `stock > 0` (the product's `inStock` flag is not consulted
 for variant lines). A product-level target is sellable when the product's
 `inStock` flag is on. `PRICE_DROP` can be created at any time.
-
-If the target becomes sellable (or, for `PRICE_DROP`, cheaper than
-`priceAtSubscribe`) while the request is in flight, the subscription is still
-created and the alert fires within the normal delay: the API re-checks the
-target after saving the subscription and queues it for the drainer.
 
 ---
 
@@ -179,9 +167,13 @@ Errors: `400 BAD_REQUEST` (invalid id), `404 NOT_FOUND` (no such subscription fo
    `previousPrice` (the subscribed price) is present only for `price_drop`. Use
    `slug` to link to the product page.
 
+   A customer gets at most ten alert mails of a store in seven days. While cart reminders are
+   switched on (`CART_REMINDERS_ENABLED`), alert mail and reminders share a limit of
+   `MARKETING_MAX_PER_WEEK` (3) instead. Above it an alert is only shown in the app.
+
 2. **Email** goes through the existing email notifier on domain topics
-   `alert.back_in_stock` and `alert.price_drop`. Subjects are `Stok kembali tersedia` and `Harga turun`,
-   and the body includes the message above. Each topic can be switched off with
+   `alert.back_in_stock` and `alert.price_drop`, in the language of the customer. It names
+   the product and its price and links to the product page. Each topic can be switched off with
    `NOTIFY_EMAIL_TOPIC_ALERT_BACK_IN_STOCK=false` and
    `NOTIFY_EMAIL_TOPIC_ALERT_PRICE_DROP=false`. The domain event row and an
    email delivery row are written in the same transaction as the in-app

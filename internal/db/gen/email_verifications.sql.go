@@ -12,6 +12,7 @@ import (
 )
 
 const createEmailVerification = `-- name: CreateEmailVerification :one
+
 INSERT INTO email_verifications (user_id, token, expires_at)
 VALUES ($1, $2, $3)
 RETURNING id, user_id, token, expires_at, used_at, created_at
@@ -23,6 +24,7 @@ type CreateEmailVerificationParams struct {
 	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
 }
 
+// token holds a hash; see password_resets.sql for raw_token.
 func (q *Queries) CreateEmailVerification(ctx context.Context, arg CreateEmailVerificationParams) (EmailVerification, error) {
 	row := q.db.QueryRow(ctx, createEmailVerification, arg.UserID, arg.Token, arg.ExpiresAt)
 	var i EmailVerification
@@ -35,46 +37,4 @@ func (q *Queries) CreateEmailVerification(ctx context.Context, arg CreateEmailVe
 		&i.CreatedAt,
 	)
 	return i, err
-}
-
-const deleteEmailVerificationsByUser = `-- name: DeleteEmailVerificationsByUser :exec
-DELETE FROM email_verifications
-WHERE user_id = $1
-`
-
-func (q *Queries) DeleteEmailVerificationsByUser(ctx context.Context, userID pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, deleteEmailVerificationsByUser, userID)
-	return err
-}
-
-const getEmailVerificationByToken = `-- name: GetEmailVerificationByToken :one
-SELECT id, user_id, token, expires_at, used_at, created_at
-FROM email_verifications
-WHERE token = $1
-LIMIT 1
-`
-
-func (q *Queries) GetEmailVerificationByToken(ctx context.Context, token string) (EmailVerification, error) {
-	row := q.db.QueryRow(ctx, getEmailVerificationByToken, token)
-	var i EmailVerification
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.Token,
-		&i.ExpiresAt,
-		&i.UsedAt,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
-const useEmailVerification = `-- name: UseEmailVerification :exec
-UPDATE email_verifications
-SET used_at = now()
-WHERE token = $1 AND used_at IS NULL
-`
-
-func (q *Queries) UseEmailVerification(ctx context.Context, token string) error {
-	_, err := q.db.Exec(ctx, useEmailVerification, token)
-	return err
 }

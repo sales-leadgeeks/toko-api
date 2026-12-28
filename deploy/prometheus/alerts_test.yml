@@ -1,0 +1,322 @@
+# Unit tests of the alert rules: promtool test rules deploy/prometheus/alerts_test.yml
+rule_files:
+  - alerts.yml
+  - alerts_queue_breaker.yml
+  - alerts_jobs.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: a job that stops succeeding is reported, one that moved to another replica is not
+    interval: 1m
+    input_series:
+      - series: 'worker_job_interval_seconds{job="checkout_expiry", instance="a"}'
+        values: '60x60'
+      - series: 'worker_job_interval_seconds{job="outbox_relay", instance="a"}'
+        values: '15x60'
+      - series: 'worker_job_interval_seconds{job="outbox_relay", instance="b"}'
+        values: '15x60'
+      # Last success at minute 5.
+      - series: 'worker_job_last_success_timestamp_seconds{job="checkout_expiry", instance="a"}'
+        values: '0+60x5 300x54'
+      # Replica a stopped at minute 5, b goes on.
+      - series: 'worker_job_last_success_timestamp_seconds{job="outbox_relay", instance="a"}'
+        values: '0+60x5 300x54'
+      - series: 'worker_job_last_success_timestamp_seconds{job="outbox_relay", instance="b"}'
+        values: '0+60x59'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PeriodicJobStalled
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PeriodicJobStalled
+        exp_alerts:
+          - exp_labels: {severity: critical, job: checkout_expiry}
+            exp_annotations:
+              summary: "Periodic job checkout_expiry has stopped succeeding"
+              description: "checkout_expiry has not succeeded for more than five of its intervals."
+              runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#periodic-jobs-worker"
+      - eval_time: 30m
+        alertname: PeriodicJobsMissing
+        exp_alerts: []
+
+  - name: a job that never succeeds is reported although the worker restarts
+    interval: 1m
+    start_timestamp: 2026-01-01T00:00:00Z
+    input_series:
+      - series: 'worker_job_interval_seconds{job="checkout_expiry"}'
+        values: '60x20'
+      - series: 'worker_job_last_success_timestamp_seconds{job="checkout_expiry"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PeriodicJobStalled
+        exp_alerts:
+          - exp_labels: {severity: critical, job: checkout_expiry}
+            exp_annotations:
+              summary: "Periodic job checkout_expiry has stopped succeeding"
+              description: "checkout_expiry has not succeeded for more than five of its intervals."
+              runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#periodic-jobs-worker"
+
+  - name: periodic jobs that are switched off are reported
+    interval: 1m
+    input_series:
+      - series: 'worker_job_interval_seconds{job="outbox_relay"}'
+        values: '15x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PeriodicJobsMissing
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PeriodicJobsMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: checkout_expiry}
+            exp_annotations:
+              summary: "No worker runs the periodic jobs"
+              description: "Unpaid orders are not expired and keep their stock. The worker is down, is not scraped, or runs with WORKER_JOBS_ENABLED=false."
+              runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#periodic-jobs-worker"
+
+  - name: outages of dependencies
+    interval: 1m
+    input_series:
+      # Open and half-open in turn, as during an outage with traffic.
+      - series: 'breaker_state{target="redis"}'
+        values: '0 1 2 1 2 1 2 1'
+      - series: 'breaker_state{target="payment-midtrans"}'
+        values: '0 1 1 1 1 1 1 0'
+      - series: 'breaker_state{target="shipping-rates"}'
+        values: '0 1 0 1 0 1 0 1'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RedisUnavailable
+        exp_alerts:
+          - exp_labels: {severity: critical, target: redis}
+            exp_annotations:
+              summary: "The API runs without Redis"
+              description: "Rate limits, idempotency keys and caches are off, payment callbacks are answered with 503 and emails wait."
+              runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#redis-outage"
+      - eval_time: 4m
+        alertname: PaymentCircuitOpen
+        exp_alerts:
+          - exp_labels: {severity: critical, target: payment-midtrans}
+            exp_annotations:
+              summary: "Payment provider unreachable (payment-midtrans)"
+              description: "Calls to the provider fail and are refused. Orders are still created, without a payment link. The state changes with the next call that succeeds."
+              runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#payment-provider-outage"
+      - eval_time: 7m
+        alertname: PaymentCircuitOpen
+        exp_alerts: []
+
+  - name: only the worker counts dead letters
+    interval: 1m
+    input_series:
+      - series: 'worker_job_interval_seconds{job="outbox_relay", instance="a"}'
+        values: '15x20'
+      - series: 'worker_job_interval_seconds{job="outbox_relay", instance="b"}'
+        values: '15x20'
+      # Two replicas report the same 30 letters.
+      - series: 'queue_dlq_size{kind="email-delivery", instance="a"}'
+        values: '30x20'
+      - series: 'queue_dlq_size{kind="email-delivery", instance="b"}'
+        values: '30x20'
+      # What the API saw when staff looked at the queue.
+      - series: 'queue_dlq_size{kind="email-delivery", instance="api"}'
+        values: '90x20'
+      - series: 'queue_dlq_size{kind="push-delivery", instance="a"}'
+        values: '0x5 30x14'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: DLQSizeHighWarn
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: DLQSizeHighWarn
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Many dead letters"
+              description: "More than 50 tasks failed in all attempts and wait for somebody."
+              runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#queues-and-dead-letters"
+
+  - name: an hourly job that fails twice is reported before it counts as stalled
+    interval: 5m
+    input_series:
+      - series: 'worker_job_runs_total{job="housekeeping", status="success"}'
+        values: '1x11 2x60'
+      - series: 'worker_job_runs_total{job="housekeeping", status="error"}'
+        values: '_x23 1x11 2x40'
+      # One failure among many runs.
+      - series: 'worker_job_runs_total{job="low_stock", status="success"}'
+        values: '0+1x80'
+      - series: 'worker_job_runs_total{job="low_stock", status="error"}'
+        values: '0x20 1x60'
+    alert_rule_test:
+      - eval_time: 2h30m
+        alertname: PeriodicJobFailing
+        exp_alerts: []
+      - eval_time: 3h15m
+        alertname: PeriodicJobFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: housekeeping}
+            exp_annotations:
+              summary: "Periodic job housekeeping fails often"
+              description: "More than half of the runs of housekeeping within two hours failed."
+              runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#periodic-jobs-worker"
+
+  - name: a process that is down is named
+    interval: 1m
+    input_series:
+      - series: 'worker_job_interval_seconds{job="product_alerts"}'
+        values: '15x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ProcessMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: outbox_relay}
+            exp_annotations:
+              summary: "The worker is down or not scraped"
+              description: "No process reports the job outbox_relay, which always runs."
+              runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#periodic-jobs-worker"
+
+  - name: slow answers of shop routes are reported, single requests and reports for staff are not
+    interval: 1m
+    input_series:
+      # 30 requests a minute, all between 500 and 1000 ms.
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/products", le="500"}'
+        values: '0x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/products", le="1000"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/products", le="+Inf"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_count{route="/api/v1/products"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/admin/orders", le="500"}'
+        values: '0x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/admin/orders", le="+Inf"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_count{route="/api/v1/admin/orders"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/products", le="350"}'
+        values: '0x20'
+      # 4 requests a minute, of which one in 5 minutes is slow.
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/orders", le="350"}'
+        values: '0+4x4 19+4x15'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/orders", le="500"}'
+        values: '0+4x4 19+4x15'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/orders", le="+Inf"}'
+        values: '0+4x20'
+      - series: 'toko_http_request_duration_ms_count{route="/api/v1/orders"}'
+        values: '0+4x20'
+      # A checkout waits for the payment provider.
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/checkout", le="350"}'
+        values: '0x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/checkout", le="+Inf"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_count{route="/api/v1/checkout"}'
+        values: '0+30x20'
+      # One request in 5 minutes.
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/returns", le="500"}'
+        values: '0x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/returns", le="+Inf"}'
+        values: '0x5 1x5 2x5 3x5'
+      - series: 'toko_http_request_duration_ms_count{route="/api/v1/returns"}'
+        values: '0x5 1x5 2x5 3x5'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HighLatencyP95Critical
+        exp_alerts:
+          - exp_labels: {severity: critical, route: /api/v1/products}
+            exp_annotations:
+              summary: "p95 latency severe"
+              description: "Route /api/v1/products p95 above 350 ms."
+              runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#http-errors-and-slow-answers"
+
+  - name: the same with the labels of Prometheus 3
+    interval: 1m
+    input_series:
+      # 30 requests a minute, all between 500 and 1000 ms.
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/products", le="500.0"}'
+        values: '0x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/products", le="1000.0"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/products", le="+Inf"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_count{route="/api/v1/products"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/admin/orders", le="500.0"}'
+        values: '0x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/admin/orders", le="+Inf"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_count{route="/api/v1/admin/orders"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/products", le="350.0"}'
+        values: '0x20'
+      # 4 requests a minute, of which one in 5 minutes is slow.
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/orders", le="350.0"}'
+        values: '0+4x4 19+4x15'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/orders", le="500.0"}'
+        values: '0+4x4 19+4x15'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/orders", le="+Inf"}'
+        values: '0+4x20'
+      - series: 'toko_http_request_duration_ms_count{route="/api/v1/orders"}'
+        values: '0+4x20'
+      # A checkout waits for the payment provider.
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/checkout", le="350.0"}'
+        values: '0x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/checkout", le="+Inf"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_count{route="/api/v1/checkout"}'
+        values: '0+30x20'
+      # One request in 5 minutes.
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/returns", le="500.0"}'
+        values: '0x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/returns", le="+Inf"}'
+        values: '0x5 1x5 2x5 3x5'
+      - series: 'toko_http_request_duration_ms_count{route="/api/v1/returns"}'
+        values: '0x5 1x5 2x5 3x5'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HighLatencyP95Critical
+        exp_alerts:
+          - exp_labels: {severity: critical, route: /api/v1/products}
+            exp_annotations:
+              summary: "p95 latency severe"
+              description: "Route /api/v1/products p95 above 350 ms."
+              runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#http-errors-and-slow-answers"
+
+  - name: database pool saturation
+    interval: 1m
+    input_series:
+      - series: 'toko_db_pool_in_use_ratio{instance="api"}'
+        values: '0.95x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: DBPoolSaturationCritical
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: api}
+            exp_annotations:
+              summary: "Database connections used up"
+              description: "api uses more than 90 % of its database connections; requests wait for one."
+              runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#database-connections-used-up"
+
+  - name: the database grows by 6 GB in a day; the first measurement and an idle process are no growth
+    interval: 1h
+    input_series:
+      - series: 'toko_database_size_bytes{instance="worker"}'
+        values: '0x3 7e9x40 13e9x10'
+      - series: 'toko_database_size_bytes{instance="api"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: DatabaseGrowsFast
+        exp_alerts: []
+      - eval_time: 26h
+        alertname: DatabaseGrowsFast
+        exp_alerts: []
+      - eval_time: 46h
+        alertname: DatabaseGrowsFast
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The database grew by 5.588GiB in a day"
+              description: "A full disk stops the shop. Find the table that grows and who writes it."
+              runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#the-database-grows-fast"

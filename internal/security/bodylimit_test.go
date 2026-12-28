@@ -163,3 +163,25 @@ func TestBodyLimitOverrideMatchesMethodAndPathExactly(t *testing.T) {
 		}
 	}
 }
+
+func TestBodyLimitOverrideMatchesPathParameters(t *testing.T) {
+	limit := BodyLimit{Max: 4, Overrides: []BodyLimitOverride{{Method: http.MethodPost, Path: "/orders/{id}/proof", Max: 16}}}
+	handler := limit.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusTeapot)
+		}
+	}))
+	for path, want := range map[string]int{
+		"/orders/42/proof":       http.StatusOK,
+		"/orders/42/proof/extra": http.StatusRequestEntityTooLarge,
+		"/orders/42":             http.StatusRequestEntityTooLarge,
+		"/other/42/proof":        http.StatusRequestEntityTooLarge,
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, strings.NewReader("ten bytes!")))
+		if rec.Code != want {
+			t.Errorf("%s = %d, want %d", path, rec.Code, want)
+		}
+	}
+}

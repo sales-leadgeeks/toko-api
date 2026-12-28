@@ -5,17 +5,31 @@
 -- name: AdminCountOrders :one
 SELECT COUNT(*)
 FROM orders o
-LEFT JOIN users u ON u.id = o.user_id
 WHERE o.tenant_id = sqlc.arg(tenant_id)
   AND (sqlc.narg(status)::order_status IS NULL OR o.status = sqlc.arg(status)::order_status)
   AND (sqlc.narg(search)::text IS NULL
        OR o.order_number ILIKE '%' || sqlc.arg(search)::text || '%'
-       OR u.email ILIKE '%' || sqlc.arg(search)::text || '%'
-       OR u.name ILIKE '%' || sqlc.arg(search)::text || '%')
+       OR o.user_id IN (SELECT u.id FROM users u
+                        WHERE u.email ILIKE '%' || sqlc.arg(search)::text || '%' OR u.name ILIKE '%' || sqlc.arg(search)::text || '%'))
   AND (sqlc.narg(start_at)::timestamptz IS NULL OR o.created_at >= sqlc.arg(start_at)::timestamptz)
   AND (sqlc.narg(end_at)::timestamptz IS NULL OR o.created_at < sqlc.arg(end_at)::timestamptz);
 
 -- name: AdminListOrders :many
+-- The page is picked first, so that the parts of the orders before it are not read.
+WITH page AS (
+  SELECT o.id
+  FROM orders o
+  WHERE o.tenant_id = sqlc.arg(tenant_id)
+    AND (sqlc.narg(status)::order_status IS NULL OR o.status = sqlc.arg(status)::order_status)
+    AND (sqlc.narg(search)::text IS NULL
+         OR o.order_number ILIKE '%' || sqlc.arg(search)::text || '%'
+         OR o.user_id IN (SELECT u.id FROM users u
+                          WHERE u.email ILIKE '%' || sqlc.arg(search)::text || '%' OR u.name ILIKE '%' || sqlc.arg(search)::text || '%'))
+    AND (sqlc.narg(start_at)::timestamptz IS NULL OR o.created_at >= sqlc.arg(start_at)::timestamptz)
+    AND (sqlc.narg(end_at)::timestamptz IS NULL OR o.created_at < sqlc.arg(end_at)::timestamptz)
+  ORDER BY o.created_at DESC, o.id
+  LIMIT sqlc.arg(limit_value) OFFSET sqlc.arg(offset_value)
+)
 SELECT o.id,
        o.order_number,
        o.user_id,
@@ -32,21 +46,13 @@ SELECT o.id,
        u.name  AS customer_name,
        u.email AS customer_email,
        COALESCE((SELECT SUM(qty) FROM order_items WHERE order_id = o.id), 0)::int AS items_count,
-       COALESCE((SELECT status::text FROM payments WHERE order_id = o.id AND tenant_id = o.tenant_id ORDER BY created_at DESC LIMIT 1), '')::text AS payment_status,
+       COALESCE((SELECT status::text FROM payments WHERE order_id = o.id AND tenant_id = o.tenant_id ORDER BY CASE status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END, created_at DESC LIMIT 1), '')::text AS payment_status,
        (SELECT courier FROM shipments WHERE order_id = o.id AND tenant_id = o.tenant_id LIMIT 1) AS courier,
        (SELECT tracking_number FROM shipments WHERE order_id = o.id AND tenant_id = o.tenant_id LIMIT 1) AS tracking_number
-FROM orders o
+FROM page
+JOIN orders o ON o.id = page.id
 LEFT JOIN users u ON u.id = o.user_id
-WHERE o.tenant_id = sqlc.arg(tenant_id)
-  AND (sqlc.narg(status)::order_status IS NULL OR o.status = sqlc.arg(status)::order_status)
-  AND (sqlc.narg(search)::text IS NULL
-       OR o.order_number ILIKE '%' || sqlc.arg(search)::text || '%'
-       OR u.email ILIKE '%' || sqlc.arg(search)::text || '%'
-       OR u.name ILIKE '%' || sqlc.arg(search)::text || '%')
-  AND (sqlc.narg(start_at)::timestamptz IS NULL OR o.created_at >= sqlc.arg(start_at)::timestamptz)
-  AND (sqlc.narg(end_at)::timestamptz IS NULL OR o.created_at < sqlc.arg(end_at)::timestamptz)
-ORDER BY o.created_at DESC, o.id
-LIMIT sqlc.arg(limit_value) OFFSET sqlc.arg(offset_value);
+ORDER BY o.created_at DESC, o.id;
 
 -- name: AdminGetOrder :one
 SELECT o.id,
@@ -68,7 +74,7 @@ SELECT o.id,
        u.name  AS customer_name,
        u.email AS customer_email,
        COALESCE((SELECT SUM(qty) FROM order_items WHERE order_id = o.id), 0)::int AS items_count,
-       COALESCE((SELECT status::text FROM payments WHERE order_id = o.id AND tenant_id = o.tenant_id ORDER BY created_at DESC LIMIT 1), '')::text AS payment_status,
+       COALESCE((SELECT status::text FROM payments WHERE order_id = o.id AND tenant_id = o.tenant_id ORDER BY CASE status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END, created_at DESC LIMIT 1), '')::text AS payment_status,
        (SELECT courier FROM shipments WHERE order_id = o.id AND tenant_id = o.tenant_id LIMIT 1) AS courier,
        (SELECT tracking_number FROM shipments WHERE order_id = o.id AND tenant_id = o.tenant_id LIMIT 1) AS tracking_number
 FROM orders o
@@ -105,9 +111,10 @@ WHERE o.tenant_id = sqlc.arg(tenant_id)
   AND (sqlc.narg(end_at)::timestamptz IS NULL OR o.created_at < sqlc.arg(end_at)::timestamptz);
 
 -- name: AdminCountCustomers :one
-SELECT COUNT(DISTINCT u.id)::bigint
-FROM users u
-JOIN tenant_memberships tm ON tm.user_id = u.id
+-- A user has one membership per store.
+SELECT COUNT(*)::bigint
+FROM tenant_memberships tm
+JOIN users u ON u.id = tm.user_id
 WHERE tm.tenant_id = sqlc.arg(tenant_id)
   AND NOT ('admin' = ANY(u.roles));
 
@@ -118,27 +125,29 @@ WHERE tenant_id = sqlc.arg(tenant_id);
 
 -- name: AdminTopProductsByRevenue :many
 -- Item-level gross subtotal of revenue orders (fully refunded orders excluded).
+-- The names are looked up for the winners only.
 WITH refunded AS (
     SELECT rf.order_id, SUM(rf.amount)::bigint AS amount
     FROM refunds rf
     WHERE rf.tenant_id = sqlc.arg(tenant_id) AND rf.status <> 'FAILED'
     GROUP BY rf.order_id
+), top AS (
+    SELECT oi.product_id, SUM(oi.qty)::bigint AS units_sold, SUM(oi.subtotal)::bigint AS revenue
+    FROM order_items oi
+    JOIN orders o ON o.id = oi.order_id
+    LEFT JOIN refunded r ON r.order_id = o.id
+    WHERE o.tenant_id = sqlc.arg(tenant_id)
+      AND o.status IN ('PAID','PACKED','SHIPPED','OUT_FOR_DELIVERY','DELIVERED') AND (r.order_id IS NULL OR r.amount < o.pricing_total)
+      AND (sqlc.narg(start_at)::timestamptz IS NULL OR o.created_at >= sqlc.arg(start_at)::timestamptz)
+      AND (sqlc.narg(end_at)::timestamptz IS NULL OR o.created_at < sqlc.arg(end_at)::timestamptz)
+    GROUP BY oi.product_id
+    ORDER BY revenue DESC, oi.product_id
+    LIMIT sqlc.arg(limit_value)
 )
-SELECT oi.product_id,
-       MIN(oi.title)::text            AS title,
-       MIN(oi.slug)::text             AS slug,
-       SUM(oi.qty)::bigint            AS units_sold,
-       SUM(oi.subtotal)::bigint       AS revenue
-FROM order_items oi
-JOIN orders o ON o.id = oi.order_id
-LEFT JOIN refunded r ON r.order_id = o.id
-WHERE o.tenant_id = sqlc.arg(tenant_id)
-  AND o.status IN ('PAID','PACKED','SHIPPED','OUT_FOR_DELIVERY','DELIVERED') AND (r.order_id IS NULL OR r.amount < o.pricing_total)
-  AND (sqlc.narg(start_at)::timestamptz IS NULL OR o.created_at >= sqlc.arg(start_at)::timestamptz)
-  AND (sqlc.narg(end_at)::timestamptz IS NULL OR o.created_at < sqlc.arg(end_at)::timestamptz)
-GROUP BY oi.product_id
-ORDER BY revenue DESC, oi.product_id
-LIMIT sqlc.arg(limit_value);
+SELECT top.product_id, name.title::text AS title, name.slug::text AS slug, top.units_sold, top.revenue
+FROM top
+CROSS JOIN LATERAL (SELECT MIN(oi.title) AS title, MIN(oi.slug) AS slug FROM order_items oi WHERE oi.product_id = top.product_id) name
+ORDER BY top.revenue DESC, top.product_id;
 
 -- name: AdminListVouchers :many
 SELECT v.id,
@@ -185,53 +194,83 @@ FROM vouchers
 WHERE tenant_id = sqlc.arg(tenant_id);
 
 -- name: AdminDeleteVoucher :execrows
-DELETE FROM vouchers
-WHERE code = sqlc.arg(code)
-  AND tenant_id = sqlc.arg(tenant_id);
+-- The code as given, or else in capitals, which is how codes are stored today.
+DELETE FROM vouchers v
+WHERE v.tenant_id = sqlc.arg(tenant_id)
+  AND v.code = COALESCE((SELECT e.code FROM vouchers e WHERE e.code = sqlc.arg(code) AND e.tenant_id = sqlc.arg(tenant_id)), upper(sqlc.arg(code)))
+  -- Its uses would go with it, and with them the limit per customer.
+  AND NOT EXISTS (SELECT 1 FROM voucher_usages u WHERE u.voucher_id = v.id);
 
--- Refund-needed payments: the latest payment per order (same "latest" rule as
--- GetLatestPaymentByOrder, plus id as a deterministic tie-break) is PAID while
--- the order is outside the paid lineage. Predicate identical to the
--- REFUND_PENDING derivation in payment.ConsolidatedStatus.
+-- name: AdminVoucherExists :one
+SELECT EXISTS (SELECT 1 FROM vouchers WHERE tenant_id = sqlc.arg(tenant_id) AND code IN (sqlc.arg(code), upper(sqlc.arg(code))));
+
+-- Refund-needed payments: captured payments (PAID, or PARTIALLY_REFUNDED with
+-- the rest still to return) whose money the shop must give back by hand,
+-- because the order is outside the paid lineage (expired or cancelled) or
+-- because another payment had already settled the order. The webhook records
+-- the second case with a payment_events row whose payload "event" is
+-- payment.DuplicateCaptureEvent. All three queries use the same predicate.
 -- name: AdminCountRefundNeededPayments :one
-WITH latest AS (
-    SELECT DISTINCT ON (order_id) *
-    FROM payments
-    WHERE tenant_id = sqlc.arg(tenant_id)
-    ORDER BY order_id, created_at DESC, id DESC
+-- The money of an order that is not paid, and second payments of a paid order. Two
+-- small sets with an index each, instead of a look at every payment.
+WITH needed AS (
+    SELECT p.id
+    FROM orders o
+    JOIN payments p ON p.order_id = o.id AND p.tenant_id = o.tenant_id AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+    WHERE o.tenant_id = sqlc.arg(tenant_id) AND o.status IN ('PENDING_PAYMENT', 'EXPIRED', 'CANCELLED')
+    UNION
+    SELECT p.id
+    FROM payment_events e
+    JOIN payments p ON p.id = e.payment_id AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+    WHERE p.tenant_id = sqlc.arg(tenant_id) AND e.payload ->> 'event' = 'webhook.duplicate_capture'
 )
-SELECT COUNT(*)
-FROM latest p
-JOIN orders o ON o.id = p.order_id AND o.tenant_id = sqlc.arg(tenant_id)
-WHERE p.status = 'PAID'
-  AND o.status NOT IN ('PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED');
+SELECT COUNT(*) FROM needed;
 
+-- amount is what is still to be returned.
 -- name: AdminListRefundNeededPayments :many
-WITH latest AS (
-    SELECT DISTINCT ON (order_id) *
-    FROM payments
-    WHERE tenant_id = sqlc.arg(tenant_id)
-    ORDER BY order_id, created_at DESC, id DESC
+WITH needed AS (
+    SELECT p.id
+    FROM orders o
+    JOIN payments p ON p.order_id = o.id AND p.tenant_id = o.tenant_id AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+    WHERE o.tenant_id = sqlc.arg(tenant_id) AND o.status IN ('PENDING_PAYMENT', 'EXPIRED', 'CANCELLED')
+    UNION
+    SELECT p.id
+    FROM payment_events e
+    JOIN payments p ON p.id = e.payment_id AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+    WHERE p.tenant_id = sqlc.arg(tenant_id) AND e.payload ->> 'event' = 'webhook.duplicate_capture'
 )
 SELECT p.id,
        p.order_id,
        o.order_number,
        p.provider,
-       p.amount,
+       (COALESCE(p.amount, o.pricing_total) - p.refunded_amount)::bigint AS amount,
        o.status AS order_status,
        p.updated_at AS paid_at,
+       (CASE WHEN p.provider = 'midtrans' THEN COALESCE(NULLIF(p.provider_reference, ''), p.order_id::text) ELSE COALESCE(p.intent_token, '') END)::text AS reference,
+       EXISTS (SELECT 1 FROM refunds rf WHERE rf.order_id = p.order_id AND (rf.payment_id = p.id OR rf.payment_id IS NULL)
+               AND rf.settled_at IS NULL AND rf.status <> 'FAILED')::boolean AS refund_open,
+       EXISTS (SELECT 1 FROM returns rt WHERE rt.order_id = p.order_id AND rt.status IN ('REQUESTED', 'APPROVED'))::boolean AS return_open,
+       EXISTS (SELECT 1 FROM returns rt WHERE rt.order_id = p.order_id AND rt.status = 'RECEIVED')::boolean AS goods_back,
        u.email
-FROM latest p
+FROM needed
+JOIN payments p ON p.id = needed.id
 JOIN orders o ON o.id = p.order_id AND o.tenant_id = sqlc.arg(tenant_id)
 LEFT JOIN users u ON u.id = o.user_id
-WHERE p.status = 'PAID'
-  AND o.status NOT IN ('PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED')
 ORDER BY p.updated_at DESC, p.id
 LIMIT sqlc.arg(limit_value) OFFSET sqlc.arg(offset_value);
 
+-- Locks the payment row before AdminMarkPaymentRefunded reads the refunds of
+-- the payment, so a gateway refund being reserved under the same lock is seen.
+-- name: AdminLockPaymentForRefund :one
+SELECT p.refunded_amount
+FROM payments p
+WHERE p.id = sqlc.arg(id)
+  AND p.tenant_id = sqlc.arg(tenant_id)
+FOR UPDATE;
+
 -- Drains one refund-needed payment (manual ops: no provider refund is called).
--- Only the latest payment of a non-paid-lineage order that is still PAID
--- qualifies; anything else matches no row (ErrNoRows -> 409 NOT_REFUNDABLE).
+-- Anything outside the refund-needed set, or with a gateway refund still
+-- unsettled, matches no row (ErrNoRows -> 409 NOT_REFUNDABLE).
 -- refunded_amount is set to the paid amount, keeping the refund lifecycle rule
 -- (REFUNDED <=> refunded_amount equals the paid amount, migration 000044).
 -- name: AdminMarkPaymentRefunded :one
@@ -244,12 +283,30 @@ WHERE p.id = sqlc.arg(id)
   AND p.tenant_id = sqlc.arg(tenant_id)
   AND o.id = p.order_id
   AND o.tenant_id = sqlc.arg(tenant_id)
-  AND p.status = 'PAID'
-  AND o.status NOT IN ('PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED')
-  AND p.id = (
-      SELECT id FROM payments
-      WHERE order_id = p.order_id AND tenant_id = sqlc.arg(tenant_id)
-      ORDER BY created_at DESC, id DESC
-      LIMIT 1
-  )
-RETURNING p.id, p.order_id, p.status, p.amount;
+  AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+  AND (o.status NOT IN ('PAID', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED')
+       OR EXISTS (SELECT 1 FROM payment_events e
+                  WHERE e.payment_id = p.id AND e.payload ->> 'event' = 'webhook.duplicate_capture'))
+  AND NOT EXISTS (SELECT 1 FROM refunds rf
+                  WHERE rf.tenant_id = sqlc.arg(tenant_id)
+                    AND rf.order_id = p.order_id
+                    AND (rf.payment_id = p.id OR rf.payment_id IS NULL)
+                    AND rf.settled_at IS NULL
+                    AND rf.status <> 'FAILED')
+RETURNING p.id, p.order_id, p.status, p.refunded_amount;
+
+-- name: AdminListCustomers :many
+-- Customers with an order in the store, newest first. Without a limit it lists all
+-- of them, as clients from before the paging expect.
+SELECT u.id, u.name, u.email, u.created_at
+FROM users u
+WHERE EXISTS (SELECT 1 FROM orders o WHERE o.tenant_id = sqlc.arg(tenant_id) AND o.user_id = u.id)
+  AND (sqlc.narg(search)::text IS NULL OR u.name ILIKE '%' || sqlc.narg(search)::text || '%' OR u.email::text ILIKE '%' || sqlc.narg(search)::text || '%')
+ORDER BY u.created_at DESC, u.id
+LIMIT sqlc.narg(limit_value)::int OFFSET sqlc.arg(offset_value)::int;
+
+-- name: AdminCountOrderingCustomers :one
+SELECT COUNT(*)
+FROM users u
+WHERE EXISTS (SELECT 1 FROM orders o WHERE o.tenant_id = sqlc.arg(tenant_id) AND o.user_id = u.id)
+  AND (sqlc.narg(search)::text IS NULL OR u.name ILIKE '%' || sqlc.narg(search)::text || '%' OR u.email::text ILIKE '%' || sqlc.narg(search)::text || '%');

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -242,13 +243,16 @@ func TestAttachPaymentIntent(t *testing.T) {
 // fakeShippingClient is the provider behind the checkout's Quoter in these
 // tests: REG 15000 / YES 30000 unless rates or err are set.
 type fakeShippingClient struct {
+	mu    sync.Mutex // guards calls: concurrent checkouts share the fake
 	rates []shipping.Rate
 	err   error
 	calls int
 }
 
 func (f *fakeShippingClient) Rates(_ context.Context, r shipping.RateReq) ([]shipping.Rate, error) {
+	f.mu.Lock()
 	f.calls++
+	f.mu.Unlock()
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -288,18 +292,18 @@ func TestQuoteShippingErrors(t *testing.T) {
 		return Input{ShippingService: service, ShippingCost: cost}
 	}
 	t.Run("nil quoter is 503", func(t *testing.T) {
-		_, err := (&Service{}).quoteShipping(ctx, "t", "Jakarta", in("jne-reg", nil), true)
+		_, err := (&Service{}).quoteShipping(ctx, "t", "Jakarta", in("jne-reg", nil), nil, true)
 		requireAppError(t, err, http.StatusServiceUnavailable, "UNAVAILABLE")
 	})
 	t.Run("id without courier prefix is 400", func(t *testing.T) {
 		svc := &Service{Shipping: quoterWith(&fakeShippingClient{})}
-		_, err := svc.quoteShipping(ctx, "t", "Jakarta", in("reg", nil), true)
+		_, err := svc.quoteShipping(ctx, "t", "Jakarta", in("reg", nil), nil, true)
 		requireAppError(t, err, http.StatusBadRequest, "SHIPPING_SERVICE_INVALID")
 	})
 	t.Run("unknown courier is 400", func(t *testing.T) {
 		client := &fakeShippingClient{}
 		svc := &Service{Shipping: quoterWith(client)}
-		_, err := svc.quoteShipping(ctx, "t", "Jakarta", in("tiki-reg", nil), true)
+		_, err := svc.quoteShipping(ctx, "t", "Jakarta", in("tiki-reg", nil), nil, true)
 		requireAppError(t, err, http.StatusBadRequest, "SHIPPING_SERVICE_INVALID")
 		if client.calls != 0 {
 			t.Fatalf("provider called %d times for an unknown courier", client.calls)
@@ -307,12 +311,12 @@ func TestQuoteShippingErrors(t *testing.T) {
 	})
 	t.Run("unknown service is 400", func(t *testing.T) {
 		svc := &Service{Shipping: quoterWith(&fakeShippingClient{})}
-		_, err := svc.quoteShipping(ctx, "t", "Jakarta", in("jne-oke", nil), true)
+		_, err := svc.quoteShipping(ctx, "t", "Jakarta", in("jne-oke", nil), nil, true)
 		requireAppError(t, err, http.StatusBadRequest, "SHIPPING_SERVICE_INVALID")
 	})
 	t.Run("provider error is retryable 502", func(t *testing.T) {
 		svc := &Service{Shipping: quoterWith(&fakeShippingClient{err: errors.New("rajaongkir down")})}
-		_, err := svc.quoteShipping(ctx, "t", "Jakarta", in("jne-reg", int64Ptr(15000)), true)
+		_, err := svc.quoteShipping(ctx, "t", "Jakarta", in("jne-reg", int64Ptr(15000)), nil, true)
 		det := requireAppError(t, err, http.StatusBadGateway, "SHIPPING_UNAVAILABLE")
 		if det["retryable"] != true {
 			t.Fatalf("details = %v, want retryable true", det)
@@ -320,7 +324,7 @@ func TestQuoteShippingErrors(t *testing.T) {
 	})
 	t.Run("differing cost is 409 with expected and actual", func(t *testing.T) {
 		svc := &Service{Shipping: quoterWith(&fakeShippingClient{})}
-		_, err := svc.quoteShipping(ctx, "t", "Jakarta", in("jne-reg", int64Ptr(0)), true)
+		_, err := svc.quoteShipping(ctx, "t", "Jakarta", in("jne-reg", int64Ptr(0)), nil, true)
 		det := requireAppError(t, err, http.StatusConflict, "SHIPPING_COST_CHANGED")
 		if det["expected"] != int64(0) || det["actual"] != int64(15000) {
 			t.Fatalf("details = %v, want expected 0 actual 15000", det)
@@ -328,7 +332,7 @@ func TestQuoteShippingErrors(t *testing.T) {
 	})
 	t.Run("draft ignores a differing cost", func(t *testing.T) {
 		svc := &Service{Shipping: quoterWith(&fakeShippingClient{})}
-		rate, err := svc.quoteShipping(ctx, "t", "Jakarta", in("jne-reg", int64Ptr(1)), false)
+		rate, err := svc.quoteShipping(ctx, "t", "Jakarta", in("jne-reg", int64Ptr(1)), nil, false)
 		if err != nil || rate.Price != 15000 {
 			t.Fatalf("rate = %+v, err = %v; want 15000", rate, err)
 		}
@@ -336,7 +340,7 @@ func TestQuoteShippingErrors(t *testing.T) {
 	t.Run("matching or omitted cost uses the quote", func(t *testing.T) {
 		svc := &Service{Shipping: quoterWith(&fakeShippingClient{})}
 		for _, cost := range []*int64{nil, int64Ptr(30000)} {
-			rate, err := svc.quoteShipping(ctx, "t", "Jakarta", in("jne-yes", cost), true)
+			rate, err := svc.quoteShipping(ctx, "t", "Jakarta", in("jne-yes", cost), nil, true)
 			if err != nil || rate.Price != 30000 || rate.Service != "YES" || rate.Courier != "jne" || rate.ETD != "1" {
 				t.Fatalf("rate = %+v, err = %v; want jne YES 30000", rate, err)
 			}
@@ -474,8 +478,8 @@ func TestCreateProviderErrorNeverCreatesOrder(t *testing.T) {
 func TestCreateRefusesZeroTotal(t *testing.T) {
 	e := newCheckoutEnv(t)
 	e.client.rates = []shipping.Rate{{Service: "REG", Price: 0, ETD: "2-3"}}
-	if _, err := e.d.Pool.Exec(e.ctx, `UPDATE cart_items SET unit_price = 0, subtotal = 0 WHERE cart_id = $1`, e.cart); err != nil {
-		t.Fatalf("zero cart prices: %v", err)
+	if _, err := e.d.Pool.Exec(e.ctx, `UPDATE product_variants SET price = 0 WHERE id = $1`, e.variant); err != nil {
+		t.Fatalf("make the product free: %v", err)
 	}
 	_, err := e.svc.Create(e.ctx, &e.user, e.input(nil))
 	requireAppError(t, err, http.StatusConflict, "ORDER_TOTAL_NOT_PAYABLE")

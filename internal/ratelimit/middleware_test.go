@@ -1,6 +1,7 @@
 package ratelimit
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -78,4 +79,21 @@ func TestHandlerMiddlewareOnError(t *testing.T) {
 		t.Fatal("expected OnError callback to be invoked")
 	}
 	_ = client.Close()
+}
+
+// What a client did counts also when it hung up before the answer.
+func TestCountAfterTheClientIsGone(t *testing.T) {
+	client := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	h := Handler{Limiter: Limiter{Client: client}, Config: Config{Window: time.Minute, Max: 1}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	gone := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
+	h.Count(gone, "k")
+	if _, reached := h.Reached(gone, "k"); !reached {
+		t.Fatal("the event was not counted")
+	}
+	if h.Allow(httptest.NewRecorder(), gone, "k") {
+		t.Fatal("a request above the limit passes when the client hangs up")
+	}
 }

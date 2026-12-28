@@ -34,6 +34,14 @@ func (s *stubQueries) GetVoucherByCodeForUpdate(ctx context.Context, arg dbgen.G
 	return s.voucher, nil
 }
 
+func (s *stubQueries) GetVoucherByCode(ctx context.Context, arg dbgen.GetVoucherByCodeParams) (dbgen.Voucher, error) {
+	return s.GetVoucherByCodeForUpdate(ctx, dbgen.GetVoucherByCodeForUpdateParams(arg))
+}
+
+func (s *stubQueries) MarkVoucherUsageUsed(context.Context, dbgen.MarkVoucherUsageUsedParams) (int64, error) {
+	return 1, nil
+}
+
 func (s *stubQueries) CountVoucherUsageByUser(ctx context.Context, arg dbgen.CountVoucherUsageByUserParams) (int64, error) {
 	if s.usageErr != nil {
 		return 0, s.usageErr

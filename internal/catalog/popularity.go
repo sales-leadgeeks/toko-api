@@ -13,10 +13,14 @@ import (
 	"github.com/rs/zerolog"
 
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/obs"
 )
 
 // DefaultPopularityRefreshInterval is used when PopularityRefresher.Interval is not set.
 const DefaultPopularityRefreshInterval = 5 * time.Minute
+
+// PopularityJobName is the refresher's job label in logs and metrics.
+const PopularityJobName = "product_sales_refresh"
 
 // PopularityRefresher periodically recomputes product_sales (units sold in paid
 // orders, per product) from order_items JOIN orders, one tenant per short
@@ -46,6 +50,7 @@ func (r PopularityRefresher) Run(ctx context.Context) error {
 	if interval <= 0 {
 		interval = DefaultPopularityRefreshInterval
 	}
+	obs.JobStarted(PopularityJobName, interval)
 	r.runOnce(ctx)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -62,15 +67,28 @@ func (r PopularityRefresher) Run(ctx context.Context) error {
 func (r PopularityRefresher) runOnce(ctx context.Context) {
 	started := time.Now()
 	stats, err := r.RefreshAll(ctx)
+	if err == nil {
+		err = RefreshSearchTerms(ctx, dbgen.New(r.Pool))
+	}
+	status := obs.JobSuccess
+	switch {
+	case err != nil && ctx.Err() != nil:
+		status = obs.JobInterrupted
+	case err != nil:
+		status = obs.JobError
+	}
+	obs.JobRun(PopularityJobName, status, time.Since(started), map[string]int{
+		"tenants": stats.Tenants, "tenants_skipped": stats.Skipped, "products_updated": int(stats.Upserted), "products_removed": int(stats.Deleted),
+	})
 	if r.Logger == nil {
 		return
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
-		r.Logger.Error().Err(err).Str("job", "product_sales_refresh").Msg("popularity refresh failed")
+		r.Logger.Error().Err(err).Str("job", PopularityJobName).Msg("popularity refresh failed")
 		return
 	}
 	r.Logger.Info().
-		Str("job", "product_sales_refresh").
+		Str("job", PopularityJobName).
 		Int("tenants", stats.Tenants).
 		Int("skipped", stats.Skipped).
 		Int64("upserted", stats.Upserted).
@@ -136,7 +154,7 @@ func (r PopularityRefresher) RefreshTenant(ctx context.Context, tenantID pgtype.
 			// on products). Leave the tenant's counters as they were; the next run
 			// recomputes them without the deleted product.
 			if r.Logger != nil {
-				r.Logger.Info().Str("job", "product_sales_refresh").Str("tenant_id", uuidString(tenantID)).
+				r.Logger.Info().Str("job", PopularityJobName).Str("tenant_id", uuidString(tenantID)).
 					Msg("product deleted during popularity refresh; tenant deferred to next run")
 			}
 			return false, 0, 0, nil

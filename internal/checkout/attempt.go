@@ -1,0 +1,142 @@
+package checkout
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/noah-isme/backend-toko/internal/cart"
+	"github.com/noah-isme/backend-toko/internal/common"
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/obs"
+)
+
+const (
+	idempotencyConstraint = "uq_orders_tenant_user_idempotency_key"
+	orderNumberConstraint = "idx_orders_order_number_unique"
+
+	// maxOrderAttempts bounds how often an order is placed again because its number
+	// was taken or its voucher changed meanwhile.
+	maxOrderAttempts = 5
+)
+
+func errIdempotencyKeyRequired() error {
+	return &common.AppError{
+		HTTPStatus: http.StatusBadRequest,
+		Code:       "IDEMPOTENCY_KEY_REQUIRED",
+		Message:    "Idempotency-Key header is required",
+	}
+}
+
+// errAlreadyOrdered ends the checkout transaction when the attempt's order turns
+// out to exist already.
+type errAlreadyOrdered struct{ order dbgen.Order }
+
+func (errAlreadyOrdered) Error() string { return "checkout attempt already created an order" }
+
+// attempt identifies one checkout attempt of a customer.
+type attempt struct {
+	tenantID, userID pgtype.UUID
+	key              string
+	fingerprint      string
+}
+
+// newAttempt fingerprints every field of the request that shapes the order. The
+// ids are the parsed ones, so their spelling does not matter.
+func newAttempt(tenantID, userID, cartID, addressID pgtype.UUID, in Input) attempt {
+	return attempt{tenantID: tenantID, userID: userID, key: in.IdempotencyKey, fingerprint: common.Fingerprint(
+		cart.UUIDString(cartID), cart.UUIDString(addressID), strings.TrimSpace(in.ShippingService),
+		in.ShippingCost, in.PaymentMethod, in.Notes,
+	)}
+}
+
+// find returns the order this attempt already created. The second result is false
+// when there is none, or when the attempt has no key.
+func (a attempt) find(ctx context.Context, q *dbgen.Queries) (dbgen.Order, bool, error) {
+	if a.key == "" {
+		return dbgen.Order{}, false, nil
+	}
+	order, err := q.GetOrderByIdempotencyKey(ctx, dbgen.GetOrderByIdempotencyKeyParams{
+		TenantID: a.tenantID, UserID: a.userID, IdempotencyKey: a.key,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dbgen.Order{}, false, nil
+	}
+	if err != nil {
+		return dbgen.Order{}, false, fmt.Errorf("find checkout attempt: %w", err)
+	}
+	if order.IdempotencyFingerprint.String != a.fingerprint {
+		return dbgen.Order{}, false, common.ErrIdempotencyKeyReused()
+	}
+	return order, true, nil
+}
+
+// columns are the order's idempotency columns, NULL without a key.
+func (a attempt) columns() (key, fingerprint pgtype.Text) {
+	valid := a.key != ""
+	return pgtype.Text{String: a.key, Valid: valid}, pgtype.Text{String: a.fingerprint, Valid: valid}
+}
+
+// replay answers a repeated attempt with its order as it is now. An order that
+// still waits for payment gets its live payment intent, or a new one when the
+// first attempt ended before creating it.
+func (s *Service) replay(ctx context.Context, order dbgen.Order, in Input) Output {
+	obs.IncCheckoutReplayed()
+	out := s.output(order, in.PaymentMethod)
+	out.Replayed = true
+	if order.Status == dbgen.OrderStatusPENDINGPAYMENT {
+		if s.PaymentSvc != nil {
+			attachPaymentIntent(ctx, s.PaymentSvc, s.Logger, &out, order.PricingTotal, in.PaymentMethod)
+		}
+		return out
+	}
+	if pay, err := s.Q.GetCurrentPaymentByOrder(ctx, order.ID); err == nil {
+		out.setPayment(pay)
+	}
+	return out
+}
+
+func (s *Service) output(order dbgen.Order, paymentMethod string) Output {
+	return Output{
+		OrderID:       cart.UUIDString(order.ID),
+		OrderNumber:   order.OrderNumber.String,
+		Status:        strings.ToLower(string(order.Status)),
+		Total:         order.PricingTotal,
+		Currency:      order.Currency,
+		PaymentMethod: paymentMethod,
+		CreatedAt:     order.CreatedAt.Time,
+	}
+}
+
+// nextOrderNumber gives out the next number of the UTC day (ORD-YYYYMMDD-NNN). It
+// runs outside the checkout transaction, so checkouts never wait for each other's
+// commit; a checkout that fails afterwards leaves a gap in the sequence.
+func nextOrderNumber(ctx context.Context, q *dbgen.Queries, now time.Time) (string, error) {
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	day := pgtype.Date{Time: start, Valid: true}
+	number, err := q.NextOrderNumber(ctx, day)
+	if errors.Is(err, pgx.ErrNoRows) {
+		number, err = q.StartOrderNumbers(ctx, dbgen.StartOrderNumbersParams{
+			Day:     day,
+			StartAt: pgtype.Timestamptz{Time: start, Valid: true},
+			EndAt:   pgtype.Timestamptz{Time: start.Add(24 * time.Hour), Valid: true},
+		})
+	}
+	if err != nil {
+		return "", fmt.Errorf("next order number: %w", err)
+	}
+	return formatOrderNumber(start, number-1), nil
+}
+
+// violates reports whether err is a unique violation of the named constraint.
+func violates(err error, constraint string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == constraint
+}

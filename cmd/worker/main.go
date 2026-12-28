@@ -4,32 +4,37 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/redis/go-redis/extra/redisotel/v9"
-	redis "github.com/redis/go-redis/v9"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/rs/zerolog"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/noah-isme/backend-toko/internal/app"
 	"github.com/noah-isme/backend-toko/internal/catalog"
-	"github.com/noah-isme/backend-toko/internal/common"
 	"github.com/noah-isme/backend-toko/internal/config"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
+	"github.com/noah-isme/backend-toko/internal/health"
+	"github.com/noah-isme/backend-toko/internal/httpserver"
 	"github.com/noah-isme/backend-toko/internal/jobs"
 	"github.com/noah-isme/backend-toko/internal/lock"
-	"github.com/noah-isme/backend-toko/internal/notifications"
 	"github.com/noah-isme/backend-toko/internal/notify"
 	"github.com/noah-isme/backend-toko/internal/obs"
 	"github.com/noah-isme/backend-toko/internal/push"
 	"github.com/noah-isme/backend-toko/internal/queue"
-	"github.com/noah-isme/backend-toko/internal/resilience"
 )
+
+// messageRetryBase is the first wait after a mail or push could not be sent. It doubles
+// each time, so the default of 8 attempts bridges an outage of more than an hour, and a limit
+// that counts per hour.
+const messageRetryBase = 45 * time.Second
 
 func main() {
 	cfg, err := config.Load()
@@ -37,11 +42,9 @@ func main() {
 		panic(err)
 	}
 
-	logFormat := envOrDefault("OBS_LOG_FORMAT", "json")
-	logLevel := envOrDefault("OBS_LOG_LEVEL", "info")
-	logger := obs.NewLogger(logFormat, logLevel).With().Str("component", "worker").Logger()
-	// Contexts without a request logger (relay, queue jobs) still log.
-	zerolog.DefaultContextLogger = &logger
+	logger := app.NewLogger("component", "worker")
+	app.WarnIgnored(cfg.Ignored...)
+	obs.MustRegisterDomainMetrics(app.MetricsNamespace(), nil)
 
 	// Registered first so it runs last, after the pool and Redis are closed.
 	exitCode := 0
@@ -53,55 +56,52 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// A second signal ends the process at once.
+	context.AfterFunc(ctx, stop)
 
-	pool, queries := mustInitDatabase(ctx, cfg, logger)
-	defer pool.Close()
+	pool, err := app.OpenDatabase(ctx, cfg, "toko-worker", cfg.WorkerDBMaxOpenConns, cfg.WorkerDBMaxIdleConns)
+	if err != nil {
+		logger.Fatal().Err(err).Msg("open database")
+	}
+	if len(os.Args) > 1 {
+		if err := forgetAccount(ctx, pool, os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "worker:", err)
+			os.Exit(1)
+		}
+		fmt.Println("the account is deleted")
+		return
+	}
+	queries := dbgen.New(pool)
+	defer func() {
+		if !httpserver.CloseWithin(5*time.Second, pool.Close) {
+			logger.Warn().Msg("database connections still in use at exit")
+		}
+	}()
+	obs.RegisterDBPool(app.MetricsNamespace(), pool)
+	home, err := app.DefaultTenant(ctx, pool)
+	if err != nil {
+		logger.Fatal().Err(err).Msg("open the store")
+	}
 
-	redisClient := mustInitRedis(ctx, cfg, logger)
+	redisClient, err := app.OpenRedis(ctx, cfg, logger, nil)
+	if err != nil {
+		logger.Fatal().Err(err).Msg("open redis")
+	}
 	defer func() {
 		if err := redisClient.Close(); err != nil {
 			logger.Error().Err(err).Msg("close redis")
 		}
 	}()
 
-	notifyStore := notify.NewStore(queries)
-	taskQueue := queue.Enqueuer{R: redisClient, Prefix: cfg.QueueRedisPrefix, DedupTTL: cfg.IdempotencyTTL, MaxAttempts: cfg.QueueMaxAttempts}
-	// Email/push tasks are keyed by event id and re-dispatched by the outbox
-	// relay for up to OutboxRelayMaxAge, so their dedup key must outlive a
-	// queued or retrying task for that long; with IdempotencyTTL (10 min) a
-	// backlogged worker would let a re-dispatch queue a second copy.
-	notifyQueue := taskQueue
-	notifyQueue.DedupTTL = cfg.OutboxRelayMaxAge
-	webhookHTTPClient := notify.HttpClient(int(cfg.WebhookRequestTimeout/time.Millisecond), cfg.WebhookAllowInsecureTLS)
-	dispatcher := &notify.Dispatcher{
-		Store: notifyStore,
-		HTTP: &resilience.HTTPClient{
-			Client:      webhookHTTPClient,
-			Breaker:     resilience.NewBreaker(cfg.CircuitWebhookMinReq, cfg.CircuitWebhookFailureRate, cfg.CircuitWebhookOpenFor),
-			BaseBackoff: cfg.RetryBase,
-			MaxAttempts: cfg.RetryMaxAttempts,
-			Jitter:      cfg.RetryJitterPercent,
-			Timeout:     cfg.OutboundTimeout,
-			Target:      "webhook-delivery",
-			Logger:      &logger,
-		},
-		Queue:              taskQueue,
-		BackoffBaseSec:     cfg.WebhookBackoffBaseSec,
-		DefaultMaxAttempts: cfg.WebhookDefaultMaxAttempts,
-		Enabled:            cfg.WebhookDeliveryEnabled,
-		Replay:             notify.RedisReplayProtector{Client: redisClient},
-		ReplayTTL:          cfg.WebhookReplayTTL,
-		Logger:             &logger,
-	}
-
+	delivery := app.NewDelivery(cfg, queries, redisClient, logger)
 	deliveryWorker := notify.DeliveryWorker{
-		Dispatcher: dispatcher,
+		Dispatcher: delivery.Webhooks,
 		Locker:     lock.Locker{R: redisClient, RetryBackoff: cfg.LockRetryBackoff},
 		LockTTL:    cfg.LockTTL,
 	}
 
 	dlqStore := queue.NewStore(pool)
-	newQueueWorker := func(kind string, concurrency int, doneMarkerTTL time.Duration, handle func(context.Context, []byte) error) queue.Worker {
+	newQueueWorker := func(kind string, concurrency int, retryBase, doneMarkerTTL time.Duration, handle func(context.Context, []byte) error) queue.Worker {
 		return queue.Worker{
 			DoneMarkerTTL:     doneMarkerTTL,
 			R:                 redisClient,
@@ -109,11 +109,12 @@ func main() {
 			Kind:              kind,
 			Concurrency:       concurrency,
 			VisibilityTimeout: cfg.QueueVisibilityTimeout,
-			RetryBase:         cfg.QueueBackoffBase,
+			RetryBase:         retryBase,
 			RetryJitter:       cfg.QueueBackoffJitter,
 			Store:             dlqStore,
 			HeartbeatInterval: cfg.WorkerHeartbeatInterval,
 			SoftDeadline:      cfg.WorkerJobSoftDeadline,
+			ShutdownGrace:     cfg.WorkerShutdownGrace,
 			Logger:            &logger,
 			Handler: func(jobCtx context.Context, task queue.Task) error {
 				return handle(jobCtx, task.Payload)
@@ -122,64 +123,14 @@ func main() {
 	}
 
 	// Email: rendered from domain_events and sent here, never on the request path.
-	emailToggles := notify.MergeShipmentToggles(cfg.NotifyEmailTopics,
-		cfg.NotifyOnShipped, cfg.NotifyOnOutForDelivery, cfg.NotifyOnDelivered)
-	emailWorker := &notify.EmailWorker{
-		Events:       queries,
-		Mail:         notify.NewMailer(cfg, logger),
-		Enabled:      cfg.NotifyEmailEnabled,
-		TopicToggles: emailToggles,
-		RelayHost:    cfg.SMTPHost,
-		Logger:       &logger,
-	}
-
-	// Web push: same SSRF-safe client as the API.
-	var pushSender push.Sender
-	if cfg.PushEnabled() {
-		pushSender = push.NewWebPushSender(cfg.PushVAPIDPublicKey, cfg.PushVAPIDPrivateKey, cfg.PushVAPIDSubject,
-			int(cfg.PushTTL.Seconds()), common.NewOutboundHTTPClient(cfg.OutboundTimeout, false))
-	} else {
-		logger.Warn().Msg("PUSH_VAPID_PUBLIC_KEY/PUSH_VAPID_PRIVATE_KEY not set: push-delivery tasks will be dropped")
-	}
-	pushSvc := &push.Service{
-		Q:                queries,
-		Sender:           pushSender,
-		PublicKey:        cfg.PushVAPIDPublicKey,
-		AllowedHosts:     cfg.PushEndpointAllowedHosts,
-		MaxSubscriptions: int32(cfg.PushMaxSubscriptionsPerUser),
-	}
-	pushWorker := &push.Worker{Svc: pushSvc, Events: queries, Orders: queries, Logger: &logger}
+	emailWorker := delivery.EmailWorker(cfg, queries, home, logger)
+	pushWorker := &push.Worker{Svc: delivery.Push, Events: queries, Orders: queries, Logger: &logger}
 
 	// The outbox relay re-dispatches events through the same handlers the API
 	// registers on its bus.
-	bus := &events.Bus{
-		Store:     queries,
-		Scheduler: dispatcher,
-		Notifiers: []events.Notifier{
-			notify.EmailNotifier{
-				Queue:        &notify.EmailQueue{Queue: notifyQueue, MaxAttempts: cfg.QueueMaxAttempts},
-				Enabled:      cfg.NotifyEmailEnabled,
-				From:         cfg.NotifyEmailFrom,
-				TopicToggles: emailToggles,
-			},
-			&notifications.Notifier{
-				Svc:    &notifications.Service{Q: queries},
-				Orders: queries,
-				OnError: func(err error) {
-					if err != nil {
-						logger.Warn().Err(err).Msg("in-app notification skipped")
-					}
-				},
-			},
-			&push.Notifier{
-				Enqueue: &push.Enqueuer{Queue: notifyQueue, MaxAttempts: cfg.QueueMaxAttempts},
-				Enabled: cfg.PushEnabled(),
-			},
-		},
-	}
 	relay := &events.OutboxRelay{
 		Store:       queries,
-		Bus:         bus,
+		Bus:         delivery.Bus,
 		Locker:      lock.Locker{R: redisClient, RetryBackoff: cfg.LockRetryBackoff},
 		Interval:    cfg.OutboxRelayInterval,
 		MinAge:      cfg.OutboxRelayMinAge,
@@ -193,18 +144,23 @@ func main() {
 		// Webhook deliveries are idempotent via webhook_deliveries status, so
 		// their dedup key is dropped on ack. Email and push are not: keep the
 		// marker for the relay window so a re-dispatch cannot send twice.
-		"webhook-delivery": newQueueWorker(notify.WebhookDeliveryTask(), cfg.QueueConcurrencyWebhook, 0, deliveryWorker.Handle).Run,
-		"email-delivery":   newQueueWorker(notify.EmailDeliveryTask(), cfg.QueueConcurrencyEmail, cfg.OutboxRelayMaxAge, emailWorker.Handle).Run,
-		"push-delivery":    newQueueWorker(push.PushDeliveryTask(), cfg.QueueConcurrencyPush, cfg.OutboxRelayMaxAge, pushWorker.Handle).Run,
+		"webhook-delivery": newQueueWorker(notify.WebhookDeliveryTask(), cfg.QueueConcurrencyWebhook, cfg.QueueBackoffBase, 0, deliveryWorker.Handle).Run,
+		"email-delivery":   newQueueWorker(notify.EmailDeliveryTask(), cfg.QueueConcurrencyEmail, messageRetryBase, cfg.OutboxRelayMaxAge, emailWorker.Handle).Run,
+		"push-delivery":    newQueueWorker(push.PushDeliveryTask(), cfg.QueueConcurrencyPush, messageRetryBase, cfg.OutboxRelayMaxAge, pushWorker.Handle).Run,
 		"outbox-relay":     relay.Run,
 	}
 
+	// What runs, and how often, for the startup log line.
+	schedule := zerolog.Dict().Str(events.OutboxRelayJobName, cfg.OutboxRelayInterval.String())
 	if cfg.WorkerJobsEnabled {
 		// Periodic jobs emit through the same bus as the outbox relay, so their
 		// email/push/in-app notifications take the queue path too.
-		runner, err := jobs.New(jobs.Deps{Cfg: cfg, Pool: pool, Queries: queries, Redis: redisClient, Logger: &logger, Events: bus})
+		runner, err := jobs.New(jobs.Deps{Cfg: cfg, Pool: pool, Queries: queries, Redis: redisClient, Logger: &logger, Events: delivery.Bus})
 		if err != nil {
 			logger.Fatal().Err(err).Msg("build periodic jobs")
+		}
+		for _, spec := range runner.Jobs {
+			schedule = schedule.Str(spec.Job.Name(), spec.Interval.String())
 		}
 		components["periodic-jobs"] = func(ctx context.Context) error {
 			// A failing job runner is logged but does not stop the delivery
@@ -215,11 +171,17 @@ func main() {
 			return nil
 		}
 	} else {
-		logger.Info().Msg("periodic jobs disabled (WORKER_JOBS_ENABLED=false)")
+		level := zerolog.InfoLevel
+		if strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "production") {
+			level = zerolog.WarnLevel
+		}
+		logger.WithLevel(level).Strs("jobs_off", jobs.Names()).
+			Msg("periodic jobs are off (WORKER_JOBS_ENABLED=false): unpaid orders keep their stock and shipments are not tracked")
 	}
 
 	if cfg.ProductSalesRefresh > 0 {
 		popularity := catalog.PopularityRefresher{Pool: pool, Interval: cfg.ProductSalesRefresh, Logger: &logger}
+		schedule = schedule.Str(catalog.PopularityJobName, cfg.ProductSalesRefresh.String())
 		components["popularity-refresh"] = func(ctx context.Context) error {
 			// Like the periodic jobs, a stopped refresher is logged without
 			// taking the delivery consumers down with it.
@@ -230,7 +192,12 @@ func main() {
 		}
 	}
 
-	logger.Info().Msg("worker starting")
+	defer serveMetrics(cfg.WorkerMetricsAddr, logger)()
+
+	logger.Info().
+		Strs("queues", []string{notify.WebhookDeliveryTask(), notify.EmailDeliveryTask(), push.PushDeliveryTask()}).
+		Dict("jobs", schedule).
+		Msg("worker starting")
 	group, groupCtx := errgroup.WithContext(ctx)
 	for name, run := range components {
 		group.Go(func() error {
@@ -249,72 +216,28 @@ func main() {
 	logger.Info().Msg("worker shutdown complete")
 }
 
-func mustInitDatabase(ctx context.Context, cfg *config.Config, logger zerolog.Logger) (*pgxpool.Pool, *dbgen.Queries) {
-	poolConfig, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+// serveMetrics answers /metrics and /health/live on addr and returns the
+// function that stops it. The worker's work does not depend on it: a port that
+// is taken is logged, not fatal.
+func serveMetrics(addr string, logger zerolog.Logger) func() {
+	if addr == "" || strings.EqualFold(addr, "off") {
+		logger.Info().Msg("metrics listener is off (WORKER_METRICS_ADDR=off)")
+		return func() {}
+	}
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		logger.Fatal().Err(err).Msg("parse database config")
+		logger.Error().Err(err).Str("addr", addr).Msg("metrics listener not started; set WORKER_METRICS_ADDR to a free address")
+		return func() {}
 	}
-	poolConfig.ConnConfig.Tracer = obs.PGXTracer{}
-	if poolConfig.ConnConfig.RuntimeParams == nil {
-		poolConfig.ConnConfig.RuntimeParams = map[string]string{}
-	}
-	poolConfig.ConnConfig.RuntimeParams["application_name"] = "toko-worker"
-	if cfg.DBStatementCacheCapacity >= 0 {
-		poolConfig.ConnConfig.StatementCacheCapacity = cfg.DBStatementCacheCapacity
-	}
-	if cfg.WorkerDBMaxOpenConns > 0 {
-		poolConfig.MaxConns = int32(cfg.WorkerDBMaxOpenConns)
-	}
-	if cfg.WorkerDBMaxIdleConns > 0 {
-		idle := cfg.WorkerDBMaxIdleConns
-		if cfg.WorkerDBMaxOpenConns > 0 && idle > cfg.WorkerDBMaxOpenConns {
-			idle = cfg.WorkerDBMaxOpenConns
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", promhttp.Handler())
+	mux.HandleFunc("GET /health/live", health.Handler{}.Live)
+	srv := httpserver.New(mux, httpserver.Timeouts{ReadHeader: 5 * time.Second, Read: 5 * time.Second, Write: 30 * time.Second, Idle: time.Minute})
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error().Err(err).Msg("metrics listener stopped")
 		}
-		poolConfig.MinConns = int32(idle)
-		poolConfig.MinIdleConns = int32(idle)
-	}
-	if cfg.DBConnMaxLifetime > 0 {
-		poolConfig.MaxConnLifetime = cfg.DBConnMaxLifetime
-		idle := cfg.DBConnMaxLifetime / 2
-		if idle <= 0 {
-			idle = cfg.DBConnMaxLifetime
-		}
-		poolConfig.MaxConnIdleTime = idle
-	}
-	if poolConfig.HealthCheckPeriod <= 0 {
-		poolConfig.HealthCheckPeriod = time.Minute
-	}
-	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
-	if err != nil {
-		logger.Fatal().Err(err).Msg("connect database")
-	}
-	if err := pool.Ping(ctx); err != nil {
-		logger.Fatal().Err(err).Msg("ping database")
-	}
-	return pool, dbgen.New(pool)
-}
-
-func mustInitRedis(ctx context.Context, cfg *config.Config, logger zerolog.Logger) *redis.Client {
-	redisOpts, err := redis.ParseURL(cfg.RedisURL)
-	if err != nil {
-		logger.Fatal().Err(err).Msg("parse redis url")
-	}
-	redisClient := redis.NewClient(redisOpts)
-	if err := redisotel.InstrumentTracing(redisClient); err != nil {
-		logger.Error().Err(err).Msg("instrument redis tracing")
-	}
-	if err := redisClient.Ping(ctx).Err(); err != nil {
-		logger.Fatal().Err(err).Msg("ping redis")
-	}
-	return redisClient
-}
-
-func envOrDefault(key, fallback string) string {
-	if val, ok := os.LookupEnv(key); ok {
-		trimmed := strings.TrimSpace(val)
-		if trimmed != "" {
-			return trimmed
-		}
-	}
-	return fallback
+	}()
+	logger.Info().Str("addr", ln.Addr().String()).Msg("metrics listener started")
+	return func() { _ = srv.Close() }
 }

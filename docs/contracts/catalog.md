@@ -1,6 +1,8 @@
 # Catalog Endpoints
 
-> **Last Updated:** 2026-08-07
+> **Last Updated:** 2026-12-27
+
+All endpoints here are public and show only published products of the store.
 
 ## 2.1 List Categories
 
@@ -8,32 +10,16 @@
 GET /api/v1/categories
 ```
 
-**Query Parameters:**
-
-- `page` (integer): Page number (default: 1)
-- `limit` (integer): Items per page (default: 20, max: 100)
-
-**Response:** `200 OK`
+**Response:** `200 OK` with all categories, without paging. A category at the top has no `parentId`.
 
 ```json
 {
   "data": [
-    {
-      "id": "uuid",
-      "name": "Electronics",
-      "slug": "electronics",
-      "parentId": null
-    }
-  ],
-  "pagination": {
-    "page": 1,
-    "perPage": 20,
-    "totalItems": 10
-  }
+    { "id": "uuid", "name": "Electronics", "slug": "electronics" },
+    { "id": "uuid", "name": "Smartphones", "slug": "smartphones", "parentId": "uuid" }
+  ]
 }
 ```
-
-Returns all categories with parent linkage.
 
 ---
 
@@ -43,45 +29,31 @@ Returns all categories with parent linkage.
 GET /api/v1/brands
 ```
 
-**Query Parameters:**
-
-- `page` (integer): Page number (default: 1)
-- `limit` (integer): Items per page (default: 20, max: 100)
-
-**Response:** `200 OK`
+**Response:** `200 OK` with all brands by name, without paging.
 
 ```json
 {
   "data": [
-    {
-      "id": "uuid",
-      "name": "Samsung",
-      "slug": "samsung"
-    }
-  ],
-  "pagination": {
-    "page": 1,
-    "perPage": 20,
-    "totalItems": 10
-  }
+    { "id": "uuid", "name": "Samsung", "slug": "samsung" }
+  ]
 }
 ```
-
-Returns all brands sorted by name.
 
 ---
 
 ## 2.3 List Products
 
 ```http
-GET /api/v1/products?q=&category=&brand=&minPrice=&maxPrice=&inStock=&sort=&include=&page=1&limit=20
+GET /api/v1/products?q=&category=&brand=&minRating=&onSale=&minPrice=&maxPrice=&inStock=&sort=&include=&page=1&limit=20
 ```
 
 **Query Parameters:**
 
-- `q` (string): Search query (websearch syntax: words are ANDed, `"phrase"`, `-exclude`). Matches title and description with the `simple` text-search config (case-insensitive, no English stemming, so Indonesian words match as typed). Leading/trailing whitespace is trimmed; at most **200 characters** (Unicode code points) after trimming, longer values return `400 BAD_REQUEST` with `error.details.field = "q"`. If nothing matches and `q` has **3 to 64 characters**, the API retries with typo-tolerant trigram matching on the title (for example `spatu` finds `Sepatu Lari`); see `meta.searchMode`. Queries of 65-200 characters get full-text matching only (no fuzzy fallback, no suggestions). The fuzzy pass and suggestions run under a short server-side time limit (500 ms per statement); if it is exceeded the API returns the empty full-text result (`searchMode: "fts"`, no `suggestions`) instead of an error.
-- `category` (string): Category slug filter
-- `brand` (string): Brand slug filter
+- `q` (string): Search query (websearch syntax: words are ANDed, `"phrase"`, `-exclude`). Matches title, brand name, category names and description (in this order of weight) with the `simple` text-search config (case-insensitive, no English stemming, so Indonesian words match as typed). Only the first 16 words count. Leading/trailing whitespace is trimmed; at most **200 characters** (Unicode code points) after trimming, longer values return `400 BAD_REQUEST` with `error.details.field = "q"`. If nothing matches and `q` has **3 to 64 characters**, the API retries with typo-tolerant trigram matching on the title (for example `spatu` finds `Sepatu Lari`); see `meta.searchMode`. Queries of 65-200 characters get full-text matching only (no fuzzy fallback, no suggestions). The fuzzy pass and suggestions run under a short server-side time limit (500 ms per statement); if it is exceeded the API returns the empty full-text result (`searchMode: "fts"`, no `suggestions`) instead of an error.
+- `category` (string): Category slugs separated by commas, at most 20; a product matches any of them
+- `brand` (string): Brand slugs separated by commas, at most 20; a product matches any of them
+- `minRating` (number, 1 to 5): Lowest average rating; products without a review do not match
+- `onSale` (boolean): With `true`, only products below their former price or in a running flash sale
 - `minPrice` (integer): Minimum price filter
 - `maxPrice` (integer): Maximum price filter
 - `inStock` (boolean): Filter by stock availability
@@ -123,7 +95,7 @@ GET /api/v1/products?q=&category=&brand=&minPrice=&maxPrice=&inStock=&sort=&incl
 }
 ```
 
-**Additive search fields.** `meta` is present only when `q` is non-empty, and `facets` only when `include=facets` is sent. Clients that send neither get exactly the response above.
+`meta` is present only when `q` is not empty, and `facets` only with `include=facets`:
 
 ```json
 {
@@ -157,20 +129,20 @@ GET /api/v1/products?q=&category=&brand=&minPrice=&maxPrice=&inStock=&sort=&incl
 ```
 
 - `meta.searchMode`: `"fts"` when full-text search matched, or when nothing matched at all. `"fuzzy"` when full-text search found nothing and `data` holds typo-tolerant title matches; show a hint such as "showing results for similar products".
+- `meta.correctedQuery`: with `searchMode: "fuzzy"`, the query in the wording of the products found (`spatu lari` becomes `sepatu lari`). Absent when no word changed. Sizes, numbers and words of up to three letters are never corrected.
 - `meta.suggestions`: up to 5 `{title, slug}` closest titles. Present only when `pagination.totalItems` is 0, `q` has 3 to 64 characters, and at least one title is similar enough. Omitted otherwise (never an empty array).
 - `facets.categories` / `facets.brands`: top 50 terms by count desc, then name; empty arrays when nothing matches (never `null`).
 - `facets.price.buckets`: always all 9 buckets in ascending order with zero counts included. A bucket covers `min <= price < max`, and the last bucket has `max: null`. Edges (IDR): 50 000, 100 000, 250 000, 500 000, 1 000 000, 2 500 000, 5 000 000, 10 000 000.
 - `facets.inStock`: counts keyed `"true"` / `"false"`.
 - Facet semantics: each dimension honours `q` (in the same `searchMode` as `data`) and every other active filter, but ignores its own filter. For example, with `category=pakaian` the category facet still lists every category's count for the other filters, while the brand, price and inStock facets count only `pakaian` products.
-- Requests with `include=facets` are not served from the list cache.
 
 **Headers:**
 
 - `X-Total-Count`: Total number of items (same as `pagination.totalItems`)
 
-**Errors:** `400 BAD_REQUEST` for a `q` longer than 200 characters, or an invalid `page`, `limit`, `minPrice`, `maxPrice`, price range, `inStock` or `include`; `error.details.field` names the parameter.
+**Errors:** `400 BAD_REQUEST` for a `q` longer than 200 characters, more than 20 categories or brands, or an invalid `page`, `limit`, `minPrice`, `maxPrice`, `inStock`, `minRating`, `onSale` or `include`; `error.details.field` names the parameter (`price` when `minPrice` is above `maxPrice`). A `limit` above 100 counts as 100.
 
-Returns filtered product list with pagination metadata.
+**Caching:** the first page without any filter is kept for 120 seconds (`CATALOG_CACHE_TTL_SEC`), and so is a product detail. A change by staff clears both, but after a checkout the stock shown can be that old.
 
 ---
 
@@ -212,19 +184,29 @@ GET /api/v1/products/{slug}
       "https://cdn.toko.com/products/s24-1.jpg",
       "https://cdn.toko.com/products/s24-2.jpg"
     ],
+    "imageDetails": [
+      {
+        "id": "uuid", "url": "https://cdn.toko.com/products/s24-1.jpg", "altText": "Tampak depan", "position": 0,
+        "width": 1600, "height": 1200,
+        "variants": { "thumb": { "url": "https://cdn.toko.com/products/s24-1-thumb.jpg", "width": 320, "height": 240 } }
+      }
+    ],
     "specs": [
       { "key": "Display", "value": "6.2 inch Dynamic AMOLED 2X" },
       { "key": "Processor", "value": "Exynos 2400" }
     ],
     "brand": { "id": "uuid", "name": "Samsung", "slug": "samsung" },
-    "categoryPath": ["electronics", "smartphones"]
+    "categoryPath": ["electronics", "smartphones"],
+    "priceTiers": [{ "minQty": 3, "unitPrice": 11500000 }],
+    "bundles": []
   }
 }
 ```
 
-**Response:** `404 Not Found` — Product not found.
+`priceTiers` and `bundles` are the current offers with the product ([promotions.md](promotions.md)). They are empty while
+their feature is off.
 
-Returns full product detail including variants, images, specs, and metadata.
+An unknown, draft or archived product is `404 NOT_FOUND`.
 
 ---
 
@@ -234,44 +216,15 @@ Returns full product detail including variants, images, specs, and metadata.
 GET /api/v1/products/{slug}/related
 ```
 
-**Path Parameters:**
-
-- `slug` (string): Product slug
-
-**Response:** `200 OK`
-
-```json
-{
-  "data": [
-    {
-      "id": "uuid",
-      "title": "MacBook Air M2",
-      "slug": "macbook-air-m2",
-      "price": 18000000,
-      "thumbnail": "https://cdn.toko.com/products/mba-m2.jpg",
-      "rating": 4.8,
-      "inStock": true
-    }
-  ]
-}
-```
-
-Returns products from the same category as the specified product (excluding the product itself).
+**Response:** `200 OK` with up to 8 products of the same category, newest first, without the product itself. The
+fields are those of 2.3, without category and brand.
+An unknown product is `404 NOT_FOUND`.
 
 ---
 
-## 2.6 Personalized Recommendations
+## Recommendations
 
-```http
-GET /api/v1/recommendations/personalized?limit=10
-Authorization: Bearer <access_token>
-```
-
-**Query Parameters:**
-
-- `limit` (integer): Number of recommendations to return (default: 10, max: 50)
-
-**Response:** `200 OK`
+The lists of 2.6 to 2.9 have this form:
 
 ```json
 {
@@ -289,106 +242,65 @@ Authorization: Bearer <access_token>
 }
 ```
 
-**Response:** `401 Unauthorized` — Missing or invalid access token.
+`limit` of 2.6 and 2.7 is 1 to 50; any other value counts as the default, 10. In 2.8 and 2.9, `{id}` is the id or the slug of
+the product, a list has up to 10 products, and that of an unknown product is empty.
 
-Returns personalized product recommendations for the authenticated user based on their browsing history (viewed categories and brands). Falls back to trending products for anonymous users.
+### 2.6 Personalized
 
----
+`GET /api/v1/recommendations/personalized?limit=10`
 
-## 2.7 Trending Products
+A signed-in customer whose privacy preferences `analyticsTracking` and `dataProcessing` are on gets products like the ones they looked at ([2.10](#210-product-views)). Everybody else gets the trending products of 2.7.
 
-```http
-GET /api/v1/recommendations/trending?limit=10
-```
+### 2.7 Trending
 
-**Query Parameters:**
+`GET /api/v1/recommendations/trending?limit=10`
 
-- `limit` (integer): Number of trending products to return (default: 10, max: 50)
+Popular products of the store: by rating and recency, or by units sold with `RECOMMENDATIONS_V2_ENABLED`.
 
-**Response:** `200 OK`
+### 2.8 Frequently bought together
 
-```json
-{
-  "data": [
-    {
-      "id": "uuid",
-      "title": "iPhone 15 Pro",
-      "slug": "iphone-15-pro",
-      "price": 25000000,
-      "thumbnail": "https://cdn.toko.com/products/iphone15pro.jpg",
-      "rating": 4.9,
-      "inStock": true
-    }
-  ]
-}
-```
+`GET /api/v1/products/{id}/frequently-bought-together`
 
-Returns currently trending/popular products across the platform, sorted by rating and recency.
+Products from the same orders as this one.
+
+### 2.9 Customers also viewed
+
+`GET /api/v1/products/{id}/also-viewed`
+
+Products that visitors of this one look at.
 
 ---
 
-## 2.8 Frequently Bought Together
+## 2.10 Product Views
 
 ```http
-GET /api/v1/products/{id}/frequently-bought-together
+POST /api/v1/events/product-view
 ```
 
-**Path Parameters:**
+**Flag:** `RECOMMENDATIONS_V2_ENABLED`; `404 FEATURE_DISABLED` while it is off.
 
-- `id` (string, UUID or slug): Product identifier (UUID or slug)
+**Request:** `{"productId": "uuid", "anonId": "visitor id of a guest"}` → `204 No Content`
 
-**Response:** `200 OK`
+The storefront sends it once per visit to a product page. The answer does not tell whether the view was stored:
 
-```json
-{
-  "data": [
-    {
-      "id": "uuid",
-      "title": "Phone Case",
-      "slug": "phone-case",
-      "price": 150000,
-      "thumbnail": "https://cdn.toko.com/products/case.jpg",
-      "rating": 4.5,
-      "inStock": true
-    }
-  ]
-}
-```
+| Sender | Stored when |
+|---|---|
+| customer (token) | the privacy preferences `analyticsTracking` and `dataProcessing` are on; `anonId` is ignored |
+| guest | there is an `anonId` (at most 128 characters); only its keyed hash is stored. The storefront asks for consent |
+| expired token | never: nobody knows whose choice counts |
 
-**Response:** `404 Not Found` — Product not found.
+A product that is unknown or not published is ignored. Of one visitor the latest 50 products are kept. A guest view is deleted after 30 days and one of a customer after 180 days, or at once when the customer switches one of the two preferences off.
 
-Returns products frequently bought together with the specified product, based on order history analysis. Accepts both UUID and slug as product identifier.
+**Errors:** `400 VALIDATION_ERROR` (`details.field`), `429 RATE_LIMIT_EXCEEDED` (`RATE_LIMIT_PRODUCT_VIEW_MAX`, 60 per `RATE_LIMIT_PRODUCT_VIEW_WINDOW_SEC`, 60, for a customer or for one address of guests).
 
----
+## 2.11 Why a product is recommended
 
-## 2.9 Customers Also Viewed
+With `RECOMMENDATIONS_V2_ENABLED` every product of 2.6 to 2.9 has a `reason`, and short lists are filled up:
 
-```http
-GET /api/v1/products/{id}/also-viewed
-```
+| `reason` | Source |
+|---|---|
+| `co_purchase` | orders of the last 180 days that count as sales (paid or later, not cancelled) and hold both products. One order is enough: it costs money and names nobody. Orders with more than 50 lines are left out |
+| `browsing` | visitors who looked at both products in the last 30 days; at least 2, so one visitor cannot place a product in a list, and a list does not show what one person looked at |
+| `popular` | units sold, then the newest products |
 
-**Path Parameters:**
-
-- `id` (string, UUID or slug): Product identifier (UUID or slug)
-
-**Response:** `200 OK`
-
-```json
-{
-  "data": [
-    {
-      "id": "uuid",
-      "title": "Galaxy Buds",
-      "slug": "galaxy-buds",
-      "price": 2000000,
-      "thumbnail": "https://cdn.toko.com/products/buds.jpg",
-      "rating": 4.7,
-      "inStock": true
-    }
-  ]
-}
-```
-
-**Response:** `404 Not Found` — Product not found.
-
-Returns products other customers viewed after viewing the specified product, based on collaborative filtering of user view history. Accepts both UUID and slug as product identifier.
+2.8 takes them in this order, 2.9 starts with `browsing`, 2.6 starts from the 10 products the customer looked at last, and 2.7 has only `popular`. Products in stock come first, whatever their reason. The lists of 2.8 and 2.9 hold up to 10 products, never the product itself. The worker job `recommendation_pairs` counts the first two again every `JOB_RECOMMENDATIONS_INTERVAL_SEC` (3600).

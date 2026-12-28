@@ -13,6 +13,8 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
+	"github.com/noah-isme/backend-toko/internal/mail"
+	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
 // seedUser registers a user directly in the fake store and returns its id.
@@ -43,16 +45,15 @@ func newTestHandler(t *testing.T, queries *fakeQueries, mailer common.EmailSende
 		AccessTokenTTL:  time.Minute,
 		RefreshTokenTTL: time.Hour,
 		ResetTokenTTL:   time.Hour,
+		Mail:            &mail.Mailer{Sender: mailer, BaseURL: "https://example.com"},
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
 	return &Handler{
 		Service:               svc,
-		Mailer:                mailer,
 		RefreshCookieName:     "rt",
 		RefreshCookieSameSite: http.SameSiteLaxMode,
-		PublicBaseURL:         "https://example.com",
 	}
 }
 
@@ -239,10 +240,9 @@ func TestResendVerificationSkipsAlreadyVerifiedUsers(t *testing.T) {
 	userID := seedUser(t, queries, "done@example.com")
 
 	// Mark the seeded user verified up front.
-	pgID, _ := pgUUIDFromString(userID)
-	if _, err := queries.MarkUserEmailVerified(t.Context(), pgID); err != nil {
-		t.Fatalf("mark verified: %v", err)
-	}
+	verified := queries.usersByID[userID]
+	verified.EmailVerifiedAt = pgTimestamp(time.Now())
+	queries.store(verified)
 
 	handler := newTestHandler(t, queries, mailer)
 	rec := httptest.NewRecorder()
@@ -296,10 +296,47 @@ func TestResetEmailLinksToTheStorefrontRoute(t *testing.T) {
 	}
 }
 
-func TestBuildEmailLinkEscapesTheToken(t *testing.T) {
-	link := buildEmailLink("https://example.com/", "/verify-email", "a b&c=d")
-	const want = "https://example.com/verify-email?token=a+b%26c%3Dd"
-	if link != want {
-		t.Fatalf("link = %q, want %q", link, want)
+func TestLocaleOfTheProfile(t *testing.T) {
+	queries := newFakeQueries()
+	userID := seedUser(t, queries, "locale@example.com")
+	handler := newTestHandler(t, queries, &common.InMemoryEmail{})
+	patch := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/users/me", bytes.NewBufferString(body))
+		rec := httptest.NewRecorder()
+		handler.UpdateProfile(rec, req.WithContext(common.WithUserID(req.Context(), userID)))
+		return rec
+	}
+
+	rec := patch(`{"locale":"en"}`)
+	if rec.Code != http.StatusOK || decodeUserData(t, rec.Body.Bytes())["locale"] != "en" {
+		t.Fatalf("locale not saved: %d %s", rec.Code, rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	inStore := func(body string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", strings.NewReader(body))
+		return req.WithContext(tenant.WithTenant(req.Context(), uuid.NewString()))
+	}
+	handler.Register(rec, inStore(`{"name":"Ana","email":"ana@example.com","password":"hunter2!!","locale":"en"}`))
+	if rec.Code != http.StatusCreated || decodeUserData(t, rec.Body.Bytes())["locale"] != "en" {
+		t.Fatalf("locale not registered: %d %s", rec.Code, rec.Body)
+	}
+
+	for _, locale := range []string{`"fr"`, `"EN"`, `""`} {
+		register := httptest.NewRecorder()
+		handler.Register(register, inStore(`{"name":"Budi","email":"budi@example.com","password":"hunter2!!","locale":`+locale+`}`))
+		for _, rec := range []*httptest.ResponseRecorder{patch(`{"locale":` + locale + `}`), register} {
+			var body struct {
+				Error struct {
+					Code    string            `json:"code"`
+					Details map[string]string `json:"details"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Code != http.StatusBadRequest || body.Error.Code != "VALIDATION_ERROR" || body.Error.Details["field"] != "locale" {
+				t.Fatalf("locale %s: %d %+v", locale, rec.Code, body)
+			}
+		}
 	}
 }

@@ -11,22 +11,68 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const adminDeleteQuestion = `-- name: AdminDeleteQuestion :one
+DELETE FROM product_questions WHERE id = $1 AND tenant_id = $2
+RETURNING product_id
+`
+
+type AdminDeleteQuestionParams struct {
+	ID       pgtype.UUID `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) AdminDeleteQuestion(ctx context.Context, arg AdminDeleteQuestionParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, adminDeleteQuestion, arg.ID, arg.TenantID)
+	var product_id pgtype.UUID
+	err := row.Scan(&product_id)
+	return product_id, err
+}
+
 const answerQuestion = `-- name: AnswerQuestion :one
-UPDATE product_questions
-SET answer = $2, answered_by = $3, answered_at = NOW(), updated_at = NOW()
-WHERE id = $1
-RETURNING id, product_id, user_id, question, answer, answered_by, answered_at, helpful_count, created_at, updated_at, tenant_id
+UPDATE product_questions q
+SET answer = $1::text,
+    answered_by = $2,
+    answered_at = now(),
+    updated_at = now()
+WHERE q.id = $3
+  AND q.product_id = $4
+  AND q.tenant_id = $5
+RETURNING q.id, q.product_id, q.user_id, q.question, q.answer, q.answered_by, q.answered_at, q.helpful_count, q.created_at, q.updated_at, q.tenant_id,
+  EXISTS (SELECT 1 FROM question_votes v WHERE v.question_id = q.id AND v.user_id = $2) AS voted
 `
 
 type AnswerQuestionParams struct {
-	ID         pgtype.UUID `json:"id"`
-	Answer     pgtype.Text `json:"answer"`
+	Answer     string      `json:"answer"`
 	AnsweredBy pgtype.UUID `json:"answered_by"`
+	ID         pgtype.UUID `json:"id"`
+	ProductID  pgtype.UUID `json:"product_id"`
+	TenantID   pgtype.UUID `json:"tenant_id"`
 }
 
-func (q *Queries) AnswerQuestion(ctx context.Context, arg AnswerQuestionParams) (ProductQuestion, error) {
-	row := q.db.QueryRow(ctx, answerQuestion, arg.ID, arg.Answer, arg.AnsweredBy)
-	var i ProductQuestion
+type AnswerQuestionRow struct {
+	ID           pgtype.UUID        `json:"id"`
+	ProductID    pgtype.UUID        `json:"product_id"`
+	UserID       pgtype.UUID        `json:"user_id"`
+	Question     string             `json:"question"`
+	Answer       pgtype.Text        `json:"answer"`
+	AnsweredBy   pgtype.UUID        `json:"answered_by"`
+	AnsweredAt   pgtype.Timestamptz `json:"answered_at"`
+	HelpfulCount int32              `json:"helpful_count"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	TenantID     pgtype.UUID        `json:"tenant_id"`
+	Voted        bool               `json:"voted"`
+}
+
+func (q *Queries) AnswerQuestion(ctx context.Context, arg AnswerQuestionParams) (AnswerQuestionRow, error) {
+	row := q.db.QueryRow(ctx, answerQuestion,
+		arg.Answer,
+		arg.AnsweredBy,
+		arg.ID,
+		arg.ProductID,
+		arg.TenantID,
+	)
+	var i AnswerQuestionRow
 	err := row.Scan(
 		&i.ID,
 		&i.ProductID,
@@ -39,27 +85,32 @@ func (q *Queries) AnswerQuestion(ctx context.Context, arg AnswerQuestionParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.TenantID,
+		&i.Voted,
 	)
 	return i, err
 }
 
-const checkQuestionVote = `-- name: CheckQuestionVote :one
-SELECT id FROM question_votes WHERE question_id = $1 AND user_id = $2
+const countProductQuestions = `-- name: CountProductQuestions :one
+SELECT count(*)
+FROM product_questions
+WHERE product_id = $1
+  AND tenant_id = $2
 `
 
-type CheckQuestionVoteParams struct {
-	QuestionID pgtype.UUID `json:"question_id"`
-	UserID     pgtype.UUID `json:"user_id"`
+type CountProductQuestionsParams struct {
+	ProductID pgtype.UUID `json:"product_id"`
+	TenantID  pgtype.UUID `json:"tenant_id"`
 }
 
-func (q *Queries) CheckQuestionVote(ctx context.Context, arg CheckQuestionVoteParams) (pgtype.UUID, error) {
-	row := q.db.QueryRow(ctx, checkQuestionVote, arg.QuestionID, arg.UserID)
-	var id pgtype.UUID
-	err := row.Scan(&id)
-	return id, err
+func (q *Queries) CountProductQuestions(ctx context.Context, arg CountProductQuestionsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countProductQuestions, arg.ProductID, arg.TenantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const createQuestion = `-- name: CreateQuestion :one
+
 INSERT INTO product_questions (product_id, user_id, question, tenant_id)
 VALUES ($1, $2, $3, $4)
 RETURNING id, product_id, user_id, question, answer, answered_by, answered_at, helpful_count, created_at, updated_at, tenant_id
@@ -72,6 +123,8 @@ type CreateQuestionParams struct {
 	TenantID  pgtype.UUID `json:"tenant_id"`
 }
 
+// Every statement is scoped to the tenant and the product. Votes belong to a
+// question, so they are only changed after LockQuestion found it.
 func (q *Queries) CreateQuestion(ctx context.Context, arg CreateQuestionParams) (ProductQuestion, error) {
 	row := q.db.QueryRow(ctx, createQuestion,
 		arg.ProductID,
@@ -96,35 +149,61 @@ func (q *Queries) CreateQuestion(ctx context.Context, arg CreateQuestionParams) 
 	return i, err
 }
 
-const getProductQuestions = `-- name: GetProductQuestions :many
-SELECT id, product_id, user_id, question, answer, answered_by, answered_at, helpful_count, created_at, updated_at, tenant_id
-FROM product_questions
-WHERE product_id = $1 AND tenant_id = $2
-ORDER BY created_at DESC
-LIMIT $3 OFFSET $4
+const listProductQuestions = `-- name: ListProductQuestions :many
+SELECT q.id, q.product_id, q.user_id, q.question, q.answer, q.answered_by, q.answered_at, q.helpful_count, q.created_at, q.updated_at, q.tenant_id,
+       EXISTS (
+         SELECT 1 FROM question_votes v
+         WHERE v.question_id = q.id AND v.user_id = $1::uuid
+       ) AS voted
+FROM product_questions q
+WHERE q.product_id = $2
+  AND q.tenant_id = $3
+ORDER BY CASE WHEN $4::text = 'popular' THEN q.helpful_count END DESC,
+         CASE WHEN $4::text = 'unanswered' AND q.answer IS NULL THEN 0 ELSE 1 END,
+         q.created_at DESC, q.id
+LIMIT $6 OFFSET $5
 `
 
-type GetProductQuestionsParams struct {
-	ProductID pgtype.UUID `json:"product_id"`
-	TenantID  pgtype.UUID `json:"tenant_id"`
-	Limit     int32       `json:"limit"`
-	Offset    int32       `json:"offset"`
+type ListProductQuestionsParams struct {
+	ViewerID    pgtype.UUID `json:"viewer_id"`
+	ProductID   pgtype.UUID `json:"product_id"`
+	TenantID    pgtype.UUID `json:"tenant_id"`
+	Sort        string      `json:"sort"`
+	OffsetValue int32       `json:"offset_value"`
+	LimitValue  int32       `json:"limit_value"`
 }
 
-func (q *Queries) GetProductQuestions(ctx context.Context, arg GetProductQuestionsParams) ([]ProductQuestion, error) {
-	rows, err := q.db.Query(ctx, getProductQuestions,
+type ListProductQuestionsRow struct {
+	ID           pgtype.UUID        `json:"id"`
+	ProductID    pgtype.UUID        `json:"product_id"`
+	UserID       pgtype.UUID        `json:"user_id"`
+	Question     string             `json:"question"`
+	Answer       pgtype.Text        `json:"answer"`
+	AnsweredBy   pgtype.UUID        `json:"answered_by"`
+	AnsweredAt   pgtype.Timestamptz `json:"answered_at"`
+	HelpfulCount int32              `json:"helpful_count"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	TenantID     pgtype.UUID        `json:"tenant_id"`
+	Voted        bool               `json:"voted"`
+}
+
+func (q *Queries) ListProductQuestions(ctx context.Context, arg ListProductQuestionsParams) ([]ListProductQuestionsRow, error) {
+	rows, err := q.db.Query(ctx, listProductQuestions,
+		arg.ViewerID,
 		arg.ProductID,
 		arg.TenantID,
-		arg.Limit,
-		arg.Offset,
+		arg.Sort,
+		arg.OffsetValue,
+		arg.LimitValue,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ProductQuestion
+	var items []ListProductQuestionsRow
 	for rows.Next() {
-		var i ProductQuestion
+		var i ListProductQuestionsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ProductID,
@@ -137,6 +216,7 @@ func (q *Queries) GetProductQuestions(ctx context.Context, arg GetProductQuestio
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.TenantID,
+			&i.Voted,
 		); err != nil {
 			return nil, err
 		}
@@ -148,37 +228,37 @@ func (q *Queries) GetProductQuestions(ctx context.Context, arg GetProductQuestio
 	return items, nil
 }
 
-const getQuestion = `-- name: GetQuestion :one
-SELECT id, product_id, user_id, question, answer, answered_by, answered_at, helpful_count, created_at, updated_at, tenant_id
+const lockQuestion = `-- name: LockQuestion :one
+SELECT id
 FROM product_questions
 WHERE id = $1
+  AND product_id = $2
+  AND tenant_id = $3
+FOR UPDATE
 `
 
-func (q *Queries) GetQuestion(ctx context.Context, id pgtype.UUID) (ProductQuestion, error) {
-	row := q.db.QueryRow(ctx, getQuestion, id)
-	var i ProductQuestion
-	err := row.Scan(
-		&i.ID,
-		&i.ProductID,
-		&i.UserID,
-		&i.Question,
-		&i.Answer,
-		&i.AnsweredBy,
-		&i.AnsweredAt,
-		&i.HelpfulCount,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.TenantID,
-	)
-	return i, err
+type LockQuestionParams struct {
+	ID        pgtype.UUID `json:"id"`
+	ProductID pgtype.UUID `json:"product_id"`
+	TenantID  pgtype.UUID `json:"tenant_id"`
 }
 
-const getQuestionVoteCount = `-- name: GetQuestionVoteCount :one
-SELECT helpful_count FROM product_questions WHERE id = $1
+func (q *Queries) LockQuestion(ctx context.Context, arg LockQuestionParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, lockQuestion, arg.ID, arg.ProductID, arg.TenantID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const recountQuestionVotes = `-- name: RecountQuestionVotes :one
+UPDATE product_questions q
+SET helpful_count = (SELECT count(*) FROM question_votes v WHERE v.question_id = q.id)
+WHERE q.id = $1
+RETURNING q.helpful_count
 `
 
-func (q *Queries) GetQuestionVoteCount(ctx context.Context, id pgtype.UUID) (int32, error) {
-	row := q.db.QueryRow(ctx, getQuestionVoteCount, id)
+func (q *Queries) RecountQuestionVotes(ctx context.Context, id pgtype.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, recountQuestionVotes, id)
 	var helpful_count int32
 	err := row.Scan(&helpful_count)
 	return helpful_count, err
@@ -197,21 +277,6 @@ type UnvoteQuestionParams struct {
 func (q *Queries) UnvoteQuestion(ctx context.Context, arg UnvoteQuestionParams) error {
 	_, err := q.db.Exec(ctx, unvoteQuestion, arg.QuestionID, arg.UserID)
 	return err
-}
-
-const updateQuestionVoteCount = `-- name: UpdateQuestionVoteCount :one
-UPDATE product_questions
-SET helpful_count = (SELECT COUNT(*) FROM question_votes WHERE question_id = $1),
-    updated_at = NOW()
-WHERE id = $1
-RETURNING helpful_count
-`
-
-func (q *Queries) UpdateQuestionVoteCount(ctx context.Context, questionID pgtype.UUID) (int32, error) {
-	row := q.db.QueryRow(ctx, updateQuestionVoteCount, questionID)
-	var helpful_count int32
-	err := row.Scan(&helpful_count)
-	return helpful_count, err
 }
 
 const voteQuestion = `-- name: VoteQuestion :exec

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +17,8 @@ import (
 // AnalyticsHandler serves the dashboard overview cards and top-product table.
 type AnalyticsHandler struct {
 	Q dbgen.Querier
+	// Cache, when set, keeps the top products of the overview.
+	Cache *catalog.Cache
 }
 
 type analyticsTopProductDTO struct {
@@ -46,6 +49,9 @@ type analyticsOverviewDTO struct {
 	OutOfStockProducts int64 `json:"outOfStockProducts"`
 }
 
+// maxRangeDays is a hundred years. The database has no dates for much more.
+const maxRangeDays = 36500
+
 // rangeWindow maps a UI range token (7d, 30d, 90d, all) to a [start, end)
 // window. The windows are rolling (start = now - N days, UTC), so end is left
 // invalid (NULL = unbounded); the handler still passes it to every query so a
@@ -60,7 +66,7 @@ func rangeWindow(raw string) (string, pgtype.Timestamptz, pgtype.Timestamptz) {
 	}
 	days := 30
 	if strings.HasSuffix(normalized, "d") {
-		if parsed, err := strconv.Atoi(strings.TrimSuffix(normalized, "d")); err == nil && parsed > 0 {
+		if parsed, err := strconv.Atoi(strings.TrimSuffix(normalized, "d")); err == nil && parsed > 0 && parsed <= maxRangeDays {
 			days = parsed
 		} else {
 			normalized = "30d"
@@ -84,43 +90,33 @@ func (h *AnalyticsHandler) Overview(w http.ResponseWriter, r *http.Request) {
 	tenantID := tenantIDFromContext(ctx)
 	stats, err := h.Q.AdminOrderStats(ctx, dbgen.AdminOrderStatsParams{TenantID: tenantID, StartAt: startAt, EndAt: endAt})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load order stats", nil)
+		common.WriteError(w, r, err, "load order stats")
 		return
 	}
 	customers, err := h.Q.AdminCountCustomers(ctx, tenantID)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to count customers", nil)
+		common.WriteError(w, r, err, "count customers")
 		return
 	}
 	products, err := h.Q.AdminCountProductsTotal(ctx, tenantID)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to count products", nil)
+		common.WriteError(w, r, err, "count products")
 		return
 	}
-	topRows, err := h.Q.AdminTopProductsByRevenue(ctx, dbgen.AdminTopProductsByRevenueParams{
+	top, err := h.topProducts(ctx, label, dbgen.AdminTopProductsByRevenueParams{
 		TenantID:   tenantID,
 		StartAt:    startAt,
 		EndAt:      endAt,
 		LimitValue: 5,
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load top products", nil)
+		common.WriteError(w, r, err, "load top products")
 		return
 	}
 	stockCounts, err := h.stockStatusCounts(r)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to count low-stock products", nil)
+		common.WriteError(w, r, err, "count low-stock products")
 		return
-	}
-	top := make([]analyticsTopProductDTO, 0, len(topRows))
-	for _, row := range topRows {
-		top = append(top, analyticsTopProductDTO{
-			ProductID: uuidString(row.ProductID),
-			Title:     row.Title,
-			Slug:      row.Slug,
-			UnitsSold: row.UnitsSold,
-			Revenue:   row.Revenue,
-		})
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": analyticsOverviewDTO{
 		Range:             label,
@@ -141,6 +137,28 @@ func (h *AnalyticsHandler) Overview(w http.ResponseWriter, r *http.Request) {
 		LowStockProducts:   stockCounts.LowStock,
 		OutOfStockProducts: stockCounts.OutOfStock,
 	}})
+}
+
+// topProducts adds up every order line of the window, which is most of the work of
+// the overview, so the result is cached for a moment. The counters are not.
+func (h *AnalyticsHandler) topProducts(ctx context.Context, label string, arg dbgen.AdminTopProductsByRevenueParams) ([]analyticsTopProductDTO, error) {
+	key := h.Cache.AdminTopProductsKey(uuidString(arg.TenantID), label)
+	var top []analyticsTopProductDTO
+	if found, err := h.Cache.GetJSON(ctx, key, &top); err == nil && found {
+		return top, nil
+	}
+	rows, err := h.Q.AdminTopProductsByRevenue(ctx, arg)
+	if err != nil {
+		return nil, err
+	}
+	top = make([]analyticsTopProductDTO, 0, len(rows))
+	for _, row := range rows {
+		top = append(top, analyticsTopProductDTO{
+			ProductID: uuidString(row.ProductID), Title: row.Title, Slug: row.Slug, UnitsSold: row.UnitsSold, Revenue: row.Revenue,
+		})
+	}
+	_ = h.Cache.SetJSON(ctx, key, top)
+	return top, nil
 }
 
 // stockStatusCounts counts the tenant's low and out-of-stock products with the

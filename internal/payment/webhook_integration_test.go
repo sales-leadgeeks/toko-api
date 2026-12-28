@@ -280,10 +280,7 @@ func TestWebhookIntegration_ConcurrentExpiryAndPaid(t *testing.T) {
 	go func() { codeCh <- e.post(t, o.ID, "PAID", 1) }()
 
 	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if d.Int(`SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'`, e.appName) >= 1 {
-			break
-		}
+	for d.Int(`SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'`, e.appName) == 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("webhook never waited on the order row lock")
 		}
@@ -334,20 +331,53 @@ func TestWebhookIntegration_AdminConfirmPaymentSettlesManualTransfer(t *testing.
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	require.Equal(t, "PAID", body.Data["orderStatus"])
 	require.Equal(t, "PAID", body.Data["paymentStatus"])
-	require.Equal(t, fx.UUIDString(o.PaymentID), body.Data["paymentId"])
 
 	require.Equal(t, "PAID", e.d.OrderStatus(o.ID))
-	require.Equal(t, "PAID", e.d.PaymentStatus(o.PaymentID))
+	require.Equal(t, "manual PAID 10000", e.d.Str(`SELECT provider || ' ' || status || ' ' || amount FROM payments WHERE id = $1`, body.Data["paymentId"]))
+	require.Equal(t, "EXPIRED", e.d.PaymentStatus(o.PaymentID), "the provider got nothing")
 	require.Equal(t, "COMMITTED", e.d.ReservationStatus(o.ReservationIDs[0]))
 	require.Equal(t, "COMMITTED", e.d.Str(`SELECT status FROM flash_sale_order_items WHERE order_id = $1`, o.ID))
 	require.Equal(t, 8, e.d.Stock(e.variant))
-	require.Equal(t, "admin", e.d.Str(`SELECT payload->>'source' FROM payment_events WHERE payment_id = $1 AND status = 'PAID'`, o.PaymentID))
+	require.Equal(t, "admin", e.d.Str(`SELECT payload->>'source' FROM payment_events WHERE payment_id = $1 AND status = 'PAID'`, body.Data["paymentId"]))
 	require.Equal(t, 1, e.d.Events(o.ID, events.TopicOrderPaid))
-
-	// Confirming again, or confirming a provider PAID afterwards, changes nothing.
 	require.Equal(t, http.StatusConflict, e.confirm(t, o.ID, e.tenant, ``).Code)
+
+	// The customer pays the link as well: staff have to pay it back.
 	require.Equal(t, http.StatusNoContent, e.post(t, o.ID, "PAID", 1))
 	require.Equal(t, 1, e.d.Events(o.ID, events.TopicOrderPaid))
+	require.Equal(t, 1, e.d.Events(o.ID, events.TopicPaymentLate))
+	require.Equal(t, fx.UUIDString(o.PaymentID), e.d.Str(`SELECT payment_id::text FROM payment_events WHERE payload->>'event' = $1 AND payment_id = $2`, payment.DuplicateCaptureEvent, o.PaymentID))
+	require.Equal(t, 8, e.d.Stock(e.variant))
+}
+
+// The money came through the provider, whose callback did not settle the order.
+func TestWebhookIntegration_AdminConfirmsAGatewayPayment(t *testing.T) {
+	e := newWebhookEnv(t)
+	o := e.order(dbgen.OrderStatusPENDINGPAYMENT, dbgen.PaymentStatusPENDING, dbgen.InventoryReservationStatusRESERVED)
+	require.Equal(t, http.StatusBadRequest, e.confirm(t, o.ID, e.tenant, `{"method":"cash"}`).Code)
+	require.Equal(t, http.StatusOK, e.confirm(t, o.ID, e.tenant, `{"method":"gateway"}`).Code)
+	require.Equal(t, "PAID", e.d.PaymentStatus(o.PaymentID))
+	require.Equal(t, http.StatusNoContent, e.post(t, o.ID, "PAID", 1), "the late callback is the same money")
+	require.Equal(t, 1, e.d.Events(o.ID, events.TopicOrderPaid))
+	require.Zero(t, e.d.Events(o.ID, events.TopicPaymentLate))
+}
+
+// The customer paid by transfer and uploaded a proof; then the provider's link ends.
+func TestWebhookIntegration_ProofKeepsTheOrder(t *testing.T) {
+	for _, status := range []string{"EXPIRED", "FAILED"} {
+		t.Run(status, func(t *testing.T) {
+			e := newWebhookEnv(t)
+			o := e.order(dbgen.OrderStatusPENDINGPAYMENT, dbgen.PaymentStatusPENDING, dbgen.InventoryReservationStatusRESERVED)
+			e.d.Proof(o.ID, e.user, time.Now())
+			require.Equal(t, http.StatusNoContent, e.post(t, o.ID, status, 1))
+			require.Equal(t, status, e.d.PaymentStatus(o.PaymentID))
+			require.Equal(t, "PENDING_PAYMENT", e.d.OrderStatus(o.ID))
+			require.Equal(t, "RESERVED", e.d.ReservationStatus(o.ReservationIDs[0]))
+			require.Zero(t, e.d.AllEvents(o.ID), "the customer is not told that nothing arrived")
+			require.Equal(t, http.StatusOK, e.confirm(t, o.ID, e.tenant, ``).Code)
+			require.Equal(t, "PAID", e.d.OrderStatus(o.ID))
+		})
+	}
 }
 
 func TestWebhookIntegration_AdminConfirmPaymentRejectsExpiredAndForeignOrders(t *testing.T) {
@@ -365,31 +395,65 @@ func TestWebhookIntegration_AdminConfirmPaymentRejectsExpiredAndForeignOrders(t 
 	require.Equal(t, http.StatusBadRequest, e.confirm(t, pending.ID, e.tenant, `{"note":"`+strings.Repeat("x", 501)+`"}`).Code)
 }
 
-func TestUploadProofRejectsNonPendingOrderIntegration(t *testing.T) {
+func TestUploadProofIntegration(t *testing.T) {
 	e := newWebhookEnv(t)
-	h := &payment.Handler{Q: e.d.Q, Pool: e.d.Pool}
+	h := &payment.ProofHandler{Q: e.d.Q, Pool: e.d.Pool}
 	r := chi.NewRouter()
-	r.Post("/payments/{orderId}/proof", func(w http.ResponseWriter, req *http.Request) {
-		h.UploadProof(w, req.WithContext(common.WithUserID(req.Context(), fx.UUIDString(e.user))))
-	})
-	upload := func(orderID pgtype.UUID) int {
+	r.Post("/payments/{orderId}/proof", h.Upload)
+	r.Get("/orders/{id}/proofs/{proofId}", h.AdminDownload)
+	image := "\x89PNG\r\n\x1a\n transfer"
+	send := func(req *http.Request, tenantID, userID pgtype.UUID) *httptest.ResponseRecorder {
+		ctx := tenant.WithTenant(common.WithUserID(req.Context(), fx.UUIDString(userID)), fx.UUIDString(tenantID))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req.WithContext(ctx))
+		return rec
+	}
+	upload := func(orderID, tenantID, userID pgtype.UUID) *httptest.ResponseRecorder {
 		var buf bytes.Buffer
 		mw := multipart.NewWriter(&buf)
 		part, err := mw.CreateFormFile("proof", "proof.png")
 		require.NoError(t, err)
-		_, _ = part.Write([]byte("png"))
+		_, _ = part.Write([]byte(image))
 		require.NoError(t, mw.Close())
 		req := httptest.NewRequest(http.MethodPost, "/payments/"+fx.UUIDString(orderID)+"/proof", &buf)
 		req.Header.Set("Content-Type", mw.FormDataContentType())
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
-		return rec.Code
+		return send(req, tenantID, userID)
 	}
 	expired := e.order(dbgen.OrderStatusEXPIRED, dbgen.PaymentStatusEXPIRED, dbgen.InventoryReservationStatusRELEASED)
-	require.Equal(t, http.StatusConflict, upload(expired.ID))
+	require.Equal(t, http.StatusConflict, upload(expired.ID, e.tenant, e.user).Code)
+
 	pending := e.order(dbgen.OrderStatusPENDINGPAYMENT, dbgen.PaymentStatusPENDING, dbgen.InventoryReservationStatusRESERVED)
-	require.Equal(t, http.StatusCreated, upload(pending.ID))
-	require.Equal(t, 1, e.d.Int(`SELECT count(*) FROM payment_proofs WHERE order_id = $1`, pending.ID))
+	otherTenant := e.d.Tenant()
+	otherUser, _ := e.d.User()
+	require.Equal(t, http.StatusNotFound, upload(pending.ID, otherTenant, e.user).Code)
+	require.Equal(t, http.StatusNotFound, upload(pending.ID, e.tenant, otherUser).Code)
+	first := upload(pending.ID, e.tenant, e.user)
+	require.Equal(t, http.StatusCreated, first.Code, first.Body.String())
+
+	var created struct {
+		Data struct{ ID string } `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &created))
+	path := "/orders/" + fx.UUIDString(pending.ID) + "/proofs/" + created.Data.ID
+	file := send(httptest.NewRequest(http.MethodGet, path, nil), e.tenant, otherUser)
+	require.Equal(t, http.StatusOK, file.Code)
+	require.Equal(t, image, file.Body.String())
+	require.Equal(t, "image/png", file.Header().Get("Content-Type"))
+	require.Equal(t, `attachment; filename=proof.png`, file.Header().Get("Content-Disposition"))
+	require.Equal(t, http.StatusNotFound, send(httptest.NewRequest(http.MethodGet, path, nil), otherTenant, otherUser).Code)
+
+	// Uploads at the same moment stay within the limit of ten.
+	codes := make([]int, 14)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Add(1)
+		go func() { defer wg.Done(); codes[i] = upload(pending.ID, e.tenant, e.user).Code }()
+	}
+	wg.Wait()
+	for _, code := range codes {
+		require.Contains(t, []int{http.StatusCreated, http.StatusConflict}, code)
+	}
+	require.Equal(t, 10, e.d.Int(`SELECT count(*) FROM payment_proofs WHERE order_id = $1`, pending.ID))
 }
 
 // expiringProvider simulates the order being expired while the provider call
@@ -458,6 +522,25 @@ func (e *webhookEnv) withVoucher(t *testing.T, orderID pgtype.UUID) func() strin
 	}
 }
 
+// The order's discount holds what its bundles saved too. That is no use of the
+// voucher.
+func TestWebhookIntegration_VoucherAmountWithoutBundles(t *testing.T) {
+	e := newWebhookEnv(t)
+	e.h.Voucher = &voucher.Service{Q: e.h.Q}
+	r := chi.NewRouter()
+	r.Post("/webhooks/payment/{provider}", e.h.Handle)
+	e.router = r
+	o := e.order(dbgen.OrderStatusPENDINGPAYMENT, dbgen.PaymentStatusPENDING, dbgen.InventoryReservationStatusRESERVED)
+	state := e.withVoucher(t, o.ID)
+	_, err := e.d.Pool.Exec(context.Background(), `UPDATE orders SET pricing_discount = 500 + 1200 WHERE id = $1`, o.ID)
+	require.NoError(t, err)
+	_, err = e.d.Pool.Exec(context.Background(), `INSERT INTO order_bundles(order_id, bundle_id, name, qty, discount) VALUES ($1, gen_random_uuid(), 'A', 1, 700), ($1, gen_random_uuid(), 'B', 1, 500)`, o.ID)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusNoContent, e.post(t, o.ID, "PAID", 1))
+	require.Equal(t, "usages=1 used_count=1", state())
+	require.Equal(t, 500, e.d.Int(`SELECT amount::int FROM voucher_usages WHERE order_id = $1`, o.ID))
+}
+
 // The voucher is settled on the webhook's settlement transaction: a PAID
 // delivery records one usage, and a duplicate delivery adds nothing.
 func TestWebhookIntegration_PaidSettlesVoucherOnce(t *testing.T) {
@@ -476,7 +559,7 @@ func TestWebhookIntegration_PaidSettlesVoucherOnce(t *testing.T) {
 
 // A voucher failure rolls the whole settlement back, including the usage row
 // the settler already wrote: the order stays payable and the provider retry
-// (the replay key is released on the 500) can settle it.
+// (the replay key is released on the 503) can settle it.
 func TestWebhookIntegration_VoucherFailureRollsBackSettlement(t *testing.T) {
 	e := newWebhookEnv(t)
 	e.h.Voucher = failingSettler{inner: &voucher.Service{Q: e.h.Q}}
@@ -485,7 +568,7 @@ func TestWebhookIntegration_VoucherFailureRollsBackSettlement(t *testing.T) {
 	e.router = r
 	o := e.order(dbgen.OrderStatusPENDINGPAYMENT, dbgen.PaymentStatusPENDING, dbgen.InventoryReservationStatusRESERVED)
 	state := e.withVoucher(t, o.ID)
-	require.Equal(t, http.StatusInternalServerError, e.post(t, o.ID, "PAID", 1))
+	require.Equal(t, http.StatusServiceUnavailable, e.post(t, o.ID, "PAID", 1))
 	require.Equal(t, "PENDING_PAYMENT", e.d.OrderStatus(o.ID))
 	require.Equal(t, "PENDING", e.d.PaymentStatus(o.PaymentID))
 	require.Equal(t, "RESERVED", e.d.ReservationStatus(o.ReservationIDs[0]))

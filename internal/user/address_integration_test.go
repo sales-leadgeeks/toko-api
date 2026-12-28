@@ -1,5 +1,3 @@
-//go:build integration
-
 package user
 
 import (
@@ -16,7 +14,7 @@ import (
 )
 
 // End-to-end PATCH semantics against Postgres.
-// Run with: TEST_DATABASE_URL=<migrated db> go test -tags integration ./internal/user
+// Run with: TEST_DATABASE_URL=<migrated db> go test ./internal/user
 func TestAddressPatchIntegration(t *testing.T) {
 	d := fx.Open(t)
 	userID, _ := d.User()

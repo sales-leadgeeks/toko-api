@@ -1,6 +1,6 @@
 # In-App Notifications
 
-> **Last Updated:** 2026-10-25
+> **Last Updated:** 2026-12-27
 
 Per-user in-app notifications. Notifications are created automatically as a side
 effect of order and shipment lifecycle events (see [Webhooks](webhooks.md) for
@@ -24,10 +24,34 @@ flags still gate them (together with `NOTIFY_EMAIL_ENABLED` and the per-topic
 toggles), so a shipment status change sends one email, not two. Web push is
 documented in [Web Push](push.md).
 
-All endpoints require a Bearer token and are tenant-scoped: a user only ever
-sees notifications belonging to their own account within the active tenant.
+**Email.** Mail is written in the customer's language (`locale` of `GET /auth/me`,
+Indonesian or English), as HTML with a plain-text part. It names the order by its
+number and links to the storefront.
 
-Base path: `/api/v1/notifications`
+To addresses that nobody has confirmed the server sends at most 1000 mails about orders in an hour
+(`RATE_LIMIT_UNCONFIRMED_MAIL`) and 300 alerts (`RATE_LIMIT_UNCONFIRMED_ALERT_MAIL`). More are tried again for an hour
+and a half and then wait as dead letters. Other spellings of one inbox (`budi+1@example.com`, dots at
+Gmail) get 20 a day together (`RATE_LIMIT_INBOX_MAX`); more are not sent.
+
+| Mail | Sent | Can the customer switch it off? |
+|---|---|---|
+| Order created, paid, cancelled; payment failed, expired | once per event; not to a customer who cancelled the order without ever confirming the address | no, it is part of the sale |
+| Return requested, approved, rejected, received, cancelled, refunded | once per event | no, it is part of the sale |
+| Shipped, out for delivery, delivered | once per event | yes: `orderUpdates` of `PUT /users/me/privacy` |
+| Back in stock, price drop | once per subscription | yes: the alert, or `types.stock_updates` of the push preferences |
+| Verify address | after the registration, and on request | |
+| Reset password | on request | |
+| Choose a password | to somebody who becomes staff for the first time | no |
+| Password changed, two-factor sign-in on or off, account deleted (to a confirmed address) | at once, by the API | no, it protects the account |
+| Newsletter | see [Newsletter](newsletter.md) | yes: the link in every mail |
+
+The operator can switch off each mail about an event with
+`NOTIFY_EMAIL_TOPIC_<TOPIC>=false`, for example `NOTIFY_EMAIL_TOPIC_RETURN_APPROVED`.
+Orders without a customer account, also after the account was deleted, get no mail. A
+refund the payment gateway refused sends none either: staff see it and try again.
+
+All endpoints require a Bearer token and are tenant-scoped: a user only ever
+sees the notifications of their own account in the store of the request.
 
 ## Notification object
 
@@ -47,7 +71,7 @@ Base path: `/api/v1/notifications`
 | Field       | Type             | Description                                              |
 |-------------|------------------|----------------------------------------------------------|
 | `id`        | string (uuid)    | Notification identifier.                                  |
-| `type`      | string           | Machine-readable kind (see table below).                 |
+| `type`      | string           | Kind, see the table below. New kinds can be added, so show an unknown one by its `title` and `body`. |
 | `title`     | string           | Short headline, safe to display as-is.                   |
 | `body`      | string           | Longer message body.                                     |
 | `data`      | object           | Arbitrary JSON context; always present (`{}` if empty).  |
@@ -66,7 +90,15 @@ Base path: `/api/v1/notifications`
 | `shipment_shipped`         | A shipment is handed to the courier.  |
 | `shipment_out_for_delivery`| A shipment is out for delivery.       |
 | `shipment_delivered`       | A shipment is delivered.              |
+| `cart.reminder`            | A cart was left (only for customers who switched reminders on); `data: {cartId, topic}`, link to `/cart`. |
 | `back_in_stock`            | A product/variant the user subscribed to is sellable again (see [Product Alerts](alerts.md)). |
+| `saved_search.match`       | New products match a saved search with its alert on (see [Search](search.md#alerts)). |
+| `payment.proof_uploaded`   | For staff with `refunds:write`: the first transfer proof of an order (`adminOrderId`, `orderNumber`). |
+| `payment.reversed`         | For staff with `refunds:write`: the provider took a captured payment back, or a part of it, or a refund was made in its dashboard (`adminOrderId`, `orderNumber`, `paymentId`). The text says what to do, and `paymentReversed` of the order whether it is blocked; a second one can say that the payment was received after all. |
+| `refund.failed`            | For staff with `refunds:write`: the payment provider gave up a refund it had accepted. `data` has `returnId`, `adminOrderId`, `refundId`, `amount` and `code`; the return is `APPROVED` again, or `CANCELLED` when the order has another open return. |
+| `inventory.low_stock`      | For staff with `inventory:read`: a variant reached its low-stock threshold ([Admin](admin.md#641-low-stock-alerts)). `data` has `variantId`, or `count` when more than 10 did at once. |
+| `loyalty_points_earned`    | A delivered order gave points. `data`: `{orderId, points}` (see [Loyalty](loyalty.md)). |
+| `loyalty_referral_reward`  | A referral was rewarded. `data`: `{points}`. |
 | `price_drop`               | A subscribed product/variant price fell below the price at subscribe time (see [Product Alerts](alerts.md)). |
 
 ---
@@ -85,7 +117,7 @@ Returns the user's notifications, most recent first.
 | Name    | Default | Notes                          |
 |---------|---------|--------------------------------|
 | `page`  | `1`     | 1-based page number.           |
-| `limit` | `20`    | Page size, clamped to `100`.   |
+| `limit` | `20`    | At most `100`.                 |
 
 **Response:** `200 OK`
 ```json
@@ -135,9 +167,8 @@ POST /api/v1/notifications/{id}/read
 Authorization: Bearer <token>
 ```
 
-Idempotent: marking an already-read, non-existent, or another user's
-notification returns `200 OK` without error (nothing is leaked and repeated
-calls are safe).
+The answer is the same for a notification that is already read, unknown or
+somebody else's.
 
 **Response:** `200 OK`
 ```json
@@ -167,8 +198,3 @@ Marks every unread notification for the user as read.
 | `400`  | `MISSING_TENANT`   | Tenant context could not be resolved.  |
 | `400`  | `INVALID_ID`       | Notification id is not a valid UUID.   |
 | `500`  | `LIST_FAILED` / `COUNT_FAILED` / `MARK_FAILED` | Unexpected persistence error. |
-
-Errors use the canonical envelope:
-```json
-{ "error": { "code": "UNAUTHORIZED", "message": "UNAUTHORIZED" } }
-```

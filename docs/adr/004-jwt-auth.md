@@ -23,3 +23,12 @@ Use **short-lived HS256 JWT access tokens** (configurable, default 15 min) plus 
 - **Positive:** Session table enables "list active sessions" and "revoke all".
 - **Negative:** Access tokens remain valid until expiry even after password change (mitigated by short TTL).
 - **Negative:** Clock skew between servers is accepted according to `JWT_CLOCK_SKEW_SEC` (default 60 seconds); deployments should still synchronize their clocks.
+
+## Updates
+
+- 2026-12: Each refresh token is exchanged once. The old one still answers for 30 seconds, for a second tab or a
+  lost answer. Using it later ends the session (`internal/auth/sessions.go`).
+- 2026-12: Resetting the password ends all sessions. Staff can protect their account with an authenticator app
+  (`STAFF_2FA_ENABLED`, off by default).
+- 2026-12: Requests of customers and staff in a store read their membership from the database. That read also refuses
+  tokens from before `users.tokens_valid_from`, which is set when somebody becomes staff.

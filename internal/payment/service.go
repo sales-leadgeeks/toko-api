@@ -25,6 +25,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/db/txretry"
 	"github.com/noah-isme/backend-toko/internal/lock"
 	"github.com/noah-isme/backend-toko/internal/obs"
+	"github.com/noah-isme/backend-toko/internal/reservation"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
@@ -106,7 +107,7 @@ func (s *Service) CreateIntent(ctx context.Context, orderID string, amount int64
 	defer span.End()
 
 	start := time.Now()
-	channelLabel := normaliseLabel(channel)
+	channelLabel := channelLabel(channel)
 	m := intentMetrics{provider: inferProviderName(s.Provider), result: "error"}
 	defer func() {
 		span.SetAttributes(
@@ -252,10 +253,12 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 	if amount > 0 && amount != expectedAmount {
 		return zero, fmt.Errorf("amount mismatch: got %d expected %d", amount, expectedAmount)
 	}
+	reference := ""
 	existing, err := s.Q.GetLatestPaymentByOrder(ctx, orderUUID)
 	if err == nil {
+		reference = nextReference(cart.UUIDString(orderUUID), time.Now())
 		if existing.Status == dbgen.PaymentStatusPAID {
-			return zero, errors.New("order already paid")
+			return zero, errNotPayable(dbgen.OrderStatusPAID)
 		}
 		if existing.Status == dbgen.PaymentStatusPENDING {
 			if !existing.ExpiresAt.Valid || existing.ExpiresAt.Time.After(time.Now()) {
@@ -283,15 +286,29 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return zero, err
 	}
+	if time.Since(order.CreatedAt.Time) > maxOrderWait {
+		if proofs, err := s.Q.CountPaymentProofs(ctx, orderUUID); err != nil {
+			return zero, fmt.Errorf("look for a transfer proof: %w", err)
+		} else if proofs > 0 {
+			return zero, common.NewAppError(CodeProofUnderReview, "bukti transfer pesanan ini sedang diperiksa; jangan membayar atau memesan lagi", http.StatusConflict, ErrOrderNotPayable)
+		}
+		return zero, common.NewAppError(CodeOrderNotPayable, "batas waktu pembayaran pesanan ini sudah lewat; silakan pesan ulang", http.StatusConflict, ErrOrderNotPayable)
+	}
 
 	req := IntentRequest{
-		OrderID:         orderID,
+		OrderID:         cart.UUIDString(orderUUID),
+		Reference:       reference,
 		Amount:          expectedAmount,
 		Channel:         channel,
 		ExpiresAtSec:    int(ttl.Seconds()),
 		CallbackBaseURL: cbBase,
 	}
+	common.LeaveTurn(ctx)
 	resp, err := s.Provider.CreateIntent(ctx, req)
+	if errors.Is(err, errReferenceTaken) {
+		req.Reference = nextReference(req.OrderID, time.Now())
+		resp, err = s.Provider.CreateIntent(ctx, req)
+	}
 	if err != nil {
 		span.RecordError(err)
 		return zero, err
@@ -326,6 +343,8 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 		Amount:          pgtype.Int8{Int64: expectedAmount, Valid: true},
 		ExpiresAt:       expiresAt,
 		TenantID:        order.TenantID,
+
+		ProviderReference: pgtype.Text{String: resp.Reference, Valid: resp.Reference != ""},
 	}
 	payment, err := s.storePayment(ctx, params, payload)
 	if err != nil {
@@ -337,15 +356,20 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 	return payment, nil
 }
 
-// StatusRefundPending is reported by ConsolidatedStatus when the latest
-// payment is PAID but the order never reached a paid state (the money arrived
-// after the order was cancelled; operations must refund it manually).
+// maxOrderWait is how long after the checkout an unpaid order gets another payment link.
+// Each link keeps the stock of the order for its time.
+const maxOrderWait = 2 * time.Hour
+
+// StatusRefundPending is reported by ConsolidatedStatus when the order has a
+// PAID payment but is not in a paid state (the money arrived after the order
+// ended, or a paid order was cancelled; operations must refund it manually).
 const StatusRefundPending = "REFUND_PENDING"
 
 // statusQueries is the slice of *dbgen.Queries ConsolidatedStatus reads.
 type statusQueries interface {
-	GetLatestPaymentByOrder(ctx context.Context, orderID pgtype.UUID) (dbgen.Payment, error)
+	GetCurrentPaymentByOrder(ctx context.Context, orderID pgtype.UUID) (dbgen.Payment, error)
 	GetOrderByID(ctx context.Context, id pgtype.UUID) (dbgen.Order, error)
+	reservation.MoneyQueries
 }
 
 var _ statusQueries = (*dbgen.Queries)(nil)
@@ -409,9 +433,9 @@ func (s *Service) ConsolidatedStatus(ctx context.Context, orderID string) (strin
 }
 
 func consolidatedStatus(ctx context.Context, q statusQueries, orderUUID pgtype.UUID) (string, error) {
-	payment, err := q.GetLatestPaymentByOrder(ctx, orderUUID)
+	payment, err := q.GetCurrentPaymentByOrder(ctx, orderUUID)
 	if err == nil {
-		if payment.Status != dbgen.PaymentStatusPAID {
+		if payment.Status != dbgen.PaymentStatusPAID && payment.Status != dbgen.PaymentStatusPARTIALLYREFUNDED {
 			return string(payment.Status), nil
 		}
 		ord, err := q.GetOrderByID(ctx, orderUUID)
@@ -421,7 +445,12 @@ func consolidatedStatus(ctx context.Context, q statusQueries, orderUUID pgtype.U
 		if orderReachedPaid(ord.Status) {
 			return string(payment.Status), nil
 		}
-		return StatusRefundPending, nil
+		if left, err := reservation.MoneyLeft(ctx, q, orderUUID); err != nil {
+			return "", err
+		} else if left {
+			return StatusRefundPending, nil
+		}
+		return string(dbgen.PaymentStatusREFUNDED), nil // the customer got the money from the provider
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
@@ -465,6 +494,16 @@ func inferProviderName(p Provider) string {
 	default:
 		return ""
 	}
+}
+
+// channelLabel is the channel for metrics. The client names it freely, so only the known
+// ones have a metric of their own.
+func channelLabel(channel string) string {
+	switch channel = normaliseLabel(channel); channel {
+	case "unknown", "snap", "manual", "bank_transfer", "virtual_account", "credit_card", "ewallet_gopay", "ewallet_ovo", "ewallet_dana":
+		return channel
+	}
+	return "other"
 }
 
 func normaliseLabel(value string) string {

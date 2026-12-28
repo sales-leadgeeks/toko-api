@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/noah-isme/backend-toko/internal/common"
 )
 
 // RateReq describes a shipping rate request.
@@ -68,7 +70,7 @@ func (c RajaOngkirClient) Rates(ctx context.Context, r RateReq) ([]Rate, error) 
 	request.Header.Set("Accept", "application/json")
 	response, err := c.client().Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("rajaongkir quote: %w", err)
+		return nil, &NoAnswerError{Err: fmt.Errorf("rajaongkir quote: %w", err)}
 	}
 	body, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	closeErr := response.Body.Close()
@@ -77,9 +79,6 @@ func (c RajaOngkirClient) Rates(ctx context.Context, r RateReq) ([]Rate, error) 
 	}
 	if closeErr != nil {
 		return nil, fmt.Errorf("close rajaongkir quote response: %w", closeErr)
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("rajaongkir quote: status %d: %s", response.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var result struct {
 		RajaOngkir struct {
@@ -99,14 +98,19 @@ func (c RajaOngkirClient) Rates(ctx context.Context, r RateReq) ([]Rate, error) 
 			} `json:"results"`
 		} `json:"rajaongkir"`
 	}
-	if err := json.Unmarshal(body, &result); err != nil {
+	err = json.Unmarshal(body, &result)
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		// Only the description says why: the rest of the answer repeats the request.
+		return nil, refusal(response.StatusCode, result.RajaOngkir.Status.Description)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("decode rajaongkir quote: %w", err)
 	}
 	if result.RajaOngkir.Status.Code != 0 && result.RajaOngkir.Status.Code != 200 {
-		return nil, errors.New(result.RajaOngkir.Status.Description)
+		return nil, refusal(result.RajaOngkir.Status.Code, result.RajaOngkir.Status.Description)
 	}
 	if len(result.RajaOngkir.Results) == 0 {
-		return nil, errors.New("rajaongkir returned no courier result")
+		return nil, &RefusedError{Reason: "no courier result"}
 	}
 	rates := make([]Rate, 0, len(result.RajaOngkir.Results[0].Costs))
 	for _, cost := range result.RajaOngkir.Results[0].Costs {
@@ -116,9 +120,23 @@ func (c RajaOngkirClient) Rates(ctx context.Context, r RateReq) ([]Rate, error) 
 		rates = append(rates, Rate{Service: cost.Service, Price: cost.Cost[0].Value, ETD: cost.Cost[0].ETD, Courier: courier})
 	}
 	if len(rates) == 0 {
-		return nil, errors.New("rajaongkir returned no shipping services")
+		return nil, &RefusedError{Reason: "no shipping services"}
 	}
 	return rates, nil
+}
+
+// refusal tells a destination or a weight that the courier does not take, which asking again
+// does not change, from a wrong key or an outage. The reason is logged, so it is cut.
+func refusal(status int, answer string) error {
+	answer = common.Truncate(strings.TrimSpace(answer), 200)
+	if lower := strings.ToLower(answer); status == http.StatusBadRequest {
+		for _, word := range []string{"destination", "tujuan", "weight", "berat"} {
+			if strings.Contains(lower, word) {
+				return &RefusedError{Reason: answer}
+			}
+		}
+	}
+	return fmt.Errorf("rajaongkir quote: status %d: %s", status, answer)
 }
 
 func (c RajaOngkirClient) endpoint() string {

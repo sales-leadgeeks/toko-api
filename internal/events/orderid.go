@@ -43,3 +43,15 @@ func uuidString(id pgtype.UUID) string {
 	b := id.Bytes
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
+
+// UserIDOf returns the customer an event's payload names.
+func UserIDOf(event dbgen.DomainEvent) (pgtype.UUID, bool) {
+	var payload struct {
+		UserID string `json:"userId"`
+	}
+	var id pgtype.UUID
+	if json.Unmarshal(event.Payload, &payload) != nil || id.Scan(payload.UserID) != nil {
+		return pgtype.UUID{}, false
+	}
+	return id, id.Valid
+}

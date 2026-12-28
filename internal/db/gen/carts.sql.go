@@ -11,10 +11,23 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearCartVoucher = `-- name: ClearCartVoucher :exec
+UPDATE carts
+SET applied_voucher_code = NULL,
+    updated_at = now()
+WHERE id = $1
+`
+
+// After checkout: the voucher now belongs to the order.
+func (q *Queries) ClearCartVoucher(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, clearCartVoucher, id)
+	return err
+}
+
 const createCart = `-- name: CreateCart :one
 INSERT INTO carts (user_id, anon_id, expires_at, tenant_id)
 VALUES ($1, $2, $3, $4)
-RETURNING id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id
+RETURNING id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 `
 
 type CreateCartParams struct {
@@ -41,16 +54,77 @@ func (q *Queries) CreateCart(ctx context.Context, arg CreateCartParams) (Cart, e
 		&i.UpdatedAt,
 		&i.ExpiresAt,
 		&i.TenantID,
+		&i.RemindedAt,
 	)
 	return i, err
 }
 
+const deleteOldGuestCartLines = `-- name: DeleteOldGuestCartLines :execrows
+DELETE FROM cart_items WHERE id IN (
+  SELECT i.id FROM cart_items i JOIN carts c ON c.id = i.cart_id
+  WHERE c.user_id IS NULL AND c.expires_at < $1
+  LIMIT 5000
+)
+`
+
+// Empties carts nobody signed in for and nobody can open any more, a batch per run. The
+// cart itself stays: the browser of a guest who comes back still has its id and cannot
+// get another one.
+func (q *Queries) DeleteOldGuestCartLines(ctx context.Context, before pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldGuestCartLines, before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const endMergedCart = `-- name: EndMergedCart :exec
+UPDATE carts
+SET user_id = $1, anon_id = NULL, applied_voucher_code = NULL,
+    expires_at = clock_timestamp(), updated_at = now()
+WHERE id = $2 AND tenant_id = $3
+  AND (user_id IS NULL OR user_id = $1)
+`
+
+type EndMergedCartParams struct {
+	UserID   pgtype.UUID `json:"user_id"`
+	ID       pgtype.UUID `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+// A guest cart whose lines moved to the customer's cart: it ends now, belongs to the
+// customer and no longer holds a voucher.
+func (q *Queries) EndMergedCart(ctx context.Context, arg EndMergedCartParams) error {
+	_, err := q.db.Exec(ctx, endMergedCart, arg.UserID, arg.ID, arg.TenantID)
+	return err
+}
+
+const extendCart = `-- name: ExtendCart :exec
+UPDATE carts SET expires_at = $1
+WHERE id = $2 AND tenant_id = $3
+  AND (expires_at IS NULL OR expires_at > clock_timestamp())
+`
+
+type ExtendCartParams struct {
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+	ID        pgtype.UUID        `json:"id"`
+	TenantID  pgtype.UUID        `json:"tenant_id"`
+}
+
+// The shopper looked at the cart. updated_at and reminded_at stay: they tell when it
+// last changed.
+// A cart that a merge has just ended stays ended.
+func (q *Queries) ExtendCart(ctx context.Context, arg ExtendCartParams) error {
+	_, err := q.db.Exec(ctx, extendCart, arg.ExpiresAt, arg.ID, arg.TenantID)
+	return err
+}
+
 const getActiveCartByAnon = `-- name: GetActiveCartByAnon :one
-SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id
+SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 FROM carts
 WHERE anon_id = $1
   AND tenant_id = $2
-  AND (expires_at IS NULL OR expires_at > now())
+  AND (expires_at IS NULL OR expires_at > clock_timestamp())
 ORDER BY updated_at DESC
 LIMIT 1
 `
@@ -72,16 +146,17 @@ func (q *Queries) GetActiveCartByAnon(ctx context.Context, arg GetActiveCartByAn
 		&i.UpdatedAt,
 		&i.ExpiresAt,
 		&i.TenantID,
+		&i.RemindedAt,
 	)
 	return i, err
 }
 
 const getActiveCartByUser = `-- name: GetActiveCartByUser :one
-SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id
+SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 FROM carts
 WHERE user_id = $1
   AND tenant_id = $2
-  AND (expires_at IS NULL OR expires_at > now())
+  AND (expires_at IS NULL OR expires_at > (SELECT clock_timestamp()))
 ORDER BY updated_at DESC
 LIMIT 1
 `
@@ -91,6 +166,8 @@ type GetActiveCartByUserParams struct {
 	TenantID pgtype.UUID `json:"tenant_id"`
 }
 
+// now() is the start of the transaction: a cart that another one has ended since would
+// still count as active. As a subquery the time can be looked up in the index.
 func (q *Queries) GetActiveCartByUser(ctx context.Context, arg GetActiveCartByUserParams) (Cart, error) {
 	row := q.db.QueryRow(ctx, getActiveCartByUser, arg.UserID, arg.TenantID)
 	var i Cart
@@ -103,12 +180,13 @@ func (q *Queries) GetActiveCartByUser(ctx context.Context, arg GetActiveCartByUs
 		&i.UpdatedAt,
 		&i.ExpiresAt,
 		&i.TenantID,
+		&i.RemindedAt,
 	)
 	return i, err
 }
 
 const getCartByID = `-- name: GetCartByID :one
-SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id
+SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
 FROM carts
 WHERE id = $1
   AND tenant_id = $2
@@ -132,58 +210,92 @@ func (q *Queries) GetCartByID(ctx context.Context, arg GetCartByIDParams) (Cart,
 		&i.UpdatedAt,
 		&i.ExpiresAt,
 		&i.TenantID,
+		&i.RemindedAt,
 	)
 	return i, err
+}
+
+const getCartByIDForUpdate = `-- name: GetCartByIDForUpdate :one
+SELECT id, user_id, anon_id, applied_voucher_code, created_at, updated_at, expires_at, tenant_id, reminded_at
+FROM carts
+WHERE id = $1
+  AND tenant_id = $2
+FOR UPDATE
+`
+
+type GetCartByIDForUpdateParams struct {
+	ID       pgtype.UUID `json:"id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+// Checkout locks the cart first, so two checkouts of one cart run one after the
+// other. Carts come before orders in the lock order of internal/reservation.
+func (q *Queries) GetCartByIDForUpdate(ctx context.Context, arg GetCartByIDForUpdateParams) (Cart, error) {
+	row := q.db.QueryRow(ctx, getCartByIDForUpdate, arg.ID, arg.TenantID)
+	var i Cart
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.AnonID,
+		&i.AppliedVoucherCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ExpiresAt,
+		&i.TenantID,
+		&i.RemindedAt,
+	)
+	return i, err
+}
+
+const lockCustomerCart = `-- name: LockCustomerCart :exec
+SELECT pg_advisory_xact_lock(hashtextextended('cart:' || $1::uuid::text || ':' || $2::uuid::text, 0))
+`
+
+type LockCustomerCartParams struct {
+	TenantID pgtype.UUID `json:"tenant_id"`
+	UserID   pgtype.UUID `json:"user_id"`
+}
+
+func (q *Queries) LockCustomerCart(ctx context.Context, arg LockCustomerCartParams) error {
+	_, err := q.db.Exec(ctx, lockCustomerCart, arg.TenantID, arg.UserID)
+	return err
 }
 
 const touchCart = `-- name: TouchCart :exec
 UPDATE carts
 SET updated_at = now(),
-    expires_at = $2
-WHERE id = $1
+    reminded_at = NULL,
+    expires_at = $1
+WHERE id = $2
+  AND tenant_id = $3
 `
 
 type TouchCartParams struct {
-	ID        pgtype.UUID        `json:"id"`
 	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+	ID        pgtype.UUID        `json:"id"`
+	TenantID  pgtype.UUID        `json:"tenant_id"`
 }
 
 func (q *Queries) TouchCart(ctx context.Context, arg TouchCartParams) error {
-	_, err := q.db.Exec(ctx, touchCart, arg.ID, arg.ExpiresAt)
-	return err
-}
-
-const transferCartToUser = `-- name: TransferCartToUser :exec
-UPDATE carts
-SET user_id = $2,
-    anon_id = NULL,
-    updated_at = now()
-WHERE id = $1
-`
-
-type TransferCartToUserParams struct {
-	ID     pgtype.UUID `json:"id"`
-	UserID pgtype.UUID `json:"user_id"`
-}
-
-func (q *Queries) TransferCartToUser(ctx context.Context, arg TransferCartToUserParams) error {
-	_, err := q.db.Exec(ctx, transferCartToUser, arg.ID, arg.UserID)
+	_, err := q.db.Exec(ctx, touchCart, arg.ExpiresAt, arg.ID, arg.TenantID)
 	return err
 }
 
 const updateCartVoucher = `-- name: UpdateCartVoucher :exec
 UPDATE carts
-SET applied_voucher_code = $2,
+SET applied_voucher_code = $1,
     updated_at = now()
-WHERE id = $1
+WHERE id = $2
+  AND tenant_id = $3
 `
 
 type UpdateCartVoucherParams struct {
-	ID                 pgtype.UUID `json:"id"`
 	AppliedVoucherCode pgtype.Text `json:"applied_voucher_code"`
+	ID                 pgtype.UUID `json:"id"`
+	TenantID           pgtype.UUID `json:"tenant_id"`
 }
 
 func (q *Queries) UpdateCartVoucher(ctx context.Context, arg UpdateCartVoucherParams) error {
-	_, err := q.db.Exec(ctx, updateCartVoucher, arg.ID, arg.AppliedVoucherCode)
+	_, err := q.db.Exec(ctx, updateCartVoucher, arg.AppliedVoucherCode, arg.ID, arg.TenantID)
 	return err
 }

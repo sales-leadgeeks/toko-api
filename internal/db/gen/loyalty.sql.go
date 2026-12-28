@@ -11,59 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const createLoyaltyTransaction = `-- name: CreateLoyaltyTransaction :one
-INSERT INTO loyalty_transactions (user_id, type, points, balance, description, reference_id, reference_type)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, user_id, type, points, balance, description, COALESCE(reference_id, '00000000-0000-0000-0000-000000000000') AS reference_id, COALESCE(reference_type, '') AS reference_type, created_at
-`
-
-type CreateLoyaltyTransactionParams struct {
-	UserID        pgtype.UUID `json:"user_id"`
-	Type          string      `json:"type"`
-	Points        int32       `json:"points"`
-	Balance       int32       `json:"balance"`
-	Description   string      `json:"description"`
-	ReferenceID   pgtype.UUID `json:"reference_id"`
-	ReferenceType pgtype.Text `json:"reference_type"`
-}
-
-type CreateLoyaltyTransactionRow struct {
-	ID            pgtype.UUID        `json:"id"`
-	UserID        pgtype.UUID        `json:"user_id"`
-	Type          string             `json:"type"`
-	Points        int32              `json:"points"`
-	Balance       int32              `json:"balance"`
-	Description   string             `json:"description"`
-	ReferenceID   pgtype.UUID        `json:"reference_id"`
-	ReferenceType string             `json:"reference_type"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
-}
-
-func (q *Queries) CreateLoyaltyTransaction(ctx context.Context, arg CreateLoyaltyTransactionParams) (CreateLoyaltyTransactionRow, error) {
-	row := q.db.QueryRow(ctx, createLoyaltyTransaction,
-		arg.UserID,
-		arg.Type,
-		arg.Points,
-		arg.Balance,
-		arg.Description,
-		arg.ReferenceID,
-		arg.ReferenceType,
-	)
-	var i CreateLoyaltyTransactionRow
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.Type,
-		&i.Points,
-		&i.Balance,
-		&i.Description,
-		&i.ReferenceID,
-		&i.ReferenceType,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
 const createOrUpdateLoyaltyProfile = `-- name: CreateOrUpdateLoyaltyProfile :one
 INSERT INTO loyalty_profiles (user_id, points, tier, tier_progress, lifetime_points, joined_at)
 VALUES ($1, $2, $3, $4, $5, NOW())
@@ -186,29 +133,83 @@ func (q *Queries) GetLoyaltyProfile(ctx context.Context, userID pgtype.UUID) (Ge
 	return i, err
 }
 
-const getLoyaltyTransactionCount = `-- name: GetLoyaltyTransactionCount :one
-SELECT COUNT(*) FROM loyalty_transactions WHERE user_id = $1
+const getLoyaltyRedemptionByKey = `-- name: GetLoyaltyRedemptionByKey :one
+SELECT id, user_id, type, points, balance, description, reference_id, reference_type, created_at,
+       COALESCE(idempotency_fingerprint, '')::text AS idempotency_fingerprint
+FROM loyalty_transactions
+WHERE user_id = $1
+  AND idempotency_key = $2::text
 `
 
-func (q *Queries) GetLoyaltyTransactionCount(ctx context.Context, userID pgtype.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, getLoyaltyTransactionCount, userID)
+type GetLoyaltyRedemptionByKeyParams struct {
+	UserID         pgtype.UUID `json:"user_id"`
+	IdempotencyKey string      `json:"idempotency_key"`
+}
+
+type GetLoyaltyRedemptionByKeyRow struct {
+	ID                     pgtype.UUID        `json:"id"`
+	UserID                 pgtype.UUID        `json:"user_id"`
+	Type                   string             `json:"type"`
+	Points                 int32              `json:"points"`
+	Balance                int32              `json:"balance"`
+	Description            string             `json:"description"`
+	ReferenceID            pgtype.UUID        `json:"reference_id"`
+	ReferenceType          pgtype.Text        `json:"reference_type"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	IdempotencyFingerprint string             `json:"idempotency_fingerprint"`
+}
+
+func (q *Queries) GetLoyaltyRedemptionByKey(ctx context.Context, arg GetLoyaltyRedemptionByKeyParams) (GetLoyaltyRedemptionByKeyRow, error) {
+	row := q.db.QueryRow(ctx, getLoyaltyRedemptionByKey, arg.UserID, arg.IdempotencyKey)
+	var i GetLoyaltyRedemptionByKeyRow
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Type,
+		&i.Points,
+		&i.Balance,
+		&i.Description,
+		&i.ReferenceID,
+		&i.ReferenceType,
+		&i.CreatedAt,
+		&i.IdempotencyFingerprint,
+	)
+	return i, err
+}
+
+const getLoyaltyTransactionCount = `-- name: GetLoyaltyTransactionCount :one
+SELECT COUNT(*)
+FROM loyalty_transactions
+WHERE user_id = $1
+  AND ($2::text IS NULL OR type = $2::text)
+`
+
+type GetLoyaltyTransactionCountParams struct {
+	UserID pgtype.UUID `json:"user_id"`
+	Type   pgtype.Text `json:"type"`
+}
+
+func (q *Queries) GetLoyaltyTransactionCount(ctx context.Context, arg GetLoyaltyTransactionCountParams) (int64, error) {
+	row := q.db.QueryRow(ctx, getLoyaltyTransactionCount, arg.UserID, arg.Type)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
 }
 
 const getLoyaltyTransactions = `-- name: GetLoyaltyTransactions :many
-SELECT id, user_id, type, points, balance, description, COALESCE(reference_id, '00000000-0000-0000-0000-000000000000') AS reference_id, COALESCE(reference_type, '') AS reference_type, created_at
+SELECT id, user_id, type, points, balance, description, reference_id, reference_type, created_at
 FROM loyalty_transactions
 WHERE user_id = $1
-ORDER BY created_at DESC
-LIMIT $2 OFFSET $3
+  AND ($2::text IS NULL OR type = $2::text)
+ORDER BY created_at DESC, id
+LIMIT $4 OFFSET $3
 `
 
 type GetLoyaltyTransactionsParams struct {
-	UserID pgtype.UUID `json:"user_id"`
-	Limit  int32       `json:"limit"`
-	Offset int32       `json:"offset"`
+	UserID      pgtype.UUID `json:"user_id"`
+	Type        pgtype.Text `json:"type"`
+	OffsetValue int32       `json:"offset_value"`
+	LimitValue  int32       `json:"limit_value"`
 }
 
 type GetLoyaltyTransactionsRow struct {
@@ -219,12 +220,17 @@ type GetLoyaltyTransactionsRow struct {
 	Balance       int32              `json:"balance"`
 	Description   string             `json:"description"`
 	ReferenceID   pgtype.UUID        `json:"reference_id"`
-	ReferenceType string             `json:"reference_type"`
+	ReferenceType pgtype.Text        `json:"reference_type"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
 func (q *Queries) GetLoyaltyTransactions(ctx context.Context, arg GetLoyaltyTransactionsParams) ([]GetLoyaltyTransactionsRow, error) {
-	rows, err := q.db.Query(ctx, getLoyaltyTransactions, arg.UserID, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, getLoyaltyTransactions,
+		arg.UserID,
+		arg.Type,
+		arg.OffsetValue,
+		arg.LimitValue,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -251,6 +257,65 @@ func (q *Queries) GetLoyaltyTransactions(ctx context.Context, arg GetLoyaltyTran
 		return nil, err
 	}
 	return items, nil
+}
+
+const redeemLoyaltyPoints = `-- name: RedeemLoyaltyPoints :one
+WITH spent AS (
+  UPDATE loyalty_profiles lp
+  SET points = lp.points - $1::int
+  WHERE lp.user_id = $5
+    AND lp.points >= $1::int
+  RETURNING lp.user_id AS spender, lp.points AS left_over
+)
+INSERT INTO loyalty_transactions AS lt (user_id, type, points, balance, description, reference_type, idempotency_key, idempotency_fingerprint)
+SELECT spent.spender, 'redeemed', -$1::int, spent.left_over, $2, 'promo', $3, $4
+FROM spent
+RETURNING lt.id, lt.user_id, lt.type, lt.points, lt.balance, lt.description, lt.reference_id, lt.reference_type, lt.created_at
+`
+
+type RedeemLoyaltyPointsParams struct {
+	Cost                   int32       `json:"cost"`
+	Description            string      `json:"description"`
+	IdempotencyKey         pgtype.Text `json:"idempotency_key"`
+	IdempotencyFingerprint pgtype.Text `json:"idempotency_fingerprint"`
+	UserID                 pgtype.UUID `json:"user_id"`
+}
+
+type RedeemLoyaltyPointsRow struct {
+	ID            pgtype.UUID        `json:"id"`
+	UserID        pgtype.UUID        `json:"user_id"`
+	Type          string             `json:"type"`
+	Points        int32              `json:"points"`
+	Balance       int32              `json:"balance"`
+	Description   string             `json:"description"`
+	ReferenceID   pgtype.UUID        `json:"reference_id"`
+	ReferenceType pgtype.Text        `json:"reference_type"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
+// Spends the points and writes the ledger row in one statement, so both happen or
+// neither does. No row means the balance is below the cost.
+func (q *Queries) RedeemLoyaltyPoints(ctx context.Context, arg RedeemLoyaltyPointsParams) (RedeemLoyaltyPointsRow, error) {
+	row := q.db.QueryRow(ctx, redeemLoyaltyPoints,
+		arg.Cost,
+		arg.Description,
+		arg.IdempotencyKey,
+		arg.IdempotencyFingerprint,
+		arg.UserID,
+	)
+	var i RedeemLoyaltyPointsRow
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Type,
+		&i.Points,
+		&i.Balance,
+		&i.Description,
+		&i.ReferenceID,
+		&i.ReferenceType,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const updateLoyaltyProfilePoints = `-- name: UpdateLoyaltyProfilePoints :one

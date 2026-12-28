@@ -1,5 +1,3 @@
-//go:build integration
-
 package admin
 
 import (
@@ -57,9 +55,9 @@ func (*topicCounter) RecordDomainEventDispatchFailure(context.Context, dbgen.Rec
 // mark-refunded drain against a real Postgres, across two fresh tenants, then
 // replays the original settlement webhook to prove REFUNDED is terminal.
 //
-// Run: DATABASE_URL=... go test -tags integration ./internal/admin -run TestRefundNeededIntegration
+// Run: TEST_DATABASE_URL=... go test ./internal/admin -run TestRefundNeededIntegration
 func TestRefundNeededIntegration(t *testing.T) {
-	dsn := os.Getenv("DATABASE_URL")
+	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("DATABASE_URL not set")
 	}
@@ -122,7 +120,6 @@ func TestRefundNeededIntegration(t *testing.T) {
 	wantOrder, wantPay := newOrder(t, tenantA, "CANCELLED", "PAID")
 	_, _ = newOrder(t, tenantA, "PAID", "PAID")
 	_, _ = newOrder(t, tenantA, "CANCELLED", "PENDING")
-	_, _ = newOrder(t, tenantA, "CANCELLED", "PAID", "EXPIRED") // older PAID, latest EXPIRED: excluded
 	_, otherPay := newOrder(t, tenantB, "CANCELLED", "PAID")
 
 	h := &OrdersHandler{Q: dbgen.New(pool), Pool: pool}
@@ -267,4 +264,134 @@ func TestRefundNeededIntegration(t *testing.T) {
 	if refundedEvents != 2 {
 		t.Fatalf("payment_events after replay = %d, want 2 (mark-refunded + the replay recorded as an event only)", refundedEvents)
 	}
+
+	t.Run("a paid payment is listed although a newer one expired", func(t *testing.T) {
+		// A callback names the payment it is about, so an order can be paid
+		// through an older intent than its latest one.
+		orderID, ids := newOrder(t, tenantA, "CANCELLED", "PAID", "EXPIRED")
+		rows := list(t, tenantA)
+		if len(rows) != 1 || rows[0]["id"] != ids[0].String() || rows[0]["amount"] != float64(2000) {
+			t.Fatalf("list = %v, want payment %s", rows, ids[0])
+		}
+		auditResourceIDs = append(auditResourceIDs, ids[0].String(), ids[1].String())
+		if rec := do(http.MethodPost, "/api/v1/admin/payments/"+ids[1].String()+"/mark-refunded", tenantA); rec.Code != http.StatusConflict {
+			t.Fatalf("mark of the expired payment = %d, want 409", rec.Code)
+		}
+		if rec := do(http.MethodPost, "/api/v1/admin/payments/"+ids[0].String()+"/mark-refunded", tenantA); rec.Code != http.StatusOK {
+			t.Fatalf("mark = %d body=%s", rec.Code, rec.Body.String())
+		}
+		if rows := list(t, tenantA); len(rows) != 0 {
+			t.Fatalf("list after mark = %v, want empty", rows)
+		}
+		if got, err := (&payment.Service{Q: dbgen.New(pool)}).ConsolidatedStatus(ctx, orderID.String()); err != nil || got != "REFUNDED" {
+			t.Fatalf("consolidated = %q (%v), want REFUNDED", got, err)
+		}
+	})
+
+	t.Run("a second payment of a paid order is listed, the first is not", func(t *testing.T) {
+		_, ids := newOrder(t, tenantA, "SHIPPED", "PAID", "PAID")
+		if rows := list(t, tenantA); len(rows) != 0 {
+			t.Fatalf("list = %v, want empty: nothing marks a payment as surplus", rows)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO payment_events (payment_id, status, payload) VALUES ($1, 'PAID', jsonb_build_object('event', $2::text))`, ids[1], payment.DuplicateCaptureEvent); err != nil {
+			t.Fatal(err)
+		}
+		rows := list(t, tenantA)
+		if len(rows) != 1 || rows[0]["id"] != ids[1].String() || rows[0]["orderStatus"] != "shipped" {
+			t.Fatalf("list = %v, want payment %s (shipped)", rows, ids[1])
+		}
+		auditResourceIDs = append(auditResourceIDs, ids[0].String(), ids[1].String())
+		if rec := do(http.MethodPost, "/api/v1/admin/payments/"+ids[0].String()+"/mark-refunded", tenantA); rec.Code != http.StatusConflict {
+			t.Fatalf("mark of the payment that settled the order = %d, want 409", rec.Code)
+		}
+		if rec := do(http.MethodPost, "/api/v1/admin/payments/"+ids[1].String()+"/mark-refunded", tenantA); rec.Code != http.StatusOK {
+			t.Fatalf("mark = %d body=%s", rec.Code, rec.Body.String())
+		}
+		if got := paymentStatus(t, ids[0]); got != "PAID" {
+			t.Fatalf("payment that settled the order = %s, want PAID", got)
+		}
+	})
+
+	t.Run("a partly refunded payment is listed with the rest", func(t *testing.T) {
+		orderID, ids := newOrder(t, tenantA, "CANCELLED", "PARTIALLY_REFUNDED")
+		if _, err := pool.Exec(ctx, `UPDATE payments SET refunded_amount = 500 WHERE id = $1`, ids[0]); err != nil {
+			t.Fatal(err)
+		}
+		rows := list(t, tenantA)
+		if len(rows) != 1 || rows[0]["id"] != ids[0].String() || rows[0]["amount"] != float64(1500) {
+			t.Fatalf("list = %v, want payment %s with 1500 left", rows, ids[0])
+		}
+		// A gateway refund of the same payment is still open: marking the whole
+		// payment refunded waits for it.
+		var returnID uuid.UUID
+		userID := uuid.New()
+		if _, err := pool.Exec(ctx, `INSERT INTO users (id, name, email, password_hash) VALUES ($1, 'Refund IT', $2, 'x')`, userID, "it-refund-"+suffix+"@example.test"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, userID) })
+		if err := pool.QueryRow(ctx, `INSERT INTO returns (tenant_id, order_id, user_id, status, reason) VALUES ($1, $2, $3, 'APPROVED', 'x') RETURNING id`, tenantA, orderID, userID).Scan(&returnID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO refunds (tenant_id, return_id, order_id, payment_id, provider, amount, status) VALUES ($1, $2, $3, $4, 'midtrans', 1500, 'PENDING')`, tenantA, returnID, orderID, ids[0]); err != nil {
+			t.Fatal(err)
+		}
+		auditResourceIDs = append(auditResourceIDs, ids[0].String())
+		mark := func() int {
+			return do(http.MethodPost, "/api/v1/admin/payments/"+ids[0].String()+"/mark-refunded", tenantA).Code
+		}
+		if code := mark(); code != http.StatusConflict {
+			t.Fatalf("mark with an open refund = %d, want 409", code)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE refunds SET status = 'FAILED' WHERE return_id = $1`, returnID); err != nil {
+			t.Fatal(err)
+		}
+		// A refund is being reserved under the payment row lock right now: the
+		// mark waits for it and then sees it.
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		for _, stmt := range []string{
+			`SELECT 1 FROM payments WHERE order_id = $1 FOR UPDATE`,
+			`UPDATE refunds SET status = 'PENDING' WHERE order_id = $1`,
+		} {
+			if _, err := tx.Exec(ctx, stmt, orderID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waiting := make(chan int, 1)
+		go func() { waiting <- mark() }()
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			var n int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n > 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("mark-refunded never waited for the payment row")
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if code := <-waiting; code != http.StatusConflict {
+			t.Fatalf("mark while a refund is reserved = %d, want 409", code)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE refunds SET status = 'FAILED' WHERE return_id = $1`, returnID); err != nil {
+			t.Fatal(err)
+		}
+		if code := mark(); code != http.StatusOK {
+			t.Fatalf("mark = %d, want 200", code)
+		}
+		var refunded, audited int64
+		if err := pool.QueryRow(ctx, `SELECT refunded_amount FROM payments WHERE id = $1`, ids[0]).Scan(&refunded); err != nil || refunded != 2000 {
+			t.Fatalf("refunded_amount = %d (%v), want 2000", refunded, err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT (metadata->>'amount')::bigint FROM audit_logs WHERE action = 'payment.mark_refunded' AND resource_id = $1 AND status = 200`, ids[0].String()).Scan(&audited); err != nil || audited != 1500 {
+			t.Fatalf("audited amount = %d (%v), want 1500", audited, err)
+		}
+	})
 }

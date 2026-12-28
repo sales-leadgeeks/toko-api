@@ -1,6 +1,6 @@
 # Order Management Endpoints
 
-> **Last Updated:** 2026-10-25
+> **Last Updated:** 2026-12-27
 
 ## 4.2 List User Orders
 
@@ -8,6 +8,8 @@
 GET /api/v1/orders?page=1&limit=20
 Authorization: Bearer <token>
 ```
+
+Newest first. The header `X-Total-Count` has the number of all orders.
 
 **Response:** `200 OK`
 ```json
@@ -18,7 +20,7 @@ Authorization: Bearer <token>
       "orderNumber": "ORD-20251207-001",
       "status": "shipped",
       "statusLabel": "Sedang Dikirim",
-      "total": 21135000,
+      "total": 21327000,
       "currency": "IDR",
       "itemCount": 2,
       "thumbnailUrl": "https://cdn.toko.com/products/s24.jpg",
@@ -63,7 +65,7 @@ Authorization: Bearer <token>
         "productId": "product-uuid",
         "productTitle": "Samsung Galaxy S24",
         "productSlug": "samsung-galaxy-s24",
-        "variantName": "8GB/128GB - Black",
+        "variantId": "variant-uuid",
         "qty": 2,
         "unitPrice": 12000000,
         "subtotal": 24000000,
@@ -83,9 +85,9 @@ Authorization: Bearer <token>
     "pricing": {
       "subtotal": 24000000,
       "discount": 4800000,
-      "tax": 1920000,
+      "tax": 2112000,
       "shipping": 15000,
-      "total": 21135000
+      "total": 21327000
     },
     "voucher": {
       "code": "DISC20",
@@ -95,46 +97,38 @@ Authorization: Bearer <token>
       "courier": "JNE",
       "service": "REG",
       "trackingNumber": "JP1234567890",
-      "estimatedDelivery": "2-3 hari",
       "shippedAt": "2025-12-07T14:00:00Z"
     },
     "payment": {
       "method": "bank_transfer",
       "methodLabel": "Transfer Bank",
       "status": "paid",
-      "paidAt": "2025-12-07T11:30:00Z",
       "paymentUrl": "https://payment.gateway.com/pay/xxx",
-      "expiryAt": "2025-12-08T10:00:00Z"
+      "expiryAt": "2025-12-07T10:15:00Z"
     },
-    "notes": "Please call before delivery",
+    "total": 21327000,
     "currency": "IDR",
+    "itemCount": 1,
+    "thumbnailUrl": "https://cdn.toko.com/products/s24.jpg",
+    "paymentMethod": "bank_transfer",
+    "notes": "Please call before delivery",
     "createdAt": "2025-12-07T10:00:00Z",
     "updatedAt": "2025-12-07T14:00:00Z",
     "statusHistory": [
-      {
-        "status": "pending_payment",
-        "timestamp": "2025-12-07T10:00:00Z"
-      },
-      {
-        "status": "paid",
-        "timestamp": "2025-12-07T11:30:00Z"
-      },
-      {
-        "status": "packed",
-        "timestamp": "2025-12-07T12:00:00Z"
-      },
-      {
-        "status": "shipped",
-        "timestamp": "2025-12-07T13:00:00Z"
-      },
-      {
-        "status": "out_for_delivery",
-        "timestamp": "2025-12-07T14:00:00Z"
-      }
+      { "status": "pending_payment", "timestamp": "2025-12-07T10:00:00Z" },
+      { "status": "shipped", "timestamp": "2025-12-07T14:00:00Z" }
     ]
   }
 }
 ```
+
+- `statusHistory` has the first status and the current one, with the time of the last change. The steps
+  between them are not listed.
+- `voucher` is left out without a voucher. Its `discount` is that of the voucher alone; `pricing.discount` also has the bundles.
+- `shipping` is left out until the order has a shipment. Its `service` is the one the customer chose (empty on old
+  orders) and its `shippedAt` the time of the first tracking event after the pickup, `null` before it; `GET /orders/{orderId}/shipment` (4.5) has the details.
+- `payment` is that of the captured payment, else of the latest one. `paymentUrl` and `expiryAt` are left out when unknown.
+- When the payment, the shipment or another part cannot be loaded, the answer is a `500`, never an order with a part missing.
 
 **`payment.status` mapping** (from the stored payment status): `PAID` and
 `PARTIALLY_REFUNDED` → `paid` (a partial refund leaves the order paid); `PENDING` →
@@ -149,21 +143,21 @@ POST /api/v1/orders/{orderId}/cancel
 Authorization: Bearer <token>
 ```
 
+Accepts an optional [`Idempotency-Key`](README.md#idempotency-key).
+
 **Response:** `200 OK`
 ```json
 {
   "data": {
-    "orderId": "order-uuid",
-    "status": "cancelled",
-    "message": "Order cancelled successfully"
+    "status": "cancelled"
   }
 }
 ```
 
-**Notes:**
-- Hanya bisa cancel order dengan status `pending_payment`
-- Order yang sudah `packed`, `shipped`, `out_for_delivery`, `delivered`, `expired`, atau `cancelled` tidak bisa dicancel: `400 INVALID_STATE` (`"only pending orders can be canceled"`). Order milik user lain: `404 NOT_FOUND`.
-- Cancel runs under the order row lock with the status guard, so it cannot overwrite an order that a payment callback or the expiry job has just moved to `paid`/`expired`; stock is released only by the request that actually cancelled.
+A customer can cancel an order only while it is `pending_payment`. Its stock is free again at once.
+
+**Errors:** `400 INVALID_STATE` for any other status, also when the order was paid or expired a moment before;
+`404 NOT_FOUND` for an unknown order or one of another customer.
 
 ---
 
@@ -180,10 +174,9 @@ Customer endpoints serialise statuses in lowercase with an Indonesian `statusLab
 | `out_for_delivery` | Dalam Pengiriman | |
 | `delivered` | Selesai | |
 | `cancelled` | Dibatalkan | |
-| `expired` | Kedaluwarsa | **new.** Terminal, set only by the system when the payment deadline passed (worker) or the provider reported the payment expired. Not cancellable; no new payment intent or proof upload (`409 INVALID_STATE`). |
+| `expired` | Kedaluwarsa | Final. Set only by the system, when the payment deadline passed or the provider reported the payment as expired. It cannot be cancelled or paid |
 
-For an expired order `statusHistory` ends with `{"status": "expired", "timestamp": <updatedAt>}`, e.g.
-`[{"status":"pending_payment","timestamp":"..."},{"status":"expired","timestamp":"..."}]`.
+With `orderEvents` on, `GET /api/v1/orders/{orderId}/events` streams changes of the status ([realtime.md](realtime.md)).
 
 ---
 
@@ -204,7 +197,7 @@ Authorization: Bearer <token>
     "service": "REG",
     "status": "on_delivery",
     "statusLabel": "Dalam Pengiriman",
-    "estimatedDelivery": "2-3 hari",
+    "estimatedDelivery": "2025-12-10T14:00:00Z",
     "shippedAt": "2025-12-07T14:00:00Z",
     "tracking": [
       {
@@ -230,9 +223,12 @@ Authorization: Bearer <token>
 }
 ```
 
-**Tracking sources:** events come from courier webhooks and from the worker's tracking poller
-(webhooks.md "Shipment tracking poller"). Poller events use the carrier's own time (WIB, returned
-in UTC) as `timestamp`; the response shape is unchanged.
+`404 NOT_FOUND` until the order has a shipment.
+
+`status` is `pending`, `picked_up`, `in_transit`, `on_delivery`, `delivered` or `failed` (returned to the store). `shippedAt` is the time of the first tracking event. `courier`, `service`, `trackingNumber`, `location` and `description` are empty text when unknown. `estimatedDelivery` is the last day of the delivery time quoted at checkout, counted from `shippedAt`; it is left out when the quote had none.
+
+Tracking events come from courier webhooks and from the worker, which asks the carrier
+([webhooks.md](webhooks.md)). A tracking event, its shipment and the status of the order change together.
 
 ---
 
@@ -244,7 +240,7 @@ Authorization: Bearer <token>
 ```
 
 Returns the invoice for one of the caller's own orders in the active tenant, as
-a PDF. Replaces the client-side `.txt` invoice.
+a PDF.
 
 **Response:** `200 OK`
 
@@ -261,7 +257,7 @@ Body: the PDF bytes. Fetch it as a blob, for example
 
 **Eligibility:** a new invoice is issued only for orders with status `paid`,
 `packed`, `shipped`, `out_for_delivery` or `delivered`. Orders in
-`pending_payment` or `cancelled` get `409 INVOICE_NOT_AVAILABLE`. Once issued,
+`pending_payment`, `cancelled` or `expired` get `409 INVOICE_NOT_AVAILABLE`. Once issued,
 an invoice stays downloadable even if the order is later cancelled or refunded.
 The payment status line then shows the current state.
 
@@ -282,16 +278,13 @@ render as-is and any other character renders as `?`. The SKU column shows the
 variant's current SKU (order lines do not snapshot SKUs); titles, quantities
 and amounts are the order-time snapshot.
 
-An order cancelled at the same moment as its first invoice request is not
-issued a number: eligibility is re-checked under a row lock inside the
-numbering transaction.
-
 **Errors** (JSON envelope):
 
 | Status | `error.code`            | When |
 |--------|-------------------------|------|
 | 400    | `BAD_REQUEST`           | `orderId` is not a UUID. |
 | 401    | `UNAUTHORIZED`          | Missing/invalid token. |
+| 403    | `TENANT_FORBIDDEN`      | The user is not a member of the store. |
 | 404    | `NOT_FOUND`             | Order does not exist, belongs to another user, or belongs to another tenant. |
 | 409    | `INVOICE_NOT_AVAILABLE` | Order not paid yet (or cancelled) and no invoice was issued before. |
 | 500    | `INTERNAL`              | Rendering or database failure. |

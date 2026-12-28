@@ -6,6 +6,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 RETURNING *;
 
 -- name: UpdateVoucher :one
+-- The lists stay unless they are sent: a form that does not show them must not turn a
+-- voucher for some products into one for all.
 UPDATE vouchers
 SET value = $2,
     kind = $3,
@@ -14,9 +16,9 @@ SET value = $2,
     usage_limit = $6,
     valid_from = $7,
     valid_to = $8,
-    product_ids = $9,
-    category_ids = $10,
-    brand_ids = $11,
+    product_ids = CASE WHEN sqlc.arg(set_products)::boolean THEN $9 ELSE product_ids END,
+    category_ids = CASE WHEN sqlc.arg(set_categories)::boolean THEN $10 ELSE category_ids END,
+    brand_ids = CASE WHEN sqlc.arg(set_brands)::boolean THEN $11 ELSE brand_ids END,
     combinable = $12,
     priority = $13,
     per_user_limit = $14,

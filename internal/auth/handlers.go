@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -8,36 +9,44 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/rs/zerolog"
 
 	"github.com/noah-isme/backend-toko/internal/common"
+	"github.com/noah-isme/backend-toko/internal/ratelimit"
 	"github.com/noah-isme/backend-toko/internal/rbac"
-	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
 const defaultRefreshCookiePath = "/api/v1/auth"
 
 // Handler exposes HTTP handlers for authentication and account endpoints.
 type Handler struct {
-	Service *Service
-	Mailer  common.EmailSender
-	// MembershipPool provisions the registering user in the tenant selected by
-	// the request. It is optional for isolated auth unit tests.
-	MembershipPool *pgxpool.Pool
-
+	Service               *Service
 	RefreshCookieName     string
 	RefreshCookieDomain   string
 	RefreshCookieSecure   bool
 	RefreshCookieSameSite http.SameSite
 	RefreshCookiePath     string
 
-	PublicBaseURL string
+	// LoginFailures limits the wrong passwords per account, on top of the limit per
+	// address. A sign-in that succeeds does not count.
+	LoginFailures *ratelimit.Handler
+	// AccountMail limits the mail with a link that anybody can have sent to an address.
+	AccountMail *ratelimit.Handler
+	// WrongPassword, when set, counts a wrong password for the address of the client.
+	WrongPassword func(*http.Request)
+
+	// RecordReferral, when set, remembers the referral code of a new account. It
+	// reports nothing, so a wrong code changes neither the outcome nor the answer.
+	RecordReferral func(ctx context.Context, tenantID, userID pgtype.UUID, code string)
 }
 
 type registerRequest struct {
-	Name     string `json:"name"`
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Name     string  `json:"name"`
+	Email    string  `json:"email"`
+	Password string  `json:"password"`
+	Locale   *string `json:"locale"`
+	// ReferralCode takes any type: a malformed code must not stop the registration.
+	ReferralCode any `json:"referralCode"`
 }
 
 type loginRequest struct {
@@ -69,26 +78,25 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request payload", nil)
 		return
 	}
-	user, err := h.Service.Register(r.Context(), req.Name, req.Email, req.Password)
-	if err != nil {
-		h.writeError(w, err)
+	tenantID, ok := common.TenantUUID(r)
+	if !ok {
+		h.writeError(w, r, common.ErrMissingTenant())
 		return
 	}
-	if h.MembershipPool != nil {
-		tenantID, ok := tenant.FromContext(r.Context())
-		if !ok {
-			common.JSONError(w, http.StatusBadRequest, "MISSING_TENANT", "tenant is required", nil)
-			return
-		}
-		var tenantUUID, userUUID pgtype.UUID
-		if err := tenantUUID.Scan(tenantID); err != nil || userUUID.Scan(user.ID) != nil {
-			common.JSONError(w, http.StatusInternalServerError, "INVALID_ID", "invalid tenant or user identifier", nil)
-			return
-		}
-		if _, err := h.MembershipPool.Exec(r.Context(), `INSERT INTO tenant_memberships(tenant_id,user_id,role,status) VALUES($1,$2,'CUSTOMER','ACTIVE') ON CONFLICT(tenant_id,user_id) DO NOTHING`, tenantUUID, userUUID); err != nil {
-			common.JSONError(w, http.StatusInternalServerError, "MEMBERSHIP_FAILED", "failed to provision tenant membership", nil)
-			return
-		}
+	user, err := h.Service.Register(r.Context(), tenantID, req.Name, req.Email, req.Password, req.Locale)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	if h.AccountMail != nil && !h.AccountMail.Count(r, accountMailKey("confirm", user.Email)) {
+		// Somebody registers an address, deletes the account and begins again.
+		zerolog.Ctx(r.Context()).Warn().Msg("no confirmation mail: too many to one address")
+	} else if err := h.Service.SendEmailVerification(r.Context(), user.Email); err != nil {
+		zerolog.Ctx(r.Context()).Warn().Err(err).Msg("send the confirmation mail") // the customer can ask for another
+	}
+	if code, ok := req.ReferralCode.(string); ok && h.RecordReferral != nil {
+		userID, _ := common.ParseUUID(user.ID)
+		h.RecordReferral(r.Context(), tenantID, userID, code)
 	}
 	common.JSON(w, http.StatusCreated, map[string]any{"data": user})
 }
@@ -104,11 +112,32 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request payload", nil)
 		return
 	}
-	result, err := h.Service.Login(r.Context(), req.Email, req.Password, r.UserAgent(), common.ClientIP(r))
+	ip, account := common.ClientIP(r), "login-account:"+ratelimit.EmailKey(req.Email)
+	if limit := h.LoginFailures; limit != nil {
+		// Whoever is signed in from this address already is no stranger guessing.
+		if until, reached := limit.Reached(r, account); reached && !h.Service.SignedInFrom(r.Context(), req.Email, ip) {
+			limit.Refuse(w, until)
+			return
+		}
+	}
+	result, err := h.Service.Login(r.Context(), req.Email, req.Password, r.UserAgent(), ip)
 	if err != nil {
-		h.writeError(w, err)
+		var refused *common.AppError
+		if errors.As(err, &refused) && refused.Code == CodeInvalidCredentials {
+			if h.LoginFailures != nil {
+				h.LoginFailures.Count(r, account)
+			}
+			if h.WrongPassword != nil {
+				h.WrongPassword(r)
+			}
+		}
+		h.writeError(w, r, err)
 		return
 	}
+	h.writeSession(w, result)
+}
+
+func (h *Handler) writeSession(w http.ResponseWriter, result LoginResult) {
 	h.setRefreshCookie(w, result.RefreshToken, result.RefreshExpiry)
 	common.JSON(w, http.StatusOK, map[string]any{
 		"data": map[string]any{
@@ -133,11 +162,15 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := h.Service.Refresh(r.Context(), token)
 	if err != nil {
-		h.writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
-	h.setRefreshCookie(w, result.RefreshToken, result.RefreshExpiry)
-	common.JSON(w, http.StatusOK, refreshResponse{AccessToken: result.AccessToken})
+	if result.RefreshToken != "" {
+		h.setRefreshCookie(w, result.RefreshToken, result.RefreshExpiry)
+	}
+	access := refreshResponse{AccessToken: result.AccessToken}
+	// "accessToken" at the top level is the older form; new clients read "data".
+	common.JSON(w, http.StatusOK, map[string]any{"data": access, "accessToken": access.AccessToken})
 }
 
 // Logout handles POST /api/v1/auth/logout.
@@ -146,10 +179,13 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "auth service not configured", nil)
 		return
 	}
-	if token := h.refreshTokenFromRequest(r); token != "" {
-		_ = h.Service.Logout(r.Context(), token)
-	}
 	h.clearRefreshCookie(w)
+	if token := h.refreshTokenFromRequest(r); token != "" {
+		if err := h.Service.Logout(r.Context(), token); err != nil {
+			h.writeError(w, r, err) // the session is still open
+			return
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -166,7 +202,7 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 	}
 	user, err := h.Service.Me(r.Context(), userID)
 	if err != nil {
-		h.writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	if role, ok := rbac.RoleFromContext(r.Context()); ok {
@@ -188,9 +224,9 @@ func (h *Handler) ListSessions(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "missing or invalid token", nil)
 		return
 	}
-	sessions, err := h.Service.ListSessions(r.Context(), userID)
+	sessions, err := h.Service.ListSessions(r.Context(), userID, h.refreshTokenFromRequest(r))
 	if err != nil {
-		h.writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": sessions})
@@ -208,7 +244,7 @@ func (h *Handler) LogoutAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.Service.LogoutAll(r.Context(), userID); err != nil {
-		h.writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	h.clearRefreshCookie(w)
@@ -227,7 +263,7 @@ func (h *Handler) Reset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.Service.Reset(r.Context(), req.Token, req.NewPassword); err != nil {
-		h.writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	h.clearRefreshCookie(w)
@@ -245,8 +281,11 @@ func (h *Handler) Forgot(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request payload", nil)
 		return
 	}
-	if err := h.Service.Forgot(r.Context(), req.Email, h.PublicBaseURL, h.Mailer); err != nil {
-		h.writeError(w, err)
+	if !h.mayMail(w, r, "reset", req.Email) {
+		return
+	}
+	if err := h.Service.Forgot(r.Context(), req.Email); err != nil {
+		h.writeError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -265,20 +304,21 @@ func (h *Handler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	// Pointers distinguish "field omitted" from "field set to empty".
 	var req struct {
-		Name  *string `json:"name"`
-		Phone *string `json:"phone"`
+		Name   *string `json:"name"`
+		Phone  *string `json:"phone"`
+		Locale *string `json:"locale"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request payload", nil)
 		return
 	}
-	if req.Name == nil && req.Phone == nil {
+	if req.Name == nil && req.Phone == nil && req.Locale == nil {
 		common.JSONError(w, http.StatusBadRequest, "VALIDATION_ERROR", "no fields to update", nil)
 		return
 	}
-	user, err := h.Service.UpdateProfile(r.Context(), userID, req.Name, req.Phone)
+	user, err := h.Service.UpdateProfile(r.Context(), userID, req.Name, req.Phone, req.Locale)
 	if err != nil {
-		h.writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": user})
@@ -297,9 +337,15 @@ func (h *Handler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request payload", nil)
 		return
 	}
-	user, err := h.Service.VerifyEmail(r.Context(), req.Token)
+	user, again, err := h.Service.VerifyEmail(r.Context(), req.Token)
 	if err != nil {
-		h.writeError(w, err)
+		h.writeError(w, r, err)
+		return
+	}
+	if again && h.refreshTokenFromRequest(r) != "" {
+		// The page of the storefront loads the account after a success, which makes it send
+		// the token again, without end (docs/WEB_HANDOFF.md WEB-49). It shows this text.
+		common.JSONError(w, http.StatusConflict, "EMAIL_ALREADY_VERIFIED", "Alamat email Anda sudah dikonfirmasi.", nil)
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{
@@ -321,8 +367,11 @@ func (h *Handler) ResendVerification(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid request payload", nil)
 		return
 	}
-	if err := h.Service.SendEmailVerification(r.Context(), req.Email, h.PublicBaseURL, h.Mailer); err != nil {
-		h.writeError(w, err)
+	if !h.mayMail(w, r, "confirm", req.Email) {
+		return
+	}
+	if err := h.Service.SendEmailVerification(r.Context(), req.Email); err != nil {
+		h.writeError(w, r, err)
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{
@@ -330,9 +379,20 @@ func (h *Handler) ResendVerification(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Handler) writeError(w http.ResponseWriter, err error) {
-	var appErr *common.AppError
-	if errors.As(err, &appErr) {
+func (h *Handler) mayMail(w http.ResponseWriter, r *http.Request, kind, email string) bool {
+	return h.AccountMail == nil || h.AccountMail.Allow(w, r, accountMailKey(kind, email))
+}
+
+// accountMailKey counts each kind of mail for itself: asking for confirmation mails must not
+// keep somebody from getting a new password. The address counts as it was typed: with other
+// spellings of an inbox a stranger could use up the limit of its owner without a mail.
+func accountMailKey(kind, email string) string {
+	return "account-mail:" + kind + ":" + ratelimit.EmailKey(email)
+}
+
+func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	appErr := common.ClientFault(err)
+	if appErr != nil || errors.As(err, &appErr) {
 		status := appErr.HTTPStatus
 		if status == 0 {
 			status = http.StatusInternalServerError
@@ -347,6 +407,7 @@ func (h *Handler) writeError(w http.ResponseWriter, err error) {
 		common.JSONError(w, status, appErr.Code, message, appErr.Details)
 		return
 	}
+	zerolog.Ctx(r.Context()).Error().Err(err).Str("path", r.URL.Path).Msg("account request failed")
 	common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "internal error", nil)
 }
 

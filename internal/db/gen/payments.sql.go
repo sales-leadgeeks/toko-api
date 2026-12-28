@@ -24,24 +24,26 @@ INSERT INTO payments (
     created_at,
     updated_at,
     expires_at,
-    tenant_id
+    tenant_id,
+    provider_reference
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now(), $9, $10)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now(), $9, $10, $11)
 RETURNING id, order_id, provider, status, provider_payload, created_at, updated_at, channel, intent_token, redirect_url, amount,
-          expires_at, tenant_id, refunded_amount
+          expires_at, tenant_id, refunded_amount, provider_reference
 `
 
 type CreatePaymentParams struct {
-	OrderID         pgtype.UUID        `json:"order_id"`
-	Provider        pgtype.Text        `json:"provider"`
-	Channel         pgtype.Text        `json:"channel"`
-	Status          PaymentStatus      `json:"status"`
-	ProviderPayload []byte             `json:"provider_payload"`
-	IntentToken     pgtype.Text        `json:"intent_token"`
-	RedirectUrl     pgtype.Text        `json:"redirect_url"`
-	Amount          pgtype.Int8        `json:"amount"`
-	ExpiresAt       pgtype.Timestamptz `json:"expires_at"`
-	TenantID        pgtype.UUID        `json:"tenant_id"`
+	OrderID           pgtype.UUID        `json:"order_id"`
+	Provider          pgtype.Text        `json:"provider"`
+	Channel           pgtype.Text        `json:"channel"`
+	Status            PaymentStatus      `json:"status"`
+	ProviderPayload   []byte             `json:"provider_payload"`
+	IntentToken       pgtype.Text        `json:"intent_token"`
+	RedirectUrl       pgtype.Text        `json:"redirect_url"`
+	Amount            pgtype.Int8        `json:"amount"`
+	ExpiresAt         pgtype.Timestamptz `json:"expires_at"`
+	TenantID          pgtype.UUID        `json:"tenant_id"`
+	ProviderReference pgtype.Text        `json:"provider_reference"`
 }
 
 func (q *Queries) CreatePayment(ctx context.Context, arg CreatePaymentParams) (Payment, error) {
@@ -56,6 +58,7 @@ func (q *Queries) CreatePayment(ctx context.Context, arg CreatePaymentParams) (P
 		arg.Amount,
 		arg.ExpiresAt,
 		arg.TenantID,
+		arg.ProviderReference,
 	)
 	var i Payment
 	err := row.Scan(
@@ -73,6 +76,7 @@ func (q *Queries) CreatePayment(ctx context.Context, arg CreatePaymentParams) (P
 		&i.ExpiresAt,
 		&i.TenantID,
 		&i.RefundedAmount,
+		&i.ProviderReference,
 	)
 	return i, err
 }
@@ -108,9 +112,46 @@ func (q *Queries) ExpirePendingPaymentsByOrder(ctx context.Context, orderID pgty
 	return items, nil
 }
 
+const getCurrentPaymentByOrder = `-- name: GetCurrentPaymentByOrder :one
+SELECT id, order_id, provider, status, provider_payload, created_at, updated_at, channel, intent_token, redirect_url, amount,
+       expires_at, tenant_id, refunded_amount, provider_reference
+FROM payments
+WHERE order_id = $1
+ORDER BY CASE status WHEN 'PAID' THEN 0 WHEN 'PARTIALLY_REFUNDED' THEN 0 WHEN 'REFUNDED' THEN 1 ELSE 2 END,
+         created_at DESC, id DESC
+LIMIT 1
+`
+
+// The payment that describes the order to people: a captured payment (PAID or
+// PARTIALLY_REFUNDED) if there is one, then a REFUNDED one, else the latest.
+// An order can be settled by an older intent than its latest one. The status
+// subqueries of the admin order, export and invoice queries use the same rule.
+func (q *Queries) GetCurrentPaymentByOrder(ctx context.Context, orderID pgtype.UUID) (Payment, error) {
+	row := q.db.QueryRow(ctx, getCurrentPaymentByOrder, orderID)
+	var i Payment
+	err := row.Scan(
+		&i.ID,
+		&i.OrderID,
+		&i.Provider,
+		&i.Status,
+		&i.ProviderPayload,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Channel,
+		&i.IntentToken,
+		&i.RedirectUrl,
+		&i.Amount,
+		&i.ExpiresAt,
+		&i.TenantID,
+		&i.RefundedAmount,
+		&i.ProviderReference,
+	)
+	return i, err
+}
+
 const getLatestPaymentByOrder = `-- name: GetLatestPaymentByOrder :one
 SELECT id, order_id, provider, status, provider_payload, created_at, updated_at, channel, intent_token, redirect_url, amount,
-       expires_at, tenant_id, refunded_amount
+       expires_at, tenant_id, refunded_amount, provider_reference
 FROM payments
 WHERE order_id = $1
 ORDER BY created_at DESC
@@ -135,8 +176,26 @@ func (q *Queries) GetLatestPaymentByOrder(ctx context.Context, orderID pgtype.UU
 		&i.ExpiresAt,
 		&i.TenantID,
 		&i.RefundedAmount,
+		&i.ProviderReference,
 	)
 	return i, err
+}
+
+const holdPaymentForReview = `-- name: HoldPaymentForReview :exec
+UPDATE payments SET expires_at = GREATEST(expires_at, $1), updated_at = now()
+WHERE id = $2 AND status = 'PENDING'
+`
+
+type HoldPaymentForReviewParams struct {
+	Until pgtype.Timestamptz `json:"until"`
+	ID    pgtype.UUID        `json:"id"`
+}
+
+// The provider has the money and decides whether to take it. The order must not expire
+// before that.
+func (q *Queries) HoldPaymentForReview(ctx context.Context, arg HoldPaymentForReviewParams) error {
+	_, err := q.db.Exec(ctx, holdPaymentForReview, arg.Until, arg.ID)
+	return err
 }
 
 const insertPaymentEvent = `-- name: InsertPaymentEvent :exec
@@ -153,6 +212,55 @@ type InsertPaymentEventParams struct {
 func (q *Queries) InsertPaymentEvent(ctx context.Context, arg InsertPaymentEventParams) error {
 	_, err := q.db.Exec(ctx, insertPaymentEvent, arg.PaymentID, arg.Status, arg.Payload)
 	return err
+}
+
+const listPaymentsByOrderForUpdate = `-- name: ListPaymentsByOrderForUpdate :many
+SELECT id, order_id, provider, status, provider_payload, created_at, updated_at, channel, intent_token, redirect_url, amount,
+       expires_at, tenant_id, refunded_amount, provider_reference
+FROM payments
+WHERE order_id = $1
+ORDER BY created_at DESC, id DESC
+FOR NO KEY UPDATE
+`
+
+// Every payment of an order, newest first, locked. Callers hold the order row
+// lock (lock order: internal/reservation) and pick the payment they act on.
+// NO KEY UPDATE serialises with the refund flows, which lock the payment row,
+// without blocking the FK checks of payment_events inserts.
+func (q *Queries) ListPaymentsByOrderForUpdate(ctx context.Context, orderID pgtype.UUID) ([]Payment, error) {
+	rows, err := q.db.Query(ctx, listPaymentsByOrderForUpdate, orderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Payment
+	for rows.Next() {
+		var i Payment
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrderID,
+			&i.Provider,
+			&i.Status,
+			&i.ProviderPayload,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Channel,
+			&i.IntentToken,
+			&i.RedirectUrl,
+			&i.Amount,
+			&i.ExpiresAt,
+			&i.TenantID,
+			&i.RefundedAmount,
+			&i.ProviderReference,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updatePaymentStatus = `-- name: UpdatePaymentStatus :exec

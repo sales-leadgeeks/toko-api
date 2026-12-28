@@ -1,6 +1,6 @@
 # User Endpoints
 
-> **Last Updated:** 2026-08-07
+> **Last Updated:** 2026-12-27
 
 ## 5.0 Update Profile
 
@@ -10,14 +10,16 @@ Authorization: Bearer <token>
 Content-Type: application/json
 ```
 
-**Request:** partial — send only the fields being changed. Omitting a field
-leaves it unchanged; sending `"phone": ""` clears it.
+**Request:** only the fields to change. An absent field stays as it is; `"phone": ""` clears the number.
 ```json
 {
   "name": "Budi Santoso",
-  "phone": "08123456789"
+  "phone": "08123456789",
+  "locale": "en"
 }
 ```
+
+`locale` is the language of the mail to this person: `id` or `en`.
 
 **Response:** `200 OK`
 ```json
@@ -27,15 +29,18 @@ leaves it unchanged; sending `"phone": ""` clears it.
     "name": "Budi Santoso",
     "email": "budi@example.com",
     "phone": "08123456789",
+    "roles": ["customer"],
     "emailVerified": false,
+    "locale": "en",
     "createdAt": "2025-12-07T10:00:00Z",
     "updatedAt": "2025-12-08T09:00:00Z"
   }
 }
 ```
 
-**Errors:** `400 VALIDATION_ERROR` when no fields are supplied or `name` is
-blank; `401 UNAUTHORIZED` without a valid token.
+**Errors:** `400 VALIDATION_ERROR` when no fields are supplied, `name` is blank or
+`locale` is unknown (`details.field: "locale"`); `401 UNAUTHORIZED` without a valid
+token.
 
 ---
 
@@ -45,6 +50,8 @@ blank; `401 UNAUTHORIZED` without a valid token.
 GET /api/v1/users/me/addresses?page=1&limit=20
 Authorization: Bearer <token>
 ```
+
+Newest first. An optional field that is empty is left out.
 
 **Response:** `200 OK`
 
@@ -124,12 +131,10 @@ Authorization: Bearer <token>
 }
 ```
 
-**Validation Rules:**
-
-- `receiverName`: required, max 100 characters
-- `phone`: required, format Indonesian phone number
-- `addressLine1`: required, max 255 characters
-- `postalCode`: required, numeric, 5 digits
+`receiverName`, `phone` and `addressLine1` are required (`400 VALIDATION_ERROR`). Send a `city` too: the
+address can be saved without one, but [checkout](checkout.md) needs it to price the shipping. Texts are
+trimmed; their format is not checked, and each has at most 500
+characters. An account can have 100 addresses (`409 LIMIT_REACHED`). `isDefault: true` clears the flag on the other addresses.
 
 ---
 
@@ -141,7 +146,7 @@ Content-Type: application/json
 Authorization: Bearer <token>
 ```
 
-**Request:** (semua field optional)
+**Request:** every field is optional.
 
 ```json
 {
@@ -154,15 +159,16 @@ Authorization: Bearer <token>
 
 - Only fields present in the body change. Absent fields keep their stored values, including `isDefault`
   (so `{"isDefault": true}` alone never touches the name, phone, city or address lines). `{}` is a no-op.
-- `isDefault: true` clears the default flag on the user's other addresses. `isDefault: false` un-defaults
-  this address. `isDefault: null` returns `400`.
+- `isDefault: true` clears the flag on the other addresses, `false` clears it on this one, `null` is
+  `400 VALIDATION_ERROR`.
 - Required fields (`receiverName`, `phone`, `city`, `postalCode`, `addressLine1`) cannot be emptied: an explicit
   `""`, blank or `null` returns `400 VALIDATION_ERROR` (e.g. `city is required`) and nothing is written.
 - Optional fields (`label`, `country`, `province`, `addressLine2`) can be cleared with `""` or `null`.
-- Values are trimmed. A non-string value for a string field returns `400 BAD_REQUEST`.
+- A value of the wrong type is `400 BAD_REQUEST`.
 
-**Response:** `200 OK`
-Returns updated address object (the full merged row)
+**Response:** `200 OK` with the whole address as in 5.2.
+
+**Errors:** `404 NOT_FOUND`: no such address, or one of another customer.
 
 ---
 
@@ -173,17 +179,8 @@ DELETE /api/v1/users/me/addresses/{addressId}
 Authorization: Bearer <token>
 ```
 
-**Response:** `200 OK`
+**Response:** `204 No Content`
 
-```json
-{
-  "data": {
-    "message": "Address deleted successfully"
-  }
-}
-```
+The default address can be deleted too. No other address becomes the default then.
 
-**Notes:**
-
-- Tidak bisa delete default address jika masih ada address lain
-- Set address lain sebagai default terlebih dahulu
+**Errors:** `404 NOT_FOUND`: no such address, or one of another customer.

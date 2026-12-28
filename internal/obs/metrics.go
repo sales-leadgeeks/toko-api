@@ -23,7 +23,7 @@ func NewHTTPMetrics(namespace string, buckets []float64, reg prometheus.Register
 		reg = prometheus.DefaultRegisterer
 	}
 	if len(buckets) == 0 {
-		buckets = []float64{5, 10, 25, 50, 100, 250, 500, 1000, 2500}
+		buckets = []float64{5, 10, 25, 50, 100, 250, 350, 500, 1000, 2500}
 	} else {
 		sort.Float64s(buckets)
 	}

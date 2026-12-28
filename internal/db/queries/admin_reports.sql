@@ -97,6 +97,7 @@ SELECT (SELECT COUNT(*)
        COUNT(o.id) FILTER (WHERE o.status IN ('PAID','PACKED','SHIPPED','OUT_FOR_DELIVERY','DELIVERED') AND (r.order_id IS NULL OR r.amount < o.pricing_total))::bigint AS paid_orders,
        COUNT(o.id) FILTER (WHERE o.status = 'PENDING_PAYMENT')::bigint              AS pending_orders,
        COUNT(o.id) FILTER (WHERE o.status = 'CANCELLED')::bigint                    AS cancelled_orders,
+       COUNT(o.id) FILTER (WHERE o.status = 'EXPIRED')::bigint                      AS expired_orders,
        COUNT(o.id) FILTER (WHERE o.status IN ('PAID','PACKED','SHIPPED','OUT_FOR_DELIVERY','DELIVERED') AND r.amount >= o.pricing_total)::bigint AS refunded_orders,
        COALESCE(SUM(o.pricing_total - COALESCE(r.amount, 0)) FILTER (WHERE o.status IN ('PAID','PACKED','SHIPPED','OUT_FOR_DELIVERY','DELIVERED') AND (r.order_id IS NULL OR r.amount < o.pricing_total)), 0)::bigint AS paid_revenue,
        COALESCE(SUM(r.amount), 0)::bigint                                           AS refunded_amount

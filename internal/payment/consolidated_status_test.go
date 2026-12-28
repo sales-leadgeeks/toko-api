@@ -2,6 +2,7 @@ package payment
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -16,9 +17,18 @@ type statusStubQueries struct {
 	payment    dbgen.Payment
 	paymentErr error
 	order      dbgen.Order
+	reversed   []dbgen.ListReversedPaymentsRow
 }
 
-func (q statusStubQueries) GetLatestPaymentByOrder(context.Context, pgtype.UUID) (dbgen.Payment, error) {
+func (q statusStubQueries) ListCapturedPayments(context.Context, pgtype.UUID) ([]pgtype.UUID, error) {
+	return []pgtype.UUID{q.payment.ID}, nil
+}
+
+func (q statusStubQueries) ListReversedPayments(context.Context, []pgtype.UUID) ([]dbgen.ListReversedPaymentsRow, error) {
+	return q.reversed, nil
+}
+
+func (q statusStubQueries) GetCurrentPaymentByOrder(context.Context, pgtype.UUID) (dbgen.Payment, error) {
 	return q.payment, q.paymentErr
 }
 
@@ -52,11 +62,19 @@ func TestConsolidatedStatusRefundPending(t *testing.T) {
 	}
 }
 
-// The obs package pre-initialises the refund-needed series from its own copy
-// of the reason strings; they must match the reason the webhook reports.
-func TestRefundNeededReasonsMatchObs(t *testing.T) {
-	if len(obs.RefundNeededReasons) != 1 || obs.RefundNeededReasons[0] != refundReasonOrderNotPayable {
-		t.Fatalf("obs.RefundNeededReasons = %v, want [%s]", obs.RefundNeededReasons, refundReasonOrderNotPayable)
+func TestConsolidatedStatusOfAPaymentTakenBack(t *testing.T) {
+	q := statusStubQueries{payment: dbgen.Payment{Status: dbgen.PaymentStatusPAID}, order: dbgen.Order{Status: dbgen.OrderStatusCANCELLED}, reversed: []dbgen.ListReversedPaymentsRow{{}}}
+	got, err := consolidatedStatus(context.Background(), q, pgtype.UUID{Valid: true})
+	if err != nil || got != "REFUNDED" {
+		t.Fatalf("status = %q err=%v", got, err)
+	}
+}
+
+// The reasons are label values of an alerting metric: pin their spelling.
+func TestRefundNeededReasons(t *testing.T) {
+	want := []string{"order_not_payable", "order_cancelled", "refund_failed"}
+	if !slices.Equal(obs.RefundNeededReasons, want) {
+		t.Fatalf("obs.RefundNeededReasons = %v, want %v", obs.RefundNeededReasons, want)
 	}
 }
 

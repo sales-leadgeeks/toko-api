@@ -56,6 +56,9 @@ func (n *Notifier) Notify(ctx context.Context, event dbgen.DomainEvent) error {
 	if n == nil || n.Svc == nil || n.Orders == nil {
 		return nil
 	}
+	if event.Topic == events.TopicCartReminder {
+		return n.remindOfCart(ctx, event)
+	}
 	tmpl, ok := templates[event.Topic]
 	if !ok {
 		return nil
@@ -82,6 +85,19 @@ func (n *Notifier) Notify(ctx context.Context, event dbgen.DomainEvent) error {
 		"topic":   event.Topic,
 	})
 	if _, err := n.Svc.Create(ctx, order.UserID, order.TenantID, event.ID, tmpl.kind, tmpl.title, tmpl.body, data); err != nil {
+		return fmt.Errorf("notifications: create: %w", err)
+	}
+	return nil
+}
+
+// remindOfCart writes the notification of a cart reminder, which names its customer.
+func (n *Notifier) remindOfCart(ctx context.Context, event dbgen.DomainEvent) error {
+	userID, ok := events.UserIDOf(event)
+	if !ok || !event.TenantID.Valid {
+		return nil
+	}
+	data, _ := json.Marshal(map[string]any{"cartId": uuidString(event.AggregateID), "topic": event.Topic})
+	if _, err := n.Svc.Create(ctx, userID, event.TenantID, event.ID, event.Topic, "Keranjang Anda menunggu", "Masih ada barang di keranjang Anda.", data); err != nil {
 		return fmt.Errorf("notifications: create: %w", err)
 	}
 	return nil

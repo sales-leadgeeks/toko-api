@@ -160,45 +160,56 @@ func TestEmitReturnsMarkFailure(t *testing.T) {
 	require.False(t, errors.Is(err, events.ErrPersist))
 }
 
-func TestEmitLoggedSwallowsErrorsAndLogs(t *testing.T) {
+func TestDispatchLoggedLeavesFailuresToTheRelay(t *testing.T) {
 	var buf bytes.Buffer
 	logger := zerolog.New(&buf)
-	ctx := logger.WithContext(context.Background())
-
-	failing := events.Bus{Store: &stubStore{}, Notifiers: []events.Notifier{&captureNotifier{err: errors.New("boom")}}}
-	failing.EmitLogged(ctx, events.TopicOrderPaid, toUUID(uuid.New()), nil)
-	require.Contains(t, buf.String(), `"level":"warn"`)
+	store := &stubStore{}
+	bus := &events.Bus{Store: store, Notifiers: []events.Notifier{&captureNotifier{err: errors.New("boom")}}}
+	bus.DispatchLogged(logger.WithContext(context.Background()), dbgen.DomainEvent{ID: toUUID(uuid.New())}, dbgen.DomainEvent{})
 	require.Contains(t, buf.String(), "outbox relay will retry")
+	require.Len(t, store.failures, 1, "an event that was not recorded is skipped")
 
-	buf.Reset()
-	lost := events.Bus{Store: &stubStore{insertErr: errors.New("db down")}}
-	lost.EmitLogged(ctx, events.TopicOrderPaid, toUUID(uuid.New()), nil)
-	require.Contains(t, buf.String(), `"level":"error"`)
-	require.Contains(t, buf.String(), "not persisted")
+	(*events.Bus)(nil).DispatchLogged(context.Background(), dbgen.DomainEvent{ID: toUUID(uuid.New())})
 }
 
-// ctxCheckingStore fails the insert when its context is already cancelled, like
-// pgx does.
-type ctxCheckingStore struct{ stubStore }
-
-func (s *ctxCheckingStore) InsertDomainEvent(ctx context.Context, arg dbgen.InsertDomainEventParams) (dbgen.DomainEvent, error) {
-	if err := ctx.Err(); err != nil {
-		return dbgen.DomainEvent{}, err
-	}
-	return s.stubStore.InsertDomainEvent(ctx, arg)
+type ctxNotifier struct {
+	err    error
+	tenant string
 }
 
-func TestEmitLoggedIgnoresCallerCancellation(t *testing.T) {
-	store := &ctxCheckingStore{}
-	notifier := &captureNotifier{}
-	bus := events.Bus{Store: store, Notifiers: []events.Notifier{notifier}}
+func (n *ctxNotifier) Notify(ctx context.Context, _ dbgen.DomainEvent) error {
+	n.err = ctx.Err()
+	n.tenant, _ = tenant.FromContext(ctx)
+	return nil
+}
 
+func TestDispatchLoggedOutlivesTheRequest(t *testing.T) {
+	notifier := &ctxNotifier{}
+	bus := &events.Bus{Store: &stubStore{}, Notifiers: []events.Notifier{notifier}}
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // client disconnected right after the business commit
-	bus.EmitLogged(ctx, events.TopicOrderPaid, toUUID(uuid.New()), nil)
+	cancel() // the client disconnected right after the commit
+	store := uuid.New()
+	bus.DispatchLogged(ctx, dbgen.DomainEvent{ID: toUUID(uuid.New()), TenantID: toUUID(store)})
+	require.NoError(t, notifier.err)
+	require.Equal(t, store.String(), notifier.tenant, "dispatched under the event's store")
+}
 
-	require.Len(t, notifier.events, 1)
-	require.Len(t, store.marked, 1)
+func TestRecordUsesTheCallersTransaction(t *testing.T) {
+	own, caller := &stubStore{}, &stubStore{}
+	notifier := &captureNotifier{}
+	bus := &events.Bus{Store: own, Notifiers: []events.Notifier{notifier}}
+	store := toUUID(uuid.New())
+	_, err := bus.Record(context.Background(), caller, store, events.TopicOrderPaid, toUUID(uuid.New()), map[string]any{"a": 1})
+	require.NoError(t, err)
+	require.Equal(t, events.TopicOrderPaid, caller.lastParams.Topic)
+	require.Equal(t, store, caller.lastParams.TenantID)
+	require.Empty(t, own.lastParams.Topic)
+	require.Empty(t, notifier.events, "not before the commit")
+
+	_, err = bus.Record(context.Background(), &stubStore{insertErr: errors.New("db down")}, store, events.TopicOrderPaid, toUUID(uuid.New()), nil)
+	require.ErrorIs(t, err, events.ErrPersist, "the caller's transaction must fail")
+	_, err = (*events.Bus)(nil).Record(context.Background(), nil, store, events.TopicOrderPaid, toUUID(uuid.New()), nil)
+	require.NoError(t, err)
 }
 
 func TestOrderIDForShipmentTopicUsesPayload(t *testing.T) {
@@ -243,7 +254,9 @@ func TestRelayTopicsExcludeAlertTopics(t *testing.T) {
 	require.NotContains(t, topics, events.TopicAlertPriceDrop)
 	require.Contains(t, topics, events.TopicOrderPaid)
 	require.Contains(t, topics, events.TopicProductStockChanged)
-	require.Len(t, topics, len(events.DefaultTopics())-2+3)
+	require.Contains(t, topics, events.TopicPaymentLate)
+	require.Contains(t, topics, events.TopicPaymentProofUnreviewed)
+	require.Len(t, topics, len(events.DefaultTopics())-2+5)
 }
 
 func TestEmitForTenantStampsTenant(t *testing.T) {

@@ -150,7 +150,8 @@ func newIntentLockFixture(t *testing.T) *intentLockFixture {
 
 	tenantID, orderID := pgUUID(), pgUUID()
 	db := &intentDB{order: dbgen.Order{
-		ID: orderID, TenantID: tenantID, UserID: pgUUID(),
+		CreatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		ID:        orderID, TenantID: tenantID, UserID: pgUUID(),
 		Status: dbgen.OrderStatusPENDINGPAYMENT, PricingTotal: 150000,
 	}}
 	provider := &countingProvider{}

@@ -34,7 +34,7 @@ type reportsQuerier interface {
 }
 
 // ReportsHandler serves the tenant-scoped admin reports under
-// /api/v1/admin/reports (JSON, or CSV with format=csv). The revenue rule and
+// /api/v1/admin/reports (JSON, or a file with format=csv or format=pdf). The revenue rule and
 // field definitions are documented in docs/contracts/analytics.md.
 type ReportsHandler struct {
 	Q   reportsQuerier
@@ -96,8 +96,7 @@ func (h *ReportsHandler) reportContext(w http.ResponseWriter, r *http.Request) (
 			common.JSONError(w, http.StatusBadRequest, "TENANT_REQUIRED", "tenant is required", nil)
 			return pgtype.UUID{}, nil, false
 		}
-		zerolog.Ctx(ctx).Error().Err(err).Msg("load tenant timezone")
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load tenant", nil)
+		common.WriteError(w, r, err, "load tenant")
 		return pgtype.UUID{}, nil, false
 	}
 	loc, ok := tenant.Location(name)
@@ -108,32 +107,38 @@ func (h *ReportsHandler) reportContext(w http.ResponseWriter, r *http.Request) (
 }
 
 // scope resolves tenant, timezone, range and output format for a report.
-func (h *ReportsHandler) scope(w http.ResponseWriter, r *http.Request) (reportScope, bool, bool) {
-	csvOut, err := reportFormat(r)
+func (h *ReportsHandler) scope(w http.ResponseWriter, r *http.Request) (reportScope, string, bool) {
+	format, err := reportFormat(r)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
-		return reportScope{}, false, false
+		common.WriteError(w, r, err, "read report format")
+		return reportScope{}, "", false
 	}
 	tenantID, loc, ok := h.reportContext(w, r)
 	if !ok {
-		return reportScope{}, false, false
+		return reportScope{}, "", false
 	}
 	from, to, err := parseReportRange(r, h.now(), loc)
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
-		return reportScope{}, false, false
+		common.WriteError(w, r, err, "read report range")
+		return reportScope{}, "", false
 	}
-	return reportScope{tenantID: tenantID, loc: loc, from: from, to: to}, csvOut, true
+	return reportScope{tenantID: tenantID, loc: loc, from: from, to: to}, format, true
 }
 
-func reportFormat(r *http.Request) (bool, error) {
-	switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format"))) {
-	case "", "json":
-		return false, nil
-	case "csv":
-		return true, nil
+const (
+	formatJSON = "json"
+	formatCSV  = "csv"
+	formatPDF  = "pdf"
+)
+
+func reportFormat(r *http.Request) (string, error) {
+	switch format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format"))); format {
+	case "":
+		return formatJSON, nil
+	case formatJSON, formatCSV, formatPDF:
+		return format, nil
 	default:
-		return false, errors.New("format must be json or csv")
+		return "", common.ErrBadRequest("format must be json, csv or pdf")
 	}
 }
 
@@ -147,11 +152,11 @@ func parseReportRange(r *http.Request, now time.Time, loc *time.Location) (time.
 	q := r.URL.Query()
 	from, hasFrom, err := parseReportTime(q.Get("from"), loc)
 	if err != nil {
-		return time.Time{}, time.Time{}, errors.New("invalid from: use RFC3339 or YYYY-MM-DD")
+		return time.Time{}, time.Time{}, common.ErrBadRequest("invalid from: use RFC3339 or YYYY-MM-DD")
 	}
 	to, hasTo, err := parseReportTime(q.Get("to"), loc)
 	if err != nil {
-		return time.Time{}, time.Time{}, errors.New("invalid to: use RFC3339 or YYYY-MM-DD")
+		return time.Time{}, time.Time{}, common.ErrBadRequest("invalid to: use RFC3339 or YYYY-MM-DD")
 	}
 	if !hasTo {
 		local := now.In(loc)
@@ -161,10 +166,10 @@ func parseReportRange(r *http.Request, now time.Time, loc *time.Location) (time.
 		from = to.In(loc).AddDate(0, 0, -reportDefaultDays)
 	}
 	if !from.Before(to) {
-		return time.Time{}, time.Time{}, errors.New("from must be before to")
+		return time.Time{}, time.Time{}, common.ErrBadRequest("from must be before to")
 	}
 	if to.Sub(from) > reportMaxDays*24*time.Hour {
-		return time.Time{}, time.Time{}, errors.New("range must not exceed 366 days")
+		return time.Time{}, time.Time{}, common.ErrBadRequest("range must not exceed 366 days")
 	}
 	return from, to, nil
 }
@@ -190,11 +195,6 @@ func ratio(num, den int64) float64 {
 		return 0
 	}
 	return math.Round(float64(num)/float64(den)*10000) / 10000
-}
-
-func reportQueryFailed(ctx context.Context, w http.ResponseWriter, report string, err error) {
-	zerolog.Ctx(ctx).Error().Err(err).Str("report", report).Msg("admin report query failed")
-	common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load report", nil)
 }
 
 type categoryReportRowDTO struct {
@@ -238,18 +238,22 @@ func buildCategoryReport(s reportScope, rows []dbgen.AdminReportSalesByCategoryR
 
 // SalesByCategory handles GET /api/v1/admin/reports/sales-by-category.
 func (h *ReportsHandler) SalesByCategory(w http.ResponseWriter, r *http.Request) {
-	s, csvOut, ok := h.scope(w, r)
+	s, format, ok := h.scope(w, r)
 	if !ok {
 		return
 	}
 	rows, err := h.Q.AdminReportSalesByCategory(r.Context(), dbgen.AdminReportSalesByCategoryParams{TenantID: s.tenantID, StartAt: s.start(), EndAt: s.end()})
 	if err != nil {
-		reportQueryFailed(r.Context(), w, "sales-by-category", err)
+		common.WriteError(w, r, err, "load sales-by-category report")
 		return
 	}
 	report := buildCategoryReport(s, rows)
-	if csvOut {
+	switch format {
+	case formatCSV:
 		writeCategoryCSV(r.Context(), w, s, report)
+		return
+	case formatPDF:
+		h.writePDF(w, r, s, categoryPDF(report))
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": report})
@@ -290,13 +294,22 @@ func (h *ReportsHandler) SalesByProduct(w http.ResponseWriter, r *http.Request) 
 		}
 		categoryID = parsed
 	}
-	s, csvOut, ok := h.scope(w, r)
+	s, format, ok := h.scope(w, r)
 	if !ok {
 		return
 	}
 	ctx := r.Context()
-	if csvOut {
-		h.writeProductCSV(ctx, w, s, categoryID)
+	switch format {
+	case formatCSV:
+		h.writeProductCSV(w, r, s, categoryID)
+		return
+	case formatPDF:
+		report, err := h.productPDF(r, s, categoryID)
+		if err != nil {
+			common.WriteError(w, r, err, "load sales-by-product report")
+			return
+		}
+		h.writePDF(w, r, s, report)
 		return
 	}
 	page, limit, offset := parseListQuery(r)
@@ -304,7 +317,7 @@ func (h *ReportsHandler) SalesByProduct(w http.ResponseWriter, r *http.Request) 
 		TenantID: s.tenantID, StartAt: s.start(), EndAt: s.end(), CategoryID: categoryID,
 	})
 	if err != nil {
-		reportQueryFailed(ctx, w, "sales-by-product", err)
+		common.WriteError(w, r, err, "load sales-by-product report")
 		return
 	}
 	rows, err := h.Q.AdminReportSalesByProduct(ctx, dbgen.AdminReportSalesByProductParams{
@@ -312,7 +325,7 @@ func (h *ReportsHandler) SalesByProduct(w http.ResponseWriter, r *http.Request) 
 		OffsetValue: int32(offset), LimitValue: int32(limit),
 	})
 	if err != nil {
-		reportQueryFailed(ctx, w, "sales-by-product", err)
+		common.WriteError(w, r, err, "load sales-by-product report")
 		return
 	}
 	data := make([]productReportRowDTO, 0, len(rows))
@@ -335,6 +348,7 @@ type conversionReportDTO struct {
 	PaidOrders       int64   `json:"paidOrders"`
 	PendingOrders    int64   `json:"pendingOrders"`
 	CancelledOrders  int64   `json:"cancelledOrders"`
+	ExpiredOrders    int64   `json:"expiredOrders"`
 	RefundedOrders   int64   `json:"refundedOrders"`
 	PaidRevenue      int64   `json:"paidRevenue"`
 	RefundedAmount   int64   `json:"refundedAmount"`
@@ -353,6 +367,7 @@ func buildConversionReport(s reportScope, row dbgen.AdminReportConversionRow) co
 		PaidOrders:       row.PaidOrders,
 		PendingOrders:    row.PendingOrders,
 		CancelledOrders:  row.CancelledOrders,
+		ExpiredOrders:    row.ExpiredOrders,
 		RefundedOrders:   row.RefundedOrders,
 		PaidRevenue:      row.PaidRevenue,
 		RefundedAmount:   row.RefundedAmount,
@@ -364,18 +379,22 @@ func buildConversionReport(s reportScope, row dbgen.AdminReportConversionRow) co
 
 // Conversion handles GET /api/v1/admin/reports/conversion.
 func (h *ReportsHandler) Conversion(w http.ResponseWriter, r *http.Request) {
-	s, csvOut, ok := h.scope(w, r)
+	s, format, ok := h.scope(w, r)
 	if !ok {
 		return
 	}
 	row, err := h.Q.AdminReportConversion(r.Context(), dbgen.AdminReportConversionParams{TenantID: s.tenantID, StartAt: s.start(), EndAt: s.end()})
 	if err != nil {
-		reportQueryFailed(r.Context(), w, "conversion", err)
+		common.WriteError(w, r, err, "load conversion report")
 		return
 	}
 	report := buildConversionReport(s, row)
-	if csvOut {
+	switch format {
+	case formatCSV:
 		writeConversionCSV(r.Context(), w, s, report)
+		return
+	case formatPDF:
+		h.writePDF(w, r, s, conversionPDF(report))
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": report})
@@ -445,24 +464,29 @@ func buildCustomersReport(s reportScope, sum dbgen.AdminReportCustomersSummaryRo
 
 // Customers handles GET /api/v1/admin/reports/customers.
 func (h *ReportsHandler) Customers(w http.ResponseWriter, r *http.Request) {
-	s, csvOut, ok := h.scope(w, r)
+	s, format, ok := h.scope(w, r)
 	if !ok {
 		return
 	}
 	ctx := r.Context()
 	daily, err := h.Q.AdminReportCustomersDaily(ctx, dbgen.AdminReportCustomersDailyParams{Tz: s.loc.String(), TenantID: s.tenantID, StartAt: s.start(), EndAt: s.end()})
 	if err != nil {
-		reportQueryFailed(ctx, w, "customers", err)
+		common.WriteError(w, r, err, "load customers report")
 		return
 	}
-	if csvOut {
+	if format == formatCSV {
 		writeCustomersCSV(ctx, w, s, daily)
 		return
 	}
 	sum, err := h.Q.AdminReportCustomersSummary(ctx, dbgen.AdminReportCustomersSummaryParams{TenantID: s.tenantID, StartAt: s.start(), EndAt: s.end()})
 	if err != nil {
-		reportQueryFailed(ctx, w, "customers", err)
+		common.WriteError(w, r, err, "load customers report")
 		return
 	}
-	common.JSON(w, http.StatusOK, map[string]any{"data": buildCustomersReport(s, sum, daily)})
+	report := buildCustomersReport(s, sum, daily)
+	if format == formatPDF {
+		h.writePDF(w, r, s, customersPDF(report))
+		return
+	}
+	common.JSON(w, http.StatusOK, map[string]any{"data": report})
 }

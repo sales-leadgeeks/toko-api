@@ -83,40 +83,6 @@ func (q *Queries) CreateInventoryReservation(ctx context.Context, arg CreateInve
 	return i, err
 }
 
-const decrementVariantStock = `-- name: DecrementVariantStock :exec
-UPDATE product_variants
-SET stock = GREATEST(0, stock - $1)
-WHERE id = $2
-`
-
-type DecrementVariantStockParams struct {
-	Qty int32       `json:"qty"`
-	ID  pgtype.UUID `json:"id"`
-}
-
-func (q *Queries) DecrementVariantStock(ctx context.Context, arg DecrementVariantStockParams) error {
-	_, err := q.db.Exec(ctx, decrementVariantStock, arg.Qty, arg.ID)
-	return err
-}
-
-const incrementVoucherUsageByCode = `-- name: IncrementVoucherUsageByCode :exec
-UPDATE vouchers
-SET used_count = used_count + 1
-WHERE tenant_id = $1
-  AND code = $2
-  AND (usage_limit IS NULL OR used_count < usage_limit)
-`
-
-type IncrementVoucherUsageByCodeParams struct {
-	TenantID pgtype.UUID `json:"tenant_id"`
-	Code     string      `json:"code"`
-}
-
-func (q *Queries) IncrementVoucherUsageByCode(ctx context.Context, arg IncrementVoucherUsageByCodeParams) error {
-	_, err := q.db.Exec(ctx, incrementVoucherUsageByCode, arg.TenantID, arg.Code)
-	return err
-}
-
 const listExpiredUnpaidOrderCandidates = `-- name: ListExpiredUnpaidOrderCandidates :many
 SELECT o.id
 FROM orders o
@@ -602,8 +568,6 @@ type ReserveVariantStockParams struct {
 	ID  pgtype.UUID `json:"id"`
 }
 
-// Reserve stock at order creation. The predicate makes concurrent checkouts
-// fail instead of silently overselling the last units.
 func (q *Queries) ReserveVariantStock(ctx context.Context, arg ReserveVariantStockParams) (pgtype.UUID, error) {
 	row := q.db.QueryRow(ctx, reserveVariantStock, arg.Qty, arg.ID)
 	var id pgtype.UUID

@@ -25,10 +25,6 @@ type stubStore struct {
 	callOrder []string
 }
 
-func (s *stubStore) GetPushSubscription(context.Context, dbgen.GetPushSubscriptionParams) (dbgen.PushSubscription, error) {
-	return dbgen.PushSubscription{}, pgx.ErrNoRows
-}
-
 func (s *stubStore) GetPushSubscriptionsByUser(_ context.Context, userID pgtype.UUID) ([]dbgen.PushSubscription, error) {
 	if s.listErr != nil {
 		return nil, s.listErr
@@ -68,7 +64,10 @@ func (s *stubStore) GetPushPreferences(context.Context, pgtype.UUID) (dbgen.Push
 }
 
 func (s *stubStore) UpsertPushPreferences(_ context.Context, arg dbgen.UpsertPushPreferencesParams) (dbgen.PushPreference, error) {
-	return dbgen.PushPreference{UserID: arg.UserID, Enabled: arg.Enabled, OrderUpdates: arg.OrderUpdates, PromoUpdates: arg.PromoUpdates, StockUpdates: arg.StockUpdates}, nil
+	kept := func(choice pgtype.Bool) bool { return !choice.Valid || choice.Bool }
+	return dbgen.PushPreference{
+		UserID: arg.UserID, Enabled: kept(arg.Enabled), OrderUpdates: kept(arg.OrderUpdates), PromoUpdates: kept(arg.PromoUpdates), StockUpdates: kept(arg.StockUpdates),
+	}, nil
 }
 
 func (s *stubStore) TrimPushSubscriptions(_ context.Context, arg dbgen.TrimPushSubscriptionsParams) error {

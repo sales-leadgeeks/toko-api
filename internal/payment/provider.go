@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 )
 
 // IntentRequest captures the information required to open a payment intent with a provider.
 type IntentRequest struct {
-	OrderID         string
+	OrderID string
+	// Reference is a new id for a further payment of an order, for a provider that takes
+	// each id once.
+	Reference       string `json:",omitempty"`
 	Amount          int64
 	Channel         string
 	ExpiresAtSec    int
@@ -22,7 +26,9 @@ type IntentRequest struct {
 
 // IntentResponse represents the minimal information returned by a provider when creating an intent.
 type IntentResponse struct {
-	Provider    string
+	Provider string
+	// Reference is IntentRequest.Reference when the provider knows the payment by it.
+	Reference   string `json:",omitempty"`
 	Token       string
 	RedirectURL string
 	ExpiresAt   int64
@@ -36,8 +42,23 @@ type IntentResponse struct {
 
 // WebhookVerifyResult contains the normalised data extracted from a webhook notification after signature verification.
 type WebhookVerifyResult struct {
-	Valid           bool
-	OrderID         string
+	Valid   bool
+	OrderID string
+	// PaymentRef is the provider's id of the payment the callback is about, as
+	// stored in payments.intent_token. When set, the callback applies to exactly
+	// that payment of the order; when empty, to the order's latest payment.
+	PaymentRef string
+	// Reference is payments.provider_reference of the payment, if it has one.
+	Reference string
+	// UnderReview: the provider has the money but has not decided to take it yet.
+	UnderReview bool
+	// Denied: a card was refused. For a payment that is paid it is about an earlier try.
+	Denied bool
+	// Chargeback: the bank of the customer took the money, or a part of it, back.
+	Chargeback bool
+	// TransactionID is the provider's id of one try to pay. A payment can have several.
+	TransactionID string
+	// Amount is 0 when the callback has no amount in whole rupiah.
 	Amount          int64
 	Status          string
 	ProviderPayload []byte
@@ -55,7 +76,7 @@ type Provider interface {
 // retry of the same attempt can never move money twice. Callers must send a
 // byte-identical request (same amount, reason) when they retry with the same key.
 type RefundRequest struct {
-	OrderID    string
+	OrderID    string // the id at the provider: payments.provider_reference, or that of the order
 	PaymentRef string // provider token stored on the payment (e.g. Xendit invoice id)
 	RefundKey  string
 	Amount     int64
@@ -111,6 +132,15 @@ func RefundErrorCode(err error) string {
 		return re.Code
 	}
 	return ""
+}
+
+// wholeAmount returns f as whole rupiah, or 0 when it has a fraction or does
+// not fit exactly in a float64.
+func wholeAmount(f float64) int64 {
+	if f != math.Trunc(f) || math.Abs(f) >= 1<<53 {
+		return 0
+	}
+	return int64(f)
 }
 
 func validateRefundRequest(req RefundRequest) error {

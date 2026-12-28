@@ -92,13 +92,6 @@ func optionalInt64(value *int64) pgtype.Int8 {
 	return pgtype.Int8{Int64: *value, Valid: true}
 }
 
-func optionalInt32(value *int32) pgtype.Int4 {
-	if value == nil {
-		return pgtype.Int4{}
-	}
-	return pgtype.Int4{Int32: *value, Valid: true}
-}
-
 func optionalBool(value *bool) pgtype.Bool {
 	if value == nil {
 		return pgtype.Bool{}
@@ -222,7 +215,7 @@ func queryTime(r *http.Request, key string) (pgtype.Timestamptz, error) {
 			return pgtype.Timestamptz{Time: parsed, Valid: true}, nil
 		}
 	}
-	return pgtype.Timestamptz{}, errors.New("invalid date: " + key)
+	return pgtype.Timestamptz{}, common.ErrBadRequest("invalid date: " + key)
 }
 
 func writePaginated(w http.ResponseWriter, data any, page, limit int, total int64) {

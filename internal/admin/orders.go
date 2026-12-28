@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/noah-isme/backend-toko/internal/common"
@@ -36,18 +38,20 @@ type orderSummaryDTO struct {
 	CustomerEmail *string `json:"customerEmail,omitempty"`
 	Status        string  `json:"status"`
 	PaymentStatus string  `json:"paymentStatus"`
-	Currency      string  `json:"currency"`
-	Total         int64   `json:"total"`
-	Subtotal      int64   `json:"subtotal"`
-	Discount      int64   `json:"discount"`
-	Tax           int64   `json:"tax"`
-	Shipping      int64   `json:"shipping"`
-	VoucherCode   *string `json:"voucherCode,omitempty"`
-	ItemsCount    int32   `json:"itemsCount"`
-	Courier       *string `json:"courier,omitempty"`
-	Tracking      *string `json:"trackingNumber,omitempty"`
-	CreatedAt     string  `json:"createdAt"`
-	UpdatedAt     string  `json:"updatedAt"`
+	// PaymentReversed: the provider took the payment back, so nothing may be sent.
+	PaymentReversed bool    `json:"paymentReversed"`
+	Currency        string  `json:"currency"`
+	Total           int64   `json:"total"`
+	Subtotal        int64   `json:"subtotal"`
+	Discount        int64   `json:"discount"`
+	Tax             int64   `json:"tax"`
+	Shipping        int64   `json:"shipping"`
+	VoucherCode     *string `json:"voucherCode,omitempty"`
+	ItemsCount      int32   `json:"itemsCount"`
+	Courier         *string `json:"courier,omitempty"`
+	Tracking        *string `json:"trackingNumber,omitempty"`
+	CreatedAt       string  `json:"createdAt"`
+	UpdatedAt       string  `json:"updatedAt"`
 }
 
 type orderItemDTO struct {
@@ -83,12 +87,12 @@ func (h *OrdersHandler) ListOrders(w http.ResponseWriter, r *http.Request) {
 	}
 	startAt, err := queryTime(r, "startDate")
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read date filter")
 		return
 	}
 	endAt, err := queryTime(r, "endDate")
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read date filter")
 		return
 	}
 	search := queryText(r, "search")
@@ -103,7 +107,7 @@ func (h *OrdersHandler) ListOrders(w http.ResponseWriter, r *http.Request) {
 		EndAt:    endAt,
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to count orders", nil)
+		common.WriteError(w, r, err, "count orders")
 		return
 	}
 	rows, err := h.Q.AdminListOrders(ctx, dbgen.AdminListOrdersParams{
@@ -116,31 +120,41 @@ func (h *OrdersHandler) ListOrders(w http.ResponseWriter, r *http.Request) {
 		LimitValue:  int32(limit),
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to list orders", nil)
+		common.WriteError(w, r, err, "list orders")
+		return
+	}
+	ids := make([]pgtype.UUID, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	reversed, err := h.Q.ListReversedOrders(ctx, ids)
+	if err != nil {
+		common.WriteError(w, r, err, "look for payments that were taken back")
 		return
 	}
 	items := make([]orderSummaryDTO, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, orderSummaryDTO{
-			ID:            uuidString(row.ID),
-			OrderNumber:   nullableString(row.OrderNumber),
-			UserID:        nullableUUID(row.UserID),
-			CustomerName:  nullableString(row.CustomerName),
-			CustomerEmail: nullableString(row.CustomerEmail),
-			Status:        string(row.Status),
-			PaymentStatus: row.PaymentStatus,
-			Currency:      row.Currency,
-			Total:         row.PricingTotal,
-			Subtotal:      row.PricingSubtotal,
-			Discount:      row.PricingDiscount,
-			Tax:           row.PricingTax,
-			Shipping:      row.PricingShipping,
-			VoucherCode:   nullableString(row.AppliedVoucherCode),
-			ItemsCount:    row.ItemsCount,
-			Courier:       nullableString(row.Courier),
-			Tracking:      nullableString(row.TrackingNumber),
-			CreatedAt:     timestamp(row.CreatedAt).UTC().Format(timeLayout),
-			UpdatedAt:     timestamp(row.UpdatedAt).UTC().Format(timeLayout),
+			ID:              uuidString(row.ID),
+			OrderNumber:     nullableString(row.OrderNumber),
+			UserID:          nullableUUID(row.UserID),
+			CustomerName:    nullableString(row.CustomerName),
+			CustomerEmail:   nullableString(row.CustomerEmail),
+			Status:          string(row.Status),
+			PaymentStatus:   row.PaymentStatus,
+			PaymentReversed: slices.Contains(reversed, row.ID),
+			Currency:        row.Currency,
+			Total:           row.PricingTotal,
+			Subtotal:        row.PricingSubtotal,
+			Discount:        row.PricingDiscount,
+			Tax:             row.PricingTax,
+			Shipping:        row.PricingShipping,
+			VoucherCode:     nullableString(row.AppliedVoucherCode),
+			ItemsCount:      row.ItemsCount,
+			Courier:         nullableString(row.Courier),
+			Tracking:        nullableString(row.TrackingNumber),
+			CreatedAt:       timestamp(row.CreatedAt).UTC().Format(timeLayout),
+			UpdatedAt:       timestamp(row.UpdatedAt).UTC().Format(timeLayout),
 		})
 	}
 	writePaginated(w, items, page, limit, total)
@@ -164,35 +178,41 @@ func (h *OrdersHandler) GetOrder(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "order not found", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load order", nil)
+		common.WriteError(w, r, err, "load order")
 		return
 	}
 	orderItems, err := h.Q.ListOrderItemsByOrder(ctx, id)
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load order items", nil)
+		common.WriteError(w, r, err, "load order items")
+		return
+	}
+	reversed, err := h.Q.ListReversedOrders(ctx, []pgtype.UUID{id})
+	if err != nil {
+		common.WriteError(w, r, err, "look for a payment that was taken back")
 		return
 	}
 	detail := orderDetailDTO{
 		orderSummaryDTO: orderSummaryDTO{
-			ID:            uuidString(row.ID),
-			OrderNumber:   nullableString(row.OrderNumber),
-			UserID:        nullableUUID(row.UserID),
-			CustomerName:  nullableString(row.CustomerName),
-			CustomerEmail: nullableString(row.CustomerEmail),
-			Status:        string(row.Status),
-			PaymentStatus: row.PaymentStatus,
-			Currency:      row.Currency,
-			Total:         row.PricingTotal,
-			Subtotal:      row.PricingSubtotal,
-			Discount:      row.PricingDiscount,
-			Tax:           row.PricingTax,
-			Shipping:      row.PricingShipping,
-			VoucherCode:   nullableString(row.AppliedVoucherCode),
-			ItemsCount:    row.ItemsCount,
-			Courier:       nullableString(row.Courier),
-			Tracking:      nullableString(row.TrackingNumber),
-			CreatedAt:     timestamp(row.CreatedAt).UTC().Format(timeLayout),
-			UpdatedAt:     timestamp(row.UpdatedAt).UTC().Format(timeLayout),
+			ID:              uuidString(row.ID),
+			OrderNumber:     nullableString(row.OrderNumber),
+			UserID:          nullableUUID(row.UserID),
+			CustomerName:    nullableString(row.CustomerName),
+			CustomerEmail:   nullableString(row.CustomerEmail),
+			Status:          string(row.Status),
+			PaymentStatus:   row.PaymentStatus,
+			PaymentReversed: len(reversed) > 0,
+			Currency:        row.Currency,
+			Total:           row.PricingTotal,
+			Subtotal:        row.PricingSubtotal,
+			Discount:        row.PricingDiscount,
+			Tax:             row.PricingTax,
+			Shipping:        row.PricingShipping,
+			VoucherCode:     nullableString(row.AppliedVoucherCode),
+			ItemsCount:      row.ItemsCount,
+			Courier:         nullableString(row.Courier),
+			Tracking:        nullableString(row.TrackingNumber),
+			CreatedAt:       timestamp(row.CreatedAt).UTC().Format(timeLayout),
+			UpdatedAt:       timestamp(row.UpdatedAt).UTC().Format(timeLayout),
 		},
 		ShippingAddress: rawJSON(row.ShippingAddress),
 		ShippingOption:  rawJSON(row.ShippingOption),
@@ -238,17 +258,17 @@ func (h *OrdersHandler) OrderStats(w http.ResponseWriter, r *http.Request) {
 	}
 	startAt, err := queryTime(r, "startDate")
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read date filter")
 		return
 	}
 	endAt, err := queryTime(r, "endDate")
 	if err != nil {
-		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		common.WriteError(w, r, err, "read date filter")
 		return
 	}
 	stats, err := h.Q.AdminOrderStats(r.Context(), dbgen.AdminOrderStatsParams{TenantID: tenantIDFromContext(r.Context()), StartAt: startAt, EndAt: endAt})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load order stats", nil)
+		common.WriteError(w, r, err, "load order stats")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": orderStatsDTO{
@@ -304,7 +324,7 @@ func (h *OrdersHandler) ListVouchers(w http.ResponseWriter, r *http.Request) {
 	tenantID := tenantIDFromContext(ctx)
 	total, err := h.Q.AdminCountVouchers(ctx, dbgen.AdminCountVouchersParams{TenantID: tenantID, Search: search, Kind: kind})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to count vouchers", nil)
+		common.WriteError(w, r, err, "count vouchers")
 		return
 	}
 	rows, err := h.Q.AdminListVouchers(ctx, dbgen.AdminListVouchersParams{
@@ -315,7 +335,7 @@ func (h *OrdersHandler) ListVouchers(w http.ResponseWriter, r *http.Request) {
 		LimitValue:  int32(limit),
 	})
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to list vouchers", nil)
+		common.WriteError(w, r, err, "list vouchers")
 		return
 	}
 	items := make([]voucherDTO, 0, len(rows))
@@ -358,7 +378,7 @@ func (h *OrdersHandler) VoucherStats(w http.ResponseWriter, r *http.Request) {
 	}
 	stats, err := h.Q.AdminVoucherStats(r.Context(), tenantIDFromContext(r.Context()))
 	if err != nil {
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to load voucher stats", nil)
+		common.WriteError(w, r, err, "load voucher stats")
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": voucherStatsDTO{
@@ -374,7 +394,7 @@ func (h *OrdersHandler) DeleteVoucher(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "admin queries not configured", nil)
 		return
 	}
-	code := strings.ToUpper(strings.TrimSpace(chi.URLParam(r, "code")))
+	code := strings.TrimSpace(chi.URLParam(r, "code"))
 	if code == "" {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "voucher code is required", nil)
 		return
@@ -385,11 +405,19 @@ func (h *OrdersHandler) DeleteVoucher(w http.ResponseWriter, r *http.Request) {
 			common.JSONError(w, http.StatusConflict, "CONFLICT", "voucher has been used and cannot be deleted", nil)
 			return
 		}
-		common.JSONError(w, http.StatusInternalServerError, "INTERNAL", "failed to delete voucher", nil)
+		common.WriteError(w, r, err, "delete voucher")
 		return
 	}
 	if affected == 0 {
-		common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "voucher not found", nil)
+		used, err := h.Q.AdminVoucherExists(r.Context(), dbgen.AdminVoucherExistsParams{Code: code, TenantID: tenantIDFromContext(r.Context())})
+		switch {
+		case err != nil:
+			common.WriteError(w, r, err, "look for the voucher")
+		case used:
+			common.JSONError(w, http.StatusConflict, "CONFLICT", "voucher has been used and cannot be deleted", nil)
+		default:
+			common.JSONError(w, http.StatusNotFound, "NOT_FOUND", "voucher not found", nil)
+		}
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

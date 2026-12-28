@@ -124,3 +124,26 @@ SELECT user_id, first_at FROM first_orders;
 		t.Fatal("expected a tenant-scoped CTE admin query to pass")
 	}
 }
+
+func TestCheckFileScopesCustomerRowsToTheStore(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sql string
+		ok  bool
+	}{
+		"orders of a customer":            {`SELECT id FROM orders WHERE user_id = $1;`, false},
+		"orders of a customer in a store": {`SELECT id FROM orders WHERE user_id = sqlc.arg(user_id) AND tenant_id = sqlc.arg(tenant_id);`, true},
+		"change by customer":              {`UPDATE notifications SET read_at = now() WHERE user_id = $1;`, false},
+		"account data":                    {`SELECT id FROM addresses WHERE user_id = $1;`, true},
+		"joined":                          {`SELECT p.id FROM products p JOIN favorites f ON f.product_id = p.id WHERE f.user_id = $1;`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ok, err := checkFile(writeQueryFile(t, "orders.sql", "-- name: Q :many\n"+tc.sql+"\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok != tc.ok {
+				t.Fatalf("ok = %v, want %v", ok, tc.ok)
+			}
+		})
+	}
+}

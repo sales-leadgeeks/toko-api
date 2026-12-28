@@ -89,6 +89,7 @@ func newITest(t *testing.T) *itest {
 			next.ServeHTTP(w, req)
 		})
 	})
+	r.Get("/flash-sales", h.Public)
 	r.Get("/admin/flash-sales", h.AdminList)
 	r.Post("/admin/flash-sales", h.AdminCreate)
 	r.Get("/admin/flash-sales/{id}", h.AdminGet)
@@ -716,4 +717,25 @@ func TestIntegrationAdminItemlessCampaign(t *testing.T) {
 		require.Equal(t, "ENDED", r.data()["status"])
 		require.Empty(t, r.items())
 	})
+}
+
+// A sale without a quota sells what the shop has; one with a quota what is left of it.
+func TestIntegrationSaleShowsWhatIsLeft(t *testing.T) {
+	e := newITest(t)
+	id, items := e.seedCampaign(e.tenA, e.products[0], e.products[1], e.products[2])
+	e.exec(`INSERT INTO product_variants(product_id,price,stock) VALUES ($1,1000,4),($1,1000,3),($2,1000,9)`, items[0].ProductID, items[1].ProductID)
+	e.exec(`UPDATE flash_sale_items SET stock_limit=5, sold_count=2 WHERE id=$1`, items[1].ID)
+	want := map[string]float64{items[0].ID: 7, items[1].ID: 3, items[2].ID: 0}
+	check := func(name string, res resp, campaign func(data any) map[string]any) {
+		got := map[string]float64{}
+		for _, item := range campaign(res.Body["data"])["items"].([]any) {
+			item := item.(map[string]any)
+			got[item["id"].(string)] = item["stock"].(float64)
+		}
+		require.Equal(t, want, got, name)
+	}
+	first := func(data any) map[string]any { return data.([]any)[0].(map[string]any) }
+	check("storefront", e.do(http.MethodGet, "/flash-sales", e.tenA, nil), first)
+	check("admin list", e.do(http.MethodGet, "/admin/flash-sales", e.tenA, nil), first)
+	check("admin", e.get(id, e.tenA), func(data any) map[string]any { return data.(map[string]any) })
 }

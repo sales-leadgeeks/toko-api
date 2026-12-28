@@ -1,0 +1,23 @@
+# Secret scanning (.github/workflows/security.yml). The default rules apply; the
+# entries below are values that look like keys and are none. Add a value here only
+# when it is public by nature, and say why.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Idempotency-Key examples: a random id per request, not a credential"
+regexTarget = "match"
+regexes = ['''(?i)^Idempotency-Key: [0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$''']
+
+[[allowlists]]
+description = "Exact values"
+regexes = [
+  # Browser subscription keys from the documentation of the Push API.
+  '''^tBHItJI5svbpez7KI4CCXg$''',
+  # Key of the RFC 6238 test vectors (base32 of "12345678901234567890").
+  '''^GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ$''',
+  # Name of the encryption scheme, in a comment.
+  '''^aes128gcm-encrypted$''',
+  # Name of the setting on the line after PUSH_VAPID_PRIVATE_KEY in a test, which makes its key anew.
+  '''^RECOMMENDATIONS_V2_ENABLED$''',
+]

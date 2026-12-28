@@ -40,24 +40,20 @@ func (c *Cache) key(parts ...string) string {
 	return strings.Join(sanitized, ":")
 }
 
-// ProductListKey returns the cache key for the default product listing payload.
-func (c *Cache) ProductListKey() string {
-	return c.key("catalog", "products", "list", "popular")
-}
-
 // ProductListKeyForTenant returns a tenant-isolated product-list cache key.
 func (c *Cache) ProductListKeyForTenant(tenantID string) string {
 	return c.key("tenant", tenantID, "catalog", "products", "list", "popular")
 }
 
-// ProductDetailKey returns the cache key for a product detail payload.
-func (c *Cache) ProductDetailKey(slug string) string {
-	return c.key("catalog", "products", "detail", slug)
-}
-
 // ProductDetailKeyForTenant returns a tenant-isolated product-detail cache key.
 func (c *Cache) ProductDetailKeyForTenant(tenantID, slug string) string {
 	return c.key("tenant", tenantID, "catalog", "products", "detail", slug)
+}
+
+// AdminTopProductsKey returns the cache key of the best sellers in a time range of the
+// admin overview.
+func (c *Cache) AdminTopProductsKey(tenantID, timeRange string) string {
+	return c.key("tenant", tenantID, "admin", "top-products", timeRange)
 }
 
 // GetJSON unmarshals a cached JSON payload into dst. It reports whether the key existed.

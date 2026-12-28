@@ -57,9 +57,10 @@ UPDATE vouchers
 SET used_count = used_count + 1,
     updated_at = now()
 WHERE id = $1
-  AND (usage_limit IS NULL OR used_count < usage_limit)
 `
 
+// Records a use that has already happened (the order is paid), so it is not
+// bounded by usage_limit: used_count always equals the uses on record.
 func (q *Queries) IncreaseVoucherUsedCount(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, increaseVoucherUsedCount, id)
 	return err
