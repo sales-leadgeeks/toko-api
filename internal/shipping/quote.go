@@ -187,7 +187,7 @@ func (q *Quoter) Rates(ctx context.Context, tenantID, destination, courier strin
 	raw, err := q.Client.Rates(ctx, RateReq{Origin: q.Origin, Destination: dest, WeightGram: weight, Courier: c})
 	var refused *RefusedError
 	var missing *NoAnswerError
-	if errors.As(err, &missing) {
+	if errors.As(err, &missing) && ctx.Err() == nil { // the service may count one that the client gave up
 		undo()
 	}
 	if err != nil {

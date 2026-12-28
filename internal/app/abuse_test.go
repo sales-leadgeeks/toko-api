@@ -470,11 +470,16 @@ func TestAStrangerCannotStopAPasswordReset(t *testing.T) {
 
 // Requests that fail use up nothing that all people behind an address share.
 func TestFailedCheckoutsDoNotCountForTheAddress(t *testing.T) {
-	c := newContract(t, "RATE_LIMIT_ORDER_ADDRESS_MAX=1")
+	c := newContract(t, "RATE_LIMIT_ORDER_ADDRESS_MAX=2")
 	for range 3 {
 		c.call(request{op: "POST /api/v1/checkout", as: c.customer, want: 400, body: obj{"cartId": "x", "shippingAddressId": "x", "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}})
 	}
 	item, address := c.seedCatalog("fc"), c.address()
+	cart := c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": c.cart(item)}}).str("data.cartId")
+	for _, want := range []int{201, 200, 200} { // the same order again
+		c.call(request{op: "POST /api/v1/checkout", as: c.customer, want: want, header: map[string]string{"Idempotency-Key": "again-" + c.run}, body: obj{
+			"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}})
+	}
 	c.order(item, address)
 	c.call(request{op: "POST /api/v1/checkout", as: c.customer, want: 429, body: obj{"cartId": "x", "shippingAddressId": "x", "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}})
 }

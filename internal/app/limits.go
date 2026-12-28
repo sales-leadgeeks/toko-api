@@ -126,7 +126,7 @@ func counting(h ratelimit.Handler, counts func(status int) bool) middleware {
 			}
 			answer := obs.NewStatusRecorder(w)
 			next.ServeHTTP(answer, r)
-			if counts(answer.Status()) {
+			if counts(answer.Status()) && w.Header().Get("Idempotent-Replayed") == "" {
 				h.Count(r, key)
 			}
 		})

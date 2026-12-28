@@ -1407,11 +1407,12 @@ Link both to the order in the admin area (`/admin/orders`). The key is not `orde
 open; until it knows the new key it opens the list.
 
 Each payment of `GET /admin/payments/refund-needed` has `reversed`. `true` means that the provider took the
-money back already: say "do not pay the customer" instead of "refund by hand", and offer `mark-refunded` only.
+money back already, or that it pays for goods that were sent: say "do not pay the customer" instead of "refund by hand", and offer `mark-refunded` only.
 The payments in `GET /admin/payments/refund-needed` have a `reference`, the id in the provider's dashboard: show it, since
-an order that was paid twice has two. The refund of a return answers `409 REFUNDED_OUTSIDE` when a part was refunded in
-the dashboard and no `method` was sent. The refund of a return of such an order answers `409 PAYMENT_REVERSED`; show its message, and offer to reject the
-return or, after a refund in the provider's dashboard, to record it (`{"method": "manual"}`).
+an order that was paid twice has two. With `refundInProgress` offer neither, and link to the returns. The refund of a
+return answers `409 REFUNDED_OUTSIDE` when a part was refunded in the dashboard and `method`, or the `amount` with
+`manual`, is missing. The refund of a return of such an order answers `409 PAYMENT_REVERSED`; show its message, and offer to reject the
+return or, after a refund in the provider's dashboard, to record it (`{"method": "manual"}`, with the `amount` when it was a part).
 
 The conversion report has `expiredOrders`: orders that were never paid in time. They
 used to be missing; `cancelledOrders` are the cancelled ones only.
@@ -1419,7 +1420,7 @@ used to be missing; `cancelledOrders` are the cancelled ones only.
 **UI:** neither dialog exists today: the admin area never calls `confirm-payment`, and the refund is a
 button that sends no body. Build both, for staff with `refunds:write`. "Confirm payment" belongs to an
 order in `PENDING_PAYMENT` and sends `{"method", "note", "paymentId"}`, all optional; "Refund" sends
-`{"method"}`. Ask in both how the money came or went, with the default selected.
+`{"method", "amount"}`, both optional. Ask in both how the money came or went, with the default selected.
 After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund that the shop sends no money.
 
 ### WEB-49 Account limits and stores by subdomain

@@ -68,9 +68,12 @@ type refundNeededPaymentDTO struct {
 	Amount      int64  `json:"amount"`
 	OrderStatus string `json:"orderStatus"`
 	PaidAt      string `json:"paidAt"`
-	// Reversed: the provider took the money back. Staff must not pay the customer.
-	Reversed      bool    `json:"reversed"`
-	CustomerEmail *string `json:"customerEmail,omitempty"`
+	// Reversed: staff must not pay the customer. The provider took the money back, or it
+	// pays for goods that were sent, because the other payment of the order was taken back.
+	Reversed bool `json:"reversed"`
+	// RefundInProgress: the refund of a return has an unknown outcome.
+	RefundInProgress bool    `json:"refundInProgress"`
+	CustomerEmail    *string `json:"customerEmail,omitempty"`
 }
 
 // ListRefundNeeded handles GET /api/v1/admin/payments/refund-needed: the
@@ -98,28 +101,38 @@ func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request)
 		common.WriteError(w, r, err, "list refund-needed payments")
 		return
 	}
-	ids := make([]pgtype.UUID, 0, len(rows))
+	ids, sent := make([]pgtype.UUID, 0, len(rows)), []pgtype.UUID{}
 	for _, row := range rows {
 		ids = append(ids, row.ID)
+		switch row.OrderStatus {
+		case dbgen.OrderStatusSHIPPED, dbgen.OrderStatusOUTFORDELIVERY, dbgen.OrderStatusDELIVERED:
+			sent = append(sent, row.OrderID)
+		}
 	}
 	reversed, err := h.Q.ListReversedPayments(ctx, ids)
 	if err != nil {
 		common.WriteError(w, r, err, "look for payments that were taken back")
 		return
 	}
+	unpaid, err := h.Q.ListReversedOrders(ctx, sent)
+	if err != nil {
+		common.WriteError(w, r, err, "look for orders whose payment was taken back")
+		return
+	}
 	items := make([]refundNeededPaymentDTO, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, refundNeededPaymentDTO{
-			ID:            uuidString(row.ID),
-			OrderID:       uuidString(row.OrderID),
-			OrderNumber:   nullableString(row.OrderNumber),
-			Provider:      row.Provider.String,
-			Reference:     row.Reference,
-			Amount:        row.Amount,
-			OrderStatus:   strings.ToLower(string(row.OrderStatus)),
-			PaidAt:        timestamp(row.PaidAt).UTC().Format(timeLayout),
-			Reversed:      slices.ContainsFunc(reversed, func(r dbgen.ListReversedPaymentsRow) bool { return r.PaymentID == row.ID }),
-			CustomerEmail: nullableString(row.Email),
+			ID:               uuidString(row.ID),
+			OrderID:          uuidString(row.OrderID),
+			OrderNumber:      nullableString(row.OrderNumber),
+			Provider:         row.Provider.String,
+			Reference:        row.Reference,
+			Amount:           row.Amount,
+			OrderStatus:      strings.ToLower(string(row.OrderStatus)),
+			PaidAt:           timestamp(row.PaidAt).UTC().Format(timeLayout),
+			Reversed:         slices.ContainsFunc(reversed, func(r dbgen.ListReversedPaymentsRow) bool { return r.PaymentID == row.ID }) || slices.Contains(unpaid, row.OrderID),
+			RefundInProgress: row.RefundOpen,
+			CustomerEmail:    nullableString(row.Email),
 		})
 	}
 	writePaginated(w, items, page, limit, total)
@@ -174,7 +187,7 @@ func (h *OrdersHandler) MarkRefunded(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			common.JSONError(w, http.StatusConflict, "NOT_REFUNDABLE", "payment is not in the refund-needed set", nil)
+			common.JSONError(w, http.StatusConflict, "NOT_REFUNDABLE", "this payment is not in the list of refunds, or the refund of a return is not finished: finish that one first", nil)
 			return
 		}
 		common.WriteError(w, r, err, "mark payment refunded")

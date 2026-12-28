@@ -787,11 +787,19 @@ func noteOutsideRefund(ctx context.Context, q *dbgen.Queries, order dbgen.Order,
 	if ours, err := q.HasRefunds(ctx, dbgen.HasRefundsParams{OrderID: order.ID, PaymentID: payment.ID}); err != nil {
 		return fmt.Errorf("look for refunds: %w", err)
 	} else if ours {
-		return nil
+		// The provider repeats what was refunded here. It says "all" for a payment that was
+		// refunded here in part when somebody refunded the rest in the dashboard.
+		if status != dbgen.PaymentStatusREFUNDED || payment.Status != dbgen.PaymentStatusPARTIALLYREFUNDED {
+			return nil
+		}
+		if open, err := q.HasOpenRefund(ctx, order.ID); err != nil || open {
+			return err
+		}
 	}
 	if status == dbgen.PaymentStatusPARTIALLYREFUNDED {
 		return tellStaff(ctx, q, order, payment, "Dana dikembalikan di luar toko", "Sebagian pembayaran pesanan "+order.OrderNumber.String+
-			" dikembalikan melalui dashboard penyedia pembayaran. Pesanan dan laporan di sini tidak berubah. "+recordOnReturn)
+			" dikembalikan melalui dashboard penyedia pembayaran. Pesanan dan laporan di sini tidak berubah. "+
+			"Jika ada pengajuan retur, catat pengembalian ini pada retur itu dengan metode manual dan jumlah yang dikembalikan, bukan lewat gateway"+askOperator)
 	}
 	origin, err := q.PaymentOrigin(ctx, payment.ID)
 	if err != nil {
@@ -801,7 +809,8 @@ func noteOutsideRefund(ctx context.Context, q *dbgen.Queries, order dbgen.Order,
 	if open, err := q.HasOpenReturn(ctx, order.ID); err != nil {
 		return fmt.Errorf("look for a return: %w", err)
 	} else if open && !origin.IsSecond {
-		return tellStaff(ctx, q, order, payment, "Dana dikembalikan di luar toko", what+" pembayaran pesanan "+order.OrderNumber.String+". Jangan transfer apa pun kepada pelanggan. "+recordOnReturn)
+		return tellStaff(ctx, q, order, payment, "Dana dikembalikan di luar toko", what+" pembayaran pesanan "+order.OrderNumber.String+". Jangan transfer apa pun kepada pelanggan. "+
+			"Catat pengembalian ini pada pengajuan retur pesanan itu dengan metode manual, bukan lewat gateway"+askOperator)
 	}
 	text, err := reversalText(ctx, q, order, payment, origin.IsSecond, what)
 	if err != nil {
@@ -810,8 +819,8 @@ func noteOutsideRefund(ctx context.Context, q *dbgen.Queries, order dbgen.Order,
 	return tellStaff(ctx, q, order, payment, "Dana dikembalikan di luar toko", text)
 }
 
-// recordOnReturn is how a refund from the dashboard gets into orders, reports and points.
-const recordOnReturn = "Jika ada pengajuan retur, catat pengembalian ini pada retur itu dengan metode manual, bukan lewat gateway; bila pilihan itu tidak ada, minta pengelola sistem mencatatnya."
+// askOperator: the admin area of the storefront may not have the choice yet.
+const askOperator = "; bila pilihan itu tidak ada, minta pengelola sistem mencatatnya."
 
 // learnTransaction remembers which try was paid when staff had confirmed the payment before
 // the provider told. Something that happened to another try may have looked like a reversal.
@@ -844,38 +853,61 @@ func learnTransaction(ctx context.Context, q *dbgen.Queries, order dbgen.Order, 
 		" sudah diterima. Pemberitahuan sebelumnya tentang pembayaran yang ditarik kembali tidak berlaku.")
 }
 
-// reversalText tells staff what is left to do. The page with the refunds asks them to pay
-// the customer, which would be wrong here, unless the customer had paid twice.
+// reversalText tells staff what is left to do after the money of a payment left the store.
 func reversalText(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment, second bool, what string) (string, error) {
-	if !second {
-		payments, err := q.ListPaymentsByOrderForUpdate(ctx, order.ID)
-		if err != nil {
-			return "", fmt.Errorf("load payments: %w", err)
-		}
-		if anotherPaymentIn(payments, payment.ID, dbgen.PaymentStatusPAID, dbgen.PaymentStatusPARTIALLYREFUNDED) {
-			return what + " salah satu dari dua pembayaran pesanan " + order.OrderNumber.String + " (referensi " + gatewayReference(payment) + "). " +
-				"Pembayaran yang lain masih ada pada toko dan milik pelanggan: batalkan pesanan, kembalikan pembayaran yang lain itu kepada pelanggan, lalu tandai keduanya sebagai sudah dikembalikan.", nil
+	payments, err := q.ListPaymentsByOrderForUpdate(ctx, order.ID)
+	if err != nil {
+		return "", fmt.Errorf("load payments: %w", err)
+	}
+	var others []pgtype.UUID
+	for _, p := range payments {
+		if p.ID != payment.ID && (p.Status == dbgen.PaymentStatusPAID || p.Status == dbgen.PaymentStatusPARTIALLYREFUNDED) {
+			others = append(others, p.ID)
 		}
 	}
-	return textForStatus(order, second, what), nil
+	gone, err := q.ListReversedPayments(ctx, others)
+	if err != nil {
+		return "", fmt.Errorf("look for reversals: %w", err)
+	}
+	return whatIsLeft(order, gatewayReference(payment), second, len(others) > len(gone), what), nil
 }
 
-func textForStatus(order dbgen.Order, second bool, what string) string {
+// whatIsLeft is the text of reversalText. The page with the refunds asks staff to pay the
+// customer. That is right only for the other payment of an order that was paid twice, and
+// only when the goods were not sent. second: the order was paid by the other payment.
+// otherIn: the store still has that one.
+func whatIsLeft(order dbgen.Order, reference string, second, otherIn bool, what string) string {
 	number := order.OrderNumber.String
-	if second {
-		return what + " pembayaran kedua pesanan " + number + ". Pesanan tetap lunas. " +
-			"Jangan transfer apa pun kepada pelanggan: cukup tandai pembayaran kedua itu sebagai sudah dikembalikan."
+	const payNobody = "Jangan transfer apa pun kepada pelanggan"
+	if !otherIn {
+		text := what + " pembayaran pesanan " + number + ", jadi uangnya tidak ada lagi pada toko. " + payNobody + ". "
+		switch order.Status {
+		case dbgen.OrderStatusPACKED:
+			return text + "Jangan kirim paketnya. Pesanan yang sudah dikemas dibatalkan oleh pengelola sistem."
+		case dbgen.OrderStatusSHIPPED, dbgen.OrderStatusOUTFORDELIVERY, dbgen.OrderStatusDELIVERED:
+			return text + "Paket sudah dikirim dan pesanan tidak dapat dibatalkan lagi: catat kerugiannya di pembukuan."
+		case dbgen.OrderStatusCANCELLED, dbgen.OrderStatusEXPIRED:
+			return text + "Pesanan sudah berakhir: cukup tandai pembayarannya sebagai sudah dikembalikan."
+		}
+		return text + "Jangan kirim barang: batalkan pesanan, lalu cukup tandai pembayarannya sebagai sudah dikembalikan."
 	}
-	text := what + " pembayaran pesanan " + number + ", jadi uangnya tidak ada lagi pada toko. Jangan transfer apa pun kepada pelanggan. "
+	ended := order.Status == dbgen.OrderStatusCANCELLED || order.Status == dbgen.OrderStatusEXPIRED
+	if second && !ended {
+		return what + " pembayaran kedua pesanan " + number + ". Pesanan tetap lunas. " + payNobody +
+			": cukup tandai pembayaran kedua itu sebagai sudah dikembalikan."
+	}
+	text := what + " salah satu dari dua pembayaran pesanan " + number + " (referensi " + reference + "). "
+	const giveBack = "kembalikan pembayaran yang lain itu kepada pelanggan, lalu tandai keduanya sebagai sudah dikembalikan."
 	switch order.Status {
-	case dbgen.OrderStatusPACKED:
-		return text + "Jangan kirim paketnya. Pesanan yang sudah dikemas dibatalkan oleh pengelola sistem."
 	case dbgen.OrderStatusSHIPPED, dbgen.OrderStatusOUTFORDELIVERY, dbgen.OrderStatusDELIVERED:
-		return text + "Paket sudah dikirim dan pesanan tidak dapat dibatalkan lagi: catat kerugiannya di pembukuan."
+		return text + "Paketnya sudah dikirim, dan pembayaran yang lain membayarnya. " + payNobody +
+			": cukup tandai pembayaran pesanan ini pada daftar pengembalian dana sebagai sudah dikembalikan."
 	case dbgen.OrderStatusCANCELLED, dbgen.OrderStatusEXPIRED:
-		return text + "Pesanan sudah berakhir: cukup tandai pembayarannya sebagai sudah dikembalikan."
+		return text + "Pembayaran yang lain masih ada pada toko dan milik pelanggan: " + giveBack
+	case dbgen.OrderStatusPACKED:
+		return text + "Jangan kirim paketnya: minta pengelola sistem membatalkan pesanan. Pembayaran yang lain masih ada pada toko dan milik pelanggan: " + giveBack
 	}
-	return text + "Jangan kirim barang: batalkan pesanan, lalu cukup tandai pembayarannya sebagai sudah dikembalikan."
+	return text + "Pembayaran yang lain masih ada pada toko dan milik pelanggan: batalkan pesanan, " + giveBack
 }
 
 // reviewHold is how long an order waits for the provider's decision about a card.

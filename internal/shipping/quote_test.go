@@ -47,6 +47,24 @@ func newCachedQuoter(t *testing.T) (*Quoter, *countingClient, *miniredis.Minired
 	}, client, mr
 }
 
+// A client that hangs up again and again must not get calls that nobody counts.
+func TestACallThatTheClientGaveUpCounts(t *testing.T) {
+	q, client, _ := newCachedQuoter(t)
+	client.err = &NoAnswerError{Err: context.Canceled}
+	counted := 0
+	ctx, cancel := context.WithCancel(WithAsker(context.Background(), func() (func(), error) {
+		counted++
+		return func() { counted-- }, nil
+	}))
+	if _, err := q.Rates(ctx, "tenant-a", "Jakarta", "jne", 0); err == nil || counted != 0 {
+		t.Fatalf("no answer: err = %v, counted = %d, want 0", err, counted)
+	}
+	cancel()
+	if _, err := q.Rates(ctx, "tenant-a", "Bandung", "jne", 0); err == nil || counted != 1 {
+		t.Fatalf("given up: err = %v, counted = %d, want 1", err, counted)
+	}
+}
+
 func TestQuoterCacheHitAvoidsSecondClientCall(t *testing.T) {
 	q, client, _ := newCachedQuoter(t)
 	ctx := context.Background()

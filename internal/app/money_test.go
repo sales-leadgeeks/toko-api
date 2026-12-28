@@ -537,6 +537,8 @@ func TestARefundInTheDashboardOfTheProvider(t *testing.T) {
 	send(order, "partial_refund")
 	record.path, record.want, record.body = []string{c.approvedReturn(order)}, 409, obj{"amount": 1000}
 	require.Equal(t, "REFUNDED_OUTSIDE", c.call(record).str("error.code"))
+	record.body = obj{"method": "manual"} // would book the whole payment
+	require.Equal(t, "REFUNDED_OUTSIDE", c.call(record).str("error.code"))
 	record.want, record.body = 200, obj{"method": "manual", "amount": 1000}
 	c.call(record)
 
@@ -564,7 +566,7 @@ func TestARefundInTheDashboardOfTheProvider(t *testing.T) {
 	// A refund that was made here is known, and the provider tells of it, too.
 	order = c.order(item, c.address())
 	c.pay(order)
-	c.call(request{op: "POST /api/v1/admin/returns/{returnId}/refund", path: []string{c.approvedReturn(order)}, as: c.owner, want: 200, body: obj{"method": "manual", "amount": 1000}})
+	c.call(request{op: "POST /api/v1/admin/returns/{returnId}/refund", path: []string{c.approvedReturn(order)}, as: c.owner, want: 200, body: obj{"method": "manual"}})
 	send(order, "partial_refund")
 	send(order, "refund")
 	require.Empty(t, told(order))
@@ -596,7 +598,30 @@ func TestTheOtherOfTwoPaymentsStaysTheCustomers(t *testing.T) {
 	require.Contains(t, text, "kembalikan pembayaran yang lain itu kepada pelanggan")
 	require.Contains(t, text, "referensi "+order+")")
 	owed := c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200})
-	require.Equal(t, []any{order + "-two", false}, []any{owed.at("data.0.reference"), owed.at("data.0.reversed")})
+	require.Equal(t, []any{order + "-two", false, false}, []any{owed.at("data.0.reference"), owed.at("data.0.reversed"), owed.at("data.0.refundInProgress")})
+
+	// With the goods on their way, that payment is the one that pays for them.
+	c.exec(`UPDATE orders SET status = 'SHIPPED' WHERE id = $1`, order)
+	owed = c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200})
+	require.Equal(t, true, owed.at("data.0.reversed"))
+}
+
+// A part was refunded here, and somebody refunded the rest in the dashboard.
+func TestStaffHearOfTheRestThatWasRefundedOutside(t *testing.T) {
+	c := newContract(t)
+	order := c.order(c.seedCatalog("rs"), c.address())
+	c.pay(order)
+	c.call(request{op: "POST /api/v1/admin/returns/{returnId}/refund", path: []string{c.approvedReturn(order)}, as: c.owner, want: 200, body: obj{"amount": 1000}})
+	told := func() int {
+		return c.db.Int(`SELECT count(*) FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2`, c.owner.id, order)
+	}
+	for _, tc := range []struct {
+		status string
+		want   int
+	}{{"partial_refund", 0}, {"refund", 1}} {
+		c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(order, tc.status)})
+		require.Equal(t, tc.want, told(), tc.status)
+	}
 }
 
 // Without a rate the shopper sees no draft, and no new prices.

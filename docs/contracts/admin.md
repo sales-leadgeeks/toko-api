@@ -1402,8 +1402,9 @@ Requires `refunds:write`. Lists the tenant's payments that need a manual refund:
 - the order is not in `paid`, `packed`, `shipped`, `out_for_delivery` or `delivered`: a late payment, or a paid order that staff cancelled (6.8); or
 - another payment had already settled the order (a second payment for a paid order). `orderStatus` is then `paid` or later.
 
-With `reversed: true` the provider took the money back already, for example after a chargeback: **do not pay the customer**, only
-record it (6.36). Any payment of an order can qualify, not only its latest one, so an order can appear more than once. Newest first (`paidAt` descending).
+With `reversed: true` **do not pay the customer**, only record it (6.36): the provider took the money back already, for
+example after a chargeback, or the payment pays for goods that were sent, because the other payment of the order was taken
+back. With `refundInProgress: true` the refund of a return is not finished: finish that one first. Any payment of an order can qualify, not only its latest one, so an order can appear more than once. Newest first (`paidAt` descending).
 
 **Query parameters:** `page` (default `1`), `limit` (default `20`, capped at `100`).
 
@@ -1417,10 +1418,12 @@ record it (6.36). Any payment of an order can qualify, not only its latest one, 
       "orderId": "order-uuid",
       "orderNumber": "ORD-20261001-0001",
       "provider": "midtrans",
+      "reference": "order-uuid",
       "amount": 150000,
       "orderStatus": "cancelled",
       "paidAt": "2026-10-01T08:30:00Z",
       "reversed": false,
+      "refundInProgress": false,
       "customerEmail": "buyer@example.com"
     }
   ],

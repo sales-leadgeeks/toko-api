@@ -410,7 +410,7 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 	} else if att.reversed = len(reversed) > 0; att.reversed && att.mode != refundModeRetrySameKey {
 		return att, &apiError{status: 409, code: "PAYMENT_REVERSED", message: "the payment provider took this payment back already, so the customer must not be paid; reject the return"}
 	}
-	if input.Method == "" && att.mode != refundModeRetrySameKey {
+	if (input.Method == "" || input.Method == manualRefund && input.Amount == nil) && !outside && att.mode != refundModeRetrySameKey {
 		if partly, err := dbgen.New(tx).HasOutsidePartialRefund(ctx, att.paymentID); err != nil {
 			return att, internalError(ctx, err, "failed to look for a refund in the dashboard")
 		} else if partly {

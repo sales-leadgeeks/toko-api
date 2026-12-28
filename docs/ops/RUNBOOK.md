@@ -388,8 +388,10 @@ recorded as `PAID`. The order and its stock, which was given back, stay as they 
 
 1. `GET /api/v1/admin/payments/refund-needed` lists the payments of a store (admin: Refunds). The
    log line is `payment.late: payment captured for an order that is no longer payable; refund required`.
-2. Refund the listed `amount` in the provider's dashboard. Not when the payment has `reversed: true`: the provider took
-   that money back already, so go on with step 3 and pay nobody.
+2. Refund the listed `amount` in the provider's dashboard, of the payment with the listed `reference`: an order that was
+   paid twice has two. Not when the payment has `reversed: true`: go on with step 3 and pay nobody. The provider took that
+   money back already, or it pays for goods that were sent. Not with `refundInProgress: true` either: finish the refund of
+   the return first (`GET /api/v1/admin/returns`).
 3. Record it with `POST /api/v1/admin/payments/{id}/mark-refunded`. This does not call the provider.
    `409 NOT_REFUNDABLE` for a listed payment means that the refund of a return is in progress: finish
    that one first (`GET /api/v1/admin/returns`).
@@ -445,7 +447,7 @@ is recorded at once; the worker job `refunds` asks the provider every hour (`JOB
   customer orders again and staff confirm the payment of the new order. When "pembayaran kedua" was taken back, the order is still paid.
 - **Refunded in the provider's dashboard** instead of here: a full refund is like a payment that was taken back. A part is only
   announced: orders and reports here do not know of it. When a return exists, record the refund on it with
-  `{"method": "manual"}`; then orders, reports and points are right.
+  `{"method": "manual"}`, and with its `"amount"` when it was a part; then orders, reports and points are right.
 - **A part taken back, or a chargeback after a refund:** staff are told, and the order does not change. Dispute it in the
   provider's dashboard; the loss is not recorded here.
 
