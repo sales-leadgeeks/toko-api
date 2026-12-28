@@ -150,7 +150,7 @@ their consent.
 | `RATE_LIMIT_GLOBAL` | 12000 in 60 s | installation, over all guests, except under `/auth` |
 | `RATE_LIMIT_IP` | 240 in 60 s | address |
 | `RATE_LIMIT_USER` | 120 in 60 s | user, or address of a guest |
-| `RATE_LIMIT_STAFF`, `RATE_LIMIT_STAFF_ADDRESS` | 1200 and 2400 in 60 s | user, and address, for signed-in requests to `/api/v1/admin/`; the three above do not count these |
+| `RATE_LIMIT_STAFF`, `RATE_LIMIT_STAFF_ADDRESS` | 1200 and 2400 in 60 s | user, and address, for signed-in requests to `/api/v1/admin/`; the three above do not count these, except that a user gets at most `RATE_LIMIT_USER` answers `403` there |
 | `RATE_LIMIT_LOGIN` | 10 in 300 s | address, over failed sign-ins, password, verification mail and two-factor |
 | `RATE_LIMIT_SIGN_IN` | 60 in 300 s | address, every sign-in |
 | `RATE_LIMIT_LOGIN_ACCOUNT` | 50 in 900 s | account, wrong passwords only; not from an address that is signed in |

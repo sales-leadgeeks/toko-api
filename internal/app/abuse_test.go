@@ -300,6 +300,9 @@ func TestStaffHaveALimitOfTheirOwn(t *testing.T) {
 	for i, want := range []int{200, 200, 200, 200, 429} {
 		require.Equal(t, want, c.from("198.51.100.9", http.MethodGet, "/api/v1/admin/categories", "", "X-Tenant-ID", c.tenant, "Authorization", "Bearer "+c.owner.token).Code, i)
 	}
+	for i, want := range []int{403, 403, 429} { // no staff
+		require.Equal(t, want, c.from("198.51.100.9", http.MethodGet, "/api/v1/admin/categories", "", "X-Tenant-ID", c.tenant, "Authorization", "Bearer "+c.customer.token).Code, i)
+	}
 	me := c.from("198.51.100.9", http.MethodGet, "/api/v1/auth/me", "", "X-Tenant-ID", c.tenant, "Authorization", "Bearer "+c.owner.token)
 	require.Equal(t, 200, me.Code)
 	for i, want := range []int{401, 429} { // without a token the path gives nothing; one of two is used

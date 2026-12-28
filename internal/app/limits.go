@@ -64,8 +64,13 @@ type limits struct {
 	wrongPasswords              ratelimit.Handler // per address
 }
 
-func chain(first, second middleware) middleware {
-	return func(next http.Handler) http.Handler { return first(second(next)) }
+func chain(steps ...middleware) middleware {
+	return func(next http.Handler) http.Handler {
+		for _, step := range slices.Backward(steps) {
+			next = step(next)
+		}
+		return next
+	}
 }
 
 // askCourier limits the calls to the courier service, which counts them, for one customer or
@@ -248,6 +253,14 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 		}).Middleware,
 		// Pages of staff send a request per row, and must not use up what signing in needs.
 		staff: chain(
+			// Whoever is no staff gets as many refusals as other answers.
+			counting(limit("RATE_LIMIT_USER", 120, 60, func(r *http.Request) string {
+				id := staffID(r)
+				if id == "" {
+					return ""
+				}
+				return "staff-refused:" + id
+			}), func(status int) bool { return status == http.StatusForbidden }),
 			limit("RATE_LIMIT_STAFF_ADDRESS", 2400, 60, func(r *http.Request) string {
 				if staffID(r) == "" {
 					return ""

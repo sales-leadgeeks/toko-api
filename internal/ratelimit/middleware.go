@@ -1,6 +1,7 @@
 package ratelimit
 
 import (
+	"context"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -77,9 +78,10 @@ func (h Handler) Reached(r *http.Request, key string) (until time.Time, reached 
 	return time.Now().Add(h.Config.Window), err == nil && h.Config.Max > 0 && n >= int64(h.Config.Max)
 }
 
-// Count counts one event against key and tells whether it is within the limit.
+// Count counts one event against key and tells whether it is within the limit. The event
+// happened, so it counts also when the client is gone.
 func (h Handler) Count(r *http.Request, key string) bool {
-	return h.Try(nil, r, key) == nil
+	return h.Try(nil, r.WithContext(context.WithoutCancel(r.Context())), key) == nil
 }
 
 // Try counts one event against key. Above the limit it returns the 429 for a handler that
