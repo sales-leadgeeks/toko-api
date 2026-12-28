@@ -28,6 +28,7 @@ type ContentStore interface {
 	GetMailRecipient(ctx context.Context, id pgtype.UUID) (dbgen.GetMailRecipientRow, error)
 	GetCartForReminder(ctx context.Context, arg dbgen.GetCartForReminderParams) ([]dbgen.GetCartForReminderRow, error)
 	reservation.PaymentQueries
+	reservation.MoneyQueries
 }
 
 // Content is what a mail shows and its language.
@@ -158,9 +159,14 @@ func (c EmailContent) loadOrder(ctx context.Context, tenantID pgtype.UUID, event
 		if event.Topic != events.TopicOrderCanceled {
 			order.Address = addressLines(row.ShippingAddress)
 		} else if err := reservation.Paid(ctx, c.Q, orderID); err != nil {
-			if order.Settled = reservation.MoneyIsGone(err); !order.Settled {
+			if !reservation.MoneyIsGone(err) {
 				return false, err
 			}
+			left, err := reservation.MoneyLeft(ctx, c.Q, orderID)
+			if err != nil {
+				return false, err
+			}
+			order.Settled = !left
 		}
 	case events.TopicShipmentShipped, events.TopicShipmentOutForDelivery, events.TopicShipmentDelivered:
 		shipment, err := c.Q.GetShipmentForMail(ctx, dbgen.GetShipmentForMailParams{ID: event.AggregateID, TenantID: tenantID})

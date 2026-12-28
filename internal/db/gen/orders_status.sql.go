@@ -102,6 +102,30 @@ func (q *Queries) IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (boo
 	return refunded, err
 }
 
+const listCapturedPayments = `-- name: ListCapturedPayments :many
+SELECT id FROM payments WHERE order_id = $1 AND status IN ('PAID', 'PARTIALLY_REFUNDED')
+`
+
+func (q *Queries) ListCapturedPayments(ctx context.Context, orderID pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listCapturedPayments, orderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listReversedOrders = `-- name: ListReversedOrders :many
 SELECT DISTINCT p.order_id FROM payments p
 JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'

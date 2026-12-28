@@ -22,7 +22,8 @@ release, so its state stays `planned`.
 
 - Base path: `/api/v1`. Every request carries `X-Tenant-ID` as today.
 - JSON is camelCase, except favorites, Q&A rows, review rows, loyalty, the answers of voucher create and
-  update, `/admin/webhooks`, webhook deliveries and `/analytics/*`, which are snake_case.
+  update, `/admin/vouchers/preview`, `/admin/webhooks`, webhook deliveries, `/admin/queue/*`, the push `types` and
+  `/analytics/*` except `/analytics/overview`, which are snake_case. `openapi.yaml` has each name.
 - Money is an integer number of rupiah.
 - Percentages are basis points: `1000` is 10%.
 - Timestamps are RFC 3339 in UTC.
@@ -573,7 +574,7 @@ TWO_FACTOR_NOT_ENABLED`, `409 TWO_FACTOR_SETUP_REQUIRED` (start the setup again)
 `429 RATE_LIMIT_EXCEEDED`.
 
 **UI:** on `TWO_FACTOR_REQUIRED`, show a code form and call `verify`. Keep the
-challenge token in memory only. In the admin profile, show the QR code of
+challenge token in memory only. In the profile of staff (today only `/account/profile` exists), show the QR code of
 `otpauthUrl`, then the recovery codes once with a download button.
 
 ### WEB-22 Signed-in devices
@@ -772,7 +773,8 @@ UNAVAILABLE` after 15 seconds; nothing is saved then.
 
 **UI:** show the upload only while `features.mediaUploads` (WEB-47) is `true`; otherwise it
 answers `503`. Add an upload area with drag to reorder and an alt text field. Prefer
-`imageDetails` for `srcset` and `alt`, and fall back to `images`. Allow the CDN
+`imageDetails` for `srcset` and `alt`, and fall back to `images`. Build the gallery from one of these only: `thumbnail` is a
+smaller file of the first picture, and today's mapper (`src/lib/api/mappers/product.ts`) puts it in front of them. Allow the CDN
 host in `next.config.mjs`.
 
 ### WEB-39 Review photos
@@ -1404,7 +1406,8 @@ Two more notifications for staff with `refunds:write`: `payment.proof_uploaded` 
 (`data: {"adminOrderId", "orderNumber", "paymentId"}`), a captured payment the provider took back, or a part of it, or that somebody refunded in the
 provider's dashboard. Show the text of the notification: it says what
 to do. Only `paymentReversed` of the order tells whether it is blocked.
-Link both to the order in the admin area (`/admin/orders`). The key is not `orderId`, because
+Link both to the order in the admin area: `/admin/orders` has no page for one order and reads nothing from its address, so
+let it take a parameter first, for example for its search, with `data.orderNumber`. The key is not `orderId`, because
 `src/entities/notifications/href.ts` turns that into the customer's order page, which staff cannot
 open; until it knows the new key it opens the list.
 
@@ -1415,7 +1418,7 @@ an order that was paid twice has two. With `refundInProgress` offer neither, and
 return answers `409 REFUNDED_OUTSIDE` when a part was refunded in the dashboard and `method`, or the `amount` with
 `manual`, is missing. The refund of a return answers `409 PAYMENT_REVERSED` when the provider took the whole payment back, or
 somebody refunded all of it in the dashboard; show its message, and offer to reject the
-return or, after a refund in the provider's dashboard, to record it (`{"method": "manual"}`, with the `amount` when it was a part).
+return or, after a refund in the provider's dashboard, to record it (`{"method": "manual"}` without an `amount`).
 
 The conversion report has `expiredOrders`: orders that were never paid in time. They
 used to be missing; `cancelledOrders` are the cancelled ones only.
@@ -1459,11 +1462,12 @@ the refund from the dashboard (`manual`, with the `amount` that was refunded the
   they ask for, as well as its id. An unknown one is `404` (was `400`).
 - A voucher code can be typed in small letters.
 - `GET /payments/{orderId}/status` answers `REFUNDED` also for a cancelled order whose payment the provider took
-  back: the customer has the money already. **UI:** `PaymentStatusWatcher.tsx` treats it as a failed payment and asks to try
+  back: the customer has the money already. While the store still has a second payment of the order it is `REFUND_PENDING`. **UI:** `PaymentStatusWatcher.tsx` treats it as a failed payment and asks to try
   again: say that the money was returned instead.
 - `GET /payments/{orderId}/instructions` answers `409 INVALID_STATE` for an order that does not wait for a payment. The
   page hides the panel then, as it does today for any error.
 - Signing in is limited to 60 in five minutes from one address, and to ten failed ones.
+- With Xendit, customers come back to `/checkout/success?orderId=` or `/checkout/failed?orderId=`: keep these pages.
 - An order has `payment.expiryAt`. The countdown on the page `order/confirmation` reads `payment.paymentExpiry`,
   which no answer has, so it never shows.
 - A customer can have 200 product alerts in a store (`409 LIMIT_REACHED` from `POST /alerts`), and gets at most ten
@@ -1492,7 +1496,9 @@ the refund from the dashboard (`manual`, with the `amount` that was refunded the
   again when the browser still has a subscription, and base the switch on that too. The body the
   storefront sends today (`{"subscription": {"endpoint", "keys"}}`) was refused; now it works, as
   `{"endpoint", "keys"}` does. A customer who never chose gets `enabled: true`, so today's switch is on
-  and nobody is ever asked: subscribe when the browser has no subscription, whatever `enabled` says. The
+  and nobody is ever asked: subscribe when the browser has no subscription, whatever `enabled` says. No answer has an
+`endpoint`, so "registered" and the test button come from the browser's own subscription as well. Subscribing does not
+change `enabled`, so switching on sends `PATCH /push/preferences` with `{"enabled": true}`, too. The
   kinds a customer can switch are `types.order_update`, `types.promo_updates` and `types.stock_updates`;
   the other switches of the page do nothing and have to go.
 - A link to reset a password works once. A new password ends the other

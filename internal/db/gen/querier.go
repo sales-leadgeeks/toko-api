@@ -604,6 +604,7 @@ type Querier interface {
 	// The running bundles a product is part of, with all their items, as the product page
 	// shows them. Only bundles that can be bought now.
 	ListBundlesOfProduct(ctx context.Context, arg ListBundlesOfProductParams) ([]ListBundlesOfProductRow, error)
+	ListCapturedPayments(ctx context.Context, orderID pgtype.UUID) ([]pgtype.UUID, error)
 	// Bundles and quantity prices. A bundle runs while it is active, between its times.
 	// The bundles a shopper chose with their items, in the order they were chosen.
 	// running is false for a bundle that is over; it saves nothing.

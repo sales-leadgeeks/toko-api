@@ -113,8 +113,8 @@ func TestXenditCreateIntentUsesInvoiceAPI(t *testing.T) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Basic ") {
 			t.Fatal("missing basic auth")
 		}
-		// A page that the storefront has. It asks for the status itself.
-		if sent, _ := io.ReadAll(r.Body); strings.Count(string(sent), `"https://shop.example/order/confirmation/order-2"`) != 2 {
+		// Pages that the storefront has.
+		if sent, _ := io.ReadAll(r.Body); !strings.Contains(string(sent), `"https://shop.example/checkout/success?orderId=order-2"`) || !strings.Contains(string(sent), `"https://shop.example/checkout/failed?orderId=order-2"`) {
 			t.Fatalf("where the customer goes afterwards: %s", sent)
 		}
 		return jsonResponse(`{"id":"invoice-1","invoice_url":"https://invoice.example/1"}`), nil

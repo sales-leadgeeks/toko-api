@@ -25,6 +25,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/db/txretry"
 	"github.com/noah-isme/backend-toko/internal/lock"
 	"github.com/noah-isme/backend-toko/internal/obs"
+	"github.com/noah-isme/backend-toko/internal/reservation"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 )
 
@@ -363,7 +364,7 @@ const StatusRefundPending = "REFUND_PENDING"
 type statusQueries interface {
 	GetCurrentPaymentByOrder(ctx context.Context, orderID pgtype.UUID) (dbgen.Payment, error)
 	GetOrderByID(ctx context.Context, id pgtype.UUID) (dbgen.Order, error)
-	ListReversedPayments(ctx context.Context, ids []pgtype.UUID) ([]dbgen.ListReversedPaymentsRow, error)
+	reservation.MoneyQueries
 }
 
 var _ statusQueries = (*dbgen.Queries)(nil)
@@ -439,14 +440,12 @@ func consolidatedStatus(ctx context.Context, q statusQueries, orderUUID pgtype.U
 		if orderReachedPaid(ord.Status) {
 			return string(payment.Status), nil
 		}
-		reversed, err := q.ListReversedPayments(ctx, []pgtype.UUID{payment.ID})
-		if err != nil {
+		if left, err := reservation.MoneyLeft(ctx, q, orderUUID); err != nil {
 			return "", err
+		} else if left {
+			return StatusRefundPending, nil
 		}
-		if len(reversed) > 0 { // the customer got the money from the provider
-			return string(dbgen.PaymentStatusREFUNDED), nil
-		}
-		return StatusRefundPending, nil
+		return string(dbgen.PaymentStatusREFUNDED), nil // the customer got the money from the provider
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err

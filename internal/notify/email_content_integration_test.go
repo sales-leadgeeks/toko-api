@@ -114,6 +114,10 @@ func TestCancelMailPromisesMoneyOnce(t *testing.T) {
 	require.NotContains(t, s.one(events.TopicOrderCanceled).Text, promise)
 	s.exec(`UPDATE payments SET status = 'REFUNDED' WHERE id = $1`, payment)
 	require.NotContains(t, s.one(events.TopicOrderCanceled).Text, promise)
+	// The customer had paid twice, and the store still has the other payment.
+	s.exec(`INSERT INTO payments(order_id, tenant_id, provider, status, amount) SELECT id, tenant_id, 'midtrans', 'PAID', pricing_total FROM orders WHERE id = $1`, s.order.ID)
+	s.exec(`UPDATE payments SET status = 'PAID' WHERE id = $1`, payment)
+	require.Contains(t, s.one(events.TopicOrderCanceled).Text, promise)
 }
 
 func TestEmailWorkerIntegration(t *testing.T) {

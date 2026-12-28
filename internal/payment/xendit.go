@@ -53,9 +53,10 @@ func (x Xendit) CreateIntent(ctx context.Context, req IntentRequest) (IntentResp
 		payload["invoice_duration"] = req.ExpiresAtSec
 	}
 	if req.CallbackBaseURL != "" {
-		// The page asks for the status of the payment itself, so it fits both.
-		page := strings.TrimRight(req.CallbackBaseURL, "/") + "/order/confirmation/" + url.PathEscape(req.OrderID)
-		payload["success_redirect_url"], payload["failure_redirect_url"] = page, page
+		// Pages of the storefront. The page of the order would show it as unpaid until the
+		// callback has come and somebody loads it again.
+		shop, order := strings.TrimRight(req.CallbackBaseURL, "/"), "?orderId="+url.QueryEscape(req.OrderID)
+		payload["success_redirect_url"], payload["failure_redirect_url"] = shop+"/checkout/success"+order, shop+"/checkout/failed"+order
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

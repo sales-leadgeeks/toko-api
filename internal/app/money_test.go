@@ -628,6 +628,10 @@ func TestTheOtherOfTwoPaymentsStaysTheCustomers(t *testing.T) {
 	owed := c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200})
 	require.Equal(t, []any{order + "-two", false, false}, []any{owed.at("data.0.reference"), owed.at("data.0.reversed"), owed.at("data.0.refundInProgress")})
 
+	// The customer waits for that money, so nobody says that it was returned.
+	c.call(request{op: "PATCH /api/v1/admin/orders/{id}/status", path: []string{order}, as: c.owner, want: 204, body: obj{"status": "CANCELLED"}})
+	require.Equal(t, "REFUND_PENDING", c.call(request{op: "GET /api/v1/payments/{orderId}/status", path: []string{order}, as: c.customer, want: 200}).str("data.status"))
+
 	// With the goods on their way, that payment is the one that pays for them.
 	c.exec(`UPDATE orders SET status = 'SHIPPED' WHERE id = $1`, order)
 	owed = c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200})

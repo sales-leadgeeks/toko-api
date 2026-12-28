@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/noah-isme/backend-toko/internal/common"
+	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 )
 
 // PaymentQueries tell what became of the money of an order.
@@ -36,6 +37,26 @@ func Paid(ctx context.Context, q PaymentQueries, orderID pgtype.UUID) error {
 		return common.NewAppError("PAYMENT_REVERSED", "the payment provider took the payment of this order back; do not send it, cancel the order", http.StatusConflict, nil)
 	}
 	return nil
+}
+
+// MoneyLeft tells whether the store still has a payment of an order. Of one that was paid
+// twice, one can be gone and the other not.
+func MoneyLeft(ctx context.Context, q MoneyQueries, orderID pgtype.UUID) (bool, error) {
+	captured, err := q.ListCapturedPayments(ctx, orderID)
+	if err != nil {
+		return false, fmt.Errorf("load the payments: %w", err)
+	}
+	gone, err := q.ListReversedPayments(ctx, captured)
+	if err != nil {
+		return false, fmt.Errorf("look for reversed payments: %w", err)
+	}
+	return len(captured) > len(gone), nil
+}
+
+// MoneyQueries is what MoneyLeft asks.
+type MoneyQueries interface {
+	ListCapturedPayments(ctx context.Context, orderID pgtype.UUID) ([]pgtype.UUID, error)
+	ListReversedPayments(ctx context.Context, ids []pgtype.UUID) ([]dbgen.ListReversedPaymentsRow, error)
 }
 
 // Sendable is Paid for an order that is packed or sent now: while the outcome of a refund is

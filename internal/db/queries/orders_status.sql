@@ -89,3 +89,6 @@ SELECT (EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = sqlc.arg(pay
 
 -- name: HasOpenReturn :one
 SELECT EXISTS (SELECT 1 FROM returns WHERE order_id = $1 AND status IN ('REQUESTED', 'APPROVED', 'RECEIVED'));
+
+-- name: ListCapturedPayments :many
+SELECT id FROM payments WHERE order_id = $1 AND status IN ('PAID', 'PARTIALLY_REFUNDED');

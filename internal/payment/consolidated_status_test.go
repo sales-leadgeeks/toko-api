@@ -20,6 +20,10 @@ type statusStubQueries struct {
 	reversed   []dbgen.ListReversedPaymentsRow
 }
 
+func (q statusStubQueries) ListCapturedPayments(context.Context, pgtype.UUID) ([]pgtype.UUID, error) {
+	return []pgtype.UUID{q.payment.ID}, nil
+}
+
 func (q statusStubQueries) ListReversedPayments(context.Context, []pgtype.UUID) ([]dbgen.ListReversedPaymentsRow, error) {
 	return q.reversed, nil
 }

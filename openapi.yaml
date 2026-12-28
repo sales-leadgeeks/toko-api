@@ -742,8 +742,8 @@ paths:
       responses:
         '200':
           description: >-
-            Privacy preferences. Until saved, marketing emails and analytics are off
-            and the rest is on.
+            Privacy preferences. Until saved, marketing emails, cart reminders and analytics
+            are off and the rest is on.
           content:
             application/json:
               schema:
@@ -4904,7 +4904,7 @@ paths:
     post:
       summary: Shipping webhook receiver (idempotent)
       description: |
-        Courier callback. The tracking event, the shipment and the status of the order change together. The payload can be sent as JSON or as query parameters. The same body from the same courier is answered with 409 for 10 minutes after it was recorded; an empty body counts too, so prefer JSON.
+        Courier callback. The tracking event, the shipment and the status of the order change together. The payload can be sent as JSON or as query parameters. The same body and query from the same courier are answered with 409 for 10 minutes after they were recorded.
         Authenticated by the shared secret SHIPPING_WEBHOOK_SECRET in the X-Webhook-Secret header, checked before replay protection. When the secret is not configured, requests are accepted only with APP_ENV=development (logged as a warning) and rejected with 401 in every other environment.
       parameters:
         - name: courier
@@ -7569,7 +7569,7 @@ paths:
                 required: [data]
                 properties:
                   data: { type: object, additionalProperties: true, description: Every settings key of the tenant }
-        '400': { description: 'Body is not an object, or an invalid setting (`VALIDATION_ERROR`, `details: {field}`)' }
+        '400': { description: 'Body is not an object, or an invalid setting (`VALIDATION_ERROR` with `details: {field}`; for `inventory` it is `BAD_REQUEST`)' }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
   /api/v1/admin/loyalty/program:
@@ -8354,8 +8354,9 @@ components:
         method:
           type: string
           enum: [gateway, manual]
-          default: gateway
           description: >
+            How the money goes back. Without it the refund goes through the gateway, unless a part was refunded in the
+            provider's dashboard: then the answer is `409 REFUNDED_OUTSIDE`. So leave it out until staff chose one.
             `manual` records a refund that staff already paid by hand; nothing is sent to a provider.
             A payment that was confirmed as a bank transfer can only be refunded this way.
         reason:
@@ -8733,7 +8734,7 @@ components:
               additionalProperties: true
               description: |
                 Stored at checkout from the server quote: `{courier, service,
-                etd, cost}`, where `service` is the provider's value (e.g.
+                etd, cost, weightGram}`, where `service` is the provider's value (e.g.
                 `REG`). Older orders may carry the client-supplied shape.
             notes: { type: [string, "null"] }
             items:
