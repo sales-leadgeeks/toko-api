@@ -22,6 +22,28 @@ func (q *Queries) GetOrderStatus(ctx context.Context, id pgtype.UUID) (OrderStat
 	return status, err
 }
 
+const hasChargeback = `-- name: HasChargeback :one
+SELECT EXISTS (SELECT 1 FROM payment_events WHERE payment_id = $1 AND payload->>'transaction_status' = 'chargeback')
+`
+
+func (q *Queries) HasChargeback(ctx context.Context, paymentID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasChargeback, paymentID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const hasRefunds = `-- name: HasRefunds :one
+SELECT EXISTS (SELECT 1 FROM refunds WHERE order_id = $1)
+`
+
+func (q *Queries) HasRefunds(ctx context.Context, orderID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasRefunds, orderID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const isOrderRefunded = `-- name: IsOrderRefunded :one
 SELECT (EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status = 'REFUNDED')
     AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
@@ -40,8 +62,11 @@ func (q *Queries) IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (boo
 const listReversedOrders = `-- name: ListReversedOrders :many
 SELECT DISTINCT p.order_id FROM payments p
 JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'
-JOIN payment_events back ON back.payment_id = p.id AND back.status = 'FAILED' AND (back.created_at > paid.created_at
-       OR back.payload->>'transaction_status' IN ('cancel', 'chargeback') AND back.payload->>'transaction_id' = paid.payload->>'transaction_id')
+JOIN payment_events back ON back.payment_id = p.id
+  AND (back.status = 'FAILED' OR back.status = 'REFUNDED' AND back.payload->>'event' IS DISTINCT FROM 'admin.mark_refunded'
+       AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.order_id = p.order_id))
+  AND (back.created_at > paid.created_at
+       OR back.payload->>'transaction_status' IN ('cancel', 'chargeback', 'refund') AND back.payload->>'transaction_id' = paid.payload->>'transaction_id')
 WHERE p.order_id = ANY($1::uuid[]) AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
   AND NOT EXISTS (SELECT 1 FROM payment_events known WHERE known.payment_id = p.id AND known.status = 'PAID'
                   AND known.payload->>'transaction_id' <> back.payload->>'transaction_id')
@@ -73,8 +98,11 @@ func (q *Queries) ListReversedOrders(ctx context.Context, ids []pgtype.UUID) ([]
 const listReversedPayments = `-- name: ListReversedPayments :many
 SELECT DISTINCT paid.payment_id
 FROM payment_events paid
-JOIN payment_events back ON back.payment_id = paid.payment_id AND back.status = 'FAILED' AND (back.created_at > paid.created_at
-       OR back.payload->>'transaction_status' IN ('cancel', 'chargeback') AND back.payload->>'transaction_id' = paid.payload->>'transaction_id')
+JOIN payment_events back ON back.payment_id = paid.payment_id
+  AND (back.status = 'FAILED' OR back.status = 'REFUNDED' AND back.payload->>'event' IS DISTINCT FROM 'admin.mark_refunded'
+       AND NOT EXISTS (SELECT 1 FROM payments p JOIN refunds r ON r.order_id = p.order_id WHERE p.id = paid.payment_id))
+  AND (back.created_at > paid.created_at
+       OR back.payload->>'transaction_status' IN ('cancel', 'chargeback', 'refund') AND back.payload->>'transaction_id' = paid.payload->>'transaction_id')
 WHERE paid.payment_id = ANY($1::uuid[]) AND paid.status = 'PAID'
   AND NOT EXISTS (SELECT 1 FROM payment_events known WHERE known.payment_id = paid.payment_id AND known.status = 'PAID'
                   AND known.payload->>'transaction_id' <> back.payload->>'transaction_id')
@@ -84,6 +112,8 @@ WHERE paid.payment_id = ANY($1::uuid[]) AND paid.status = 'PAID'
 // another try than the one that was paid does not count: when staff confirm a payment, the
 // provider can name the paid one later. The end of the paid try counts also when its callback
 // came before the one that said paid.
+// A refund that somebody made in the provider's dashboard counts as well. One made here has a
+// row in refunds before the provider hears of it.
 func (q *Queries) ListReversedPayments(ctx context.Context, ids []pgtype.UUID) ([]pgtype.UUID, error) {
 	rows, err := q.db.Query(ctx, listReversedPayments, ids)
 	if err != nil {

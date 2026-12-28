@@ -663,6 +663,11 @@ func (h *Handler) finalizeRefund(r *http.Request, att refundAttempt) (refundOutc
 	}); err != nil {
 		return out, err
 	}
+	if att.reversed {
+		if err := payment.TellPaidTwice(ctx, dbgen.New(tx), att.orderID, att.paymentID); err != nil {
+			return out, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return out, fmt.Errorf("commit finalise: %w", err)
 	}

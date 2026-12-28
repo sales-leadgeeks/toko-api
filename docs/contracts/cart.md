@@ -314,7 +314,7 @@ POST /api/v1/carts/{cartId}/quote/tax
 }
 ```
 
-The rate is `PRICING_TAX_RATE_BPS`, 1100 (11%) by default. It is taken on the lines after the discounts of
+The rate is `PRICING_TAX_RATE_BPS`, 1100 (11%) by default; 0 is no tax. It is taken on the lines after the discounts of
 bundles and voucher, like `pricing.tax` of the cart.
 
 ---

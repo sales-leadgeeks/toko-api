@@ -433,6 +433,8 @@ is recorded at once; the worker job `refunds` asks the provider every hour (`JOB
   An order that was shipped or delivered cannot be cancelled. The loss is then not recorded here, and the reports go on
   counting the order as sold: keep it in your books. If the provider pays after all, for example after a dispute, the
   customer orders again and staff confirm the payment of the new order. When "pembayaran kedua" was taken back, the order is still paid.
+- **Refunded in the provider's dashboard** instead of here: a full refund is like a payment that was taken back. A part is only
+  announced: orders and reports here do not know of it. Refund here whenever a return exists.
 - **A part taken back, or a chargeback after a refund:** staff are told, and the order does not change. Dispute it in the
   provider's dashboard; the loss is not recorded here.
 

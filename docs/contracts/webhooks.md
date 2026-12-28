@@ -38,7 +38,7 @@ The `{provider}` path parameter is the payment provider key (`midtrans`, `xendit
 | `settlement`, `capture` | anything else (e.g. `challenge`) | `PENDING`; Midtrans sends another notification once it is decided |
 | `deny`, `failure`, `cancel`, `chargeback` | any | `FAILED` |
 | `expire` | any | `EXPIRED` |
-| `refund`, `partial_refund` | any | recorded as an event only |
+| `refund`, `partial_refund` | any | recorded as an event only; staff are told when it was not made here, and a full `refund` counts as taken back |
 | `partial_chargeback` | any | recorded as an event only; staff are told |
 | `pending`, others | any | `PENDING` |
 

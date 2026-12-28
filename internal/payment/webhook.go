@@ -394,6 +394,11 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 		}); err != nil {
 			return res, fmt.Errorf("insert payment event: %w", err)
 		}
+		if captured && isRefundWebhookStatus(newStatus) {
+			if err := noteOutsideRefund(ctx, q, order, payment, newStatus); err != nil {
+				return res, err
+			}
+		}
 		res.refundEventOnly = true
 		if tx != nil {
 			if err := tx.Commit(ctx); err != nil {
@@ -693,7 +698,7 @@ func (h Webhook) announce(ctx context.Context, providerLabel string, res settlem
 const PaymentReversedType = "payment.reversed"
 
 func notifyOfReversal(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment, second bool) error {
-	return tellStaff(ctx, q, order, payment, "Pembayaran ditarik kembali", reversalText(order, second))
+	return tellStaff(ctx, q, order, payment, "Pembayaran ditarik kembali", reversalText(order, second, "Penyedia pembayaran menarik kembali"))
 }
 
 func tellStaff(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment, title, body string) error {
@@ -712,15 +717,23 @@ func tellStaff(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment
 // noteChargeback tells staff about money that left the store without an effect on the order:
 // a chargeback after the customer had been refunded, or of a part.
 func (h Webhook) noteChargeback(ctx context.Context, q *dbgen.Queries, tx pgx.Tx, order dbgen.Order, payment dbgen.Payment, status dbgen.PaymentStatus, result WebhookVerifyResult) error {
+	// The provider can tell of a chargeback again, after staff marked the payment because of
+	// the first time.
+	known, err := q.HasChargeback(ctx, payment.ID)
+	if err != nil {
+		return fmt.Errorf("look for a chargeback: %w", err)
+	}
 	if err := q.InsertPaymentEvent(ctx, dbgen.InsertPaymentEventParams{PaymentID: payment.ID, Status: status, Payload: result.ProviderPayload}); err != nil {
 		return fmt.Errorf("insert payment event: %w", err)
 	}
 	text := "Bank pelanggan menarik kembali sebagian pembayaran pesanan " + order.OrderNumber.String + ". Jumlahnya ada di dashboard penyedia pembayaran. Pesanan tidak berubah: periksa sebelum mengirim barang atau mengembalikan dana."
 	if payment.Status == dbgen.PaymentStatusREFUNDED {
-		text = "Dana pesanan " + order.OrderNumber.String + " sudah dikembalikan kepada pelanggan, lalu bank pelanggan juga menarik kembali pembayarannya. Toko membayar dua kali: ajukan keberatan di dashboard penyedia pembayaran."
+		text = paidTwiceText(order.OrderNumber.String)
 	}
-	if err := tellStaff(ctx, q, order, payment, "Pembayaran ditarik kembali", text); err != nil {
-		return err
+	if !known || status == dbgen.PaymentStatusPENDING {
+		if err := tellStaff(ctx, q, order, payment, "Pembayaran ditarik kembali", text); err != nil {
+			return err
+		}
 	}
 	if tx == nil {
 		return nil
@@ -729,6 +742,38 @@ func (h Webhook) noteChargeback(ctx context.Context, q *dbgen.Queries, tx pgx.Tx
 		return fmt.Errorf("commit: %w", err)
 	}
 	return nil
+}
+
+func paidTwiceText(number string) string {
+	return "Dana pesanan " + number + " sudah dikembalikan kepada pelanggan, dan pembayarannya juga ditarik kembali. Toko membayar dua kali: ajukan keberatan di dashboard penyedia pembayaran."
+}
+
+// TellPaidTwice tells staff that a refund went out for a payment that was taken back.
+func TellPaidTwice(ctx context.Context, q *dbgen.Queries, orderID, paymentID pgtype.UUID) error {
+	order, err := q.GetOrderByID(ctx, orderID)
+	if err != nil {
+		return fmt.Errorf("load order: %w", err)
+	}
+	return tellStaff(ctx, q, order, dbgen.Payment{ID: paymentID}, "Pembayaran ditarik kembali", paidTwiceText(order.OrderNumber.String))
+}
+
+// noteOutsideRefund tells staff about a refund that somebody made in the provider's
+// dashboard. Called after its event was stored.
+func noteOutsideRefund(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment, status dbgen.PaymentStatus) error {
+	if ours, err := q.HasRefunds(ctx, order.ID); err != nil {
+		return fmt.Errorf("look for refunds: %w", err)
+	} else if ours {
+		return nil
+	}
+	if status == dbgen.PaymentStatusPARTIALLYREFUNDED {
+		return tellStaff(ctx, q, order, payment, "Dana dikembalikan di luar toko", "Sebagian pembayaran pesanan "+order.OrderNumber.String+
+			" dikembalikan melalui dashboard penyedia pembayaran. Pesanan dan laporan di sini tidak berubah.")
+	}
+	origin, err := q.PaymentOrigin(ctx, payment.ID)
+	if err != nil {
+		return fmt.Errorf("load the origin of the payment: %w", err)
+	}
+	return tellStaff(ctx, q, order, payment, "Dana dikembalikan di luar toko", reversalText(order, origin.IsSecond, "Di dashboard penyedia pembayaran, dana dikembalikan untuk"))
 }
 
 // learnTransaction remembers which try was paid when staff had confirmed the payment before
@@ -764,13 +809,13 @@ func learnTransaction(ctx context.Context, q *dbgen.Queries, order dbgen.Order, 
 
 // reversalText tells staff what is left to do. The page with the refunds asks them to pay
 // the customer, which would be wrong here.
-func reversalText(order dbgen.Order, second bool) string {
+func reversalText(order dbgen.Order, second bool, what string) string {
 	number := order.OrderNumber.String
 	if second {
-		return "Penyedia pembayaran menarik kembali pembayaran kedua untuk pesanan " + number + ". Pesanan tetap lunas. " +
+		return what + " pembayaran kedua pesanan " + number + ". Pesanan tetap lunas. " +
 			"Jangan transfer apa pun kepada pelanggan: cukup tandai pembayaran kedua itu sebagai sudah dikembalikan."
 	}
-	text := "Penyedia pembayaran menarik kembali pembayaran pesanan " + number + ", jadi uangnya tidak ada lagi pada toko. Jangan transfer apa pun kepada pelanggan. "
+	text := what + " pembayaran pesanan " + number + ", jadi uangnya tidak ada lagi pada toko. Jangan transfer apa pun kepada pelanggan. "
 	switch order.Status {
 	case dbgen.OrderStatusPACKED:
 		return text + "Jangan kirim paketnya. Pesanan yang sudah dikemas dibatalkan oleh pengelola sistem."

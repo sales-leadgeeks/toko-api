@@ -830,6 +830,18 @@ func TestAdminRefundUnknownOutcomeUsesLookup(t *testing.T) {
 		require.Equal(t, 1, e.gw.lookups)
 		require.Equal(t, []string{"rf-" + id + "-0"}, e.gw.keys())
 	})
+	t.Run("found, and the provider took the payment back since", func(t *testing.T) {
+		e := newRTest(t)
+		s := e.seed(e.tenA, e.userA, "fakelookup")
+		e.exec(`INSERT INTO tenant_memberships(tenant_id, user_id, role, status) VALUES ($1, $2, 'OWNER', 'ACTIVE') ON CONFLICT (tenant_id, user_id) DO UPDATE SET role = 'OWNER'`, e.tenA, e.userB)
+		id := e.seedRefundRow(e.tenA, s, "PENDING", "", "UNKNOWN", "fakelookup")
+		e.gw.lookupResults["rf-"+id+"-0"] = payment.RefundResult{ProviderRef: "rf", Status: payment.RefundStatusSucceeded}
+		e.exec(`INSERT INTO payment_events(payment_id, status, payload, created_at) VALUES ($1, 'PAID', '{}', now() - interval '1 hour'), ($1, 'FAILED', '{}', now())`, s.payment)
+		require.Equal(t, http.StatusOK, e.refund(e.tenA, s.ret, nil).Status)
+		var body string
+		require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT body FROM notifications WHERE user_id = $1 AND type = 'payment.reversed'`, e.userB).Scan(&body))
+		require.Contains(t, body, "membayar dua kali")
+	})
 	t.Run("not found, and the provider took the payment back since", func(t *testing.T) {
 		e := newRTest(t)
 		s := e.seed(e.tenA, e.userA, "fakelookup")

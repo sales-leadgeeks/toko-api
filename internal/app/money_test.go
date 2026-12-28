@@ -456,6 +456,53 @@ func TestStaffHearOfEveryChargeback(t *testing.T) {
 	c.call(hook)
 	require.Contains(t, told(order), "membayar dua kali")
 	require.Equal(t, "PAID REFUNDED", c.status(order))
+
+	// Staff mark the payment because of a chargeback, and the provider tells of it again.
+	order = c.order(c.seedCatalog("cc"), c.address())
+	c.pay(order)
+	hook.body = c.midtransCallback(order, "chargeback")
+	c.call(hook)
+	c.call(request{op: "PATCH /api/v1/admin/orders/{id}/status", path: []string{order}, as: c.owner, want: 204, body: obj{"status": "CANCELLED"}})
+	c.call(request{op: "POST /api/v1/admin/payments/{id}/mark-refunded", path: []string{c.db.Str(`SELECT id::text FROM payments WHERE order_id = $1`, order)}, as: c.owner, want: 200})
+	again := c.midtransCallback(order, "chargeback")
+	again["status_message"] = "again"
+	hook.body = again
+	c.call(hook)
+	require.NotContains(t, told(order), "membayar dua kali")
+}
+
+// Somebody refunds in the dashboard of the provider instead of here.
+func TestARefundInTheDashboardOfTheProvider(t *testing.T) {
+	c := newContract(t)
+	item := c.seedCatalog("dr")
+	told := func(order string) string {
+		return c.db.Str(`SELECT COALESCE((SELECT body FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2 ORDER BY created_at DESC LIMIT 1), '')`, c.owner.id, order)
+	}
+	send := func(order, status string) {
+		c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(order, status)})
+	}
+	order := c.order(item, c.address())
+	c.pay(order)
+	send(order, "partial_refund")
+	require.Contains(t, told(order), "Sebagian")
+	pack := request{op: "PATCH /api/v1/admin/orders/{id}/status", path: []string{order}, as: c.owner, want: 409, body: obj{"status": "PACKED"}}
+	send(order, "refund")
+	require.Contains(t, told(order), "Jangan transfer apa pun")
+	require.Equal(t, "PAYMENT_REVERSED", c.call(pack).str("error.code"))
+	pack.want, pack.body = 204, obj{"status": "CANCELLED"}
+	c.call(pack)
+	owed := c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200})
+	require.Equal(t, []any{order, true}, []any{owed.at("data.0.orderId"), owed.at("data.0.reversed")})
+	require.Equal(t, "REFUNDED", c.call(request{op: "GET /api/v1/payments/{orderId}/status", path: []string{order}, as: c.customer, want: 200}).str("data.status"))
+
+	// A refund that was made here is known, and the provider tells of it, too.
+	order = c.order(item, c.address())
+	c.pay(order)
+	c.call(request{op: "POST /api/v1/admin/returns/{returnId}/refund", path: []string{c.approvedReturn(order)}, as: c.owner, want: 200, body: obj{"method": "manual", "amount": 1000}})
+	send(order, "partial_refund")
+	send(order, "refund")
+	require.Empty(t, told(order))
+	require.Equal(t, false, c.call(request{op: "GET /api/v1/admin/orders/{id}", path: []string{order}, as: c.owner, want: 200}).at("data.paymentReversed"))
 }
 
 // A line gets its variant with the new prices, and the parcel another weight.

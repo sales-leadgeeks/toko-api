@@ -514,6 +514,15 @@ func TestLoyaltyStores(t *testing.T) {
 	require.ErrorContains(t, err, "LOYALTY_PROGRAM_STORES")
 }
 
+func TestNoTax(t *testing.T) {
+	cfg, err := LoadForTests(map[string]string{
+		"DATABASE_URL": "postgres://user:pass@localhost:5432/app?sslmode=disable", "REDIS_URL": "redis://localhost:6379/0", "JWT_SECRET": "secret", "PRICING_TAX_RATE_BPS": "0",
+	})
+	require.NoError(t, err)
+	require.Zero(t, cfg.PricingTaxRateBPS)
+	require.Empty(t, cfg.Ignored)
+}
+
 func TestValuesThatCannotBeReadAreNamed(t *testing.T) {
 	env := map[string]string{
 		"DATABASE_URL": "postgres://user:pass@localhost:5432/app?sslmode=disable", "REDIS_URL": "redis://localhost:6379/0", "JWT_SECRET": "secret",

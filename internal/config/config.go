@@ -334,7 +334,7 @@ func Load() (*Config, error) {
 		CatalogMaxLimit:          parsePositiveInt(k, "CATALOG_MAX_LIMIT", 100),
 		CatalogCacheTTL:          time.Duration(catalogTTL) * time.Second,
 		CartTTL:                  time.Duration(parsePositiveInt(k, "CART_TTL_HOURS", 168)) * time.Hour,
-		PricingTaxRateBPS:        parsePositiveInt(k, "PRICING_TAX_RATE_BPS", 1100),
+		PricingTaxRateBPS:        parsePositiveIntAllowZero(k, "PRICING_TAX_RATE_BPS", 1100),
 		CurrencyCode:             valueOrDefault(k.String("CURRENCY_CODE"), "IDR"),
 		IdempotencyTTL:           time.Duration(parsePositiveInt(k, "IDEMPOTENCY_TTL_SEC", 600)) * time.Second,
 		VoucherDefaultPriority:   parsePositiveIntAllowZero(k, "VOUCHER_DEFAULT_PRIORITY", 100),

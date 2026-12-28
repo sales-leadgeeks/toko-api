@@ -539,6 +539,8 @@ type Querier interface {
 	GetVoucherByTenant(ctx context.Context, arg GetVoucherByTenantParams) (GetVoucherByTenantRow, error)
 	GetVoucherUsageByOrder(ctx context.Context, arg GetVoucherUsageByOrderParams) (VoucherUsage, error)
 	GetWebhookEndpoint(ctx context.Context, id pgtype.UUID) (WebhookEndpoint, error)
+	HasChargeback(ctx context.Context, paymentID pgtype.UUID) (bool, error)
+	HasRefunds(ctx context.Context, orderID pgtype.UUID) (bool, error)
 	HasReviewed(ctx context.Context, arg HasReviewedParams) (bool, error)
 	// Whether the account is signed in from this address.
 	HasSessionFrom(ctx context.Context, arg HasSessionFromParams) (bool, error)
@@ -718,6 +720,8 @@ type Querier interface {
 	// another try than the one that was paid does not count: when staff confirm a payment, the
 	// provider can name the paid one later. The end of the paid try counts also when its callback
 	// came before the one that said paid.
+	// A refund that somebody made in the provider's dashboard counts as well. One made here has a
+	// row in refunds before the provider hears of it.
 	ListReversedPayments(ctx context.Context, ids []pgtype.UUID) ([]pgtype.UUID, error)
 	// Who already brought this referrer a reward.
 	ListRewardedReferees(ctx context.Context, arg ListRewardedRefereesParams) ([]ListRewardedRefereesRow, error)
