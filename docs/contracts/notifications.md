@@ -30,7 +30,8 @@ number and links to the storefront.
 
 To addresses that nobody has confirmed the server sends at most 1000 mails about orders in an hour
 (`RATE_LIMIT_UNCONFIRMED_MAIL`) and 300 alerts (`RATE_LIMIT_UNCONFIRMED_ALERT_MAIL`). More are tried again for an hour
-and a half and then wait as dead letters. An inbox with tags (`budi+1@example.com`) gets ten a day (`RATE_LIMIT_INBOX_MAX`).
+and a half and then wait as dead letters. Other spellings of one inbox (`budi+1@example.com`, dots at
+Gmail) get 20 a day together (`RATE_LIMIT_INBOX_MAX`); more are not sent.
 
 | Mail | Sent | Can the customer switch it off? |
 |---|---|---|

@@ -204,6 +204,7 @@ the last 1000. With one of them they use a default of 50, a maximum of 200, and 
 | Mail after registrations and newsletter subscriptions, all together | 500 in 3600 s | `RATE_LIMIT_STRANGER_MAIL` |
 | Mail about orders to addresses that were never confirmed, all together; more wait and are sent by hand | 1000 in 3600 s | `RATE_LIMIT_UNCONFIRMED_MAIL` |
 | Alert mail to such addresses, the same way | 300 in 3600 s | `RATE_LIMIT_UNCONFIRMED_ALERT_MAIL` |
+| Mail to one inbox under other spellings (`budi+1@example.com`, dots at Gmail) that were never confirmed; more are not sent, and the answer is the same | 20 a day | `RATE_LIMIT_INBOX_MAX` (no `_WINDOW_SEC`) |
 | Newsletter, per address | 30 in 300 s | `RATE_LIMIT_NEWSLETTER` |
 | Newsletter subscription, per email address | 5 in 3600 s | `RATE_LIMIT_NEWSLETTER_ADDRESS` |
 | Test push, per user | 5 in 60 s | `RATE_LIMIT_PUSH_TEST` |

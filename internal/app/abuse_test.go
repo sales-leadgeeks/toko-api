@@ -429,8 +429,12 @@ func TestMailToUnconfirmedAddressesIsLimited(t *testing.T) {
 	ask(order, stranger("d"), notify.MailLater)
 	t.Setenv("RATE_LIMIT_UNCONFIRMED_MAIL_MAX", "100")
 	may = mayMail(c.db.Q, client)
-	ask(order, "victim+1-"+stranger("e"), notify.MailNow)
+	ask(order, "victim+1-"+stranger("e"), notify.MailNow) // an outage: tried again, and not lost
+	ask(order, "victim+1-"+stranger("e"), notify.MailNow)()
 	ask(order, "victim+2-"+stranger("e"), notify.MailNever)
+	ask(order, "v.ictim"+c.run+"@gmail.com", notify.MailNow)()
+	ask(order, "vi.ctim"+c.run+"@gmail.com", notify.MailNever)
+	ask(order, "victim"+c.run+"@gmail.com", notify.MailNow) // its owner
 	c.exec(`UPDATE users SET email_verified_at = now() WHERE id = $1`, c.customer.id)
 	t.Setenv("RATE_LIMIT_UNCONFIRMED_MAIL_MAX", "1")
 	may = mayMail(c.db.Q, client)

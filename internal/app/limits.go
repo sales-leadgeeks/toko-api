@@ -57,7 +57,7 @@ type limits struct {
 	// Mail to addresses nobody has confirmed, all together: a flood of it must not use up
 	// the mail account, which also sends the mail about orders.
 	strangerMail ratelimit.Handler
-	tagged       inboxes
+	disguised    inboxes
 	// Searches of one visitor that are remembered. They are added up for suggestions.
 	searches, searchesOfAddress ratelimit.Handler
 	wrongPasswords              ratelimit.Handler // per address
@@ -132,31 +132,43 @@ func counting(h ratelimit.Handler, counts func(status int) bool) middleware {
 	}
 }
 
-// mayMailLink limits the mail with links to addresses that nobody has confirmed. A new
-// password is not refused because of what others do.
+// mayMailLink limits the mail with links to addresses that nobody has confirmed.
 func (l limits) mayMailLink(ctx context.Context, template, to string) bool {
-	may := !l.tagged.full(ctx, "link", to) && (template != mail.VerifyEmail || l.mayMailStranger(ctx))
-	if !may {
+	if l.disguised.full(ctx, template, to) || template == mail.VerifyEmail && !l.mayMailStranger(ctx) {
 		zerolog.Ctx(ctx).Warn().Msg("no mail: too many to one inbox, or to new addresses together")
+		return false
 	}
-	return may
+	l.disguised.count(ctx, template, to)
+	return true
 }
 
-// inboxes limits the mail to addresses with a tag (budi+1@example.com). They look like many
-// and reach one person. The address without a tag is not limited here: its owner would pay
-// for what a stranger did.
+// inboxes limits the mail to other spellings of an inbox (budi+1@example.com, and dots at
+// Gmail). They look like many addresses and reach one person. The plain address is not
+// limited here: its owner would pay for what a stranger did.
 type inboxes struct {
 	limiter ratelimit.Limiter
 	perDay  int
 }
 
-// full counts one more mail to an inbox, unless it had enough today.
+func (i inboxes) key(kind, to string) (key string, other bool) {
+	inbox := common.Inbox(to)
+	return "inbox:" + kind + ":" + ratelimit.EmailKey(inbox), inbox != strings.ToLower(strings.TrimSpace(to))
+}
+
+// full tells whether an inbox had enough mail of a kind today. Without Redis none had.
 func (i inboxes) full(ctx context.Context, kind, to string) bool {
-	if !strings.Contains(to, "+") {
+	key, other := i.key(kind, to)
+	if !other || i.perDay <= 0 {
 		return false
 	}
-	allowed, _, _, err := i.limiter.Allow(ctx, "inbox:"+kind+":"+ratelimit.EmailKey(common.Inbox(to)), 24*time.Hour, i.perDay)
-	return err == nil && !allowed
+	n, err := i.limiter.Count(ctx, key, 24*time.Hour)
+	return err == nil && n >= int64(i.perDay)
+}
+
+func (i inboxes) count(ctx context.Context, kind, to string) {
+	if key, other := i.key(kind, to); other {
+		_, _, _, _ = i.limiter.Allow(ctx, key, 24*time.Hour, i.perDay)
+	}
 }
 
 func (l limits) mayMailStranger(ctx context.Context) bool {
@@ -261,7 +273,7 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 		saved:             successes(limit("RATE_LIMIT_SAVED_SEARCH_ADDRESS", 300, 86400, ofAddress("saved-searches"))),
 		wrongPasswords:    limit("RATE_LIMIT_LOGIN", 10, 300, loginOf),
 		searchesOfAddress: limit("RATE_LIMIT_SEARCH_EVENT_ADDRESS", 1000, 86400, ofAddress("search-events")),
-		tagged:            inboxes{limiter: limiter, perDay: envInt("RATE_LIMIT_INBOX_MAX", 10)},
+		disguised:         inboxes{limiter: limiter, perDay: envInt("RATE_LIMIT_INBOX_MAX", 20)},
 		searches:          limit("RATE_LIMIT_SEARCH_EVENT", 200, 86400, nil),
 	}
 }

@@ -130,7 +130,7 @@ func mayMail(queries *dbgen.Queries, client *redis.Client) func(context.Context,
 	limiter := ratelimit.Limiter{Client: client, Prefix: env("RATE_LIMIT_REDIS_PREFIX", "rl:")}
 	window := time.Duration(envInt("RATE_LIMIT_UNCONFIRMED_MAIL_WINDOW_SEC", 3600)) * time.Second
 	orders, alerts := envInt("RATE_LIMIT_UNCONFIRMED_MAIL_MAX", 1000), envInt("RATE_LIMIT_UNCONFIRMED_ALERT_MAIL_MAX", 300)
-	tagged := inboxes{limiter: limiter, perDay: envInt("RATE_LIMIT_INBOX_MAX", 10)}
+	disguised := inboxes{limiter: limiter, perDay: envInt("RATE_LIMIT_INBOX_MAX", 20)}
 	return func(ctx context.Context, topic, to string) (notify.Verdict, func(), error) {
 		confirmed, err := queries.IsAddressConfirmed(ctx, to)
 		if err != nil || confirmed {
@@ -145,9 +145,12 @@ func mayMail(queries *dbgen.Queries, client *redis.Client) func(context.Context,
 		if n, err := limiter.Count(ctx, key, window); err == nil && most > 0 && n >= int64(most) {
 			return notify.MailLater, nil, nil
 		}
-		if tagged.full(ctx, "event", to) {
+		if disguised.full(ctx, "event", to) {
 			return notify.MailNever, nil, nil
 		}
-		return notify.MailNow, func() { _, _, _, _ = limiter.Allow(ctx, key, window, most) }, nil
+		return notify.MailNow, func() {
+			_, _, _, _ = limiter.Allow(ctx, key, window, most)
+			disguised.count(ctx, "event", to)
+		}, nil
 	}
 }

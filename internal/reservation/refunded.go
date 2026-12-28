@@ -49,7 +49,7 @@ func Sendable(ctx context.Context, q SendQueries, orderID pgtype.UUID) error {
 		return fmt.Errorf("look for an open refund: %w", err)
 	}
 	if open {
-		return common.NewAppError("REFUND_IN_PROGRESS", "a refund of this order is not finished; repeat it on the return, or reject the return, before the order is sent", http.StatusConflict, nil)
+		return common.NewAppError("REFUND_IN_PROGRESS", "the outcome of a refund of this order is not known; repeat the refund on the return before the order is sent", http.StatusConflict, nil)
 	}
 	return nil
 }

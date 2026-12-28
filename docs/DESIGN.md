@@ -157,7 +157,7 @@ their consent.
 | `RATE_LIMIT_ACCOUNT_MAIL` | 5 in 3600 s | mail address, each for password reset and confirmation mail |
 | `RATE_LIMIT_STRANGER_MAIL` | 500 in 3600 s | installation, over the mail for registrations and newsletter subscriptions |
 | `RATE_LIMIT_UNCONFIRMED_MAIL`, `RATE_LIMIT_UNCONFIRMED_ALERT_MAIL` | 1000 and 300 in 3600 s | installation, in the worker: mail about orders, and alerts, to addresses that nobody has confirmed. More are tried again and become dead letters |
-| `RATE_LIMIT_INBOX_MAX` | 10 a day | inbox behind addresses with a tag (`+`) that nobody has confirmed, each for links and for the other mail; more are not sent |
+| `RATE_LIMIT_INBOX_MAX` | 20 a day | inbox behind other spellings of an address (`+` tags, dots at Gmail) that nobody has confirmed, each for password reset, confirmation and the other mail; more are not sent |
 | `RATE_LIMIT_WRITING` | 60 in 3600 s | user, over support tickets, their messages, product questions and reviews |
 | `RATE_LIMIT_NEWSLETTER` | 30 in 300 s | address |
 | `RATE_LIMIT_NEWSLETTER_ADDRESS` | 5 in 3600 s | mail address |
