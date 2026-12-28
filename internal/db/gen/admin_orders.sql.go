@@ -458,6 +458,7 @@ SELECT p.id,
        (CASE WHEN p.provider = 'midtrans' THEN COALESCE(NULLIF(p.provider_reference, ''), p.order_id::text) ELSE COALESCE(p.intent_token, '') END)::text AS reference,
        EXISTS (SELECT 1 FROM refunds rf WHERE rf.order_id = p.order_id AND (rf.payment_id = p.id OR rf.payment_id IS NULL)
                AND rf.settled_at IS NULL AND rf.status <> 'FAILED')::boolean AS refund_open,
+       EXISTS (SELECT 1 FROM returns rt WHERE rt.order_id = p.order_id AND rt.status IN ('REQUESTED', 'APPROVED', 'RECEIVED'))::boolean AS return_open,
        u.email
 FROM needed
 JOIN payments p ON p.id = needed.id
@@ -483,6 +484,7 @@ type AdminListRefundNeededPaymentsRow struct {
 	PaidAt      pgtype.Timestamptz `json:"paid_at"`
 	Reference   string             `json:"reference"`
 	RefundOpen  bool               `json:"refund_open"`
+	ReturnOpen  bool               `json:"return_open"`
 	Email       pgtype.Text        `json:"email"`
 }
 
@@ -506,6 +508,7 @@ func (q *Queries) AdminListRefundNeededPayments(ctx context.Context, arg AdminLi
 			&i.PaidAt,
 			&i.Reference,
 			&i.RefundOpen,
+			&i.ReturnOpen,
 			&i.Email,
 		); err != nil {
 			return nil, err

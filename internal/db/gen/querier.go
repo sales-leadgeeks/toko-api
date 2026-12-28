@@ -731,7 +731,8 @@ type Querier interface {
 	// provider can name the paid one later. The end of the paid try counts also when its callback
 	// came before the one that said paid.
 	// A refund that somebody made in the provider's dashboard counts as well. One made here has a
-	// row in refunds before the provider hears of it.
+	// row in refunds before the provider hears of it. The provider says 'refund' only when
+	// everything is gone, so with a part refunded here the rest was refunded there.
 	// only_refunded tells that nothing else than such a refund happened.
 	ListReversedPayments(ctx context.Context, ids []pgtype.UUID) ([]ListReversedPaymentsRow, error)
 	// Who already brought this referrer a reward.

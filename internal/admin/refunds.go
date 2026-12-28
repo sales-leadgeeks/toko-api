@@ -71,7 +71,8 @@ type refundNeededPaymentDTO struct {
 	// Reversed: staff must not pay the customer. The provider took the money back, or it
 	// pays for goods that were sent, because the other payment of the order was taken back.
 	Reversed bool `json:"reversed"`
-	// RefundInProgress: the refund of a return has an unknown outcome.
+	// RefundInProgress: a return has to be finished first. Its refund has an unknown outcome,
+	// or it decides whether this payment pays for the goods.
 	RefundInProgress bool    `json:"refundInProgress"`
 	CustomerEmail    *string `json:"customerEmail,omitempty"`
 }
@@ -121,6 +122,8 @@ func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request)
 	}
 	items := make([]refundNeededPaymentDTO, 0, len(rows))
 	for _, row := range rows {
+		// With an open return it is not decided whether the goods come back.
+		paysForGoods := slices.Contains(unpaid, row.OrderID)
 		items = append(items, refundNeededPaymentDTO{
 			ID:               uuidString(row.ID),
 			OrderID:          uuidString(row.OrderID),
@@ -130,8 +133,8 @@ func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request)
 			Amount:           row.Amount,
 			OrderStatus:      strings.ToLower(string(row.OrderStatus)),
 			PaidAt:           timestamp(row.PaidAt).UTC().Format(timeLayout),
-			Reversed:         slices.ContainsFunc(reversed, func(r dbgen.ListReversedPaymentsRow) bool { return r.PaymentID == row.ID }) || slices.Contains(unpaid, row.OrderID),
-			RefundInProgress: row.RefundOpen,
+			Reversed:         slices.ContainsFunc(reversed, func(r dbgen.ListReversedPaymentsRow) bool { return r.PaymentID == row.ID }) || paysForGoods && !row.ReturnOpen,
+			RefundInProgress: row.RefundOpen || paysForGoods && row.ReturnOpen,
 			CustomerEmail:    nullableString(row.Email),
 		})
 	}

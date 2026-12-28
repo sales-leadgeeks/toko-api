@@ -1404,7 +1404,8 @@ Requires `refunds:write`. Lists the tenant's payments that need a manual refund:
 
 With `reversed: true` **do not pay the customer**, only record it (6.36): the provider took the money back already, for
 example after a chargeback, or the payment pays for goods that were sent, because the other payment of the order was taken
-back. With `refundInProgress: true` the refund of a return is not finished: finish that one first. Any payment of an order can qualify, not only its latest one, so an order can appear more than once. Newest first (`paidAt` descending).
+back. With `refundInProgress: true` a return of the order has to be finished first: its refund has an unknown outcome, or it
+decides whether this payment pays for the goods. Any payment of an order can qualify, not only its latest one, so an order can appear more than once. Newest first (`paidAt` descending).
 
 **Query parameters:** `page` (default `1`), `limit` (default `20`, capped at `100`).
 

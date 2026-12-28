@@ -796,27 +796,40 @@ func noteOutsideRefund(ctx context.Context, q *dbgen.Queries, order dbgen.Order,
 			return err
 		}
 	}
-	if status == dbgen.PaymentStatusPARTIALLYREFUNDED {
-		return tellStaff(ctx, q, order, payment, "Dana dikembalikan di luar toko", "Sebagian pembayaran pesanan "+order.OrderNumber.String+
-			" dikembalikan melalui dashboard penyedia pembayaran. Pesanan dan laporan di sini tidak berubah. "+
-			"Jika ada pengajuan retur, catat pengembalian ini pada retur itu dengan metode manual dan jumlah yang dikembalikan, bukan lewat gateway"+askOperator)
-	}
 	origin, err := q.PaymentOrigin(ctx, payment.ID)
 	if err != nil {
 		return fmt.Errorf("load the origin of the payment: %w", err)
+	}
+	const title = "Dana dikembalikan di luar toko"
+	number := order.OrderNumber.String
+	if status == dbgen.PaymentStatusPARTIALLYREFUNDED {
+		if origin.IsSecond || order.Status == dbgen.OrderStatusCANCELLED || order.Status == dbgen.OrderStatusEXPIRED {
+			return tellStaff(ctx, q, order, payment, title, "Sebagian pembayaran pesanan "+number+" (referensi "+gatewayReference(payment)+
+				") dikembalikan melalui dashboard penyedia pembayaran. Pembayaran ini harus dikembalikan seluruhnya: kembalikan sisanya saja, "+
+				"bukan jumlah pada daftar pengembalian dana, lalu tandai sebagai sudah dikembalikan. Jangan catat pada pengajuan retur.")
+		}
+		return tellStaff(ctx, q, order, payment, title, "Sebagian pembayaran pesanan "+number+
+			" dikembalikan melalui dashboard penyedia pembayaran. Pesanan dan laporan di sini tidak berubah. "+
+			"Jika ada pengajuan retur, catat pengembalian ini pada retur itu dengan metode manual dan jumlah yang dikembalikan, bukan lewat gateway"+askOperator)
 	}
 	const what = "Di dashboard penyedia pembayaran, dana dikembalikan untuk"
 	if open, err := q.HasOpenReturn(ctx, order.ID); err != nil {
 		return fmt.Errorf("look for a return: %w", err)
 	} else if open && !origin.IsSecond {
-		return tellStaff(ctx, q, order, payment, "Dana dikembalikan di luar toko", what+" pembayaran pesanan "+order.OrderNumber.String+". Jangan transfer apa pun kepada pelanggan. "+
-			"Catat pengembalian ini pada pengajuan retur pesanan itu dengan metode manual, bukan lewat gateway"+askOperator)
+		text := what + " pembayaran pesanan " + number + ". Jangan transfer apa pun kepada pelanggan. " +
+			"Catat pengembalian ini pada pengajuan retur pesanan itu dengan metode manual, bukan lewat gateway" + askOperator
+		if other, err := anotherPaymentLeft(ctx, q, order, payment); err != nil {
+			return err
+		} else if other {
+			text += " Pesanan ini dibayar dua kali: urus pembayaran yang lain setelah retur itu selesai, menurut daftar pengembalian dana."
+		}
+		return tellStaff(ctx, q, order, payment, title, text)
 	}
 	text, err := reversalText(ctx, q, order, payment, origin.IsSecond, what)
 	if err != nil {
 		return err
 	}
-	return tellStaff(ctx, q, order, payment, "Dana dikembalikan di luar toko", text)
+	return tellStaff(ctx, q, order, payment, title, text)
 }
 
 // askOperator: the admin area of the storefront may not have the choice yet.
@@ -855,9 +868,18 @@ func learnTransaction(ctx context.Context, q *dbgen.Queries, order dbgen.Order, 
 
 // reversalText tells staff what is left to do after the money of a payment left the store.
 func reversalText(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment, second bool, what string) (string, error) {
+	other, err := anotherPaymentLeft(ctx, q, order, payment)
+	if err != nil {
+		return "", err
+	}
+	return whatIsLeft(order, gatewayReference(payment), second, other, what), nil
+}
+
+// anotherPaymentLeft tells whether the store still has the money of another payment.
+func anotherPaymentLeft(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment) (bool, error) {
 	payments, err := q.ListPaymentsByOrderForUpdate(ctx, order.ID)
 	if err != nil {
-		return "", fmt.Errorf("load payments: %w", err)
+		return false, fmt.Errorf("load payments: %w", err)
 	}
 	var others []pgtype.UUID
 	for _, p := range payments {
@@ -867,9 +889,9 @@ func reversalText(ctx context.Context, q *dbgen.Queries, order dbgen.Order, paym
 	}
 	gone, err := q.ListReversedPayments(ctx, others)
 	if err != nil {
-		return "", fmt.Errorf("look for reversals: %w", err)
+		return false, fmt.Errorf("look for reversals: %w", err)
 	}
-	return whatIsLeft(order, gatewayReference(payment), second, len(others) > len(gone), what), nil
+	return len(others) > len(gone), nil
 }
 
 // whatIsLeft is the text of reversalText. The page with the refunds asks staff to pay the

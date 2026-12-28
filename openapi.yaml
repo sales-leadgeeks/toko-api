@@ -8692,7 +8692,7 @@ components:
             captured for an order that another payment had already settled.
         paidAt: { type: string, format: date-time, description: When the payment became PAID (its last update) }
         reversed: { type: boolean, description: 'Do not pay the customer; only record it with `mark-refunded`. The provider took the money back already, for example after a chargeback, or the payment pays for goods that were sent, because the other payment of the order was taken back' }
-        refundInProgress: { type: boolean, description: 'The refund of a return of this payment has an unknown outcome. Finish that one first, and do not pay the customer by hand' }
+        refundInProgress: { type: boolean, description: 'A return of the order has to be finished first; do not pay the customer by hand before. Its refund has an unknown outcome, or it decides whether this payment pays for the goods' }
         customerEmail: { type: string }
     AdminOrderSummary:
       type: object

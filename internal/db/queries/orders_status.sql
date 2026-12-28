@@ -24,7 +24,8 @@ SELECT DISTINCT p.order_id FROM payments p
 JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'
 JOIN payment_events back ON back.payment_id = p.id
   AND (back.status = 'FAILED' OR back.status = 'REFUNDED' AND back.payload->>'transaction_status' = 'refund'
-       AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.order_id = p.order_id AND (r.payment_id = p.id OR r.payment_id IS NULL) AND r.status <> 'FAILED'))
+       AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.order_id = p.order_id AND (r.payment_id = p.id OR r.payment_id IS NULL) AND r.status <> 'FAILED'
+                       AND (p.status <> 'PARTIALLY_REFUNDED' OR r.settled_at IS NULL)))
   AND (back.created_at > paid.created_at
        OR back.payload->>'transaction_status' IN ('cancel', 'chargeback', 'refund') AND back.payload->>'transaction_id' = paid.payload->>'transaction_id')
 WHERE p.order_id = ANY(sqlc.arg(ids)::uuid[]) AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
@@ -53,13 +54,15 @@ SELECT (EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status = 'R
 -- provider can name the paid one later. The end of the paid try counts also when its callback
 -- came before the one that said paid.
 -- A refund that somebody made in the provider's dashboard counts as well. One made here has a
--- row in refunds before the provider hears of it.
+-- row in refunds before the provider hears of it. The provider says 'refund' only when
+-- everything is gone, so with a part refunded here the rest was refunded there.
 -- only_refunded tells that nothing else than such a refund happened.
 SELECT paid.payment_id, bool_and(back.status = 'REFUNDED')::boolean AS only_refunded
 FROM payment_events paid
 JOIN payment_events back ON back.payment_id = paid.payment_id
   AND (back.status = 'FAILED' OR back.status = 'REFUNDED' AND back.payload->>'transaction_status' = 'refund'
-       AND NOT EXISTS (SELECT 1 FROM payments p JOIN refunds r ON r.order_id = p.order_id AND (r.payment_id = p.id OR r.payment_id IS NULL) AND r.status <> 'FAILED' WHERE p.id = paid.payment_id))
+       AND NOT EXISTS (SELECT 1 FROM payments p JOIN refunds r ON r.order_id = p.order_id AND (r.payment_id = p.id OR r.payment_id IS NULL) AND r.status <> 'FAILED'
+                       AND (p.status <> 'PARTIALLY_REFUNDED' OR r.settled_at IS NULL) WHERE p.id = paid.payment_id))
   AND (back.created_at > paid.created_at
        OR back.payload->>'transaction_status' IN ('cancel', 'chargeback', 'refund') AND back.payload->>'transaction_id' = paid.payload->>'transaction_id')
 WHERE paid.payment_id = ANY(sqlc.arg(ids)::uuid[]) AND paid.status = 'PAID'

@@ -596,7 +596,9 @@ func TestAnOldOrderGetsNoOtherPaymentLink(t *testing.T) {
 	order := c.call(checkout).str("data.orderId")
 	links := func() int { return c.db.Int(`SELECT count(*) FROM payments WHERE order_id = $1`, order) }
 	intent := request{op: "POST /api/v1/payments/intent", as: c.customer, want: 200, body: obj{"orderId": order}}
-	end := func() { c.exec(`UPDATE payments SET expires_at = now() - interval '1 minute' WHERE order_id = $1`, order) }
+	end := func() {
+		c.exec(`UPDATE payments SET expires_at = now() - interval '1 minute' WHERE order_id = $1`, order)
+	}
 
 	end()
 	c.exec(`UPDATE orders SET created_at = now() - interval '110 minutes' WHERE id = $1`, order)
@@ -648,6 +650,43 @@ func TestStaffHearOfTheRestThatWasRefundedOutside(t *testing.T) {
 		c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(order, tc.status)})
 		require.Equal(t, tc.want, told(), tc.status)
 	}
+	// The order and the list say the same as the notice.
+	status := request{op: "PATCH /api/v1/admin/orders/{id}/status", path: []string{order}, as: c.owner, want: 409, body: obj{"status": "PACKED"}}
+	require.Equal(t, "PAYMENT_REVERSED", c.call(status).str("error.code"))
+	c.exec(`UPDATE orders SET status = 'PACKED' WHERE id = $1`, order)
+	status.want, status.body = 204, obj{"status": "CANCELLED"}
+	c.call(status)
+	owed := c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200})
+	require.Equal(t, true, owed.at("data.0.reversed"))
+}
+
+// Paid twice, sent, and the customer returns it. Somebody refunds the first payment outside.
+func TestTheSecondPaymentWaitsForTheReturn(t *testing.T) {
+	c := newContract(t)
+	order := c.order(c.seedCatalog("wr"), c.address())
+	c.pay(order)
+	c.exec(`INSERT INTO payments(order_id, tenant_id, provider, status, amount, provider_reference) SELECT id, tenant_id, 'midtrans', 'PENDING', pricing_total, id::text || '-two' FROM orders WHERE id = $1`, order)
+	send := func(reference, status string) {
+		c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(reference, status, order)})
+	}
+	told := func() string {
+		return c.db.Str(`SELECT body FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2 ORDER BY created_at DESC, id LIMIT 1`, c.owner.id, order)
+	}
+	shown := func() []any {
+		owed := c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200})
+		return []any{owed.at("data.0.reference"), owed.at("data.0.reversed"), owed.at("data.0.refundInProgress")}
+	}
+	send(order+"-two", "settlement")
+	refund := c.approvedReturn(order)
+	c.exec(`UPDATE orders SET status = 'DELIVERED' WHERE id = $1`, order)
+	send(order+"-two", "partial_refund")
+	require.Contains(t, told(), "Jangan catat pada pengajuan retur")
+
+	send(order, "refund")
+	require.Contains(t, told(), "setelah retur itu selesai")
+	require.Equal(t, []any{order + "-two", false, true}, shown(), "the return decides")
+	c.call(request{op: "POST /api/v1/admin/returns/{returnId}/refund", path: []string{refund}, as: c.owner, want: 200, body: obj{"method": "manual"}})
+	require.Equal(t, []any{order + "-two", false, false}, shown(), "the goods come back, so it is the customer's")
 }
 
 // Without a rate the shopper sees no draft, and no new prices.
