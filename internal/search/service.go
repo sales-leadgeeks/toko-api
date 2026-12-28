@@ -97,7 +97,11 @@ func (s *Service) ListSaved(ctx context.Context, tenantID, userID pgtype.UUID) (
 }
 
 func (s *Service) Save(ctx context.Context, tenantID, userID pgtype.UUID, name string, filters json.RawMessage, alert bool) (SavedSearch, error) {
-	if _, err := parseFilters(filters); err != nil {
+	parsed, err := parseFilters(filters)
+	if err == nil && alert {
+		err = parsed.canAlert()
+	}
+	if err != nil {
 		return SavedSearch{}, err
 	}
 	row, err := s.Q.CreateSavedSearch(ctx, dbgen.CreateSavedSearchParams{
@@ -126,6 +130,17 @@ func (s *Service) DeleteSaved(ctx context.Context, tenantID, userID, id pgtype.U
 }
 
 func (s *Service) SetAlert(ctx context.Context, tenantID, userID, id pgtype.UUID, enabled bool) (SavedSearch, error) {
+	if enabled {
+		raw, err := s.Q.GetSavedSearchFilters(ctx, dbgen.GetSavedSearchFiltersParams{ID: id, UserID: userID, TenantID: tenantID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return SavedSearch{}, fmt.Errorf("load saved search: %w", err)
+		}
+		if filters, parseErr := parseFilters(raw); err == nil && parseErr == nil {
+			if err := filters.canAlert(); err != nil {
+				return SavedSearch{}, err
+			}
+		}
+	}
 	row, err := s.Q.SetSavedSearchAlert(ctx, dbgen.SetSavedSearchAlertParams{Enabled: enabled, ID: id, UserID: userID, TenantID: tenantID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SavedSearch{}, common.ErrNotFound("saved search not found")

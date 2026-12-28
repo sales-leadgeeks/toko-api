@@ -355,6 +355,16 @@ func TestWhatHappensToAnEarlierTry(t *testing.T) {
 	require.Equal(t, "PAYMENT_REVERSED", refused.str("error.code"))
 }
 
+func TestNobodyIsAskedToPayForAnOrderThatEnded(t *testing.T) {
+	c := newContract(t)
+	order := c.order(c.seedCatalog("np"), c.address())
+	steps := request{op: "GET /api/v1/payments/{orderId}/instructions", path: []string{order}, as: c.customer, want: 200}
+	c.call(steps)
+	c.call(request{op: "POST /api/v1/orders/{orderId}/cancel", path: []string{order}, as: c.customer, want: 200})
+	steps.want = 409
+	c.call(steps)
+}
+
 // Customers know the number of their order, not its id.
 func TestAnOrderIsFoundByItsNumber(t *testing.T) {
 	c := newContract(t)

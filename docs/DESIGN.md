@@ -150,7 +150,8 @@ their consent.
 | `RATE_LIMIT_GLOBAL` | 12000 in 60 s | installation, over all guests, except under `/auth` |
 | `RATE_LIMIT_IP` | 240 in 60 s | address |
 | `RATE_LIMIT_USER` | 120 in 60 s | user, or address of a guest |
-| `RATE_LIMIT_LOGIN` | 10 in 300 s | address, over sign-in, password, verification mail and two-factor |
+| `RATE_LIMIT_LOGIN` | 10 in 300 s | address, over failed sign-ins, password, verification mail and two-factor |
+| `RATE_LIMIT_SIGN_IN` | 60 in 300 s | address, every sign-in |
 | `RATE_LIMIT_LOGIN_ACCOUNT` | 50 in 900 s | account, wrong passwords only; not from an address that is signed in |
 | `RATE_LIMIT_REGISTER` | 60 in 300 s | address |
 | `RATE_LIMIT_ACCOUNT_MAIL` | 5 in 3600 s | mail address, each for password reset and confirmation mail |

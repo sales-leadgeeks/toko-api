@@ -13,6 +13,7 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/auth"
 	"github.com/noah-isme/backend-toko/internal/common"
+	"github.com/noah-isme/backend-toko/internal/obs"
 	"github.com/noah-isme/backend-toko/internal/ratelimit"
 	"github.com/noah-isme/backend-toko/internal/resilience"
 	"github.com/noah-isme/backend-toko/internal/shipping"
@@ -29,6 +30,7 @@ type limits struct {
 
 	callback    middleware // of payment providers and couriers, per address
 	login       middleware
+	signIn      middleware // signing in with a password
 	register    middleware
 	newsletter  middleware
 	pushTest    middleware // one request sends a push to every device of the user
@@ -97,6 +99,24 @@ func askCourier(each, addresses, guests ratelimit.Handler, own func(*http.Reques
 	}
 }
 
+// failures counts only requests that were refused: people who share an address sign in one
+// after the other.
+func failures(h ratelimit.Handler) middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			key := h.Config.Key(r)
+			if _, full := h.Reached(r, key); full && !h.Allow(w, r, key) {
+				return
+			}
+			answer := obs.NewStatusRecorder(w)
+			next.ServeHTTP(answer, r)
+			if status := answer.Status(); status >= 400 && status < 500 {
+				h.Count(r, key)
+			}
+		})
+	}
+}
+
 func (l limits) mayMailStranger(r *http.Request) bool {
 	return l.strangerMail.Count(r, "stranger-mail")
 }
@@ -133,6 +153,7 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 			return what + "-address:" + address(r)
 		}
 	}
+	loginOf := func(r *http.Request) string { return "login:" + address(r) }
 	return limits{
 		own: known,
 		// Guests only: many addresses together must not lock customers and staff out, who
@@ -160,8 +181,13 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 			return "anon:" + address(r)
 		}).Middleware,
 
-		callback:   limit("RATE_LIMIT_CALLBACK", 3000, 60, func(r *http.Request) string { return "callback:" + address(r) }).Middleware,
-		login:      limit("RATE_LIMIT_LOGIN", 10, 300, func(r *http.Request) string { return "login:" + address(r) }).Middleware,
+		callback: limit("RATE_LIMIT_CALLBACK", 3000, 60, func(r *http.Request) string { return "callback:" + address(r) }).Middleware,
+		login:    limit("RATE_LIMIT_LOGIN", 10, 300, loginOf).Middleware,
+		signIn: chain(
+			// Whoever raised the limit for failures wants at least as many sign-ins.
+			limit("RATE_LIMIT_SIGN_IN", max(60, envInt("RATE_LIMIT_LOGIN_MAX", 10)), 300, func(r *http.Request) string { return "sign-in:" + address(r) }).Middleware,
+			failures(limit("RATE_LIMIT_LOGIN", 10, 300, loginOf)),
+		),
 		register:   limit("RATE_LIMIT_REGISTER", 60, 300, func(r *http.Request) string { return "register:" + address(r) }).Middleware,
 		newsletter: limit("RATE_LIMIT_NEWSLETTER", 30, 300, func(r *http.Request) string { return "newsletter:" + address(r) }).Middleware,
 		pushTest: limit("RATE_LIMIT_PUSH_TEST", 5, 60, func(r *http.Request) string {

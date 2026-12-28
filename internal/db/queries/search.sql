@@ -153,3 +153,6 @@ LIMIT sqlc.arg(limit_value);
 -- computes it and sets search_version.
 UPDATE products SET search_version = 0
 WHERE id IN (SELECT old.id FROM products old WHERE old.search_version IS NULL ORDER BY old.id LIMIT sqlc.arg(batch) FOR UPDATE SKIP LOCKED);
+
+-- name: GetSavedSearchFilters :one
+SELECT filters FROM saved_searches WHERE id = sqlc.arg(id) AND user_id = sqlc.arg(user_id) AND tenant_id = sqlc.arg(tenant_id);

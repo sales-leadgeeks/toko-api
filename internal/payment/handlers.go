@@ -151,6 +151,10 @@ func (h *Handler) Instructions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if order.Status != dbgen.OrderStatusPENDINGPAYMENT { // nobody may transfer for an order that has ended
+		common.JSONError(w, http.StatusConflict, "INVALID_STATE", "pesanan ini tidak menunggu pembayaran", nil)
+		return
+	}
 	var channel, provider string
 	err := h.Pool.QueryRow(r.Context(), `SELECT COALESCE(channel,''),COALESCE(provider,'') FROM payments WHERE order_id=$1 AND tenant_id=$2 ORDER BY created_at DESC LIMIT 1`, order.ID, order.TenantID).Scan(&channel, &provider)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {

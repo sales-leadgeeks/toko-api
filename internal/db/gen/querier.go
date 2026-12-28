@@ -232,6 +232,8 @@ type Querier interface {
 	CountNewsletterSubscribers(ctx context.Context, tenantID pgtype.UUID) (int64, error)
 	CountNotifications(ctx context.Context, arg CountNotificationsParams) (int64, error)
 	CountOrdersForUser(ctx context.Context, arg CountOrdersForUserParams) (int64, error)
+	// Those a customer has besides the one for this target, which can be armed again.
+	CountOtherAlertSubscriptions(ctx context.Context, arg CountOtherAlertSubscriptionsParams) (int64, error)
 	// Run it after LockOrderForProof, as a statement of its own: only then does it
 	// see the proofs of the request the lock waited for.
 	CountPaymentProofs(ctx context.Context, orderID pgtype.UUID) (int64, error)
@@ -501,6 +503,7 @@ type Querier interface {
 	//   DELIVERED) AND it is not fully refunded (no refund, or refunded < total);
 	//   order-level revenue = pricing_total - refunded (net).
 	GetSalesDailyRange(ctx context.Context, arg GetSalesDailyRangeParams) ([]GetSalesDailyRangeRow, error)
+	GetSavedSearchFilters(ctx context.Context, arg GetSavedSearchFiltersParams) ([]byte, error)
 	// shipped_at is when the parcel left; empty until then.
 	GetShipmentByOrder(ctx context.Context, orderID pgtype.UUID) (GetShipmentByOrderRow, error)
 	GetShipmentForMail(ctx context.Context, arg GetShipmentForMailParams) (GetShipmentForMailRow, error)

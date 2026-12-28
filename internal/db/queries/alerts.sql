@@ -62,6 +62,12 @@ WHERE s.tenant_id = sqlc.arg(tenant_id)
   AND s.user_id = sqlc.arg(user_id)
   AND (sqlc.narg(product_id)::uuid IS NULL OR s.product_id = sqlc.narg(product_id)::uuid);
 
+-- name: CountOtherAlertSubscriptions :one
+-- Those a customer has besides the one for this target, which can be armed again.
+SELECT COUNT(*) FROM product_alert_subscriptions s
+WHERE s.tenant_id = sqlc.arg(tenant_id) AND s.user_id = sqlc.arg(user_id)
+  AND NOT (s.product_id = sqlc.arg(product_id) AND s.variant_id IS NOT DISTINCT FROM sqlc.narg(variant_id)::uuid AND s.alert_type = sqlc.arg(alert_type));
+
 -- name: DeleteAlertSubscription :execrows
 DELETE FROM product_alert_subscriptions
 WHERE id = sqlc.arg(id)

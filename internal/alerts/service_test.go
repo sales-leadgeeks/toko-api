@@ -32,6 +32,10 @@ type stubStore struct {
 	deleteArg     dbgen.DeleteAlertSubscriptionParams
 }
 
+func (*stubStore) CountOtherAlertSubscriptions(context.Context, dbgen.CountOtherAlertSubscriptionsParams) (int64, error) {
+	return 0, nil
+}
+
 func (s *stubStore) GetAlertTarget(_ context.Context, _ dbgen.GetAlertTargetParams) (dbgen.GetAlertTargetRow, error) {
 	s.targetCalls++
 	if s.targetCalls > 1 && s.recheckTarget != nil {

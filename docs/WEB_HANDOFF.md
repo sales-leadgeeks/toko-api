@@ -272,7 +272,7 @@ payment is still in progress and offer a refresh.
   `PENDING`), and `failed` in the order of the customer (`pending` before).
 
 - `GET /admin/orders` and `GET /admin/orders/{id}` have `paymentReversed`: `true` when the provider took
-  the payment back. Such an order cannot be packed or shipped any more (`409 PAYMENT_REVERSED` from
+  the payment back, or somebody refunded all of it in the provider's dashboard. Such an order cannot be packed or shipped any more (`409 PAYMENT_REVERSED` from
   `PATCH /admin/orders/{id}/status` and `POST /admin/orders/{id}/shipment`), only cancelled.
 
 **UI:** show `paymentReversed` as a warning in the list and on the order: nobody pays the customer. While the
@@ -429,8 +429,14 @@ Errors: `400 VALIDATION_ERROR`, `404 NOT_FOUND`, `409 LIMIT_REACHED`
 The notification's `data` is `{"savedSearchId", "count", "products": [{"id", "slug",
 "title"}]}` with at most 5 products.
 
-**UI:** no path change. Handle `409 LIMIT_REACHED`. Link a `saved_search.match`
-notification to `/products` with the filters of `data.savedSearchId`.
+An alert needs a search text, a category, a brand or a price: without one of them `alertEnabled: true` is
+`400 VALIDATION_ERROR` with a message to show, because every new product would match.
+
+**UI:** the buttons "Simpan" and "Notif" of `/products` work since this release, but no page shows what
+they saved. Build one that lists the searches, deletes them and switches their alerts (the hooks exist in
+`src/entities/search/hooks.ts`: `useSavedSearchesQuery`, `useDeleteSavedSearchMutation`,
+`useToggleSavedSearchAlertMutation`); until then customers cannot stop an alert. Handle `409 LIMIT_REACHED`. Link a
+`saved_search.match` notification to `/products` with the filters of `data.savedSearchId`.
 
 ### WEB-13 Search suggestions and trending
 
@@ -461,11 +467,17 @@ notification to `/products` with the filters of `data.savedSearchId`.
 - Only queries made by several different visitors appear in suggestions or
   trending.
 
-**UI:** no path change for reading. For type `query`, search for `value`; for the
+**UI:** nothing shows these lists yet: the hooks in `src/entities/search/hooks.ts` have no user, and
+`src/components/search-autocomplete.tsx` asks `GET /products`. Build them in there. For type `query`, search for `value`; for the
 others, go to the product, category or brand. Send `POST /search/events` once from the
 browser for each search a visitor makes (not for page or filter changes), with
 `requiresAuth: true` when signed in, and ignore failures. Suggestions of type `query`,
 trending and recent stay empty until the client sends it.
+
+Sending them changes what the page `/account/searches` promises: "Searches are stored on this device only and are
+never sent to the server" (`messages/en.json` and `messages/id.json`). Change both texts in the same release:
+searches are sent to the shop, and those of a signed-in customer are kept for 180 days. Its button to clear them must
+also call `DELETE /search/recent`. Put the id of the user into the query key `['search', 'recent']`.
 
 ### WEB-14 Answers the client already expects
 
@@ -482,7 +494,8 @@ the client; the others are here so that the mocks can follow.
 - **`GET /favorites`:** the page `favorites` and the hearts (`src/entities/favorites/ui/FavToggle.tsx`) use
   `getGuestId()` as the user, also for a signed-in customer, and so show only what the browser remembers. Use
   `useFavoritesQuery(user?.id, isAuthenticated)` as `components/user-home.tsx` does, and the same id in
-  `FavToggle`. Passing `isAuthenticated` alone is not enough: the key stays that of the guest, so nothing is
+  `FavToggle`. `src/components/product-quick-view.tsx` passes `getGuestId()` to `FavToggle` as a prop, which wins:
+  remove it there. Passing `isAuthenticated` alone is not enough: the key stays that of the guest, so nothing is
   asked again after the sign-in, and the next customer sees the favorites of the one before.
 
 The answers:
@@ -498,7 +511,7 @@ The answers:
 - `GET /recommendations/personalized` recognises the signed-in shopper.
 - `GET /carts?owner=me` with the token answers the cart of the signed-in shopper.
   Without `owner=me` it answers for `anonId` only, as today, also with a token. **UI:**
-  use `owner=me` on every page load with a session, and do not create a guest cart then.
+  use `owner=me` on every page load with a session and after every sign-in, and do not create a guest cart then.
   Today the stored `cartId` is replaced by a new guest cart after a reload, because the
   merge clears `anonId`: the shopper's cart looks empty although the server still has it.
   When the browser still has a guest cart with items, call `POST /carts/merge` first, or
@@ -1433,7 +1446,11 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
   they ask for, as well as its id. An unknown one is `404` (was `400`).
 - A voucher code can be typed in small letters.
 - `GET /payments/{orderId}/status` answers `REFUNDED` also for a cancelled order whose payment the provider took
-  back: the customer has the money already.
+  back: the customer has the money already. **UI:** `PaymentStatusWatcher.tsx` treats it as a failed payment and asks to try
+  again: say that the money was returned instead.
+- `GET /payments/{orderId}/instructions` answers `409 INVALID_STATE` for an order that does not wait for a payment. The
+  page hides the panel then, as it does today for any error.
+- Signing in is limited to 60 in five minutes from one address, and to ten failed ones.
 - An order has `payment.expiryAt`. The countdown on the page `order/confirmation` reads `payment.paymentExpiry`,
   which no answer has, so it never shows.
 - A customer can have 200 product alerts in a store (`409 LIMIT_REACHED` from `POST /alerts`), and gets at most ten
@@ -1444,7 +1461,7 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
   checkout for an older cart. `POST /checkout` answers `409 TOO_MANY_ORDERS` after 20 orders in 24 hours.
   **UI:** show both messages.
 - `GET /users/me/data-export` answers `429` after five in an hour, and `503` while others run. `incomplete`
-  names the sections that were cut because they are longer than 20,000 entries or 5 MB; it is empty for
+  names the sections that were cut because they are longer than 20,000 entries or 5 MB (support tickets 3 MB of messages); it is empty for
   everybody who only shops.
 - `POST /products/{id}/reviews` answers `429` after 60 reviews, questions and support messages in an hour.
 - Of one address, 4 requests run at once; the next 100 wait. The server of the storefront does not, once it

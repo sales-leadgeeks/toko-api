@@ -101,7 +101,8 @@ of the captured payment if there is one, else of the latest payment, so an order
 older invoice reads `PAID`.
 
 Refund webhook notifications (Midtrans `refund` / `partial_refund`) are recorded as payment events
-and do not change `status`; the admin refund flow (`POST /api/v1/admin/returns/{returnId}/refund`,
+and do not change the stored status. A full refund that was made in the provider's dashboard counts as a payment that was
+taken back: `status` of a cancelled order is `REFUNDED`, and staff are told. For the others the admin refund flow (`POST /api/v1/admin/returns/{returnId}/refund`,
 see [customer-operations.md](customer-operations.md#refunds)) owns `status` and the refunded amount.
 Once a payment is `PARTIALLY_REFUNDED` or `REFUNDED`, every later webhook for it (for example a
 re-delivered `settlement`) is likewise recorded as an event only: it never moves the payment back
@@ -114,7 +115,8 @@ more (`409 PAYMENT_REVERSED`).
 ## 6.3 Payment instructions and proof
 
 - `GET /api/v1/payments/{orderId}/instructions` returns the steps for the customer, the bank account and the QR address of the
-  server's configuration (empty texts when it has none), and the provider and channel of the latest payment.
+  server's configuration (empty texts when it has none), and the provider and channel of the latest payment. `409 INVALID_STATE` when the
+  order is not `pending_payment`.
 - `POST /api/v1/payments/{orderId}/proof` accepts a multipart file `proof` of up to 5 MB and answers `201` with
   `{"data": {"id", "orderId", "filename"}}`.
   - The file is a JPEG, PNG, WebP, GIF or HEIC image or a PDF. Its content decides, not its name:

@@ -362,11 +362,41 @@ func TestProductAlertsAreLimited(t *testing.T) {
 	c.exec(`WITH p AS (INSERT INTO products(tenant_id, title, slug, price, status, in_stock) SELECT $1, 'P', 'p' || gen_random_uuid(), 1000, 'published', false FROM generate_series(1, 199) RETURNING id)
 		INSERT INTO product_alert_subscriptions(tenant_id, user_id, product_id, alert_type) SELECT $1, $2, id, 'BACK_IN_STOCK' FROM p`, c.tenant, c.customer.id)
 	alert := request{op: "POST /api/v1/alerts", as: c.customer, want: 201}
-	for _, slug := range []string{"aa", "ab"} {
-		alert.body = obj{"productId": c.seedCatalog(slug).id, "type": "PRICE_DROP"}
-		c.call(alert)
-		alert.want = 409
+	first := obj{"productId": c.seedCatalog("aa").id, "type": "PRICE_DROP"}
+	alert.body = first
+	c.call(alert)
+	alert.want, alert.body = 409, obj{"productId": c.seedCatalog("ab").id, "type": "PRICE_DROP"}
+	c.call(alert)
+	alert.want, alert.body = 200, first // armed again
+	c.call(alert)
+}
+
+// Customers of a mobile network share an address.
+func TestSigningInIsLimitedByFailures(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_LOGIN_MAX=2", "RATE_LIMIT_SIGN_IN_MAX=7")
+	who := c.register("many")
+	signIn := func(password string) int {
+		return c.from("198.51.100.90", http.MethodPost, "/api/v1/auth/login", fmt.Sprintf(`{"email":%q,"password":%q}`, who.email, password), "X-Tenant-ID", c.tenant).Code
 	}
+	for range 4 {
+		require.Equal(t, http.StatusOK, signIn(who.password))
+	}
+	require.Equal(t, http.StatusUnauthorized, signIn("wrong"))
+	require.Equal(t, http.StatusUnauthorized, signIn("wrong"))
+	require.Equal(t, http.StatusTooManyRequests, signIn(who.password), "two failures")
+	require.Equal(t, http.StatusTooManyRequests, signIn(who.password), "and seven in all")
+}
+
+func TestASearchWithoutACriterionHasNoAlert(t *testing.T) {
+	c := newContract(t)
+	save := request{op: "POST /api/v1/search/saved", as: c.customer, want: 400, body: obj{"name": "Semua", "alertEnabled": true, "filters": obj{"inStockOnly": true, "priceRange": []int{0, 10_000_000}}}}
+	c.call(save)
+	save.want, save.body = 201, obj{"name": "Semua", "alertEnabled": false, "filters": obj{}}
+	id := c.call(save).str("id")
+	alert := request{op: "PATCH /api/v1/search/saved/{id}/alert", path: []string{id}, as: c.customer, want: 400, body: obj{"alertEnabled": true}}
+	c.call(alert)
+	alert.want, alert.body = 200, obj{"alertEnabled": false}
+	c.call(alert)
 }
 
 // Many accounts with addresses of strangers must not use up the mail account of the shop.

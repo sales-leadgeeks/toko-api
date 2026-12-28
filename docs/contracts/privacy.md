@@ -39,7 +39,7 @@ At most five times an hour (`429`), and `503` while others are running, `GET /ap
 about the person, in all stores (`store` names the store of an order): `profile`, `orders` (items, payments, shipments, address), `returns`,
 `addresses`, `reviews`, `supportTickets`, `loyalty` and the other sections listed in
 `openapi.yaml` (`DataExport`). `activityLog` has the latest 1000 requests. A section
-ends after 20,000 entries or 5 MB, and all together after 20 MB; `incomplete` names those that were cut. Passwords, tokens and
+ends after 20,000 entries or 5 MB (support tickets after 3 MB of messages), and all together after 20 MB; `incomplete` names those that were cut. Passwords, tokens and
 two-factor secrets are not part of it. Both the export and the deletion are written to the audit log.
 
 ## Account deletion

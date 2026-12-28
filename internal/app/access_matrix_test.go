@@ -567,7 +567,7 @@ func (m *matrix) newWorld() world {
 
 	w["proof"] = insert(`INSERT INTO payment_proofs(order_id, user_id, filename, content_type, content) VALUES ($1, $2, 'proof.png', 'image/png', '\x89504e470d0a1a0a')`, w["pending"], user)
 	w["image"] = insert(`INSERT INTO product_images(product_id, url) VALUES ($1, 'https://img.example.test/a.jpg')`, product)
-	w["savedSearch"] = insert(`INSERT INTO saved_searches(tenant_id, user_id, name, filters) VALUES ($1, $2, 'Shirts', '{}')`, store, user)
+	w["savedSearch"] = insert(`INSERT INTO saved_searches(tenant_id, user_id, name, filters) VALUES ($1, $2, 'Shirts', '{"query": "shirt"}')`, store, user)
 	w["ticket"] = insert(`INSERT INTO support_tickets(tenant_id, user_id, subject) VALUES ($1, $2, 'Question')`, store, user)
 	m.exec(`INSERT INTO support_messages(ticket_id, author_id, body) VALUES ($1, $2, 'Hello')`, w["ticket"], user)
 	w["notification"] = insert(`INSERT INTO notifications(user_id, tenant_id, type, title) VALUES ($1, $2, 'order_paid', 'Paid')`, user, store)

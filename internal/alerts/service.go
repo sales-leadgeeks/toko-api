@@ -41,6 +41,7 @@ type Store interface {
 	UpsertAlertSubscription(ctx context.Context, arg dbgen.UpsertAlertSubscriptionParams) (dbgen.ProductAlertSubscription, error)
 	ListAlertSubscriptionsForUser(ctx context.Context, arg dbgen.ListAlertSubscriptionsForUserParams) ([]dbgen.ListAlertSubscriptionsForUserRow, error)
 	CountAlertSubscriptionsForUser(ctx context.Context, arg dbgen.CountAlertSubscriptionsForUserParams) (int64, error)
+	CountOtherAlertSubscriptions(ctx context.Context, arg dbgen.CountOtherAlertSubscriptionsParams) (int64, error)
 	DeleteAlertSubscription(ctx context.Context, arg dbgen.DeleteAlertSubscriptionParams) (int64, error)
 	EnqueueAlertEvent(ctx context.Context, arg dbgen.EnqueueAlertEventParams) error
 }
@@ -141,7 +142,9 @@ func (s *Service) Subscribe(ctx context.Context, userID, tenantID pgtype.UUID, i
 		}
 	}
 
-	n, err := s.Q.CountAlertSubscriptionsForUser(ctx, dbgen.CountAlertSubscriptionsForUserParams{TenantID: tenantID, UserID: userID})
+	n, err := s.Q.CountOtherAlertSubscriptions(ctx, dbgen.CountOtherAlertSubscriptionsParams{
+		TenantID: tenantID, UserID: userID, ProductID: in.ProductID, VariantID: in.VariantID, AlertType: in.Type,
+	})
 	if err != nil {
 		return Subscription{}, false, fmt.Errorf("count alert subscriptions: %w", err)
 	}

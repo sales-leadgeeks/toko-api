@@ -76,7 +76,7 @@ func (w *wiring) accountRoutes(v chi.Router, h *handlers) {
 	v.Route("/auth", func(a chi.Router) {
 		a.Use(w.recordAudit(audit.HTTPConfig{ResourceType: "auth"}))
 		a.With(w.limits.register).Post("/register", h.Auth.Register)
-		a.With(w.limits.login).Post("/login", h.Auth.Login)
+		a.With(w.limits.signIn).Post("/login", h.Auth.Login)
 		a.Post("/refresh", h.Auth.Refresh)
 		a.Post("/logout", h.Auth.Logout)
 		a.With(w.limits.login).Post("/password/forgot", h.Auth.Forgot)

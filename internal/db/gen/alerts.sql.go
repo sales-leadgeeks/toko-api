@@ -33,6 +33,34 @@ func (q *Queries) CountAlertSubscriptionsForUser(ctx context.Context, arg CountA
 	return count, err
 }
 
+const countOtherAlertSubscriptions = `-- name: CountOtherAlertSubscriptions :one
+SELECT COUNT(*) FROM product_alert_subscriptions s
+WHERE s.tenant_id = $1 AND s.user_id = $2
+  AND NOT (s.product_id = $3 AND s.variant_id IS NOT DISTINCT FROM $4::uuid AND s.alert_type = $5)
+`
+
+type CountOtherAlertSubscriptionsParams struct {
+	TenantID  pgtype.UUID `json:"tenant_id"`
+	UserID    pgtype.UUID `json:"user_id"`
+	ProductID pgtype.UUID `json:"product_id"`
+	VariantID pgtype.UUID `json:"variant_id"`
+	AlertType string      `json:"alert_type"`
+}
+
+// Those a customer has besides the one for this target, which can be armed again.
+func (q *Queries) CountOtherAlertSubscriptions(ctx context.Context, arg CountOtherAlertSubscriptionsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOtherAlertSubscriptions,
+		arg.TenantID,
+		arg.UserID,
+		arg.ProductID,
+		arg.VariantID,
+		arg.AlertType,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteAlertSubscription = `-- name: DeleteAlertSubscription :execrows
 DELETE FROM product_alert_subscriptions
 WHERE id = $1

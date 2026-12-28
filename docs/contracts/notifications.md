@@ -28,6 +28,9 @@ documented in [Web Push](push.md).
 Indonesian or English), as HTML with a plain-text part. It names the order by its
 number and links to the storefront.
 
+To addresses that nobody has confirmed the server sends at most 1000 mails about orders and alerts in an hour
+(`RATE_LIMIT_UNCONFIRMED_MAIL`). More are tried again for half an hour and then wait as dead letters.
+
 | Mail | Sent | Can the customer switch it off? |
 |---|---|---|
 | Order created, paid, cancelled; payment failed, expired | once per event; not to a customer who cancelled the order without ever confirming the address | no, it is part of the sale |

@@ -233,7 +233,7 @@ func TestSavedSearchAlerts(t *testing.T) {
 	}
 	e.product("Sepatu Lama", "sepatu", "adira", 100000) // before the alert
 	match := save(`{"query":"sepatu","categories":["sepatu","sandal"],"brands":["adira"],"priceRange":[50000,200000],"inStockOnly":true}`, true)
-	open := save(`{"priceRange":[0,10000000]}`, true)
+	open := save(`{"priceRange":[0,10000000],"categories":["sepatu","tas"]}`, true) // an alert needs a criterion, and this range is none
 	save(`{}`, false)
 	cheap := save(`{"priceRange":[0,50000]}`, true)
 

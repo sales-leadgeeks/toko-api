@@ -97,8 +97,8 @@ Processing rules:
   `PaymentRefundNeeded`) and `toko_payment_late_total{provider}`.
 - Refund notifications (`REFUNDED`, `PARTIALLY_REFUNDED`), and any notification for a payment that
   is already (partially) refunded, are recorded as `payment_events` only: the payment, order and
-  voucher are not touched and nothing is emitted, except that staff are told when a partly refunded payment is
-  taken back (`payment.reversed`). `REFUNDED` is therefore terminal; it is written
+  voucher are not touched and no event is emitted. Staff get `payment.reversed` when a partly refunded payment is
+  taken back, and when a refund was not made here. `REFUNDED` is therefore terminal; it is written
   only by the admin refund flows (including mark-refunded).
 - `EXPIRED` for a pending order: order `EXPIRED`, stock released, `payment.expired` +
   `order.canceled`. `FAILED`: order `CANCELLED`, stock released, `payment.failed` + `order.canceled`.

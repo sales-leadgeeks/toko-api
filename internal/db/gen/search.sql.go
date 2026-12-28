@@ -88,6 +88,23 @@ func (q *Queries) DeleteSavedSearch(ctx context.Context, arg DeleteSavedSearchPa
 	return result.RowsAffected(), nil
 }
 
+const getSavedSearchFilters = `-- name: GetSavedSearchFilters :one
+SELECT filters FROM saved_searches WHERE id = $1 AND user_id = $2 AND tenant_id = $3
+`
+
+type GetSavedSearchFiltersParams struct {
+	ID       pgtype.UUID `json:"id"`
+	UserID   pgtype.UUID `json:"user_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) GetSavedSearchFilters(ctx context.Context, arg GetSavedSearchFiltersParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getSavedSearchFilters, arg.ID, arg.UserID, arg.TenantID)
+	var filters []byte
+	err := row.Scan(&filters)
+	return filters, err
+}
+
 const listPopularQueries = `-- name: ListPopularQueries :many
 SELECT query, sum(searches)::bigint AS searches
 FROM search_query_visitors
