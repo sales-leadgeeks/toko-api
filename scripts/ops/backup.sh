@@ -71,6 +71,6 @@ if [ "$BACKUP_KEEP" -gt 0 ]; then
     done
 fi
 
-printf 'backup %s: %s tables, %s rows, %s bytes\n' "$BACKUP_DIR/$name.dump" \
+printf 'backup of %s: %s: %s tables, %s rows, %s bytes\n' "$(sql -c 'SELECT current_database()')" "$BACKUP_DIR/$name.dump" \
   "$(wc -l <"$BACKUP_DIR/$name.rows")" "$(awk -F '\t' '{n += $2} END {print n}' "$BACKUP_DIR/$name.rows")" \
   "$(wc -c <"$BACKUP_DIR/$name.dump")"

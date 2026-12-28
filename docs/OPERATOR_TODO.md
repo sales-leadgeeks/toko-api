@@ -27,13 +27,13 @@ checkout of the repository: `scp -r docs/ops/reports scripts/ops <user>@<host>:/
 | 1. Before the release | [OP-30](#op-30-use-accounts-of-your-own) Accounts of your own; do this first | yes |
 | | [OP-16](#op-16-back-up-the-database-every-night) Back up the database; at least one backup | yes |
 | | [OP-15](#op-15-prepare-the-host-for-the-release-check) Prepare the host for the release check | yes |
+| | [OP-10](#op-10-name-the-proxies-in-front-of-the-api) Name the proxies; without it all shoppers share the daily limits of one address | only with a proxy on another machine |
 | | [OP-03](#op-03-set-the-xendit-callback-token-before-the-release) Xendit callback token | only with Xendit |
 | | [OP-12](#op-12-check-webhook-endpoints-on-private-addresses) Webhooks to private addresses | only with such endpoints |
 | 2. The release | [OP-01](#op-01-release-the-delivery-branch) Release the delivery branch | yes |
 | 3. The same day | [OP-31](#op-31-show-staff-how-to-confirm-a-transfer) How to confirm a transfer | with bank transfers |
 | | [OP-02](#op-02-keep-periodic-jobs-switched-on) Periodic jobs on | yes |
 | | [OP-20](#op-20-keep-queued-work-in-redis) Keep queued work in Redis | yes |
-| | [OP-10](#op-10-name-the-proxies-in-front-of-the-api) Name the proxies | only with a proxy on another machine |
 | | [OP-11](#op-11-protect-the-metrics-endpoint) Protect the metrics | unless the proxy blocks `/metrics` |
 | 4. The same week | [OP-18](#op-18-collect-the-metrics-and-load-the-alerts) Metrics and alerts | yes |
 | | [OP-17](#op-17-recover-to-a-point-in-time) Recover to a point in time | recommended |
@@ -371,7 +371,7 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 - **How:** copy the scripts to the host (see the top of this page). One backup by hand:
   `BACKUP_DIR=$HOME/toko-backup /opt/toko-api/ops/backup.sh`. The timer and the encrypted copy are in
   [Backup](ops/DISASTER_RECOVERY.md#backup).
-- **Verify:** the script ends with `backup ...: N tables, N rows, N bytes`, and
+- **Verify:** the script ends with `backup of <database>: ...: N tables, N rows, N bytes`, and
   [restoring it](ops/DISASTER_RECOVERY.md#restore-drill) into an empty database ends with
   `restored N tables`. Write down the date and the duration.
 - **Roll back:** `sudo systemctl disable --now toko-backup.timer`.

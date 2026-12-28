@@ -22,6 +22,8 @@ func forgetAccount(ctx context.Context, pool *pgxpool.Pool, args []string) error
 	if !ok {
 		return fmt.Errorf("%q is not the id of a user", args[1])
 	}
+	// After a restore there are two databases, and the wrong one would look right.
+	fmt.Printf("database %s\n", pool.Config().ConnConfig.Database)
 	q := dbgen.New(pool)
 	err := (&privacy.Service{Pool: pool, Q: q}).Delete(ctx, user)
 	var refused *common.AppError

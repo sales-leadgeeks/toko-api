@@ -159,8 +159,16 @@ For a database of many gigabytes one transaction is slow. Then use
 
 ### After a restore
 
-Do these in order. Step 4 is about money. First, set `DATABASE_URL` in `/opt/toko-api/.env` to the restored
-database, when it is a new one: the steps below use it.
+Do these in order. Step 4 is about money. First, when the restored database is a new one, name it in both places:
+
+- `DATABASE_URL` in `/opt/toko-api/.env`. A shell that has the old value already keeps it, and the programs you start
+  there would change the old database. So set it again and look:
+  ```sh
+  cd /opt/toko-api && export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' .env | tail -1 | tr -d "\"'")"
+  psql "$DATABASE_URL" -c 'SELECT current_database()'   # the restored one
+  ```
+- `DATABASE_URL` in `/etc/toko-backup.env`, or the nightly backup goes on saving the old database. Then
+  `sudo systemctl start toko-backup && journalctl -u toko-backup -n 3`: the last line names the database.
 
 1. Run the migrations of the release you start: `./bin/migrate up` in `/opt/toko-api`. A dump can
    be older than the programs.
@@ -186,7 +194,7 @@ database, when it is a new one: the steps below use it.
 6. Delete again the accounts that were deleted after the backup. The audit log of the replaced
    database lists them, if it can still be read:
    `SELECT DISTINCT actor_user_id FROM audit_logs WHERE method = 'DELETE' AND path = '/api/v1/users/me' AND status = 204 AND created_at > '<time of the backup>';`
-   For each: `cd /opt/toko-api && ./bin/worker forget-account <id>`. It says when an order or a return has to be
+   For each: `cd /opt/toko-api && ./bin/worker forget-account <id>`. It names the database, and says when an order or a return has to be
    finished first. **Never** delete from `users` yourself: refunds would go with the account, and addresses would stay.
 7. Empty the caches: `redis-cli --scan --pattern 'cache:*' | xargs -r redis-cli del`.
    Leave the queue; tasks of events that no longer exist are dropped with a log line.
@@ -218,7 +226,9 @@ What the API does while Redis is away is in the [runbook](RUNBOOK.md#redis-outag
    deploy user. **Set `WORKER_JOBS_ENABLED=false` in it**, unless the database survived: the
    deploy in step 4 starts the worker, which would otherwise expire orders that were paid after the
    backup. Step 8 of "After a restore" switches the jobs on again.
-3. Restore the database (above), or point `DATABASE_URL` to the one that survived.
+3. Copy the scripts (`scp -r scripts/ops <user>@<host>:/opt/toko-api/`), fetch the newest set from the off-site storage,
+   decrypt each file (`age -d -i <private key> -o <file> <file>.age`) and [restore](#restore) it. Or point `DATABASE_URL` to the database that survived.
+   Set up the timer of the nightly backup again.
 4. Set `DEPLOY_HOST`, `DEPLOY_USER` and `DEPLOY_PORT` (and `DEPLOY_KNOWN_HOSTS`, when it is
    used) in the GitHub environment `production` and run "Deploy Production" again. GitHub can repeat
    a run for 30 days; later push an empty commit to `main`:

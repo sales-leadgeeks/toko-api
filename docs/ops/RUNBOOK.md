@@ -178,7 +178,8 @@ server leaves dead letters.
    error is in the worker's log; search for the `event_id`.
 2. Remove the cause. `GET /api/v1/admin/queue/stats?kind=email-delivery` shows how much waits.
    `too many mails to unconfirmed addresses` is the limit `RATE_LIMIT_UNCONFIRMED_MAIL_MAX` (1000 an hour): somebody uses the
-   shop to send mail to strangers, or it has more orders than that. Look at the accounts of these orders, then raise it.
+   shop to send mail to strangers, or it has more orders than that. This shows who they go to; then raise it:
+   `SELECT e.payload->>'email', count(*) FROM queue_dlq d JOIN domain_events e ON d.idem_key = 'email:' || e.id WHERE d.kind = 'email-delivery' GROUP BY 1 ORDER BY 2 DESC LIMIT 20;`
 3. Send them again: `POST /api/v1/admin/queue/dlq/replay` with `{"kind": "email-delivery", "limit": 50}`
    or `{"ids": ["..."]}`. A replayed task gets all its attempts again; when they fail it is a
    dead letter again. The text and the recipient are read again from the event, so nobody else gets the mail.
@@ -240,11 +241,14 @@ for b in api worker migrate; do cp -p bin/$b.prev bin/$b.tmp && mv bin/$b.tmp bi
 sudo systemctl restart toko-api toko-worker
 curl -fsS -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$(sed -n 's/^PORT=//p' .env | tail -1 | grep . || echo 8080)/health/ready"
 ```
+Until the next release, do not use `./bin/worker forget-account`: an older worker may not know it, and starts as a second
+worker instead.
+
 Then bring `main` in line, or the next push releases it again. Keep the migrations, the documents, the deploy script and its workflow:
 the schema stays, and an older `migrate` that does not know its version stops the deploy.
 ```sh
 git revert --no-commit -m 1 <merge commit>
-git checkout HEAD -- migrations deploy/release.sh deploy/release_test.go .github/workflows/deploy.yml docs   # also after a conflict
+git checkout HEAD -- migrations deploy/release.sh .github/workflows/deploy.yml docs   # also after a conflict
 go test ./... && git commit && git push
 ```
 
@@ -287,7 +291,8 @@ The running release keeps serving. On the host:
    ```
 4. **Nothing happens for minutes:** building an index waits for every older transaction, for example a forgotten
    `BEGIN` in `psql`. `SELECT pid, application_name, state, xact_start, query FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start;`
-   shows the oldest; end it there, or with `SELECT pg_terminate_backend(<pid>);`. The migration goes on by itself.
+   shows the oldest. Run it with `sudo -u postgres psql <database>`: the user of the shop does not see the transactions
+   of others. End it there, or with `SELECT pg_terminate_backend(<pid>);`. The migration goes on by itself.
 5. Another error: read the comment at the top of `migrations/<N>_*.up.sql` first.
 6. Run the workflow "Deploy Production" again, at a quiet time. The query of
    [Database connections used up](#database-connections-used-up), without the condition on

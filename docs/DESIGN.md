@@ -171,7 +171,7 @@ their consent.
 | `RATE_LIMIT_PRODUCT_VIEW`, `RATE_LIMIT_EXPOSURE` | 60 in 60 s | user, or address of a guest |
 | `RATE_LIMIT_CALLBACK` | 3000 in 60 s | address, for payment providers and couriers |
 
-Each is set by `<name>_MAX` and `<name>_WINDOW_SEC`. The first three apply to every request below `/api/v1` except the callbacks. A refused request does not count. The
+Each is set by `<name>_MAX` and `<name>_WINDOW_SEC`. The first three apply to every request below `/api/v1` except the callbacks. A request that a limit refuses does not count for it. The
 addresses in `RATE_LIMIT_EXEMPT_ADDRESSES` do not count for the first three as guests, nor for those over all accounts of an address. Above a limit the answer is `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. The windows slide and are counted in Redis; without
 Redis nothing is limited.
 
