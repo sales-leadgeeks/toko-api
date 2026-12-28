@@ -713,7 +713,8 @@ type Querier interface {
 	ListReversedOrders(ctx context.Context, ids []pgtype.UUID) ([]pgtype.UUID, error)
 	// Those of ids that the provider took back after they were captured. What happened to
 	// another try than the one that was paid does not count: when staff confirm a payment, the
-	// provider can name the paid one later.
+	// provider can name the paid one later. The end of the paid try counts also when its callback
+	// came before the one that said paid.
 	ListReversedPayments(ctx context.Context, ids []pgtype.UUID) ([]pgtype.UUID, error)
 	// Who already brought this referrer a reward.
 	ListRewardedReferees(ctx context.Context, arg ListRewardedRefereesParams) ([]ListRewardedRefereesRow, error)

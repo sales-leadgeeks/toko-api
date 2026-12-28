@@ -22,7 +22,8 @@ RETURNING id;
 -- captured (ListReversedPayments). A second payment for the same order does not count.
 SELECT DISTINCT p.order_id FROM payments p
 JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'
-JOIN payment_events back ON back.payment_id = p.id AND back.status = 'FAILED' AND back.created_at > paid.created_at
+JOIN payment_events back ON back.payment_id = p.id AND back.status = 'FAILED' AND (back.created_at > paid.created_at
+       OR back.payload->>'transaction_status' IN ('cancel', 'chargeback') AND back.payload->>'transaction_id' = paid.payload->>'transaction_id')
 WHERE p.order_id = ANY(sqlc.arg(ids)::uuid[]) AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
   AND NOT EXISTS (SELECT 1 FROM payment_events known WHERE known.payment_id = p.id AND known.status = 'PAID'
                   AND known.payload->>'transaction_id' <> back.payload->>'transaction_id')
@@ -46,10 +47,12 @@ SELECT (EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status = 'R
 -- name: ListReversedPayments :many
 -- Those of ids that the provider took back after they were captured. What happened to
 -- another try than the one that was paid does not count: when staff confirm a payment, the
--- provider can name the paid one later.
+-- provider can name the paid one later. The end of the paid try counts also when its callback
+-- came before the one that said paid.
 SELECT DISTINCT paid.payment_id
 FROM payment_events paid
-JOIN payment_events back ON back.payment_id = paid.payment_id AND back.status = 'FAILED' AND back.created_at > paid.created_at
+JOIN payment_events back ON back.payment_id = paid.payment_id AND back.status = 'FAILED' AND (back.created_at > paid.created_at
+       OR back.payload->>'transaction_status' IN ('cancel', 'chargeback') AND back.payload->>'transaction_id' = paid.payload->>'transaction_id')
 WHERE paid.payment_id = ANY(sqlc.arg(ids)::uuid[]) AND paid.status = 'PAID'
   AND NOT EXISTS (SELECT 1 FROM payment_events known WHERE known.payment_id = paid.payment_id AND known.status = 'PAID'
                   AND known.payload->>'transaction_id' <> back.payload->>'transaction_id');

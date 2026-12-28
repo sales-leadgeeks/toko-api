@@ -70,8 +70,9 @@ type Priced struct {
 	Bundles []Bundle
 	// lineDiscount is the bundles' discount shared out over Items.
 	lineDiscount []int64
-	// SavesLess tells that staff have changed a bundle since Refresh compared it.
-	SavesLess bool
+	// SavesLess tells that staff have changed a bundle since Refresh compared it, and
+	// differs that it saves more or less.
+	SavesLess, differs bool
 }
 
 // BundleDiscount is what all bundles save.
@@ -131,6 +132,26 @@ func (p Pricer) Refresh(ctx context.Context, q *dbgen.Queries, cartID pgtype.UUI
 	}
 	changes.Bundles, err = p.refreshBundles(ctx, q, cartID)
 	return changes, err
+}
+
+// Show gives a cart its current prices and reads it for the shopper. What it returns is
+// what is remembered as shown, also when staff edit a bundle at that moment.
+func (p Pricer) Show(ctx context.Context, q *dbgen.Queries, cartID pgtype.UUID) (Changes, Priced, error) {
+	all := Changes{Lines: []PriceChange{}}
+	for again := 0; ; again++ {
+		changes, err := p.Refresh(ctx, q, cartID)
+		if err != nil {
+			return Changes{}, Priced{}, err
+		}
+		all.Lines, all.Bundles = append(all.Lines, changes.Lines...), append(all.Bundles, changes.Bundles...)
+		priced, err := p.Load(ctx, q, cartID)
+		if err != nil {
+			return Changes{}, Priced{}, err
+		}
+		if !priced.differs || again == 5 {
+			return all, priced, nil
+		}
+	}
 }
 
 // afterEdit prices what the shopper just changed, which is no news to them: the line,
@@ -194,6 +215,7 @@ func (p Pricer) Load(ctx context.Context, q *dbgen.Queries, cartID pgtype.UUID) 
 			out.Bundles = append(out.Bundles, Bundle{BundleID: UUIDString(bundle.id), Name: bundle.name, Qty: applied[i].Sets, Discount: applied[i].Discount})
 		}
 		out.SavesLess = out.SavesLess || applied[i].Discount < bundle.shown
+		out.differs = out.differs || applied[i].Discount != bundle.shown
 	}
 	return out, nil
 }

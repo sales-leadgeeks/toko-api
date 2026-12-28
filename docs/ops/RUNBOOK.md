@@ -429,6 +429,8 @@ is recorded at once; the worker job `refunds` asks the provider every hour (`JOB
   An order that was shipped or delivered cannot be cancelled. The loss is then not recorded here, and the reports go on
   counting the order as sold: keep it in your books. If the provider pays after all, for example after a dispute, the
   customer orders again and staff confirm the payment of the new order. When "pembayaran kedua" was taken back, the order is still paid.
+- **A part taken back, or a chargeback after a refund:** staff are told, and the order does not change. Dispute it in the
+  provider's dashboard; the loss is not recorded here.
 
 ## Payment amount mismatch
 Alert `PaymentAmountMismatch` (`toko_payment_amount_mismatch_total{provider}`): a `PAID` callback with a valid signature was refused with `400 AMOUNT_MISMATCH`, because its amount is missing or is not the amount the payment was created with. Nothing was changed: the order is still unpaid here and expires as usual. The counter increases on every delivery, and providers retry a refused callback, so one payment can count several times.

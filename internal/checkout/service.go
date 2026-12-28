@@ -821,25 +821,9 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 	if len(items) > cart.MaxLines {
 		return DraftOutput{}, cart.ErrTooManyLines()
 	}
-	// The draft never refuses a differing shippingCost: it is how the
-	// storefront learns the current price. The rate comes before the prices of the goods:
-	// Refresh remembers them as shown, and without a rate the shopper sees nothing.
-	rate, err := s.quoteShipping(ctx, tenantID, textVal(addrRow.City), in, items, false)
+	rate, changes, priced, err := s.draftPrices(ctx, tenantID, textVal(addrRow.City), in, cID, items)
 	if err != nil {
 		return DraftOutput{}, err
-	}
-	changes, err := s.Pricer.Refresh(ctx, s.Q, cID)
-	if err != nil {
-		return DraftOutput{}, err
-	}
-	priced, err := s.Pricer.Load(ctx, s.Q, cID)
-	if err != nil {
-		return DraftOutput{}, err
-	}
-	if s.Shipping.ParcelWeight(cart.WeightLines(priced.Items)) != rate.weightGram { // a line got its variant, or was changed
-		if rate, err = s.quoteShipping(ctx, tenantID, textVal(addrRow.City), in, priced.Items, false); err != nil {
-			return DraftOutput{}, err
-		}
 	}
 
 	applied, err := s.evaluateVoucher(ctx, s.Q, voucherInputFor(tID, uID, cartRow.AppliedVoucherCode, priced))
@@ -885,6 +869,35 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 		Bundles:      priced.Bundles,
 		PriceChanges: changes.Lines,
 	}, nil
+}
+
+// draftPrices gets the shipping rate and the prices of the goods. The rate comes first:
+// the prices are remembered as shown, and without a rate the shopper sees nothing. The
+// draft never refuses a differing shippingCost, since it is how the storefront learns the
+// current one.
+func (s *Service) draftPrices(ctx context.Context, tenantID, city string, in Input, cartID pgtype.UUID, items []dbgen.ListCartItemsRow) (rate shippingQuote, changes cart.Changes, priced cart.Priced, err error) {
+	errOtherWeight := errors.New("the parcel weighs something else now") // a line got its variant, or was changed
+	for range 3 {
+		if rate, err = s.quoteShipping(ctx, tenantID, city, in, items, false); err != nil {
+			return rate, changes, priced, err
+		}
+		err = txretry.Run(ctx, txretry.DefaultAttempts, func(ctx context.Context) error {
+			return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) (err error) {
+				if changes, priced, err = s.Pricer.Show(ctx, s.Q.WithTx(tx), cartID); err != nil {
+					return err
+				}
+				if s.Shipping.ParcelWeight(cart.WeightLines(priced.Items)) != rate.weightGram {
+					return errOtherWeight
+				}
+				return nil
+			})
+		})
+		if !errors.Is(err, errOtherWeight) {
+			return rate, changes, priced, err
+		}
+		items = priced.Items
+	}
+	return rate, changes, priced, common.NewAppError("CONFLICT", "the cart changed meanwhile, please try again", http.StatusConflict, nil)
 }
 
 func voucherInputFor(tenantID, userID pgtype.UUID, code pgtype.Text, priced cart.Priced) voucher.EvaluateInput {

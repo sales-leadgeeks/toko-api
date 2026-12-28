@@ -115,11 +115,7 @@ func (h *Handler) change(w http.ResponseWriter, r *http.Request, action string, 
 
 // view is the cart at its current prices.
 func (h *Handler) view(ctx context.Context, svc *Service, cart dbgen.Cart) (map[string]any, error) {
-	changes, err := svc.Pricer.Refresh(ctx, svc.Q, cart.ID)
-	if err != nil {
-		return nil, err
-	}
-	priced, err := svc.Pricer.Load(ctx, svc.Q, cart.ID)
+	changes, priced, err := svc.Pricer.Show(ctx, svc.Q, cart.ID)
 	if err != nil {
 		return nil, err
 	}

@@ -3035,7 +3035,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '403': { $ref: '#/components/responses/TenantForbidden' }
         '409':
-          description: '`CART_FULL`: a cart from before has more than 100 lines; `IDEMPOTENT_REPLAY`: see the header `Idempotency-Key`'
+          description: '`CART_FULL`: a cart from before has more than 100 lines; `CONFLICT`: the cart kept changing, send it again; `IDEMPOTENT_REPLAY`: see the header `Idempotency-Key`'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }

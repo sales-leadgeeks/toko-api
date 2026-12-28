@@ -349,6 +349,10 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 		return res, fail(http.StatusNotFound, "PAYMENT_NOT_FOUND", "payment not found")
 	}
 	res.payment = payment
+	captured := payment.Status == dbgen.PaymentStatusPAID || payment.Status == dbgen.PaymentStatusPARTIALLYREFUNDED
+	if result.Chargeback && (payment.Status == dbgen.PaymentStatusREFUNDED || captured && newStatus == dbgen.PaymentStatusPENDING) {
+		return res, h.noteChargeback(ctx, q, tx, order, payment, newStatus, result)
+	}
 	// Money is accepted only for exactly the requested amount. The other
 	// statuses move no money: an amount they do report still has to match.
 	mismatch := result.Amount != expectedAmount(order, payment)
@@ -359,7 +363,7 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 		return res, fail(http.StatusBadRequest, codeAmountMismatch, "provider amount mismatch")
 	}
 	var origin dbgen.PaymentOriginRow
-	if newStatus == dbgen.PaymentStatusFAILED && (payment.Status == dbgen.PaymentStatusPAID || payment.Status == dbgen.PaymentStatusPARTIALLYREFUNDED) {
+	if newStatus == dbgen.PaymentStatusFAILED && captured {
 		if origin, err = q.PaymentOrigin(ctx, payment.ID); err != nil {
 			return res, fmt.Errorf("load the origin of the payment: %w", err)
 		}
@@ -372,7 +376,7 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 		}
 		res.reversed = true
 	}
-	if newStatus == dbgen.PaymentStatusPAID && (payment.Status == dbgen.PaymentStatusPAID || payment.Status == dbgen.PaymentStatusPARTIALLYREFUNDED) && result.TransactionID != "" {
+	if newStatus == dbgen.PaymentStatusPAID && captured && result.TransactionID != "" {
 		if err := learnTransaction(ctx, q, order, payment, result); err != nil {
 			return res, err
 		}
@@ -397,6 +401,13 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 			}
 		}
 		return res, nil
+	}
+	if newStatus == dbgen.PaymentStatusFAILED && !result.Denied && result.TransactionID != "" &&
+		(payment.Status == dbgen.PaymentStatusFAILED || payment.Status == dbgen.PaymentStatusEXPIRED) {
+		// Another try has ended. Its settlement can still come, when the first delivery failed.
+		if err := q.InsertPaymentEvent(ctx, dbgen.InsertPaymentEventParams{PaymentID: payment.ID, Status: newStatus, Payload: result.ProviderPayload}); err != nil {
+			return res, fmt.Errorf("insert payment event: %w", err)
+		}
 	}
 	held := result.UnderReview && payment.Status == dbgen.PaymentStatusPENDING
 	if held || res.reversed {
@@ -694,6 +705,28 @@ func tellStaff(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment
 		Type: PaymentReversedType, Title: title, Data: data, TenantID: order.TenantID, Roles: rbac.RolesWith(rbac.PermRefundsWrite), Body: body,
 	}); err != nil {
 		return fmt.Errorf("notify staff: %w", err)
+	}
+	return nil
+}
+
+// noteChargeback tells staff about money that left the store without an effect on the order:
+// a chargeback after the customer had been refunded, or of a part.
+func (h Webhook) noteChargeback(ctx context.Context, q *dbgen.Queries, tx pgx.Tx, order dbgen.Order, payment dbgen.Payment, status dbgen.PaymentStatus, result WebhookVerifyResult) error {
+	if err := q.InsertPaymentEvent(ctx, dbgen.InsertPaymentEventParams{PaymentID: payment.ID, Status: status, Payload: result.ProviderPayload}); err != nil {
+		return fmt.Errorf("insert payment event: %w", err)
+	}
+	text := "Bank pelanggan menarik kembali sebagian pembayaran pesanan " + order.OrderNumber.String + ". Jumlahnya ada di dashboard penyedia pembayaran. Pesanan tidak berubah: periksa sebelum mengirim barang atau mengembalikan dana."
+	if payment.Status == dbgen.PaymentStatusREFUNDED {
+		text = "Dana pesanan " + order.OrderNumber.String + " sudah dikembalikan kepada pelanggan, lalu bank pelanggan juga menarik kembali pembayarannya. Toko membayar dua kali: ajukan keberatan di dashboard penyedia pembayaran."
+	}
+	if err := tellStaff(ctx, q, order, payment, "Pembayaran ditarik kembali", text); err != nil {
+		return err
+	}
+	if tx == nil {
+		return nil
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit: %w", err)
 	}
 	return nil
 }

@@ -166,7 +166,7 @@ not answer `PRICE_CHANGED` for them. `priceChanges` lists the lines that got ano
 - A total of 0 or less is returned as it is; the checkout then refuses it.
 - The draft does not check the stock or whether the products are still for sale.
 
-Errors: `400 BAD_REQUEST`, `400 SHIPPING_SERVICE_INVALID`, `409 CART_FULL`, `429 RATE_LIMIT_EXCEEDED`, `502
+Errors: `400 BAD_REQUEST`, `400 SHIPPING_SERVICE_INVALID`, `409 CART_FULL`, `409 CONFLICT`, `429 RATE_LIMIT_EXCEEDED`, `502
 SHIPPING_UNAVAILABLE` and `503 UNAVAILABLE` as above, and
 `409 IDEMPOTENT_REPLAY` for its short-lived [`Idempotency-Key`](README.md#idempotency-key).
 

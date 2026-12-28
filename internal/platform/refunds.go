@@ -95,6 +95,7 @@ type refundAttempt struct {
 	providerStatus string
 	status         string
 	gateway        payment.RefundProvider // nil for a manual refund
+	reversed       bool                   // the provider took the payment back since the attempt
 }
 
 func (a refundAttempt) request() payment.RefundRequest {
@@ -400,7 +401,7 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 	// tell whether it paid, and the return stays blocked until then.
 	if reversed, err := dbgen.New(tx).ListReversedPayments(ctx, []pgtype.UUID{att.paymentID}); err != nil {
 		return att, internalError(ctx, err, "failed to look for a reversal")
-	} else if len(reversed) > 0 && att.mode != refundModeRetrySameKey {
+	} else if att.reversed = len(reversed) > 0; att.reversed && att.mode != refundModeRetrySameKey {
 		return att, &apiError{status: 409, code: "PAYMENT_REVERSED", message: "the payment provider took this payment back already, so the customer must not be paid; reject the return"}
 	}
 	if input.Method == manualRefund {
@@ -516,6 +517,9 @@ func (h *Handler) callRefundGateway(r *http.Request, att refundAttempt) (payment
 		if found {
 			return res, nil
 		}
+	}
+	if att.reversed { // it did not pay, and must not any more
+		return payment.RefundResult{}, &payment.RefundError{Definite: true, Code: "PAYMENT_REVERSED", Message: "the provider took the payment back, so nothing is paid any more; reject the return"}
 	}
 	res, err := att.gateway.Refund(ctx, req)
 	if err != nil && payment.RefundErrorCode(err) == "INVALID_REQUEST" {

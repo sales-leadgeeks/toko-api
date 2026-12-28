@@ -418,6 +418,7 @@ func (m Midtrans) VerifyWebhook(_ *http.Request, body []byte) (WebhookVerifyResu
 		Reference:       reference,
 		TransactionID:   strings.TrimSpace(payload.TransactionID),
 		Denied:          strings.EqualFold(strings.TrimSpace(payload.TransactionStatus), "deny"),
+		Chargeback:      strings.HasSuffix(strings.ToLower(strings.TrimSpace(payload.TransactionStatus)), "chargeback"),
 		UnderReview:     strings.EqualFold(strings.TrimSpace(payload.FraudStatus), "challenge") && status == "PENDING",
 		Amount:          amount,
 		Status:          status,

@@ -379,6 +379,64 @@ func TestCallbacksAfterStaffConfirmedAPayment(t *testing.T) {
 	}
 }
 
+// The first delivery of the settlement got lost, and its repetition comes after the end of
+// the same transaction.
+func TestAPaymentTakenBackBeforeItWasTold(t *testing.T) {
+	c := newContract(t)
+	for i, earlier := range []string{"", "deny"} {
+		order := c.order(c.seedCatalog(fmt.Sprintf("tb%d", i)), c.address())
+		for _, callback := range [][2]string{{earlier, "t-1"}, {"cancel", "t-2"}, {"settlement", "t-2"}} {
+			if callback[0] == "" {
+				continue
+			}
+			body := c.midtransCallback(order, callback[0])
+			body["transaction_id"] = callback[1]
+			c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: body})
+		}
+		owed := c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200})
+		require.Equal(t, []any{order, true}, []any{owed.at("data.0.orderId"), owed.at("data.0.reversed")}, "after %q", earlier)
+	}
+}
+
+// Money that leaves the store without an effect on the order.
+func TestStaffHearOfEveryChargeback(t *testing.T) {
+	c := newContract(t)
+	told := func(order string) string {
+		return c.db.Str(`SELECT COALESCE((SELECT body FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2 ORDER BY created_at DESC LIMIT 1), '')`, c.owner.id, order)
+	}
+	order := c.order(c.seedCatalog("cb"), c.address())
+	hook := request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(order, "partial_chargeback")}
+	c.call(hook)
+	require.Empty(t, told(order), "nothing was paid yet")
+	c.pay(order)
+	partial := c.midtransCallback(order, "partial_chargeback")
+	partial["transaction_id"] = "t-1"
+	hook.body = partial
+	c.call(hook)
+	require.Contains(t, told(order), "sebagian")
+	require.Equal(t, "PAID PAID", c.status(order))
+	require.Equal(t, false, c.call(request{op: "GET /api/v1/admin/orders/{id}", path: []string{order}, as: c.owner, want: 200}).at("data.paymentReversed"), "most of the money is there")
+
+	c.call(request{op: "POST /api/v1/admin/returns/{returnId}/refund", path: []string{c.approvedReturn(order)}, as: c.owner, want: 200, body: obj{"method": "manual"}})
+	hook.body = c.midtransCallback(order, "chargeback")
+	c.call(hook)
+	require.Contains(t, told(order), "membayar dua kali")
+	require.Equal(t, "PAID REFUNDED", c.status(order))
+}
+
+// A line gets its variant with the new prices, and the parcel another weight.
+func TestAFailedSecondQuoteShowsNoPrices(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_COURIER_MAX=1")
+	item, address := c.seedCatalog("fq"), c.address()
+	cart := c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": c.cart(item)}}).str("data.cartId")
+	c.exec(`UPDATE cart_items SET variant_id = NULL WHERE cart_id = $1`, cart)
+	c.exec(`UPDATE product_variants SET price = price + 50000, weight_gram = 7777 WHERE id = $1`, item.variant)
+	shown := c.db.Int(`SELECT unit_price FROM cart_items WHERE cart_id = $1`, cart)
+	draft := request{op: "POST /api/v1/checkout/draft", as: c.customer, want: 429, body: obj{"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}}
+	c.call(draft)
+	require.Equal(t, shown, c.db.Int(`SELECT unit_price FROM cart_items WHERE cart_id = $1`, cart))
+}
+
 // Without a rate the shopper sees no draft, and no new prices.
 func TestAFailedDraftShowsNoPrices(t *testing.T) {
 	c := newContract(t)

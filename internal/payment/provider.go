@@ -54,6 +54,8 @@ type WebhookVerifyResult struct {
 	UnderReview bool
 	// Denied: a card was refused. For a payment that is paid it is about an earlier try.
 	Denied bool
+	// Chargeback: the bank of the customer took the money, or a part of it, back.
+	Chargeback bool
 	// TransactionID is the provider's id of one try to pay. A payment can have several.
 	TransactionID string
 	// Amount is 0 when the callback has no amount in whole rupiah.
