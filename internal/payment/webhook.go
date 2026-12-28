@@ -873,7 +873,7 @@ func reversalText(ctx context.Context, q *dbgen.Queries, order dbgen.Order, paym
 	if err != nil {
 		return "", err
 	}
-	if other && !second {
+	if other && !second && wasSent(order.Status) {
 		if open, err := q.GetOpenReturnStatus(ctx, order.ID); err != nil {
 			return "", fmt.Errorf("look for a return: %w", err)
 		} else if open != "" {
@@ -883,6 +883,10 @@ func reversalText(ctx context.Context, q *dbgen.Queries, order dbgen.Order, paym
 		}
 	}
 	return whatIsLeft(order, gatewayReference(payment), second, other, what), nil
+}
+
+func wasSent(status dbgen.OrderStatus) bool {
+	return status == dbgen.OrderStatusSHIPPED || status == dbgen.OrderStatusOUTFORDELIVERY || status == dbgen.OrderStatusDELIVERED
 }
 
 // anotherPaymentLeft tells whether the store still has the money of another payment.

@@ -705,16 +705,26 @@ func TestTheSecondPaymentWaitsForTheReturn(t *testing.T) {
 // as soon as the goods are back.
 func TestTheSecondPaymentIsOwedWhenTheGoodsAreBack(t *testing.T) {
 	c := newContract(t)
-	order := c.order(c.seedCatalog("gb"), c.address())
-	c.pay(order)
-	c.exec(`INSERT INTO payments(order_id, tenant_id, provider, status, amount, provider_reference) SELECT id, tenant_id, 'midtrans', 'PENDING', pricing_total, id::text || '-two' FROM orders WHERE id = $1`, order)
-	callback := request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(order+"-two", "settlement", order)}
-	c.call(callback)
-	back := c.approvedReturn(order)
-	c.exec(`UPDATE orders SET status = 'DELIVERED' WHERE id = $1`, order)
-	callback.body = c.midtransCallback(order, "chargeback")
-	c.call(callback)
-	require.Contains(t, c.db.Str(`SELECT body FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2 ORDER BY created_at DESC, id LIMIT 1`, c.owner.id, order), "Begitu barang diterima kembali")
+	item := c.seedCatalog("gb")
+	paidTwice := func(status string) (order, back string) {
+		order = c.order(item, c.address())
+		c.pay(order)
+		c.exec(`INSERT INTO payments(order_id, tenant_id, provider, status, amount, provider_reference) SELECT id, tenant_id, 'midtrans', 'PENDING', pricing_total, id::text || '-two' FROM orders WHERE id = $1`, order)
+		callback := request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(order+"-two", "settlement", order)}
+		c.call(callback)
+		back = c.approvedReturn(order)
+		c.exec(`UPDATE orders SET status = $2 WHERE id = $1`, order, status)
+		callback.body = c.midtransCallback(order, "chargeback")
+		c.call(callback)
+		return order, back
+	}
+	told := func(order string) string {
+		return c.db.Str(`SELECT body FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2`, c.owner.id, order)
+	}
+	order, _ := paidTwice("PAID")
+	require.Contains(t, told(order), "batalkan pesanan", "nothing was sent")
+	order, back := paidTwice("DELIVERED")
+	require.Contains(t, told(order), "Begitu barang diterima kembali")
 	shown := func() []any {
 		owed := c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200})
 		return []any{owed.at("data.0.reversed"), owed.at("data.0.refundInProgress")}
