@@ -342,6 +342,18 @@ func TestOrdersOfOneDayAreLimited(t *testing.T) {
 	require.Equal(t, "TOO_MANY_ORDERS", refused.str("error.code"))
 }
 
+func TestQuotesTheCourierHasToAnswerAreLimited(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_COURIER_MAX=1")
+	item, address := c.seedCatalog("cq"), c.address()
+	cart := c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": c.cart(item)}}).str("data.cartId")
+	draft := request{op: "POST /api/v1/checkout/draft", as: c.customer, want: 201, body: obj{"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}}
+	c.call(draft)
+	c.call(draft) // from the cache
+	c.exec(`UPDATE product_variants SET weight_gram = 7777 WHERE id = $1`, item.variant)
+	draft.want = 429
+	c.call(draft)
+}
+
 func TestDataExportsAreLimited(t *testing.T) {
 	c := newContract(t, "RATE_LIMIT_DATA_EXPORT_MAX=1")
 	export := request{op: "GET /api/v1/users/me/data-export", as: c.customer, want: 200}

@@ -537,8 +537,8 @@ type Querier interface {
 	GetVoucherByTenant(ctx context.Context, arg GetVoucherByTenantParams) (GetVoucherByTenantRow, error)
 	GetVoucherUsageByOrder(ctx context.Context, arg GetVoucherUsageByOrderParams) (VoucherUsage, error)
 	GetWebhookEndpoint(ctx context.Context, id pgtype.UUID) (WebhookEndpoint, error)
-	// The provider took back the payment of the goods after it was captured (webhook.go records
-	// nothing about earlier tries). A second payment for the same order does not count.
+	// The provider took back the payment of the goods after it was captured
+	// (ListReversedPayments). A second payment for the same order does not count.
 	HasReversedPayment(ctx context.Context, orderID pgtype.UUID) (bool, error)
 	HasReviewed(ctx context.Context, arg HasReviewedParams) (bool, error)
 	// Whether the account is signed in from this address.
@@ -574,7 +574,6 @@ type Querier interface {
 	// Everything the customer paid for the goods was returned. A second payment for the same
 	// order is returned apart from that.
 	IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (bool, error)
-	IsPaymentReversed(ctx context.Context, paymentID pgtype.UUID) (bool, error)
 	KeepMediaObjects(ctx context.Context, objectKeys []string) (int64, error)
 	// System-level mailer (cross-tenant on purpose; each row carries tenant_id
 	// and follow-up writes filter by it). Leases a bounded batch of due rows by
@@ -712,6 +711,10 @@ type Querier interface {
 	// Reserved stock of one order, locked in ascending variant_id. Callers hold
 	// the order row lock (GetOrderByIDForUpdate) first.
 	ListReservedInventoryByOrderForUpdate(ctx context.Context, orderID pgtype.UUID) ([]InventoryReservation, error)
+	// Those of ids that the provider took back after they were captured. What happened to
+	// another try than the one that was paid does not count: when staff confirm a payment, the
+	// provider can name the paid one later.
+	ListReversedPayments(ctx context.Context, ids []pgtype.UUID) ([]pgtype.UUID, error)
 	// Who already brought this referrer a reward.
 	ListRewardedReferees(ctx context.Context, arg ListRewardedRefereesParams) ([]ListRewardedRefereesRow, error)
 	ListRunningExperiments(ctx context.Context, tenantID pgtype.UUID) ([]ListRunningExperimentsRow, error)

@@ -396,9 +396,11 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 		}
 		return att, internalError(ctx, err, "failed to load payment")
 	}
-	if reversed, err := dbgen.New(tx).IsPaymentReversed(ctx, att.paymentID); err != nil {
+	// An attempt whose outcome is not known is repeated all the same: only the gateway can
+	// tell whether it paid, and the return stays blocked until then.
+	if reversed, err := dbgen.New(tx).ListReversedPayments(ctx, []pgtype.UUID{att.paymentID}); err != nil {
 		return att, internalError(ctx, err, "failed to look for a reversal")
-	} else if reversed {
+	} else if len(reversed) > 0 && att.mode != refundModeRetrySameKey {
 		return att, &apiError{status: 409, code: "PAYMENT_REVERSED", message: "the payment provider took this payment back already, so the customer must not be paid; reject the return"}
 	}
 	if input.Method == manualRefund {

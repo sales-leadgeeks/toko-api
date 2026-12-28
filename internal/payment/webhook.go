@@ -372,6 +372,11 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 		}
 		res.reversed = true
 	}
+	if newStatus == dbgen.PaymentStatusPAID && (payment.Status == dbgen.PaymentStatusPAID || payment.Status == dbgen.PaymentStatusPARTIALLYREFUNDED) && result.TransactionID != "" {
+		if err := learnTransaction(ctx, q, order, payment, result); err != nil {
+			return res, err
+		}
+	}
 	if (isRefundWebhookStatus(newStatus) || isRefundWebhookStatus(payment.Status)) && !res.reversed {
 		// Refund notifications, and any notification for a payment that has already
 		// been (partially) refunded, are recorded as events only: the admin refund
@@ -677,18 +682,51 @@ func (h Webhook) announce(ctx context.Context, providerLabel string, res settlem
 const PaymentReversedType = "payment.reversed"
 
 func notifyOfReversal(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment, second bool) error {
-	body := reversalText(order, second)
+	return tellStaff(ctx, q, order, payment, "Pembayaran ditarik kembali", reversalText(order, second))
+}
+
+func tellStaff(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment, title, body string) error {
 	data, err := json.Marshal(map[string]any{rbac.StaffOrderKey: cart.UUIDString(order.ID), "paymentId": cart.UUIDString(payment.ID), "orderNumber": order.OrderNumber.String})
 	if err != nil {
 		return err
 	}
 	if _, err := q.NotifyStaff(ctx, dbgen.NotifyStaffParams{
-		Type: PaymentReversedType, Title: "Pembayaran ditarik kembali", Data: data, TenantID: order.TenantID, Roles: rbac.RolesWith(rbac.PermRefundsWrite),
-		Body: body,
+		Type: PaymentReversedType, Title: title, Data: data, TenantID: order.TenantID, Roles: rbac.RolesWith(rbac.PermRefundsWrite), Body: body,
 	}); err != nil {
 		return fmt.Errorf("notify staff: %w", err)
 	}
 	return nil
+}
+
+// learnTransaction remembers which try was paid when staff had confirmed the payment before
+// the provider told. Something that happened to another try may have looked like a reversal.
+func learnTransaction(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment, result WebhookVerifyResult) error {
+	origin, err := q.PaymentOrigin(ctx, payment.ID)
+	if err != nil {
+		return fmt.Errorf("load the origin of the payment: %w", err)
+	}
+	if !origin.ByStaff || origin.TransactionID != "" {
+		return nil
+	}
+	before, err := q.ListReversedPayments(ctx, []pgtype.UUID{payment.ID})
+	if err != nil {
+		return fmt.Errorf("look for a reversal: %w", err)
+	}
+	if err := q.InsertPaymentEvent(ctx, dbgen.InsertPaymentEventParams{PaymentID: payment.ID, Status: dbgen.PaymentStatusPAID, Payload: result.ProviderPayload}); err != nil {
+		return fmt.Errorf("insert payment event: %w", err)
+	}
+	if len(before) == 0 {
+		return nil
+	}
+	after, err := q.ListReversedPayments(ctx, []pgtype.UUID{payment.ID})
+	if err != nil {
+		return fmt.Errorf("look for a reversal: %w", err)
+	}
+	if len(after) > 0 {
+		return nil
+	}
+	return tellStaff(ctx, q, order, payment, "Pembayaran ternyata diterima", "Penyedia pembayaran memastikan bahwa pembayaran pesanan "+order.OrderNumber.String+
+		" sudah diterima. Pemberitahuan sebelumnya tentang pembayaran yang ditarik kembali tidak berlaku.")
 }
 
 // reversalText tells staff what is left to do. The page with the refunds asks them to pay

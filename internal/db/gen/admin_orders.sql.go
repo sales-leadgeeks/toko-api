@@ -455,11 +455,7 @@ SELECT p.id,
        (COALESCE(p.amount, o.pricing_total) - p.refunded_amount)::bigint AS amount,
        o.status AS order_status,
        p.updated_at AS paid_at,
-       u.email,
-       -- As in HasReversedPayment: the money is not in the shop any more.
-       EXISTS (SELECT 1 FROM payment_events paid
-               JOIN payment_events back ON back.payment_id = paid.payment_id AND back.status = 'FAILED' AND back.created_at > paid.created_at
-               WHERE paid.payment_id = p.id AND paid.status = 'PAID')::boolean AS reversed
+       u.email
 FROM needed
 JOIN payments p ON p.id = needed.id
 JOIN orders o ON o.id = p.order_id AND o.tenant_id = $1
@@ -483,7 +479,6 @@ type AdminListRefundNeededPaymentsRow struct {
 	OrderStatus OrderStatus        `json:"order_status"`
 	PaidAt      pgtype.Timestamptz `json:"paid_at"`
 	Email       pgtype.Text        `json:"email"`
-	Reversed    bool               `json:"reversed"`
 }
 
 // amount is what is still to be returned.
@@ -505,7 +500,6 @@ func (q *Queries) AdminListRefundNeededPayments(ctx context.Context, arg AdminLi
 			&i.OrderStatus,
 			&i.PaidAt,
 			&i.Email,
-			&i.Reversed,
 		); err != nil {
 			return nil, err
 		}

@@ -89,7 +89,7 @@ sees the notifications of their own account in the store of the request.
 | `back_in_stock`            | A product/variant the user subscribed to is sellable again (see [Product Alerts](alerts.md)). |
 | `saved_search.match`       | New products match a saved search with its alert on (see [Search](search.md#alerts)). |
 | `payment.proof_uploaded`   | For staff with `refunds:write`: the first transfer proof of an order (`adminOrderId`, `orderNumber`). |
-| `payment.reversed`         | For staff with `refunds:write`: the provider took a captured payment back (`adminOrderId`, `orderNumber`, `paymentId`). |
+| `payment.reversed`         | For staff with `refunds:write`: the provider took a captured payment back (`adminOrderId`, `orderNumber`, `paymentId`). The text says what to do; a second one can say that the payment was received after all. |
 | `refund.failed`            | For staff with `refunds:write`: the payment provider gave up a refund it had accepted. `data` has `returnId`, `adminOrderId`, `refundId`, `amount` and `code`; the return is `APPROVED` again, or `CANCELLED` when the order has another open return. |
 | `inventory.low_stock`      | For staff with `inventory:read`: a variant reached its low-stock threshold ([Admin](admin.md#641-low-stock-alerts)). `data` has `variantId`, or `count` when more than 10 did at once. |
 | `loyalty_points_earned`    | A delivered order gave points. `data`: `{orderId, points}` (see [Loyalty](loyalty.md)). |

@@ -811,6 +811,23 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 	if err != nil {
 		return DraftOutput{}, err
 	}
+	items, err := s.Q.ListCartItems(ctx, cID)
+	if err != nil {
+		return DraftOutput{}, fmt.Errorf("list cart items: %w", err)
+	}
+	if len(items) == 0 {
+		return DraftOutput{}, common.ErrBadRequest("cart is empty")
+	}
+	if len(items) > cart.MaxLines {
+		return DraftOutput{}, cart.ErrTooManyLines()
+	}
+	// The draft never refuses a differing shippingCost: it is how the
+	// storefront learns the current price. The rate comes before the prices of the goods:
+	// Refresh remembers them as shown, and without a rate the shopper sees nothing.
+	rate, err := s.quoteShipping(ctx, tenantID, textVal(addrRow.City), in, items, false)
+	if err != nil {
+		return DraftOutput{}, err
+	}
 	changes, err := s.Pricer.Refresh(ctx, s.Q, cID)
 	if err != nil {
 		return DraftOutput{}, err
@@ -819,18 +836,10 @@ func (s *Service) CreateDraft(ctx context.Context, userID *string, in Input) (Dr
 	if err != nil {
 		return DraftOutput{}, err
 	}
-	items := priced.Items
-	if len(items) == 0 {
-		return DraftOutput{}, common.ErrBadRequest("cart is empty")
-	}
-	if len(items) > cart.MaxLines {
-		return DraftOutput{}, cart.ErrTooManyLines()
-	}
-	// The draft never refuses a differing shippingCost: it is how the
-	// storefront learns the current price.
-	rate, err := s.quoteShipping(ctx, tenantID, textVal(addrRow.City), in, items, false)
-	if err != nil {
-		return DraftOutput{}, err
+	if s.Shipping.ParcelWeight(cart.WeightLines(priced.Items)) != rate.weightGram { // a line got its variant, or was changed
+		if rate, err = s.quoteShipping(ctx, tenantID, textVal(addrRow.City), in, priced.Items, false); err != nil {
+			return DraftOutput{}, err
+		}
 	}
 
 	applied, err := s.evaluateVoucher(ctx, s.Q, voucherInputFor(tID, uID, cartRow.AppliedVoucherCode, priced))
@@ -954,15 +963,18 @@ func (s *Service) quoteShipping(ctx context.Context, tenantID, city string, in I
 				Code:       "BAD_REQUEST",
 				Message:    "shipping address has no city",
 			}
+		case common.IsAppError(err): // too many quotes
+			return shippingQuote{}, err
 		default:
 			if s.Logger != nil {
 				s.Logger.Warn().Err(err).Str("shippingService", in.ShippingService).Msg("checkout: shipping quote failed")
 			}
+			var refused *shipping.RefusedError
 			return shippingQuote{}, &common.AppError{
 				HTTPStatus: http.StatusBadGateway,
 				Code:       "SHIPPING_UNAVAILABLE",
 				Message:    "shipping rates are unavailable, please retry",
-				Details:    map[string]any{"retryable": true},
+				Details:    map[string]any{"retryable": !errors.As(err, &refused)},
 			}
 		}
 	}

@@ -348,6 +348,43 @@ func TestWhatHappensToAnEarlierTry(t *testing.T) {
 	require.Equal(t, "PAYMENT_REVERSED", refused.str("error.code"))
 }
 
+// Staff saw the payment in the dashboard of the provider before its callbacks arrived. An
+// earlier try of the customer had been refused.
+func TestCallbacksAfterStaffConfirmedAPayment(t *testing.T) {
+	c := newContract(t)
+	for name, callbacks := range map[string][][2]string{
+		"paid try first":    {{"settlement", "t-2"}, {"deny", "t-1"}, {"cancel", "t-1"}},
+		"refused try first": {{"deny", "t-1"}, {"settlement", "t-2"}},
+	} {
+		order := c.order(c.seedCatalog(strings.ReplaceAll(name, " ", "")), c.address())
+		c.call(request{op: "POST /api/v1/admin/orders/{id}/confirm-payment", path: []string{order}, as: c.owner, want: 200, body: obj{"method": "gateway"}})
+		for _, callback := range callbacks {
+			body := c.midtransCallback(order, callback[0])
+			body["transaction_id"] = callback[1]
+			c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: body})
+		}
+		last := c.db.Str(`SELECT COALESCE((SELECT title FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2 ORDER BY created_at DESC LIMIT 1), '')`, c.owner.id, order)
+		if callbacks[0][0] == "deny" {
+			require.Equal(t, "Pembayaran ternyata diterima", last, name)
+		} else {
+			require.Empty(t, last, name)
+		}
+		c.call(request{op: "POST /api/v1/admin/returns/{returnId}/refund", path: []string{c.approvedReturn(order)}, as: c.owner, want: 200, body: obj{"method": "manual"}})
+	}
+}
+
+// Without a rate the shopper sees no draft, and no new prices.
+func TestAFailedDraftShowsNoPrices(t *testing.T) {
+	c := newContract(t)
+	item, address := c.seedCatalog("fd"), c.address()
+	cart := c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": c.cart(item)}}).str("data.cartId")
+	c.call(request{op: "GET /api/v1/carts/{id}", path: []string{cart}, as: c.customer, want: 200})
+	c.exec(`UPDATE product_variants SET price = price + 50000 WHERE id = $1`, item.variant)
+	c.call(request{op: "POST /api/v1/checkout/draft", as: c.customer, want: 400, body: obj{"cartId": cart, "shippingAddressId": address, "shippingService": "jne-NONE"}})
+	refused := c.call(request{op: "POST /api/v1/checkout", as: c.customer, want: 409, body: obj{"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}})
+	require.Equal(t, "PRICE_CHANGED", refused.str("error.code"))
+}
+
 // The order stays paid when only its second payment is taken back.
 func TestSecondPaymentTakenBack(t *testing.T) {
 	c := newContract(t)

@@ -33,6 +33,10 @@ func (q *refundQuerier) AdminCountRefundNeededPayments(_ context.Context, tenant
 	return q.total, nil
 }
 
+func (*refundQuerier) ListReversedPayments(context.Context, []pgtype.UUID) ([]pgtype.UUID, error) {
+	return nil, nil
+}
+
 func (q *refundQuerier) AdminListRefundNeededPayments(_ context.Context, arg dbgen.AdminListRefundNeededPaymentsParams) ([]dbgen.AdminListRefundNeededPaymentsRow, error) {
 	q.listParams = arg
 	return q.rows, nil

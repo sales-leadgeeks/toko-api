@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
@@ -94,6 +96,15 @@ func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request)
 		common.WriteError(w, r, err, "list refund-needed payments")
 		return
 	}
+	ids := make([]pgtype.UUID, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	reversed, err := h.Q.ListReversedPayments(ctx, ids)
+	if err != nil {
+		common.WriteError(w, r, err, "look for payments that were taken back")
+		return
+	}
 	items := make([]refundNeededPaymentDTO, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, refundNeededPaymentDTO{
@@ -104,7 +115,7 @@ func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request)
 			Amount:        row.Amount,
 			OrderStatus:   strings.ToLower(string(row.OrderStatus)),
 			PaidAt:        timestamp(row.PaidAt).UTC().Format(timeLayout),
-			Reversed:      row.Reversed,
+			Reversed:      slices.Contains(reversed, row.ID),
 			CustomerEmail: nullableString(row.Email),
 		})
 	}
