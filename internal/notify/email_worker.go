@@ -47,9 +47,18 @@ type EmailWorker struct {
 	RelayHost string
 	// MayMail, when set, is asked before a mail is sent. It limits the mail to addresses that
 	// nobody has confirmed, which can belong to strangers. sent counts one that was sent.
-	MayMail func(ctx context.Context, to string) (ok bool, sent func(), err error)
+	MayMail func(ctx context.Context, topic, to string) (verdict Verdict, sent func(), err error)
 	Logger  *zerolog.Logger
 }
+
+// Verdict says whether a mail may be sent.
+type Verdict int
+
+const (
+	MailNow Verdict = iota
+	MailLater
+	MailNever
+)
 
 // Handle processes one email-delivery task payload.
 func (w *EmailWorker) Handle(ctx context.Context, payload []byte) error {
@@ -94,11 +103,17 @@ func (w *EmailWorker) Handle(ctx context.Context, payload []byte) error {
 	}
 	sent := func() {}
 	if w.MayMail != nil {
-		if ok, sent, err = w.MayMail(ctx, to); err != nil {
+		var verdict Verdict
+		if verdict, sent, err = w.MayMail(ctx, event.Topic, to); err != nil {
 			return fmt.Errorf("email worker: %w", err)
-		} else if !ok {
+		}
+		switch verdict {
+		case MailLater:
 			// Tried again, and then a dead letter, which staff can send later.
 			return errors.New("too many mails to unconfirmed addresses in this hour (RATE_LIMIT_UNCONFIRMED_MAIL)")
+		case MailNever:
+			logger.Warn().Msg("email dropped: too many mails to one inbox today (RATE_LIMIT_INBOX_MAX)")
+			return nil
 		}
 	}
 	msg, err := mail.Render(event.Topic, content.Locale, content.Data)

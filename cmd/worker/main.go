@@ -32,8 +32,9 @@ import (
 )
 
 // messageRetryBase is the first wait after a mail or push could not be sent. It doubles
-// each time, so the default of 8 attempts bridges an outage of half an hour.
-const messageRetryBase = 15 * time.Second
+// each time, so the default of 8 attempts bridges an outage of more than an hour, and a limit
+// that counts per hour.
+const messageRetryBase = 45 * time.Second
 
 func main() {
 	cfg, err := config.Load()

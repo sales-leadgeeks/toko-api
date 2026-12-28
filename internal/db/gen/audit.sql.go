@@ -195,3 +195,14 @@ func (q *Queries) ListAuditLogsFiltered(ctx context.Context, arg ListAuditLogsFi
 	}
 	return items, nil
 }
+
+const noteForgottenAccount = `-- name: NoteForgottenAccount :exec
+INSERT INTO audit_logs (actor_kind, actor_user_id, action, resource_type, method, path, route, status, metadata)
+VALUES ('system', $1, 'account.forget', 'user', 'DELETE', '/api/v1/users/me', '/api/v1/users/me', 204, '{"by": "worker forget-account"}')
+`
+
+// The entry that DELETE /users/me leaves, for an account that an operator deleted.
+func (q *Queries) NoteForgottenAccount(ctx context.Context, actorUserID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, noteForgottenAccount, actorUserID)
+	return err
+}

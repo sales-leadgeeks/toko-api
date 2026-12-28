@@ -70,7 +70,7 @@ func (c RajaOngkirClient) Rates(ctx context.Context, r RateReq) ([]Rate, error) 
 	request.Header.Set("Accept", "application/json")
 	response, err := c.client().Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("rajaongkir quote: %w", err)
+		return nil, &NoAnswerError{Err: fmt.Errorf("rajaongkir quote: %w", err)}
 	}
 	body, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	closeErr := response.Body.Close()
@@ -125,12 +125,16 @@ func (c RajaOngkirClient) Rates(ctx context.Context, r RateReq) ([]Rate, error) 
 	return rates, nil
 }
 
-// refusal tells a destination that is not known, which asking again does not change, from a
-// wrong key or an outage. The reason is logged, so it is cut.
+// refusal tells a destination or a weight that the courier does not take, which asking again
+// does not change, from a wrong key or an outage. The reason is logged, so it is cut.
 func refusal(status int, answer string) error {
 	answer = common.Truncate(strings.TrimSpace(answer), 200)
-	if lower := strings.ToLower(answer); status == http.StatusBadRequest && (strings.Contains(lower, "destination") || strings.Contains(lower, "tujuan")) {
-		return &RefusedError{Reason: answer}
+	if lower := strings.ToLower(answer); status == http.StatusBadRequest {
+		for _, word := range []string{"destination", "tujuan", "weight", "berat"} {
+			if strings.Contains(lower, word) {
+				return &RefusedError{Reason: answer}
+			}
+		}
 	}
 	return fmt.Errorf("rajaongkir quote: status %d: %s", status, answer)
 }

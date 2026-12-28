@@ -38,6 +38,28 @@ func Paid(ctx context.Context, q PaymentQueries, orderID pgtype.UUID) error {
 	return nil
 }
 
+// Sendable is Paid for an order that is packed or sent now: while the outcome of a refund is
+// open, the customer could end up with the money and the goods.
+func Sendable(ctx context.Context, q SendQueries, orderID pgtype.UUID) error {
+	if err := Paid(ctx, q, orderID); err != nil {
+		return err
+	}
+	open, err := q.HasOpenRefund(ctx, orderID)
+	if err != nil {
+		return fmt.Errorf("look for an open refund: %w", err)
+	}
+	if open {
+		return common.NewAppError("REFUND_IN_PROGRESS", "a refund of this order is not finished; repeat it on the return, or reject the return, before the order is sent", http.StatusConflict, nil)
+	}
+	return nil
+}
+
+// SendQueries is what Sendable asks.
+type SendQueries interface {
+	PaymentQueries
+	HasOpenRefund(ctx context.Context, orderID pgtype.UUID) (bool, error)
+}
+
 // MoneyIsGone tells whether err is the refusal of Paid.
 func MoneyIsGone(err error) bool {
 	var app *common.AppError

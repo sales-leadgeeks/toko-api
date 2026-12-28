@@ -78,6 +78,7 @@ type Service struct {
 	clockSkew  time.Duration
 	twoFactor  TwoFactorConfig
 	mail       *mail.Mailer
+	mayMail    func(ctx context.Context, template, to string) bool
 
 	refuseSample bool
 }
@@ -95,6 +96,9 @@ type Config struct {
 	TwoFactor       TwoFactorConfig
 	// Mail sends account mail. Nil sends none.
 	Mail *mail.Mailer
+	// MayMail, when set, is asked before a link is mailed to an address that nobody has
+	// confirmed. When it refuses, nothing is sent, and nobody is told.
+	MayMail func(ctx context.Context, template, to string) bool
 	// RefuseSamplePassword keeps the accounts for development from signing in.
 	RefuseSamplePassword bool
 }
@@ -149,6 +153,10 @@ func NewService(cfg Config) (*Service, error) {
 	if cfg.Queries == nil {
 		return nil, errors.New("auth: queries is required")
 	}
+	mayMail := cfg.MayMail
+	if mayMail == nil {
+		mayMail = func(context.Context, string, string) bool { return true }
+	}
 	secret := strings.TrimSpace(cfg.Secret)
 	if secret == "" {
 		return nil, errors.New("auth: secret is required")
@@ -198,6 +206,7 @@ func NewService(cfg Config) (*Service, error) {
 		clockSkew:    clockSkew,
 		twoFactor:    cfg.TwoFactor,
 		mail:         cfg.Mail,
+		mayMail:      mayMail,
 		refuseSample: cfg.RefuseSamplePassword,
 	}, nil
 }
@@ -452,6 +461,9 @@ func (s *Service) SendEmailVerification(ctx context.Context, email string) error
 		return nil
 	}
 
+	if !s.mayMail(ctx, mail.VerifyEmail, user.Email) {
+		return nil
+	}
 	token, err := generateToken(32)
 	if err != nil {
 		return fmt.Errorf("generate verification token: %w", err)
@@ -524,6 +536,9 @@ func (s *Service) mailReset(ctx context.Context, email, template string) error {
 		return nil // nobody of the shop reads the mail of these addresses
 	}
 
+	if template == mail.ResetPassword && !user.EmailVerifiedAt.Valid && !s.mayMail(ctx, template, user.Email) {
+		return nil
+	}
 	token, err := generateToken(32)
 	if err != nil {
 		return fmt.Errorf("generate reset token: %w", err)

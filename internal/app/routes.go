@@ -38,7 +38,7 @@ func (w *wiring) storeRoutes(v chi.Router, h *handlers) {
 	v.Get("/flash-sales", h.Campaigns.Public)
 	v.Route("/search", func(s chi.Router) {
 		h.Search.MountPublic(s, w.authn.Authenticate)
-		h.Search.MountCustomer(w.member(s))
+		h.Search.MountCustomer(w.member(s), w.limits.saved)
 	})
 	v.Group(func(n chi.Router) {
 		n.Use(w.limits.newsletter)

@@ -24,7 +24,7 @@ SELECT DISTINCT p.order_id FROM payments p
 JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'
 JOIN payment_events back ON back.payment_id = p.id
   AND (back.status = 'FAILED' OR back.status = 'REFUNDED' AND back.payload->>'transaction_status' = 'refund'
-       AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.order_id = p.order_id AND r.status <> 'FAILED'))
+       AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.order_id = p.order_id AND (r.payment_id = p.id OR r.payment_id IS NULL) AND r.status <> 'FAILED'))
   AND (back.created_at > paid.created_at
        OR back.payload->>'transaction_status' IN ('cancel', 'chargeback', 'refund') AND back.payload->>'transaction_id' = paid.payload->>'transaction_id')
 WHERE p.order_id = ANY(sqlc.arg(ids)::uuid[]) AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
@@ -59,7 +59,7 @@ SELECT paid.payment_id, bool_and(back.status = 'REFUNDED')::boolean AS only_refu
 FROM payment_events paid
 JOIN payment_events back ON back.payment_id = paid.payment_id
   AND (back.status = 'FAILED' OR back.status = 'REFUNDED' AND back.payload->>'transaction_status' = 'refund'
-       AND NOT EXISTS (SELECT 1 FROM payments p JOIN refunds r ON r.order_id = p.order_id AND r.status <> 'FAILED' WHERE p.id = paid.payment_id))
+       AND NOT EXISTS (SELECT 1 FROM payments p JOIN refunds r ON r.order_id = p.order_id AND (r.payment_id = p.id OR r.payment_id IS NULL) AND r.status <> 'FAILED' WHERE p.id = paid.payment_id))
   AND (back.created_at > paid.created_at
        OR back.payload->>'transaction_status' IN ('cancel', 'chargeback', 'refund') AND back.payload->>'transaction_id' = paid.payload->>'transaction_id')
 WHERE paid.payment_id = ANY(sqlc.arg(ids)::uuid[]) AND paid.status = 'PAID'
@@ -72,4 +72,17 @@ SELECT EXISTS (SELECT 1 FROM payment_events WHERE payment_id = $1 AND payload->>
 
 -- name: HasRefunds :one
 -- One that the provider refused moved no money, and is why staff go to its dashboard.
-SELECT EXISTS (SELECT 1 FROM refunds WHERE order_id = $1 AND status <> 'FAILED');
+SELECT EXISTS (SELECT 1 FROM refunds WHERE order_id = sqlc.arg(order_id) AND (payment_id = sqlc.arg(payment_id) OR payment_id IS NULL) AND status <> 'FAILED');
+
+-- name: HasOpenRefund :one
+-- A refund that is under way, or whose outcome is not known or not recorded.
+SELECT EXISTS (SELECT 1 FROM refunds WHERE order_id = $1 AND settled_at IS NULL AND status <> 'FAILED');
+
+-- name: HasOutsidePartialRefund :one
+-- Somebody refunded a part in the provider's dashboard, and nothing was refunded here.
+SELECT (EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = sqlc.arg(payment_id) AND e.payload->>'transaction_status' = 'partial_refund')
+   AND NOT EXISTS (SELECT 1 FROM refunds r JOIN payments p ON p.order_id = r.order_id
+                   WHERE p.id = sqlc.arg(payment_id) AND (r.payment_id = p.id OR r.payment_id IS NULL) AND r.status <> 'FAILED'))::boolean;
+
+-- name: HasOpenReturn :one
+SELECT EXISTS (SELECT 1 FROM returns WHERE order_id = $1 AND status IN ('REQUESTED', 'APPROVED', 'RECEIVED'));

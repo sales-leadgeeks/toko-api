@@ -18,6 +18,8 @@ import (
 	"github.com/noah-isme/backend-toko/internal/alerts"
 	"github.com/noah-isme/backend-toko/internal/auth"
 	"github.com/noah-isme/backend-toko/internal/common"
+	"github.com/noah-isme/backend-toko/internal/events"
+	"github.com/noah-isme/backend-toko/internal/notify"
 	"github.com/noah-isme/backend-toko/internal/redisclient"
 )
 
@@ -407,44 +409,83 @@ func TestMailToUnconfirmedAddressesIsLimited(t *testing.T) {
 	client, err := redisclient.New(os.Getenv("REDIS_URL"), redisclient.NewBreaker())
 	require.NoError(t, err)
 	defer func() { _ = client.Close() }()
+	t.Setenv("RATE_LIMIT_UNCONFIRMED_ALERT_MAIL_MAX", "1")
+	t.Setenv("RATE_LIMIT_INBOX_MAX", "1")
 	may := mayMail(c.db.Q, client)
-	for i, want := range []bool{true, true, true, false} {
-		ok, sent, err := may(t.Context(), fmt.Sprintf("stranger%d-%s@example.com", i, c.run))
+	ask := func(topic, to string, want notify.Verdict) func() {
+		t.Helper()
+		verdict, sent, err := may(t.Context(), topic, to)
 		require.NoError(t, err)
-		require.Equal(t, want, ok, i)
-		if i > 0 { // the first one could not be sent and is tried again
-			sent()
-		}
+		require.Equal(t, want, verdict, to)
+		return sent
 	}
+	const order = events.TopicOrderCreated
+	stranger := func(name string) string { return name + "-" + c.run + "@example.com" }
+	ask(order, stranger("a"), notify.MailNow) // could not be sent, and does not count
+	ask(order, stranger("a"), notify.MailNow)()
+	ask(events.TopicAlertBackInStock, stranger("b"), notify.MailNow)()
+	ask(events.TopicAlertBackInStock, stranger("c"), notify.MailLater)
+	ask(order, stranger("c"), notify.MailNow)() // alerts do not use up the mail about orders
+	ask(order, stranger("d"), notify.MailLater)
+	t.Setenv("RATE_LIMIT_UNCONFIRMED_MAIL_MAX", "100")
+	may = mayMail(c.db.Q, client)
+	ask(order, "victim+1-"+stranger("e"), notify.MailNow)
+	ask(order, "victim+2-"+stranger("e"), notify.MailNever)
 	c.exec(`UPDATE users SET email_verified_at = now() WHERE id = $1`, c.customer.id)
-	ok, _, err := may(t.Context(), strings.ToUpper(c.customer.email))
-	require.NoError(t, err)
-	require.True(t, ok, "a confirmed address")
+	t.Setenv("RATE_LIMIT_UNCONFIRMED_MAIL_MAX", "1")
+	may = mayMail(c.db.Q, client)
+	ask(order, strings.ToUpper(c.customer.email), notify.MailNow)
+}
+
+// A stranger who asks with other spellings of an inbox must not use up what its owner needs.
+func TestAStrangerCannotStopAPasswordReset(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_ACCOUNT_MAIL_MAX=2")
+	name, domain, _ := strings.Cut(c.customer.email, "@")
+	forgot := func(email string) int {
+		return c.from("198.51.100.78", http.MethodPost, "/api/v1/auth/password/forgot", fmt.Sprintf(`{"email":%q}`, email), "X-Tenant-ID", c.tenant).Code
+	}
+	for i := range 5 {
+		require.Equal(t, http.StatusNoContent, forgot(fmt.Sprintf("%s+%d@%s", name, i, domain)))
+	}
+	require.Equal(t, http.StatusNoContent, forgot(c.customer.email))
+	require.Eventually(t, func() bool { return c.mail.take(c.customer.email, "/reset-password") != "" }, 5*time.Second, 5*time.Millisecond)
+}
+
+// Requests that fail use up nothing that all people behind an address share.
+func TestFailedCheckoutsDoNotCountForTheAddress(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_ORDER_ADDRESS_MAX=1")
+	for range 3 {
+		c.call(request{op: "POST /api/v1/checkout", as: c.customer, want: 400, body: obj{"cartId": "x", "shippingAddressId": "x", "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}})
+	}
+	item, address := c.seedCatalog("fc"), c.address()
+	c.order(item, address)
+	c.call(request{op: "POST /api/v1/checkout", as: c.customer, want: 429, body: obj{"cartId": "x", "shippingAddressId": "x", "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}})
 }
 
 // One address can have many accounts, each with limits of its own.
 func TestAccountsOfOneAddressShareSomeLimits(t *testing.T) {
-	c := newContract(t, "RATE_LIMIT_COURIER_ADDRESS_MAX=1", "RATE_LIMIT_ORDER_ADDRESS_MAX=2", "RATE_LIMIT_PROOF_ADDRESS_MAX=1")
+	c := newContract(t, "RATE_LIMIT_COURIER_ADDRESS_MAX=1", "RATE_LIMIT_WRITING_ADDRESS_MAX=1", "RATE_LIMIT_SAVED_SEARCH_ADDRESS_MAX=1", "RATE_LIMIT_SEARCH_EVENT_ADDRESS_MAX=1")
 	item := c.seedCatalog("sa")
-	for i, name := range []string{"first", "second", "third"} {
+	for i, name := range []string{"first", "second"} {
 		who := c.register(name)
 		c.exec(`UPDATE product_variants SET weight_gram = $2 WHERE id = $1`, item.variant, 5000+i)
 		cart := c.call(request{op: "POST /api/v1/carts/merge", as: who, want: 200, body: obj{"cartId": c.cart(item)}}).str("data.cartId")
-		quote := request{op: "POST /api/v1/carts/{id}/quote/shipping", path: []string{cart}, as: who, want: 200, body: obj{"destination": "Bandung", "courier": "jne"}}
-		order := request{op: "POST /api/v1/checkout", as: who, want: 400, body: obj{"cartId": cart, "shippingAddressId": cart, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}}
-		if i > 0 {
-			quote.want = 429
+		requests := []request{
+			{op: "POST /api/v1/carts/{id}/quote/shipping", path: []string{cart}, want: 200, body: obj{"destination": "Bandung", "courier": "jne"}},
+			{op: "POST /api/v1/support/tickets", want: 201, body: obj{"subject": "Help", "message": "Hello"}},
+			{op: "POST /api/v1/search/saved", want: 201, body: obj{"name": "S", "filters": obj{"query": "shirt"}}},
 		}
-		if i > 1 {
-			order.want = 429
+		for _, r := range requests {
+			if r.as = who; i > 0 {
+				r.want = 429
+			}
+			c.call(r)
 		}
-		c.call(quote)
-		c.call(order)
 	}
 }
 
 func TestMailToOneInboxIsLimitedWithTags(t *testing.T) {
-	c := newContract(t, "RATE_LIMIT_ACCOUNT_MAIL_MAX=1")
+	c := newContract(t, "RATE_LIMIT_INBOX_MAX=1")
 	for i := range 3 {
 		address := fmt.Sprintf("victim%s+%d@example.com", c.run, i)
 		c.from("198.51.100.77", http.MethodPost, "/api/v1/auth/register", fmt.Sprintf(`{"name":"V","email":%q,"password":"long-enough-1"}`, address), "X-Tenant-ID", c.tenant)

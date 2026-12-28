@@ -561,7 +561,7 @@ The entries follow in the order of their numbers. Remove an entry when it is don
   without a token. At more than about 60 product pages a minute they come without title and
   description, because one guest address may send 120 requests a minute. `RATE_LIMIT_GLOBAL_MAX` (12000
   a minute by default) counts all guests together; an old, lower value refuses customers in a busy hour.
-  Three limits count all accounts of one address in a day (`RATE_LIMIT_ORDER_ADDRESS_MAX`, `RATE_LIMIT_PROOF_ADDRESS_MAX`,
+  Some limits count all accounts of one address in a day (`RATE_LIMIT_ORDER_ADDRESS_MAX`, `RATE_LIMIT_PROOF_ADDRESS_MAX`,
   `RATE_LIMIT_COURIER_ADDRESS_MAX`): raise them for the days of a big sale, since customers of a mobile network share
   addresses, and check that the RajaOngkir plan allows more calls a day than 600.
 - **How:** when the storefront's server calls the API over the internet, set

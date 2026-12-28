@@ -83,6 +83,10 @@ func (m *mockQueries) GetOrderByTenant(ctx context.Context, arg dbgen.GetOrderBy
 func (m *mockQueries) ListReversedOrders(context.Context, []pgtype.UUID) ([]pgtype.UUID, error) {
 	return nil, nil
 }
+func (m *mockQueries) HasOpenRefund(context.Context, pgtype.UUID) (bool, error) {
+	return false, nil
+}
+
 func (m *mockQueries) IsOrderRefunded(context.Context, pgtype.UUID) (bool, error) { return false, nil }
 
 func (m *mockQueries) GetShipmentByOrder(ctx context.Context, orderID pgtype.UUID) (dbgen.GetShipmentByOrderRow, error) {

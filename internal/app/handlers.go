@@ -133,7 +133,7 @@ func (w *wiring) account(h *handlers) {
 		RefreshCookieSameSite: cfg.RefreshCookieSameSite,
 		LoginFailures:         &w.limits.loginFailures,
 		AccountMail:           &w.limits.accountMail,
-		StrangerMail:          w.limits.mayMailStranger,
+		WrongPassword:         func(r *http.Request) { w.limits.wrongPasswords.Count(r, w.limits.wrongPasswords.Config.Key(r)) },
 	}
 	if cfg.Features.Referrals {
 		h.Auth.RecordReferral = points.RecordReferral
@@ -155,7 +155,7 @@ func (w *wiring) account(h *handlers) {
 			if !w.limits.newsletterAddress.Allow(rw, r, "newsletter-address:"+ratelimit.EmailKey(common.Inbox(email))) {
 				return false
 			}
-			if !w.limits.mayMailStranger(r) {
+			if !w.limits.mayMailStranger(r.Context()) {
 				w.limits.strangerMail.Refuse(rw, time.Now().Add(w.limits.strangerMail.Config.Window))
 				return false
 			}
@@ -202,7 +202,11 @@ func (w *wiring) store(h *handlers, images *media.Service, personal *privacy.Ser
 	// What visitors do is counted under a keyed hash, and only with their consent.
 	consent := personal.AllowsAnalytics
 	h.Search = &search.Handler{
-		Limit: func(r *http.Request) bool { return w.limits.searches.Count(r, "search-event:"+customerOrAddress(r)) },
+		Limit: func(r *http.Request) bool {
+			all := w.limits.searchesOfAddress
+			key := all.Config.Key(r)
+			return w.limits.searches.Count(r, "search-event:"+customerOrAddress(r)) && (key == "" || all.Count(r, key))
+		},
 		Svc: &search.Service{
 			Q: w.queries, VisitorKey: []byte("search-visitor:" + cfg.JWTSecret), Consent: consent,
 			TrendingFor: time.Duration(envInt("SEARCH_TRENDING_CACHE_SEC", 60)) * time.Second,

@@ -503,7 +503,7 @@ whose `paymentStatus` is `PAID` received a late payment and needs a manual refun
 
 **Response:** `204 No Content`
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `MISSING_TENANT`, `NOT_FOUND` (unknown order or another tenant's order), `INVALID_STATE` (transition not allowed), `ORDER_STATUS_CHANGED` (409, the order's status changed during cancellation; reload and retry), `ORDER_REFUNDED` and `PAYMENT_REVERSED` (409, an order that was refunded in full, or whose payment the provider took back, cannot be packed or shipped; cancel it. `PACKED` can become `CANCELLED` only then), `INTERNAL`.
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `MISSING_TENANT`, `NOT_FOUND` (unknown order or another tenant's order), `INVALID_STATE` (transition not allowed), `ORDER_STATUS_CHANGED` (409, the order's status changed during cancellation; reload and retry), `ORDER_REFUNDED` and `PAYMENT_REVERSED` (409, an order that was refunded in full, or whose payment the provider took back, cannot be packed or shipped; cancel it. `PACKED` can become `CANCELLED` only then), `REFUND_IN_PROGRESS` (409, a refund of the order is not finished, so it is not packed or shipped yet), `INTERNAL`.
 
 ---
 

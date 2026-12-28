@@ -22,10 +22,19 @@ func forgetAccount(ctx context.Context, pool *pgxpool.Pool, args []string) error
 	if !ok {
 		return fmt.Errorf("%q is not the id of a user", args[1])
 	}
-	err := (&privacy.Service{Pool: pool, Q: dbgen.New(pool)}).Delete(ctx, user)
+	q := dbgen.New(pool)
+	err := (&privacy.Service{Pool: pool, Q: q}).Delete(ctx, user)
 	var refused *common.AppError
 	if errors.As(err, &refused) && refused.Code == "UNAUTHORIZED" {
 		return errors.New("there is no such account")
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// As the request of the customer would: after a restore the audit log says who has to
+	// be deleted again.
+	if err := q.NoteForgottenAccount(ctx, user); err != nil {
+		return fmt.Errorf("the account is deleted, but the audit log does not have it; write down the id: %w", err)
+	}
+	return nil
 }

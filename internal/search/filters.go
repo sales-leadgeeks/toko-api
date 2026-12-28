@@ -2,6 +2,7 @@ package search
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -44,7 +45,9 @@ func parseFilters(raw json.RawMessage) (Filters, error) {
 // canAlert refuses an alert that every new product would match.
 func (f Filters) canAlert() error {
 	low, high := f.prices()
-	if strings.TrimSpace(f.Query) == "" && len(f.Categories) == 0 && len(f.Brands) == 0 && low == nil && high == nil {
+	// Too short a text is no criterion for the alerts, and neither are words to leave out.
+	words := slices.DeleteFunc(strings.Fields(normaliseQuery(f.Query)), func(word string) bool { return strings.HasPrefix(word, "-") })
+	if len(words) == 0 && len(f.Categories) == 0 && len(f.Brands) == 0 && low == nil && high == nil {
 		return common.ErrValidation("filters", "pilih kata kunci, kategori, merek, atau harga terlebih dahulu; tanpa itu setiap produk baru memberi notifikasi")
 	}
 	return nil

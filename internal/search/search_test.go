@@ -33,7 +33,7 @@ func newEnv(t *testing.T) env {
 	r := chi.NewRouter()
 	r.Route("/search", func(r chi.Router) {
 		h.MountPublic(r, func(next http.Handler) http.Handler { return next })
-		h.MountCustomer(r)
+		h.MountCustomer(r, func(next http.Handler) http.Handler { return next })
 	})
 	return env{t: t, d: d, h: r, tenant: d.Tenant()}
 }

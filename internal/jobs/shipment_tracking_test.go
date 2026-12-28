@@ -37,6 +37,10 @@ func (*fakeShipQueries) ListReversedOrders(context.Context, []pgtype.UUID) ([]pg
 	return nil, nil
 }
 
+func (*fakeShipQueries) HasOpenRefund(context.Context, pgtype.UUID) (bool, error) {
+	return false, nil
+}
+
 func (*fakeShipQueries) IsOrderRefunded(context.Context, pgtype.UUID) (bool, error) {
 	return false, nil
 }

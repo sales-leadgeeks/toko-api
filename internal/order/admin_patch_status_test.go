@@ -29,6 +29,10 @@ func (*fakeAdminOrderStore) ListReversedOrders(context.Context, []pgtype.UUID) (
 	return nil, nil
 }
 
+func (*fakeAdminOrderStore) HasOpenRefund(context.Context, pgtype.UUID) (bool, error) {
+	return false, nil
+}
+
 func (*fakeAdminOrderStore) IsOrderRefunded(context.Context, pgtype.UUID) (bool, error) {
 	return false, nil
 }

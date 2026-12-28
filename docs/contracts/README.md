@@ -202,7 +202,8 @@ the last 1000. With one of them they use a default of 50, a maximum of 200, and 
 | Password reset, per email address | 5 in 3600 s | `RATE_LIMIT_ACCOUNT_MAIL` |
 | Email resend and the mail after a registration, per email address | 5 in 3600 s | `RATE_LIMIT_ACCOUNT_MAIL` |
 | Mail after registrations and newsletter subscriptions, all together | 500 in 3600 s | `RATE_LIMIT_STRANGER_MAIL` |
-| Mail about orders and alerts to addresses that were never confirmed, all together; more wait and are sent by hand | 1000 in 3600 s | `RATE_LIMIT_UNCONFIRMED_MAIL` |
+| Mail about orders to addresses that were never confirmed, all together; more wait and are sent by hand | 1000 in 3600 s | `RATE_LIMIT_UNCONFIRMED_MAIL` |
+| Alert mail to such addresses, the same way | 300 in 3600 s | `RATE_LIMIT_UNCONFIRMED_ALERT_MAIL` |
 | Newsletter, per address | 30 in 300 s | `RATE_LIMIT_NEWSLETTER` |
 | Newsletter subscription, per email address | 5 in 3600 s | `RATE_LIMIT_NEWSLETTER_ADDRESS` |
 | Test push, per user | 5 in 60 s | `RATE_LIMIT_PUSH_TEST` |
@@ -211,7 +212,9 @@ the last 1000. With one of them they use a default of 50, a maximum of 200, and 
 | Those of them that the courier service has to answer, per user or address | 200 in 86400 s | `RATE_LIMIT_COURIER` |
 | The same for all guests together | 600 in 3600 s | `RATE_LIMIT_COURIER_GUESTS` |
 | Searches of one visitor that are remembered; the answer to more is the same | 200 in 86400 s | `RATE_LIMIT_SEARCH_EVENT` |
-| Checkouts from one address, over all accounts | 400 in 86400 s | `RATE_LIMIT_ORDER_ADDRESS` |
+| Tickets, messages, questions and reviews from one address, over all accounts | 600 in 86400 s | `RATE_LIMIT_WRITING_ADDRESS` |
+| Saved searches from one address, over all accounts | 300 in 86400 s | `RATE_LIMIT_SAVED_SEARCH_ADDRESS` |
+| Orders from one address, over all accounts | 400 in 86400 s | `RATE_LIMIT_ORDER_ADDRESS` |
 | Transfer proofs from one address, over all accounts | 100 in 86400 s | `RATE_LIMIT_PROOF_ADDRESS` |
 | Calls to the courier service from one address, over all accounts | 600 in 86400 s | `RATE_LIMIT_COURIER_ADDRESS` |
 | Data export, per user | 5 in 3600 s | `RATE_LIMIT_DATA_EXPORT` |

@@ -253,10 +253,12 @@ func TestEmailWorkerReturnsRedactedErrorWhenSendFails(t *testing.T) {
 // limit it waits, and becomes a dead letter at last.
 func TestEmailWorkerCountsWhatItSends(t *testing.T) {
 	ev := orderEvent(events.TopicOrderPaid, `{"email":"`+recipient+`"}`)
-	may, counted := true, 0
+	verdict, counted := notify.MailNow, 0
 	w := &notify.EmailWorker{
 		Events: stubEventLoader{event: ev}, Content: anyContent, Mail: failingMailer{err: errors.New("down")}, Enabled: true,
-		MayMail: func(context.Context, string) (bool, func(), error) { return may, func() { counted++ }, nil },
+		MayMail: func(context.Context, string, string) (notify.Verdict, func(), error) {
+			return verdict, func() { counted++ }, nil
+		},
 	}
 	require.Error(t, w.Handle(context.Background(), taskPayload(t, ev)))
 	require.Zero(t, counted)
@@ -264,8 +266,10 @@ func TestEmailWorkerCountsWhatItSends(t *testing.T) {
 	w.Mail = outbox
 	require.NoError(t, w.Handle(context.Background(), taskPayload(t, ev)))
 	require.Equal(t, 1, counted)
-	may = false
+	verdict = notify.MailLater
 	require.ErrorContains(t, w.Handle(context.Background(), taskPayload(t, ev)), "RATE_LIMIT_UNCONFIRMED_MAIL")
+	verdict = notify.MailNever
+	require.NoError(t, w.Handle(context.Background(), taskPayload(t, ev)))
 	require.Len(t, outbox.Outbox, 1)
 }
 

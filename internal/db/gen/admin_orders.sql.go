@@ -455,6 +455,7 @@ SELECT p.id,
        (COALESCE(p.amount, o.pricing_total) - p.refunded_amount)::bigint AS amount,
        o.status AS order_status,
        p.updated_at AS paid_at,
+       (CASE WHEN p.provider = 'midtrans' THEN COALESCE(NULLIF(p.provider_reference, ''), p.order_id::text) ELSE COALESCE(p.intent_token, '') END)::text AS reference,
        u.email
 FROM needed
 JOIN payments p ON p.id = needed.id
@@ -478,6 +479,7 @@ type AdminListRefundNeededPaymentsRow struct {
 	Amount      int64              `json:"amount"`
 	OrderStatus OrderStatus        `json:"order_status"`
 	PaidAt      pgtype.Timestamptz `json:"paid_at"`
+	Reference   string             `json:"reference"`
 	Email       pgtype.Text        `json:"email"`
 }
 
@@ -499,6 +501,7 @@ func (q *Queries) AdminListRefundNeededPayments(ctx context.Context, arg AdminLi
 			&i.Amount,
 			&i.OrderStatus,
 			&i.PaidAt,
+			&i.Reference,
 			&i.Email,
 		); err != nil {
 			return nil, err

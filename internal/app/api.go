@@ -124,6 +124,7 @@ func newWiring(ctx context.Context, d Deps) (*wiring, error) {
 		ClockSkew:       cfg.JWTClockSkew,
 		TwoFactor:       auth.TwoFactorConfig{Enabled: cfg.StaffTwoFactorEnabled, Key: twoFactorKey, Issuer: cfg.TwoFactorIssuer},
 		Mail:            w.mail,
+		MayMail:         func(ctx context.Context, template, to string) bool { return w.limits.mayMailLink(ctx, template, to) },
 
 		RefuseSamplePassword: !development(cfg),
 	})

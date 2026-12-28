@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/netip"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/noah-isme/backend-toko/internal/auth"
 	"github.com/noah-isme/backend-toko/internal/common"
+	"github.com/noah-isme/backend-toko/internal/mail"
 	"github.com/noah-isme/backend-toko/internal/obs"
 	"github.com/noah-isme/backend-toko/internal/ratelimit"
 	"github.com/noah-isme/backend-toko/internal/resilience"
@@ -43,6 +45,7 @@ type limits struct {
 	// One address can have many accounts, each with limits of its own.
 	orders middleware // checkouts
 	proofs middleware // transfer proofs
+	saved  middleware // searches that are saved
 
 	// Guessing one account's password from many addresses. More than one address may
 	// try, so that nobody can lock an account from a single one.
@@ -54,8 +57,10 @@ type limits struct {
 	// Mail to addresses nobody has confirmed, all together: a flood of it must not use up
 	// the mail account, which also sends the mail about orders.
 	strangerMail ratelimit.Handler
+	tagged       inboxes
 	// Searches of one visitor that are remembered. They are added up for suggestions.
-	searches ratelimit.Handler
+	searches, searchesOfAddress ratelimit.Handler
+	wrongPasswords              ratelimit.Handler // per address
 }
 
 func chain(first, second middleware) middleware {
@@ -69,56 +74,94 @@ func askCourier(each, addresses, guests ratelimit.Handler, own func(*http.Reques
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			from := customerOrAddress(r)
-			type counted struct {
-				ratelimit.Handler
-				key string
-			}
-			limits := []counted{{each, "courier:" + from}}
+			limits, keys := []ratelimit.Handler{each}, []string{"courier:" + from}
 			if !own(r) {
-				limits = append(limits, counted{addresses, "courier-address:" + address(r)})
+				limits, keys = append(limits, addresses), append(keys, "courier-address:"+address(r))
 			}
 			if !strings.HasPrefix(from, "user:") {
-				limits = append(limits, counted{guests, "courier-guests"})
+				limits, keys = append(limits, guests), append(keys, "courier-guests")
 			}
-			next.ServeHTTP(w, r.WithContext(shipping.WithAsker(r.Context(), shipping.Asker{
-				May: func() error {
-					for _, l := range limits {
-						if _, full := l.Reached(r, l.key); full {
-							return l.Try(w, r, l.key) // refuses, and counts nothing
-						}
+			ask := func() (func(), error) {
+				var held []func()
+				undo := func() {
+					for _, giveBack := range held {
+						giveBack()
 					}
-					return nil
-				},
-				Answered: func() {
-					for _, l := range limits {
-						l.Count(r, l.key)
+				}
+				for i, limit := range limits {
+					giveBack, refused := limit.Hold(w, r, keys[i])
+					if refused != nil {
+						undo()
+						return nil, refused
 					}
-				},
-			})))
+					held = append(held, giveBack)
+				}
+				return undo, nil
+			}
+			next.ServeHTTP(w, r.WithContext(shipping.WithAsker(r.Context(), ask)))
 		})
 	}
 }
 
-// failures counts only requests that were refused: people who share an address sign in one
-// after the other.
-func failures(h ratelimit.Handler) middleware {
+// refuseFull refuses requests while the limit is reached, and counts nothing.
+func refuseFull(h ratelimit.Handler) middleware { return counting(h, func(int) bool { return false }) }
+
+// successes counts only requests that did something: one account must not use up, with
+// requests that fail, what all people behind an address share.
+func successes(h ratelimit.Handler) middleware {
+	return counting(h, func(status int) bool { return status < 300 })
+}
+
+func counting(h ratelimit.Handler, counts func(status int) bool) middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			key := h.Config.Key(r)
+			if key == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
 			if _, full := h.Reached(r, key); full && !h.Allow(w, r, key) {
 				return
 			}
 			answer := obs.NewStatusRecorder(w)
 			next.ServeHTTP(answer, r)
-			if status := answer.Status(); status >= 400 && status < 500 {
+			if counts(answer.Status()) {
 				h.Count(r, key)
 			}
 		})
 	}
 }
 
-func (l limits) mayMailStranger(r *http.Request) bool {
-	return l.strangerMail.Count(r, "stranger-mail")
+// mayMailLink limits the mail with links to addresses that nobody has confirmed. A new
+// password is not refused because of what others do.
+func (l limits) mayMailLink(ctx context.Context, template, to string) bool {
+	may := !l.tagged.full(ctx, "link", to) && (template != mail.VerifyEmail || l.mayMailStranger(ctx))
+	if !may {
+		zerolog.Ctx(ctx).Warn().Msg("no mail: too many to one inbox, or to new addresses together")
+	}
+	return may
+}
+
+// inboxes limits the mail to addresses with a tag (budi+1@example.com). They look like many
+// and reach one person. The address without a tag is not limited here: its owner would pay
+// for what a stranger did.
+type inboxes struct {
+	limiter ratelimit.Limiter
+	perDay  int
+}
+
+// full counts one more mail to an inbox, unless it had enough today.
+func (i inboxes) full(ctx context.Context, kind, to string) bool {
+	if !strings.Contains(to, "+") {
+		return false
+	}
+	allowed, _, _, err := i.limiter.Allow(ctx, "inbox:"+kind+":"+ratelimit.EmailKey(common.Inbox(to)), 24*time.Hour, i.perDay)
+	return err == nil && !allowed
+}
+
+func (l limits) mayMailStranger(ctx context.Context) bool {
+	allowed, _, _, err := l.strangerMail.Limiter.Allow(ctx, "stranger-mail", l.strangerMail.Config.Window, l.strangerMail.Config.Max)
+	return allowed || err != nil
 }
 
 // newLimits builds the limits. The addresses in exempt have none of the first three as
@@ -186,7 +229,7 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 		signIn: chain(
 			// Whoever raised the limit for failures wants at least as many sign-ins.
 			limit("RATE_LIMIT_SIGN_IN", max(60, envInt("RATE_LIMIT_LOGIN_MAX", 10)), 300, func(r *http.Request) string { return "sign-in:" + address(r) }).Middleware,
-			failures(limit("RATE_LIMIT_LOGIN", 10, 300, loginOf)),
+			refuseFull(limit("RATE_LIMIT_LOGIN", 10, 300, loginOf)), // the handler counts wrong passwords
 		),
 		register:   limit("RATE_LIMIT_REGISTER", 60, 300, func(r *http.Request) string { return "register:" + address(r) }).Middleware,
 		newsletter: limit("RATE_LIMIT_NEWSLETTER", 30, 300, func(r *http.Request) string { return "newsletter:" + address(r) }).Middleware,
@@ -202,16 +245,23 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 			limit("RATE_LIMIT_SHIPPING_QUOTE", 30, 60, func(r *http.Request) string { return "shipping-quote:" + customerOrAddress(r) }).Middleware,
 			askCourier(limit("RATE_LIMIT_COURIER", 200, 86400, nil), limit("RATE_LIMIT_COURIER_ADDRESS", 600, 86400, nil), limit("RATE_LIMIT_COURIER_GUESTS", 600, 3600, nil), known),
 		),
-		export:   limit("RATE_LIMIT_DATA_EXPORT", 5, 3600, func(r *http.Request) string { return "data-export:" + customerOrAddress(r) }).Middleware,
-		writing:  limit("RATE_LIMIT_WRITING", 60, 3600, func(r *http.Request) string { return "writing:" + customerOrAddress(r) }).Middleware,
+		export: limit("RATE_LIMIT_DATA_EXPORT", 5, 3600, func(r *http.Request) string { return "data-export:" + customerOrAddress(r) }).Middleware,
+		writing: chain(
+			successes(limit("RATE_LIMIT_WRITING_ADDRESS", 600, 86400, ofAddress("writing"))),
+			limit("RATE_LIMIT_WRITING", 60, 3600, func(r *http.Request) string { return "writing:" + customerOrAddress(r) }).Middleware,
+		),
 		exposure: limit("RATE_LIMIT_EXPOSURE", 60, 60, func(r *http.Request) string { return "exposure:" + customerOrAddress(r) }).Middleware,
 
 		loginFailures:     limit("RATE_LIMIT_LOGIN_ACCOUNT", 50, 900, nil),
 		accountMail:       limit("RATE_LIMIT_ACCOUNT_MAIL", 5, 3600, nil),
 		newsletterAddress: limit("RATE_LIMIT_NEWSLETTER_ADDRESS", 5, 3600, nil),
 		strangerMail:      limit("RATE_LIMIT_STRANGER_MAIL", 500, 3600, nil),
-		orders:            limit("RATE_LIMIT_ORDER_ADDRESS", 400, 86400, ofAddress("orders")).Middleware,
-		proofs:            limit("RATE_LIMIT_PROOF_ADDRESS", 100, 86400, ofAddress("proofs")).Middleware,
+		orders:            successes(limit("RATE_LIMIT_ORDER_ADDRESS", 400, 86400, ofAddress("orders"))),
+		proofs:            successes(limit("RATE_LIMIT_PROOF_ADDRESS", 100, 86400, ofAddress("proofs"))),
+		saved:             successes(limit("RATE_LIMIT_SAVED_SEARCH_ADDRESS", 300, 86400, ofAddress("saved-searches"))),
+		wrongPasswords:    limit("RATE_LIMIT_LOGIN", 10, 300, loginOf),
+		searchesOfAddress: limit("RATE_LIMIT_SEARCH_EVENT_ADDRESS", 1000, 86400, ofAddress("search-events")),
+		tagged:            inboxes{limiter: limiter, perDay: envInt("RATE_LIMIT_INBOX_MAX", 10)},
 		searches:          limit("RATE_LIMIT_SEARCH_EVENT", 200, 86400, nil),
 	}
 }

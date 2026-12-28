@@ -21,6 +21,7 @@ func TestWhatTheCourierRefuses(t *testing.T) {
 	}{
 		"unknown destination":   {400, `{"rajaongkir":{"query":{"destination":"501"},"status":{"code":400,"description":"Bad request. Destination not found."}}}`, true},
 		"the same with a 200":   {200, `{"rajaongkir":{"status":{"code":400,"description":"Bad request. Destination not found."}}}`, true},
+		"too heavy":             {400, `{"rajaongkir":{"status":{"code":400,"description":"Bad request. Weight harus kurang dari 30000 gram."}}}`, true},
 		"wrong key":             {400, `{"rajaongkir":{"query":{"destination":"501"},"status":{"code":400,"description":"Invalid key."}}}`, false},
 		"not even JSON":         {400, `destination`, false},
 		"an outage":             {503, `{"rajaongkir":{"status":{"code":503,"description":"destination"}}}`, false},

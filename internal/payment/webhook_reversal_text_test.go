@@ -19,12 +19,12 @@ func TestReversalText(t *testing.T) {
 		dbgen.OrderStatusDELIVERED: "pembukuan",
 		dbgen.OrderStatusCANCELLED: "sudah berakhir",
 	} {
-		text := reversalText(dbgen.Order{Status: status, OrderNumber: number}, false, "Penyedia pembayaran menarik kembali")
+		text := textForStatus(dbgen.Order{Status: status, OrderNumber: number}, false, "Penyedia pembayaran menarik kembali")
 		require.Contains(t, text, want)
 		require.Contains(t, text, "ORD-7")
 		require.Contains(t, text, "Jangan transfer apa pun")
 	}
-	second := reversalText(dbgen.Order{Status: dbgen.OrderStatusPAID, OrderNumber: number}, true, "Penyedia pembayaran menarik kembali")
+	second := textForStatus(dbgen.Order{Status: dbgen.OrderStatusPAID, OrderNumber: number}, true, "Penyedia pembayaran menarik kembali")
 	require.Contains(t, second, "tetap lunas")
 	require.Contains(t, second, "Jangan transfer apa pun")
 }

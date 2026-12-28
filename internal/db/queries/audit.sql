@@ -54,3 +54,8 @@ WHERE (sqlc.narg('actor_user_id')::uuid IS NULL OR actor_user_id = sqlc.narg('ac
 
 -- name: DatabaseSize :one
 SELECT pg_database_size(current_database());
+
+-- name: NoteForgottenAccount :exec
+-- The entry that DELETE /users/me leaves, for an account that an operator deleted.
+INSERT INTO audit_logs (actor_kind, actor_user_id, action, resource_type, method, path, route, status, metadata)
+VALUES ('system', $1, 'account.forget', 'user', 'DELETE', '/api/v1/users/me', '/api/v1/users/me', 204, '{"by": "worker forget-account"}');

@@ -523,6 +523,34 @@ func TestARefundInTheDashboardOfTheProvider(t *testing.T) {
 	send(order, "chargeback")
 	require.Contains(t, told(order), "membayar dua kali")
 
+	// The whole amount left the store, so a smaller one on record would release the order.
+	order = c.order(item, c.address())
+	c.pay(order)
+	record.path, record.want, record.body = []string{c.approvedReturn(order)}, 409, obj{"method": "manual", "amount": 1000}
+	send(order, "refund")
+	require.Contains(t, told(order), "metode manual")
+	c.call(record)
+
+	// A part: the button for the refund would pay it a second time.
+	order = c.order(item, c.address())
+	c.pay(order)
+	send(order, "partial_refund")
+	record.path, record.want, record.body = []string{c.approvedReturn(order)}, 409, obj{"amount": 1000}
+	require.Equal(t, "REFUNDED_OUTSIDE", c.call(record).str("error.code"))
+	record.want, record.body = 200, obj{"method": "manual", "amount": 1000}
+	c.call(record)
+
+	// Nothing is sent while the outcome of a refund is open.
+	order = c.order(item, c.address())
+	c.pay(order)
+	open := c.db.Str(`INSERT INTO refunds(tenant_id, return_id, order_id, payment_id, provider, provider_ref, amount, reason, status, provider_status)
+		SELECT $1, $2, $3, id, 'midtrans', '', 1000, 'x', 'PENDING', 'UNKNOWN' FROM payments WHERE order_id = $3 RETURNING id::text`, c.tenant, c.approvedReturn(order), order)
+	pack.path, pack.want, pack.body = []string{order}, 409, obj{"status": "PACKED"}
+	require.Equal(t, "REFUND_IN_PROGRESS", c.call(pack).str("error.code"))
+	c.exec(`UPDATE refunds SET status = 'FAILED' WHERE id = $1`, open)
+	pack.want = 204
+	c.call(pack)
+
 	// The provider refused a refund from here, so staff went to its dashboard.
 	order = c.order(item, c.address())
 	c.pay(order)
@@ -554,6 +582,21 @@ func TestAFailedSecondQuoteShowsNoPrices(t *testing.T) {
 	draft := request{op: "POST /api/v1/checkout/draft", as: c.customer, want: 429, body: obj{"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}}
 	c.call(draft)
 	require.Equal(t, shown, c.db.Int(`SELECT unit_price FROM cart_items WHERE cart_id = $1`, cart))
+}
+
+// The customer paid through two links, and staff refund the one that settled the order.
+func TestTheOtherOfTwoPaymentsStaysTheCustomers(t *testing.T) {
+	c := newContract(t)
+	order := c.order(c.seedCatalog("tw"), c.address())
+	c.pay(order)
+	c.exec(`INSERT INTO payments(order_id, tenant_id, provider, status, amount, provider_reference) SELECT id, tenant_id, 'midtrans', 'PENDING', pricing_total, id::text || '-two' FROM orders WHERE id = $1`, order)
+	c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(order+"-two", "settlement", order)})
+	c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(order, "refund")})
+	text := c.db.Str(`SELECT body FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2`, c.owner.id, order)
+	require.Contains(t, text, "kembalikan pembayaran yang lain itu kepada pelanggan")
+	require.Contains(t, text, "referensi "+order+")")
+	owed := c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200})
+	require.Equal(t, []any{order + "-two", false}, []any{owed.at("data.0.reference"), owed.at("data.0.reversed")})
 }
 
 // Without a rate the shopper sees no draft, and no new prices.

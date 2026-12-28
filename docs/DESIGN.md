@@ -156,7 +156,8 @@ their consent.
 | `RATE_LIMIT_REGISTER` | 60 in 300 s | address |
 | `RATE_LIMIT_ACCOUNT_MAIL` | 5 in 3600 s | mail address, each for password reset and confirmation mail |
 | `RATE_LIMIT_STRANGER_MAIL` | 500 in 3600 s | installation, over the mail for registrations and newsletter subscriptions |
-| `RATE_LIMIT_UNCONFIRMED_MAIL` | 1000 in 3600 s | installation, in the worker: mail about orders and alerts to addresses that nobody has confirmed. More are tried again and become dead letters |
+| `RATE_LIMIT_UNCONFIRMED_MAIL`, `RATE_LIMIT_UNCONFIRMED_ALERT_MAIL` | 1000 and 300 in 3600 s | installation, in the worker: mail about orders, and alerts, to addresses that nobody has confirmed. More are tried again and become dead letters |
+| `RATE_LIMIT_INBOX_MAX` | 10 a day | inbox behind addresses with a tag (`+`) that nobody has confirmed, each for links and for the other mail; more are not sent |
 | `RATE_LIMIT_WRITING` | 60 in 3600 s | user, over support tickets, their messages, product questions and reviews |
 | `RATE_LIMIT_NEWSLETTER` | 30 in 300 s | address |
 | `RATE_LIMIT_NEWSLETTER_ADDRESS` | 5 in 3600 s | mail address |
@@ -164,14 +165,14 @@ their consent.
 | `RATE_LIMIT_VOTE` | 30 in 60 s | user |
 | `RATE_LIMIT_SHIPPING_QUOTE` | 30 in 60 s | user, or address of a guest, over quotes, drafts and checkouts |
 | `RATE_LIMIT_COURIER`, `RATE_LIMIT_COURIER_GUESTS` | 200 in 86400 s, and 600 in 3600 s | user or address of a guest, and all guests together; only quotes that are not cached |
-| `RATE_LIMIT_COURIER_ADDRESS`, `RATE_LIMIT_ORDER_ADDRESS`, `RATE_LIMIT_PROOF_ADDRESS` | 600, 400 and 100 in 86400 s | address, over all its accounts: calls to the courier service, checkouts, transfer proofs |
+| `RATE_LIMIT_COURIER_ADDRESS`, `RATE_LIMIT_ORDER_ADDRESS`, `RATE_LIMIT_PROOF_ADDRESS`, `RATE_LIMIT_WRITING_ADDRESS`, `RATE_LIMIT_SAVED_SEARCH_ADDRESS`, `RATE_LIMIT_SEARCH_EVENT_ADDRESS` | 600, 400, 100, 600, 300 and 1000 in 86400 s | address, over all its accounts: calls to the courier service, orders, transfer proofs, what `RATE_LIMIT_WRITING` counts, saved searches, searches that are remembered. Only requests that succeed count |
 | `RATE_LIMIT_DATA_EXPORT` | 5 in 3600 s | user |
 | `RATE_LIMIT_SEARCH_EVENT` | 200 in 86400 s | user, or address of a guest; more searches are not remembered, without an error |
 | `RATE_LIMIT_PRODUCT_VIEW`, `RATE_LIMIT_EXPOSURE` | 60 in 60 s | user, or address of a guest |
 | `RATE_LIMIT_CALLBACK` | 3000 in 60 s | address, for payment providers and couriers |
 
 Each is set by `<name>_MAX` and `<name>_WINDOW_SEC`. The first three apply to every request below `/api/v1` except the callbacks. A refused request does not count. The
-addresses in `RATE_LIMIT_EXEMPT_ADDRESSES` do not count for the first three as guests, nor for the three over all accounts of an address. Above a limit the answer is `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. The windows slide and are counted in Redis; without
+addresses in `RATE_LIMIT_EXEMPT_ADDRESSES` do not count for the first three as guests, nor for those over all accounts of an address. Above a limit the answer is `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. The windows slide and are counted in Redis; without
 Redis nothing is limited.
 
 Of one address, `HTTP_MAX_PER_ADDRESS` (4) requests run at once in each process, whatever they are. The others wait

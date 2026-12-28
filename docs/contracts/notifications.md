@@ -28,8 +28,9 @@ documented in [Web Push](push.md).
 Indonesian or English), as HTML with a plain-text part. It names the order by its
 number and links to the storefront.
 
-To addresses that nobody has confirmed the server sends at most 1000 mails about orders and alerts in an hour
-(`RATE_LIMIT_UNCONFIRMED_MAIL`). More are tried again for half an hour and then wait as dead letters.
+To addresses that nobody has confirmed the server sends at most 1000 mails about orders in an hour
+(`RATE_LIMIT_UNCONFIRMED_MAIL`) and 300 alerts (`RATE_LIMIT_UNCONFIRMED_ALERT_MAIL`). More are tried again for an hour
+and a half and then wait as dead letters. An inbox with tags (`budi+1@example.com`) gets ten a day (`RATE_LIMIT_INBOX_MAX`).
 
 | Mail | Sent | Can the customer switch it off? |
 |---|---|---|

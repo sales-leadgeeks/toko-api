@@ -55,7 +55,7 @@ func (e *RefusedError) Error() string { return "courier service: " + e.Reason }
 func ShopperMessage(err error) (message string, retryable bool) {
 	var refused *RefusedError
 	if errors.As(err, &refused) {
-		return "kurir ini tidak melayani kota tujuan; periksa kota pada alamat pengiriman, atau hubungi toko", false
+		return "kurir ini tidak dapat mengirim paket ini ke kota tujuan; periksa kota pada alamat pengiriman, atau hubungi toko", false
 	}
 	return "shipping rates are unavailable, please retry", true
 }
@@ -65,16 +65,19 @@ const refusedFor = 10 * time.Minute
 
 type askerKey struct{}
 
-// Asker limits the calls to the courier service, because it counts them. Rates that are
-// cached cost nothing.
-type Asker struct {
-	May      func() error // before a call
-	Answered func()       // after one that the service answered, also with a refusal
-}
+// Asker counts a call to the courier service, which counts them as well, or refuses it. undo
+// takes back one that never got an answer. Rates that are cached cost nothing.
+type Asker func() (undo func(), refused error)
 
-// WithAsker sets who asks.
-func WithAsker(ctx context.Context, asker Asker) context.Context {
-	return context.WithValue(ctx, askerKey{}, asker)
+// NoAnswerError means that the courier service was not reached.
+type NoAnswerError struct{ Err error }
+
+func (e *NoAnswerError) Error() string { return "courier service: " + e.Err.Error() }
+func (e *NoAnswerError) Unwrap() error { return e.Err }
+
+// WithAsker sets who counts.
+func WithAsker(ctx context.Context, ask Asker) context.Context {
+	return context.WithValue(ctx, askerKey{}, ask)
 }
 
 // Quoter prices shipping on the server. The quote endpoint, the checkout
@@ -174,16 +177,18 @@ func (q *Quoter) Rates(ctx context.Context, tenantID, destination, courier strin
 		return rates, nil
 	}
 	common.LeaveTurn(ctx)
-	asker, limited := ctx.Value(askerKey{}).(Asker)
-	if limited {
-		if err := asker.May(); err != nil {
+	undo := func() {}
+	if ask, ok := ctx.Value(askerKey{}).(Asker); ok {
+		var err error
+		if undo, err = ask(); err != nil {
 			return nil, err
 		}
 	}
 	raw, err := q.Client.Rates(ctx, RateReq{Origin: q.Origin, Destination: dest, WeightGram: weight, Courier: c})
 	var refused *RefusedError
-	if limited && (err == nil || errors.As(err, &refused)) {
-		asker.Answered()
+	var missing *NoAnswerError
+	if errors.As(err, &missing) {
+		undo()
 	}
 	if err != nil {
 		if errors.As(err, &refused) {

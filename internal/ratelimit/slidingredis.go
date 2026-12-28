@@ -17,8 +17,15 @@ type Limiter struct {
 
 // Allow registers an event for the given key and returns whether it is within the limit.
 func (l Limiter) Allow(ctx context.Context, key string, window time.Duration, max int) (allowed bool, remaining int, reset time.Time, err error) {
+	_, allowed, remaining, reset, err = l.hold(ctx, key, window, max)
+	return allowed, remaining, reset, err
+}
+
+// hold is Allow for an event that may turn out not to happen: undo takes it back.
+func (l Limiter) hold(ctx context.Context, key string, window time.Duration, max int) (undo func(), allowed bool, remaining int, reset time.Time, err error) {
+	undo = func() {}
 	if l.Client == nil || max <= 0 || window <= 0 {
-		return true, max, time.Now().Add(window), nil
+		return undo, true, max, time.Now().Add(window), nil
 	}
 
 	now := time.Now()
@@ -35,7 +42,7 @@ func (l Limiter) Allow(ctx context.Context, key string, window time.Duration, ma
 	countCmd := pipe.ZCard(ctx, redisKey)
 	pipe.Expire(ctx, redisKey, window)
 	if _, err = pipe.Exec(ctx); err != nil {
-		return false, 0, until, err
+		return undo, false, 0, until, err
 	}
 
 	current := int(countCmd.Val())
@@ -49,7 +56,8 @@ func (l Limiter) Allow(ctx context.Context, key string, window time.Duration, ma
 		// the window with refusals, and nobody is served until it drops.
 		err = l.Client.ZRem(ctx, redisKey, member).Err()
 	}
-	return allowed, remaining, until, err
+	undo = func() { l.Client.ZRem(context.WithoutCancel(ctx), redisKey, member) }
+	return undo, allowed, remaining, until, err
 }
 
 // Count returns how often key was registered in the window.

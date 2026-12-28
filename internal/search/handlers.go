@@ -34,11 +34,11 @@ func (h *Handler) MountPublic(r chi.Router, auth func(http.Handler) http.Handler
 }
 
 // MountCustomer registers the routes of a signed-in customer.
-func (h *Handler) MountCustomer(r chi.Router) {
+func (h *Handler) MountCustomer(r chi.Router, limitSaving func(http.Handler) http.Handler) {
 	r.Get("/recent", h.recent)
 	r.Delete("/recent", h.clearRecent)
 	r.Get("/saved", h.listSaved)
-	r.Post("/saved", h.save)
+	r.With(limitSaving).Post("/saved", h.save)
 	r.Delete("/saved/{id}", h.deleteSaved)
 	r.Patch("/saved/{id}/alert", h.setAlert)
 }

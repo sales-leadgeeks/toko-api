@@ -397,17 +397,25 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 		}
 		return att, internalError(ctx, err, "failed to load payment")
 	}
+	var outside bool // all of it was refunded in the provider's dashboard
 	// An attempt whose outcome is not known is repeated all the same: only the gateway can
 	// tell whether it paid, and the return stays blocked until then.
 	if reversed, err := dbgen.New(tx).ListReversedPayments(ctx, []pgtype.UUID{att.paymentID}); err != nil {
 		return att, internalError(ctx, err, "failed to look for a reversal")
-	} else if len(reversed) > 0 && reversed[0].OnlyRefunded {
+	} else if outside = len(reversed) > 0 && reversed[0].OnlyRefunded; outside {
 		// Staff paid the customer in the provider's dashboard and record it here.
 		if input.Method != manualRefund {
 			return att, &apiError{status: 409, code: "PAYMENT_REVERSED", message: "this payment was refunded in the dashboard of the payment provider already; record it with method manual"}
 		}
 	} else if att.reversed = len(reversed) > 0; att.reversed && att.mode != refundModeRetrySameKey {
 		return att, &apiError{status: 409, code: "PAYMENT_REVERSED", message: "the payment provider took this payment back already, so the customer must not be paid; reject the return"}
+	}
+	if input.Method == "" && att.mode != refundModeRetrySameKey {
+		if partly, err := dbgen.New(tx).HasOutsidePartialRefund(ctx, att.paymentID); err != nil {
+			return att, internalError(ctx, err, "failed to look for a refund in the dashboard")
+		} else if partly {
+			return att, &apiError{status: 409, code: "REFUNDED_OUTSIDE", message: "a part of this payment was refunded in the dashboard of the payment provider; record that with method manual and its amount, or send method gateway to refund more"}
+		}
 	}
 	if input.Method == manualRefund {
 		att.provider = manualRefund
@@ -433,6 +441,9 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 		return att, internalError(ctx, err, "failed to load refunds")
 	}
 	refundable := paid - refunded - reserved
+	if outside && input.Amount != nil && *input.Amount < refundable {
+		return att, &apiError{status: 409, code: "PAYMENT_REVERSED", message: "the whole payment was refunded in the dashboard of the payment provider; record it without an amount", details: map[string]any{"refundable": refundable}}
+	}
 	if att.mode == refundModeRetrySameKey {
 		// The key was already sent with this amount; resend it unchanged.
 		if input.Amount != nil && *input.Amount != att.amount {

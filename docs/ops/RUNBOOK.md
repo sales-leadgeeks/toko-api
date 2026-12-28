@@ -171,7 +171,7 @@ Alerts: `HighQueueFailureRate`, `DLQSizeHighWarn`, `DLQSizeHighCrit`, `WebhookP9
 outbound webhooks (`webhook-delivery`) from queues in Redis.
 
 **Mail and pushes.** A task that failed `QUEUE_MAX_ATTEMPTS` (8) times becomes a dead letter in
-the table `queue_dlq`. The attempts take about half an hour, so a longer outage of the mail
+the table `queue_dlq`. The attempts take about an hour and a half, so a longer outage of the mail
 server leaves dead letters.
 
 1. `GET /api/v1/admin/queue/dlq?kind=email-delivery` shows them with a short `lastError`. The full

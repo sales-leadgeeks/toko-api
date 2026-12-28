@@ -543,8 +543,13 @@ type Querier interface {
 	GetVoucherUsageByOrder(ctx context.Context, arg GetVoucherUsageByOrderParams) (VoucherUsage, error)
 	GetWebhookEndpoint(ctx context.Context, id pgtype.UUID) (WebhookEndpoint, error)
 	HasChargeback(ctx context.Context, paymentID pgtype.UUID) (bool, error)
+	// A refund that is under way, or whose outcome is not known or not recorded.
+	HasOpenRefund(ctx context.Context, orderID pgtype.UUID) (bool, error)
+	HasOpenReturn(ctx context.Context, orderID pgtype.UUID) (bool, error)
+	// Somebody refunded a part in the provider's dashboard, and nothing was refunded here.
+	HasOutsidePartialRefund(ctx context.Context, paymentID pgtype.UUID) (bool, error)
 	// One that the provider refused moved no money, and is why staff go to its dashboard.
-	HasRefunds(ctx context.Context, orderID pgtype.UUID) (bool, error)
+	HasRefunds(ctx context.Context, arg HasRefundsParams) (bool, error)
 	HasReviewed(ctx context.Context, arg HasReviewedParams) (bool, error)
 	// Whether the account is signed in from this address.
 	HasSessionFrom(ctx context.Context, arg HasSessionFromParams) (bool, error)
@@ -843,6 +848,8 @@ type Querier interface {
 	// Next number of the day. No row means the day has no counter yet: call
 	// StartOrderNumbers.
 	NextOrderNumber(ctx context.Context, day pgtype.Date) (int64, error)
+	// The entry that DELETE /users/me leaves, for an account that an operator deleted.
+	NoteForgottenAccount(ctx context.Context, actorUserID pgtype.UUID) error
 	// One notification for every active member of the store with one of the roles.
 	NotifyStaff(ctx context.Context, arg NotifyStaffParams) (int64, error)
 	// What the event streams watch. The streams checked whose orders these are.

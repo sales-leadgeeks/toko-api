@@ -124,18 +124,30 @@ func (d *Delivery) EmailWorker(cfg *config.Config, queries *dbgen.Queries, home 
 
 // mayMail limits the mail about orders and alerts to addresses that nobody has confirmed, all
 // together: with many accounts somebody could have it sent to strangers, and the mail
-// provider would block the shop.
-func mayMail(queries *dbgen.Queries, client *redis.Client) func(context.Context, string) (bool, func(), error) {
+// provider would block the shop. Alerts have a limit of their own, since anybody can cause
+// many of them.
+func mayMail(queries *dbgen.Queries, client *redis.Client) func(context.Context, string, string) (notify.Verdict, func(), error) {
 	limiter := ratelimit.Limiter{Client: client, Prefix: env("RATE_LIMIT_REDIS_PREFIX", "rl:")}
-	window, most := time.Duration(envInt("RATE_LIMIT_UNCONFIRMED_MAIL_WINDOW_SEC", 3600))*time.Second, envInt("RATE_LIMIT_UNCONFIRMED_MAIL_MAX", 1000)
-	const key = "unconfirmed-mail"
-	return func(ctx context.Context, to string) (bool, func(), error) {
+	window := time.Duration(envInt("RATE_LIMIT_UNCONFIRMED_MAIL_WINDOW_SEC", 3600)) * time.Second
+	orders, alerts := envInt("RATE_LIMIT_UNCONFIRMED_MAIL_MAX", 1000), envInt("RATE_LIMIT_UNCONFIRMED_ALERT_MAIL_MAX", 300)
+	tagged := inboxes{limiter: limiter, perDay: envInt("RATE_LIMIT_INBOX_MAX", 10)}
+	return func(ctx context.Context, topic, to string) (notify.Verdict, func(), error) {
 		confirmed, err := queries.IsAddressConfirmed(ctx, to)
 		if err != nil || confirmed {
-			return confirmed, func() {}, err
+			return notify.MailNow, func() {}, err
 		}
-		// Counted after it was sent: one that is tried again counts once.
-		n, err := limiter.Count(ctx, key, window)
-		return err != nil || most <= 0 || n < int64(most), func() { _, _, _, _ = limiter.Allow(ctx, key, window, most) }, nil // without Redis nothing is limited
+		key, most := "unconfirmed-mail", orders
+		if topic == events.TopicAlertBackInStock || topic == events.TopicAlertPriceDrop {
+			key, most = "unconfirmed-alert-mail", alerts
+		}
+		// Counted after it was sent: one that is tried again counts once. Without Redis
+		// nothing is limited.
+		if n, err := limiter.Count(ctx, key, window); err == nil && most > 0 && n >= int64(most) {
+			return notify.MailLater, nil, nil
+		}
+		if tagged.full(ctx, "event", to) {
+			return notify.MailNever, nil, nil
+		}
+		return notify.MailNow, func() { _, _, _, _ = limiter.Allow(ctx, key, window, most) }, nil
 	}
 }

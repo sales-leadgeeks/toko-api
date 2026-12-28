@@ -32,8 +32,8 @@ type Handler struct {
 	LoginFailures *ratelimit.Handler
 	// AccountMail limits the mail with a link that anybody can have sent to an address.
 	AccountMail *ratelimit.Handler
-	// StrangerMail, when set, says whether one more mail may go to a new address.
-	StrangerMail func(*http.Request) bool
+	// WrongPassword, when set, counts a wrong password for the address of the client.
+	WrongPassword func(*http.Request)
 
 	// RecordReferral, when set, remembers the referral code of a new account. It
 	// reports nothing, so a wrong code changes neither the outcome nor the answer.
@@ -88,8 +88,9 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
-	if h.AccountMail != nil && !h.AccountMail.Count(r, accountMailKey("confirm", user.Email)) || h.StrangerMail != nil && !h.StrangerMail(r) {
-		zerolog.Ctx(r.Context()).Warn().Msg("no confirmation mail: too many to one address, or to new addresses together")
+	if h.AccountMail != nil && !h.AccountMail.Count(r, accountMailKey("confirm", user.Email)) {
+		// Somebody registers an address, deletes the account and begins again.
+		zerolog.Ctx(r.Context()).Warn().Msg("no confirmation mail: too many to one address")
 	} else if err := h.Service.SendEmailVerification(r.Context(), user.Email); err != nil {
 		zerolog.Ctx(r.Context()).Warn().Err(err).Msg("send the confirmation mail") // the customer can ask for another
 	}
@@ -122,8 +123,13 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	result, err := h.Service.Login(r.Context(), req.Email, req.Password, r.UserAgent(), ip)
 	if err != nil {
 		var refused *common.AppError
-		if h.LoginFailures != nil && errors.As(err, &refused) && refused.Code == CodeInvalidCredentials {
-			h.LoginFailures.Count(r, account)
+		if errors.As(err, &refused) && refused.Code == CodeInvalidCredentials {
+			if h.LoginFailures != nil {
+				h.LoginFailures.Count(r, account)
+			}
+			if h.WrongPassword != nil {
+				h.WrongPassword(r)
+			}
 		}
 		h.writeError(w, r, err)
 		return
@@ -378,9 +384,10 @@ func (h *Handler) mayMail(w http.ResponseWriter, r *http.Request, kind, email st
 }
 
 // accountMailKey counts each kind of mail for itself: asking for confirmation mails must not
-// keep somebody from getting a new password.
+// keep somebody from getting a new password. The address counts as it was typed: with other
+// spellings of an inbox a stranger could use up the limit of its owner without a mail.
 func accountMailKey(kind, email string) string {
-	return "account-mail:" + kind + ":" + ratelimit.EmailKey(common.Inbox(email))
+	return "account-mail:" + kind + ":" + ratelimit.EmailKey(email)
 }
 
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {

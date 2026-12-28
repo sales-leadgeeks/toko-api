@@ -220,14 +220,17 @@ func TestQuoterAsksOnceForARefusedDestination(t *testing.T) {
 	}
 	mr.FastForward(refusedFor + time.Second)
 	limited := errors.New("no more calls")
-	if _, err := q.Rates(WithAsker(context.Background(), Asker{May: func() error { return limited }}), "tenant-a", "Atlantis", "jne", 0); !errors.Is(err, limited) {
+	if _, err := q.Rates(WithAsker(context.Background(), func() (func(), error) { return nil, limited }), "tenant-a", "Atlantis", "jne", 0); !errors.Is(err, limited) {
 		t.Fatalf("err = %v, want the limit", err)
 	}
 	if client.calls != 1 {
 		t.Fatalf("the provider was asked in spite of the limit")
 	}
 	counted := 0
-	ctx := WithAsker(context.Background(), Asker{May: func() error { return nil }, Answered: func() { counted++ }})
+	ctx := WithAsker(context.Background(), func() (func(), error) {
+		counted++
+		return func() { counted-- }, nil
+	})
 	_, _ = q.Rates(ctx, "tenant-a", "Atlantis", "jne", 0)
 	q.Client = failingClient{}
 	_, _ = q.Rates(ctx, "tenant-a", "Bandung", "jne", 0)
@@ -239,7 +242,7 @@ func TestQuoterAsksOnceForARefusedDestination(t *testing.T) {
 type failingClient struct{}
 
 func (failingClient) Rates(context.Context, RateReq) ([]Rate, error) {
-	return nil, errors.New("connection refused")
+	return nil, &NoAnswerError{Err: errors.New("connection refused")}
 }
 
 func TestQuoterMissingDestination(t *testing.T) {
