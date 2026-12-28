@@ -52,7 +52,8 @@ SELECT *
 FROM sessions
 WHERE user_id = sqlc.arg(user_id)
   AND expires_at > sqlc.arg(now)
-ORDER BY COALESCE(last_used_at, created_at) DESC, id;
+ORDER BY COALESCE(last_used_at, created_at) DESC, id
+LIMIT 100;
 
 -- name: PruneExpiredAuth :one
 -- Deletes what can no longer be used: expired sessions, and reset and

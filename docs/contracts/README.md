@@ -193,7 +193,7 @@ The lists of support tickets and the staff lists of customers and inventory answ
 | All guests together, except under `/auth` | 12000 in 60 s | `RATE_LIMIT_GLOBAL` |
 | One IP address | 240 in 60 s | `RATE_LIMIT_IP` |
 | One signed-in user, or one address of guests | 120 in 60 s | `RATE_LIMIT_USER` |
-| Support tickets, their messages and product questions of one customer | 60 in 3600 s | `RATE_LIMIT_WRITING` |
+| Support tickets, their messages, product questions and reviews of one customer | 60 in 3600 s | `RATE_LIMIT_WRITING` |
 | Login, password reset, email resend and two-factor together, per address | 10 in 300 s | `RATE_LIMIT_LOGIN` |
 | Wrong passwords, per account | 50 in 900 s | `RATE_LIMIT_LOGIN_ACCOUNT` |
 | New accounts, per address | 60 in 300 s | `RATE_LIMIT_REGISTER` |
@@ -211,6 +211,9 @@ The lists of support tickets and the staff lists of customers and inventory answ
 | Product views, per user or address | 60 in 60 s | `RATE_LIMIT_PRODUCT_VIEW` |
 | Experiment exposures, per user or address | 60 in 60 s | `RATE_LIMIT_EXPOSURE` |
 | Callbacks of payment providers and couriers, per address | 3000 in 60 s | `RATE_LIMIT_CALLBACK` |
+
+Of one address, 8 requests run at once (`HTTP_MAX_PER_ADDRESS`). The next 100 wait for their turn, for up to 30
+seconds; the answer to more is `429 RATE_LIMIT_EXCEEDED`, too.
 
 These are the defaults. `<setting>_MAX` and `<setting>_WINDOW_SEC` change them. Every request except the callbacks counts
 towards the address, then the user, then all guests (only without a token). A refused one does not count towards the limit

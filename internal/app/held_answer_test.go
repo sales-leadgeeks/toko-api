@@ -35,7 +35,7 @@ func (s *stuck) Write([]byte) (int, error) {
 }
 
 func TestClientsThatDoNotReadHoldNoSlot(t *testing.T) {
-	shop := inFlight(1, never, isOwn)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	shop := inFlight(1, 0, never, isOwn)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(make([]byte, 50_000))
 	}))
 	get := func() *http.Request { return httptest.NewRequest(http.MethodGet, "/api/v1/products", nil) }
@@ -64,7 +64,7 @@ func TestClientsThatDoNotReadHoldNoSlot(t *testing.T) {
 
 // Large answers take a slot for transfers, and one address gets a few of them only.
 func TestLargeAnswersHoldNoSlotOfTheShop(t *testing.T) {
-	shop := inFlight(40, never, isOwn)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	shop := inFlight(40, 0, never, isOwn)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		size := 10
 		if r.URL.Path == "/large" {
 			size = maxHeld + 1
@@ -171,7 +171,7 @@ func TestAnswers(t *testing.T) {
 }
 
 func TestOwnServersMayTakeEverySlotForTransfers(t *testing.T) {
-	shop := inFlight(4*(maxTransfersPerAddress+4), never, isOwn)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	shop := inFlight(4*(maxTransfersPerAddress+4), 0, never, isOwn)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(make([]byte, maxHeld+1))
 	}))
 	var clients sync.WaitGroup

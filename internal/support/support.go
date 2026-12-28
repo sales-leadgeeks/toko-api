@@ -163,6 +163,9 @@ func (h *Handler) ownOrder(ctx context.Context, who caller, raw string) (pgtype.
 	return id, err
 }
 
+// maxTickets is the longest list for a client that does not ask for pages.
+const maxTickets = 1000
+
 // List handles GET /support/tickets, AdminList GET /admin/support/tickets.
 func (h *Handler) List(w http.ResponseWriter, r *http.Request)      { h.list(w, r, false) }
 func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) { h.list(w, r, true) }
@@ -175,6 +178,9 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, staff bool) {
 	}
 	page := common.OptionalPage(r)
 	limit, offset := page.Bounds()
+	if page.All {
+		limit = pgtype.Int4{Int32: maxTickets, Valid: true}
+	}
 	filter := pgtype.Text{String: status, Valid: status != ""}
 	var rows []dbgen.ListSupportTicketsRow
 	if err == nil {

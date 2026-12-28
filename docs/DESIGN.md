@@ -155,7 +155,7 @@ their consent.
 | `RATE_LIMIT_REGISTER` | 60 in 300 s | address |
 | `RATE_LIMIT_ACCOUNT_MAIL` | 5 in 3600 s | mail address, each for password reset and confirmation mail |
 | `RATE_LIMIT_STRANGER_MAIL` | 500 in 3600 s | installation, over the mail for registrations and newsletter subscriptions |
-| `RATE_LIMIT_WRITING` | 60 in 3600 s | user, over support tickets, their messages and product questions |
+| `RATE_LIMIT_WRITING` | 60 in 3600 s | user, over support tickets, their messages, product questions and reviews |
 | `RATE_LIMIT_NEWSLETTER` | 30 in 300 s | address |
 | `RATE_LIMIT_NEWSLETTER_ADDRESS` | 5 in 3600 s | mail address |
 | `RATE_LIMIT_PUSH_TEST` | 5 in 60 s | user |
@@ -169,6 +169,10 @@ their consent.
 Each is set by `<name>_MAX` and `<name>_WINDOW_SEC`. The first three apply to every request below `/api/v1` except the callbacks. A refused request does not count. The
 addresses in `RATE_LIMIT_EXEMPT_ADDRESSES` do not count for the first three as guests. Above a limit the answer is `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. The windows slide and are counted in Redis; without
 Redis nothing is limited.
+
+Of one address, `HTTP_MAX_PER_ADDRESS` (8) requests run at once in each process, whatever they are. The others wait
+for up to 30 seconds, at most 100 of them; then the answer is `429`, too. Event streams and the addresses in
+`RATE_LIMIT_EXEMPT_ADDRESSES` do not wait.
 
 The address of a client is the connection's own address. Only when that is a proxy listed in `TRUSTED_PROXIES`
 (default: the same machine) the API reads `X-Forwarded-For`, from the right, and takes the first address that is

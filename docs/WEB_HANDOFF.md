@@ -1407,7 +1407,14 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
 - A cart has at most 100 lines: `409 CART_FULL` from `POST /carts/{id}/items` and `/bundles`, and from the
   checkout for an older cart. `POST /checkout` answers `409 TOO_MANY_ORDERS` after 20 orders in 24 hours.
   **UI:** show both messages.
-- `GET /users/me/data-export` answers `429` after five in an hour, and `503` while others run.
+- `GET /users/me/data-export` answers `429` after five in an hour, and `503` while others run. `incomplete`
+  names the sections that were cut because they are longer than 20,000 entries or 5 MB; it is empty for
+  everybody who only shops.
+- `POST /products/{id}/reviews` answers `429` after 60 reviews, questions and support messages in an hour.
+- Of one address, 8 requests run at once; the next 100 wait. The server of the storefront does not, once it
+  is in `RATE_LIMIT_EXEMPT_ADDRESSES` (OP-28).
+- Without `page`, the support tickets are the last 1000. The favorites are the last 1000, the sessions the
+  last 100.
 - `DELETE /users/me` answers `409 ACCOUNT_HAS_OPEN_ORDERS` also while the money of a cancelled
   order was not returned.
 - `POST /auth/logout/all` and a password reset delete the push subscriptions of the account, while

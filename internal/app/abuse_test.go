@@ -342,6 +342,21 @@ func TestOrdersOfOneDayAreLimited(t *testing.T) {
 	require.Equal(t, "TOO_MANY_ORDERS", refused.str("error.code"))
 }
 
+func TestReviewsAreLimited(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_WRITING_MAX=1")
+	review := request{op: "POST /api/v1/products/{id}/reviews", as: c.customer, want: 201, body: obj{"rating": 1, "comment": "bad"}}
+	for _, slug := range []string{"ra", "rb"} {
+		review.path = []string{c.seedCatalog(slug).id}
+		c.call(review)
+		review.want = 429
+	}
+}
+
+func TestAPlaceNameIsShort(t *testing.T) {
+	c := newContract(t)
+	c.call(request{op: "POST /api/v1/carts/{id}/quote/shipping", path: []string{c.cart(c.seedCatalog("lp"))}, want: 400, body: obj{"destination": strings.Repeat("x", 201), "courier": "jne"}})
+}
+
 func TestQuotesTheCourierHasToAnswerAreLimited(t *testing.T) {
 	c := newContract(t, "RATE_LIMIT_COURIER_MAX=1")
 	item, address := c.seedCatalog("cq"), c.address()

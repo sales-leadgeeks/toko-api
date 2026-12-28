@@ -60,7 +60,7 @@ func (w *wiring) storeRoutes(v chi.Router, h *handlers) {
 
 	visitor.Get("/products/{id}/reviews", h.Reviews.List)
 	v.Get("/products/{id}/reviews/stats", h.Reviews.Stats)
-	member.Post("/products/{id}/reviews", h.Reviews.Create)
+	member.With(w.limits.writing).Post("/products/{id}/reviews", h.Reviews.Create)
 	member.Delete("/products/{id}/reviews", h.Reviews.Delete)
 	member.With(w.limits.vote).Post("/reviews/{id}/vote", h.Reviews.Vote)
 

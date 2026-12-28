@@ -5,6 +5,7 @@ package privacy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -159,11 +160,20 @@ func (s *Service) Delete(ctx context.Context, user pgtype.UUID) error {
 	return nil
 }
 
+// The most rows and bytes of one section, and the most bytes of all of them. Nobody comes
+// near them by shopping.
+const (
+	maxExportRows  = 20_000
+	maxExportSize  = 5_000_000
+	maxExportTotal = 20_000_000
+)
+
 // exporting allows one export at a time: each holds a database connection, and all of its
 // data in memory.
 var exporting = make(chan struct{}, 1)
 
-// Export returns everything stored about a customer.
+// Export returns everything stored about a customer. incomplete names the sections that were
+// cut because they are very long.
 func (s *Service) Export(ctx context.Context, user pgtype.UUID) (map[string]any, error) {
 	wait, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -178,13 +188,19 @@ func (s *Service) Export(ctx context.Context, user pgtype.UUID) (map[string]any,
 		if _, err := tx.Exec(ctx, `SET LOCAL TimeZone = 'UTC'`); err != nil {
 			return err
 		}
+		cut, size := []string{}, 0
 		for _, section := range exportSections {
-			sql := `SELECT COALESCE(jsonb_agg(to_jsonb(x)), '[]'::jsonb) FROM (` + section.sql + `) x`
+			// The parts stay as Postgres writes them, so that they are in memory once.
+			value, full := json.RawMessage("null"), true
+			var err error
 			if section.single {
-				sql = `SELECT to_jsonb(x) FROM (` + section.sql + `) x`
+				err = tx.QueryRow(ctx, `SELECT to_jsonb(x) FROM (`+section.sql+`) x`, user).Scan(&value)
+			} else {
+				err = tx.QueryRow(ctx, `WITH r AS (SELECT row_number() OVER () AS n, to_jsonb(x) AS j FROM (`+section.sql+`) x LIMIT $2 + 1),
+					sized AS (SELECT n, j, sum(octet_length(j::text)) OVER (ORDER BY n) AS size FROM r)
+					SELECT COALESCE(jsonb_agg(j ORDER BY n) FILTER (WHERE n <= $2 AND size <= $3), '[]'), COALESCE(bool_and(n <= $2 AND size <= $3), true) FROM sized`,
+					user, maxExportRows, max(min(maxExportSize, maxExportTotal-size), 0)).Scan(&value, &full)
 			}
-			var value any
-			err := tx.QueryRow(ctx, sql, user).Scan(&value)
 			if errors.Is(err, pgx.ErrNoRows) {
 				err = nil // a single section without a row is null
 			}
@@ -192,10 +208,15 @@ func (s *Service) Export(ctx context.Context, user pgtype.UUID) (map[string]any,
 				return errors.Join(errors.New("export "+section.key), err)
 			}
 			data[section.key] = value
+			size += len(value)
+			if !full {
+				cut = append(cut, section.key)
+			}
 		}
+		data["incomplete"] = cut
 		return nil
 	})
-	if err == nil && data["profile"] == nil {
+	if profile, _ := data["profile"].(json.RawMessage); err == nil && string(profile) == "null" {
 		return nil, common.ErrNotFound("user not found")
 	}
 	return data, err

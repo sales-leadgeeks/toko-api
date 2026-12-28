@@ -35,7 +35,7 @@ type limits struct {
 	vote        middleware // helpful votes on reviews and questions
 	productView middleware
 	exposure    middleware
-	writing     middleware // support messages and product questions of one customer
+	writing     middleware // support messages, reviews and product questions of one customer
 	export      middleware // of everything stored about a customer
 	quote       middleware // shipping quotes, and what they may ask the courier service
 

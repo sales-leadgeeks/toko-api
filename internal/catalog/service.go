@@ -60,6 +60,8 @@ const (
 	maxFuzzyQueryRunes = 64
 	// MaxQueryRunes is the longest accepted q; longer values are rejected with 400 (field q).
 	MaxQueryRunes = 200
+	// maxQueryWords is how many words of q count.
+	maxQueryWords = 16
 	// maxFilterSlugs bounds how many categories or brands one request can name.
 	maxFilterSlugs = 20
 	// suggestionMinScore is the word_similarity floor for "did you mean" suggestions.
@@ -307,6 +309,10 @@ func (s *Service) ParseListParams(values url.Values) (ListParams, error) {
 	params.Query = strings.TrimSpace(values.Get("q"))
 	if n := utf8.RuneCountInString(params.Query); n > MaxQueryRunes {
 		return params, badRequest("q", fmt.Sprintf("q must be at most %d characters", MaxQueryRunes), fmt.Errorf("q has %d characters", n))
+	}
+	// Every word makes the search slower, and the first ones find the product.
+	if words := strings.Fields(params.Query); len(words) > maxQueryWords {
+		params.Query = strings.Join(words[:maxQueryWords], " ")
 	}
 	for _, filter := range []struct {
 		name string

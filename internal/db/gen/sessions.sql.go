@@ -148,6 +148,7 @@ FROM sessions
 WHERE user_id = $1
   AND expires_at > $2
 ORDER BY COALESCE(last_used_at, created_at) DESC, id
+LIMIT 100
 `
 
 type ListSessionsParams struct {

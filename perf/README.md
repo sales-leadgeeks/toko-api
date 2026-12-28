@@ -17,7 +17,7 @@ Start the API with test providers and with request limits above the load:
 ```bash
 PAYMENT_PROVIDER=stub SHIPPING_PROVIDER=rajaongkir-mock \
 RATE_LIMIT_GLOBAL_MAX=1000000 RATE_LIMIT_IP_MAX=1000000 RATE_LIMIT_USER_MAX=1000000 \
-RATE_LIMIT_LOGIN_MAX=1000000 go run ./cmd/api
+RATE_LIMIT_LOGIN_MAX=1000000 HTTP_MAX_PER_ADDRESS=0 go run ./cmd/api
 ```
 
 ```bash

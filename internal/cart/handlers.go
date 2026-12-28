@@ -387,6 +387,10 @@ func (h *Handler) QuoteShipping(w http.ResponseWriter, r *http.Request) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "destination is required", nil)
 		return
 	}
+	if err := common.CheckLength("destination", payload.Destination, 200); err != nil {
+		common.WriteError(w, r, err, "quote shipping")
+		return
+	}
 	if !h.Quoter.AllowsCourier(payload.Courier) {
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "courier is not supported", nil)
 		return

@@ -55,6 +55,7 @@ JOIN products p ON p.id = f.product_id AND p.tenant_id = f.tenant_id
 WHERE f.user_id = $1 AND f.tenant_id = $2
   AND p.status = 'published'
 ORDER BY f.created_at DESC
+LIMIT 1000
 `
 
 type ListFavoritesParams struct {

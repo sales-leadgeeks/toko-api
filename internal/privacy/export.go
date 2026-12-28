@@ -67,7 +67,8 @@ var exportSections = []struct {
 		SELECT s.subject, s.status, s.created_at AS "createdAt",
 		       (SELECT COALESCE(jsonb_agg(jsonb_build_object('from', CASE WHEN m.author_id = s.user_id THEN 'customer' ELSE 'agent' END,
 		               'message', m.body, 'createdAt', m.created_at) ORDER BY m.created_at), '[]')
-		        FROM support_messages m WHERE m.ticket_id = s.id) AS messages
+		        FROM (SELECT x.*, sum(octet_length(x.body)) OVER (ORDER BY x.created_at, x.id) - octet_length(x.body) AS before
+		              FROM support_messages x WHERE x.ticket_id = s.id) m WHERE m.before <= 5000000) AS messages -- maxExportSize
 		FROM support_tickets s WHERE s.user_id = $1 ORDER BY s.created_at`},
 	{key: "supportAnswers", sql: `
 		SELECT m.body AS message, m.created_at AS "createdAt" FROM support_messages m JOIN support_tickets s ON s.id = m.ticket_id

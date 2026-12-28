@@ -36,15 +36,17 @@ type Config struct {
 	DBConnMaxLifetime        time.Duration
 	DBStatementCacheCapacity int
 	HTTPMaxInFlight          int
-	HTTPReadHeaderTimeout    time.Duration // HTTP_READ_HEADER_TIMEOUT_SEC, default 10
-	HTTPReadTimeout          time.Duration // HTTP_READ_TIMEOUT_SEC, default 60
-	HTTPWriteTimeout         time.Duration // HTTP_WRITE_TIMEOUT_SEC, default 90; longer than the slowest handler (a refund: 45 s)
-	HTTPIdleTimeout          time.Duration // HTTP_IDLE_TIMEOUT_SEC, default 120
-	JWTSecret                string
-	JWTIssuer                string
-	JWTAudience              string
-	JWTClockSkew             time.Duration
-	CORSAllowedOrigins       []string
+	// HTTPMaxPerAddress is how many requests of one address run at once; 0 is no limit.
+	HTTPMaxPerAddress     int
+	HTTPReadHeaderTimeout time.Duration // HTTP_READ_HEADER_TIMEOUT_SEC, default 10
+	HTTPReadTimeout       time.Duration // HTTP_READ_TIMEOUT_SEC, default 60
+	HTTPWriteTimeout      time.Duration // HTTP_WRITE_TIMEOUT_SEC, default 90; longer than the slowest handler (a refund: 45 s)
+	HTTPIdleTimeout       time.Duration // HTTP_IDLE_TIMEOUT_SEC, default 120
+	JWTSecret             string
+	JWTIssuer             string
+	JWTAudience           string
+	JWTClockSkew          time.Duration
+	CORSAllowedOrigins    []string
 	// TrustedProxies are the addresses that may name the client in
 	// X-Forwarded-For (TRUSTED_PROXIES, comma-separated IPs or CIDRs).
 	TrustedProxies []netip.Prefix
@@ -255,6 +257,7 @@ func Load() (*Config, error) {
 		DBConnMaxLifetime:        time.Duration(parsePositiveIntAllowZero(k.String("DB_CONN_MAX_LIFETIME_MIN"), 30)) * time.Minute,
 		DBStatementCacheCapacity: parsePositiveIntAllowZero(k.String("DB_STATEMENT_CACHE_CAPACITY"), 256),
 		HTTPMaxInFlight:          parsePositiveIntAllowZero(k.String("HTTP_MAX_INFLIGHT"), 400),
+		HTTPMaxPerAddress:        parsePositiveIntAllowZero(k.String("HTTP_MAX_PER_ADDRESS"), 8),
 		HTTPReadHeaderTimeout:    time.Duration(parsePositiveIntAllowZero(k.String("HTTP_READ_HEADER_TIMEOUT_SEC"), 10)) * time.Second,
 		HTTPReadTimeout:          time.Duration(parsePositiveIntAllowZero(k.String("HTTP_READ_TIMEOUT_SEC"), 60)) * time.Second,
 		HTTPWriteTimeout:         time.Duration(parsePositiveIntAllowZero(k.String("HTTP_WRITE_TIMEOUT_SEC"), 90)) * time.Second,

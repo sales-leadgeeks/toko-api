@@ -88,7 +88,7 @@ func (w *wiring) edge(r chi.Router, bodyLimits []security.BodyLimitOverride) {
 	body := security.BodyLimit{Max: int64(envPositive("SECURITY_BODY_LIMIT_BYTES", defaultBodyLimit)), Overrides: bodyLimits}
 	r.Use(body.Middleware)
 	// After the body was read: a client that sends it slowly holds no slot.
-	r.Use(inFlight(cfg.HTTPMaxInFlight, body.Streams, w.limits.own))
+	r.Use(inFlight(cfg.HTTPMaxInFlight, cfg.HTTPMaxPerAddress, body.Streams, w.limits.own))
 	if envBool("SECURITY_CSRF_ENABLED", true) {
 		r.Use(security.CSRF{
 			Header:         env("SECURITY_CSRF_HEADER", "X-CSRF-Token"),
@@ -107,13 +107,14 @@ const maxTransfersPerAddress = 8
 // inFlight lets at most limit requests run at once. The others wait. How long uploads and
 // large answers take is up to the client, so they have slots of their own, a quarter of the
 // others, and never hold up the shop. Health checks need no slot. Other answers are sent
-// after the slot was given back.
-func inFlight(limit int, upload, own func(*http.Request) bool) middleware {
+// after the slot was given back. Of one address, perAddress requests run at once.
+func inFlight(limit, perAddress int, upload, own func(*http.Request) bool) middleware {
 	if limit <= 0 {
 		limit = 400
 	}
 	slots, transfers := make(chan struct{}, limit), make(chan struct{}, max(limit/4, 1))
-	perAddress := counter{open: map[string]int{}}
+	open := counter{open: map[string]int{}}
+	lines := turns{most: perAddress, lines: map[string]*line{}}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/health/") {
@@ -125,7 +126,7 @@ func inFlight(limit int, upload, own func(*http.Request) bool) middleware {
 				most = cap(transfers)
 			}
 			if transfer {
-				if !perAddress.add(from, most) {
+				if !open.add(from, most) {
 					tooManyTransfers(w)
 					return
 				}
@@ -133,9 +134,18 @@ func inFlight(limit int, upload, own func(*http.Request) bool) middleware {
 			}
 			defer func() {
 				if transfer {
-					perAddress.done(from)
+					open.done(from)
 				}
 			}()
+			leave := func() {}
+			if perAddress > 0 && !transfer && !own(r) && !isStream(r) {
+				var ok bool
+				if leave, ok = lines.take(r.Context(), from); !ok {
+					tooManyAtOnce(w, "too many requests at once, please try again later")
+					return
+				}
+				defer func() { leave() }()
+			}
 			select {
 			case slots <- struct{}{}:
 				held := &heldAnswer{ResponseWriter: w, large: func() bool {
@@ -144,16 +154,17 @@ func inFlight(limit int, upload, own func(*http.Request) bool) middleware {
 					if transfer {
 						return true
 					}
-					if !perAddress.add(from, most) {
+					if !open.add(from, most) {
 						return !harmless
 					}
 					select {
 					case transfers <- struct{}{}:
 						<-slots
 						slots, transfer = transfers, true
+						leave()
 						return true
 					default:
-						perAddress.done(from)
+						open.done(from)
 						return !harmless
 					}
 				}}
@@ -161,6 +172,7 @@ func inFlight(limit int, upload, own func(*http.Request) bool) middleware {
 					defer func() { <-slots }()
 					next.ServeHTTP(held, r)
 				}()
+				leave()
 				_ = held.send() // the client is gone when this fails
 			case <-r.Context().Done():
 				common.JSONError(w, http.StatusRequestTimeout, "REQUEST_TIMEOUT", "the request was cancelled before it was served", nil)
@@ -170,8 +182,7 @@ func inFlight(limit int, upload, own func(*http.Request) bool) middleware {
 }
 
 func tooManyTransfers(w http.ResponseWriter) {
-	w.Header().Set("Retry-After", "5")
-	common.JSONError(w, http.StatusTooManyRequests, "RATE_LIMIT_EXCEEDED", "too many uploads or downloads at once, please try again later", map[string]any{"retryAfter": 5})
+	tooManyAtOnce(w, "too many uploads or downloads at once, please try again later")
 }
 
 // counter counts what is open per key.

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/noah-isme/backend-toko/internal/common"
 )
 
 // RateReq describes a shipping rate request.
@@ -78,12 +80,6 @@ func (c RajaOngkirClient) Rates(ctx context.Context, r RateReq) ([]Rate, error) 
 	if closeErr != nil {
 		return nil, fmt.Errorf("close rajaongkir quote response: %w", closeErr)
 	}
-	if response.StatusCode == http.StatusBadRequest {
-		return nil, &RefusedError{Reason: strings.TrimSpace(string(body))}
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("rajaongkir quote: status %d: %s", response.StatusCode, strings.TrimSpace(string(body)))
-	}
 	var result struct {
 		RajaOngkir struct {
 			Status struct {
@@ -102,14 +98,16 @@ func (c RajaOngkirClient) Rates(ctx context.Context, r RateReq) ([]Rate, error) 
 			} `json:"results"`
 		} `json:"rajaongkir"`
 	}
-	if err := json.Unmarshal(body, &result); err != nil {
+	err = json.Unmarshal(body, &result)
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		// Only the description says why: the rest of the answer repeats the request.
+		return nil, refusal(response.StatusCode, result.RajaOngkir.Status.Description)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("decode rajaongkir quote: %w", err)
 	}
-	if result.RajaOngkir.Status.Code == http.StatusBadRequest {
-		return nil, &RefusedError{Reason: result.RajaOngkir.Status.Description}
-	}
 	if result.RajaOngkir.Status.Code != 0 && result.RajaOngkir.Status.Code != 200 {
-		return nil, errors.New(result.RajaOngkir.Status.Description)
+		return nil, refusal(result.RajaOngkir.Status.Code, result.RajaOngkir.Status.Description)
 	}
 	if len(result.RajaOngkir.Results) == 0 {
 		return nil, &RefusedError{Reason: "no courier result"}
@@ -125,6 +123,16 @@ func (c RajaOngkirClient) Rates(ctx context.Context, r RateReq) ([]Rate, error) 
 		return nil, &RefusedError{Reason: "no shipping services"}
 	}
 	return rates, nil
+}
+
+// refusal tells a destination that is not known, which asking again does not change, from a
+// wrong key or an outage. The reason is logged, so it is cut.
+func refusal(status int, answer string) error {
+	answer = common.Truncate(strings.TrimSpace(answer), 200)
+	if lower := strings.ToLower(answer); status == http.StatusBadRequest && (strings.Contains(lower, "destination") || strings.Contains(lower, "tujuan")) {
+		return &RefusedError{Reason: answer}
+	}
+	return fmt.Errorf("rajaongkir quote: status %d: %s", status, answer)
 }
 
 func (c RajaOngkirClient) endpoint() string {

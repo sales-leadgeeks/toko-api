@@ -184,6 +184,22 @@ func TestExport(t *testing.T) {
 	require.Equal(t, []any{}, empty.Get(t, "data", "orders"))
 }
 
+// Nobody can fill the memory of the server with an export.
+func TestExportOfVeryMuchIsCut(t *testing.T) {
+	e := newEnv(t)
+	user := e.member("CUSTOMER")
+	e.fill(user)
+	require.Equal(t, []any{}, e.do(user, http.MethodGet, "/export", "").Get(t, "data", "incomplete"))
+	e.exec(`WITH s AS (INSERT INTO support_tickets(tenant_id, user_id, subject) VALUES ($1, $2, 'long') RETURNING id)
+	        INSERT INTO support_messages(ticket_id, author_id, body) SELECT s.id, $2, repeat('x', 10000) FROM s, generate_series(1, 1000)`, e.tenant, user)
+	e.exec(`INSERT INTO search_history(tenant_id, user_id, query) SELECT $1, $2, 'shoes ' || n FROM generate_series(1, 20005) n`, e.tenant, user)
+	res := e.do(user, http.MethodGet, "/export", "")
+	require.Equal(t, []any{"supportTickets", "searchHistory"}, res.Get(t, "data", "incomplete"))
+	require.Less(t, len(res.Raw), maxExportSize)
+	require.Len(t, res.Get(t, "data", "searchHistory"), maxExportRows)
+	require.NotEmpty(t, res.Get(t, "data", "reviews"))
+}
+
 // TestExportCoversEveryTable fails when a new table refers to a user and nobody
 // has decided whether it belongs in the export.
 func TestExportCoversEveryTable(t *testing.T) {
