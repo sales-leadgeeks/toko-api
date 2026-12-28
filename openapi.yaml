@@ -8032,15 +8032,15 @@ components:
           additionalProperties: false
           properties:
             productId: { type: string, format: uuid }
-            price: { type: integer, minimum: 0 }
-            compareAt: { type: [integer, "null"], minimum: 0, description: 'Omit to keep, null to clear; not allowed with applyTo=variants' }
+            price: { type: integer, minimum: 0, maximum: 1000000000000 }
+            compareAt: { type: [integer, "null"], minimum: 0, maximum: 1000000000000, description: 'Omit to keep, null to clear; not allowed with applyTo=variants' }
             applyTo: { type: string, enum: [both, product, variants], default: both }
         - type: object
           required: [variantId, price]
           additionalProperties: false
           properties:
             variantId: { type: string, format: uuid }
-            price: { type: integer, minimum: 0 }
+            price: { type: integer, minimum: 0, maximum: 1000000000000 }
     BulkPriceRequest:
       type: object
       required: [items]
@@ -8578,7 +8578,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         sku: { type: [string, "null"] }
-        price: { type: integer, minimum: 0, description: A new variant without a price costs what the product does }
+        price: { type: integer, minimum: 0, maximum: 1000000000000, description: A new variant without a price costs what the product does }
         stock: { type: integer, minimum: 0, maximum: 1000000000 }
         stockBaseline:
           type: integer
@@ -8597,7 +8597,7 @@ components:
         status: { type: string, enum: [draft, published, archived], default: published }
         lowStockThreshold: { type: [integer, "null"], minimum: 0, maximum: 1000000 }
         weightGram: { type: [integer, "null"], minimum: 1, maximum: 100000, description: Shipping weight of one unit }
-        price: { type: integer, minimum: 0 }
+        price: { type: integer, minimum: 0, maximum: 1000000000000 }
         compareAt: { type: [integer, "null"] }
         inStock: { type: boolean, default: true }
         thumbnail: { type: [string, "null"] }
@@ -8634,7 +8634,7 @@ components:
         status: { type: string, enum: [draft, published, archived] }
         lowStockThreshold: { type: [integer, "null"], minimum: 0, maximum: 1000000, description: null clears the override }
         weightGram: { type: [integer, "null"], minimum: 1, maximum: 100000, description: null clears it }
-        price: { type: integer, minimum: 0 }
+        price: { type: integer, minimum: 0, maximum: 1000000000000 }
         compareAt: { type: [integer, "null"] }
         inStock: { type: boolean }
         thumbnail: { type: [string, "null"] }

@@ -125,16 +125,26 @@ type variantPayload struct {
 // maxProductParts is the most variants, images or specs of one product.
 const maxProductParts = 500
 
-// validateVariants refuses prices and stocks below zero, and endless lists.
+// validateVariants refuses prices and stocks below zero or out of range, and endless lists.
 func (p productPayload) validateVariants() error {
 	for field, count := range map[string]int{"variants": len(p.Variants), "images": len(p.Images), "specs": len(p.Specs)} {
 		if count > maxProductParts {
 			return common.ErrValidation(field, fmt.Sprintf("a product can have at most %d %s", maxProductParts, field))
 		}
 	}
+	const tooDear = "a price can be at most 1000000000000"
+	if p.Price != nil && *p.Price > common.MaxPrice {
+		return common.ErrValidation("price", tooDear)
+	}
+	if p.CompareAt != nil && *p.CompareAt > common.MaxPrice {
+		return common.ErrValidation("compareAt", tooDear)
+	}
 	for i, v := range p.Variants {
 		if v.Price != nil && *v.Price < 0 {
 			return common.ErrValidation(fmt.Sprintf("variants.%d.price", i), "price must be zero or greater")
+		}
+		if v.Price != nil && *v.Price > common.MaxPrice {
+			return common.ErrValidation(fmt.Sprintf("variants.%d.price", i), tooDear)
 		}
 		if v.Stock != nil && *v.Stock < 0 {
 			return common.ErrValidation(fmt.Sprintf("variants.%d.stock", i), "stock must be zero or greater")

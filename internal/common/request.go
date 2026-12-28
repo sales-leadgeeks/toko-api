@@ -81,6 +81,10 @@ func ErrorText(err error, most int) string {
 // back from orders have to fit as well.
 const MaxStock = 1_000_000_000
 
+// MaxPrice is the highest price staff can enter, in rupiah: no quantity of an order makes the
+// total overflow.
+const MaxPrice = 1_000_000_000_000
+
 // CheckLength refuses a text of more than most characters.
 func CheckLength(field, text string, most int) error {
 	if utf8.RuneCountInString(text) > most {

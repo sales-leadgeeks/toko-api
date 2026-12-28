@@ -1567,7 +1567,7 @@ FEATURE_DISABLED` while `LOYALTY_PROGRAM_ENABLED` is off and for stores that
 - `title` and `price` (or `name`) are required to create. Without a `slug` the server makes one from the title or name.
 - `PATCH` changes only the fields that are sent; `null` clears a field that may be empty.
 - A product has at most 500 `variants`, `images` and `specs` in a request (`400 VALIDATION_ERROR`), and a variant a stock of at
-  most 1,000,000,000. Saving a product or its stock, the bulk
+  most 1,000,000,000. A price is at most 1,000,000,000,000. Saving a product or its stock, the bulk
   changes (6.21 to 6.23) and imports (6.25) take turns, so that the shop stays fast: when others run for more than 15 seconds,
   the answer is `503 UNAVAILABLE` and nothing has changed. Send it again.
 - `images` and `specs` replace the whole list. `variants` does not: an entry with an `id` changes that variant, one without

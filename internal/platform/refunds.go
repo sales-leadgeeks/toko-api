@@ -408,7 +408,15 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 			return att, &apiError{status: 409, code: "PAYMENT_REVERSED", message: "this payment was refunded in the dashboard of the payment provider already; record it with method manual"}
 		}
 	} else if att.reversed = len(reversed) > 0; att.reversed && att.mode != refundModeRetrySameKey {
-		return att, &apiError{status: 409, code: "PAYMENT_REVERSED", message: "the payment provider took this payment back already, so the customer must not be paid; reject the return"}
+		message := "the payment provider took this payment back already, so the customer must not be paid; reject the return"
+		var twice bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payments WHERE order_id=$1 AND id<>$2 AND status IN ('PAID','PARTIALLY_REFUNDED','REFUNDED'))`, att.orderID, att.paymentID).Scan(&twice); err != nil {
+			return att, internalError(ctx, err, "failed to load payments")
+		}
+		if twice {
+			message = "the payment provider took this payment back already, but the customer had paid twice. When the goods are back, return the other payment unless that was done, mark it as refunded, and only then reject the return"
+		}
+		return att, &apiError{status: 409, code: "PAYMENT_REVERSED", message: message}
 	}
 	if (input.Method == "" || input.Method == manualRefund && input.Amount == nil) && !outside && att.mode != refundModeRetrySameKey {
 		if partly, err := dbgen.New(tx).HasOutsidePartialRefund(ctx, att.paymentID); err != nil {

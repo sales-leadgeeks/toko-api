@@ -205,9 +205,15 @@ func validateBulkPrice(items []bulkPriceItem) ([]bulkPriceTarget, bulkErrors) {
 		} else if *item.Price < 0 {
 			errs.add(i, "price", codeNegative, "price must be zero or greater")
 			valid = false
+		} else if *item.Price > common.MaxPrice {
+			errs.add(i, "price", codeOutOfRange, "price must be at most 1000000000000")
+			valid = false
 		}
 		if item.CompareAt.Set && item.CompareAt.Value != nil && *item.CompareAt.Value < 0 {
 			errs.add(i, "compareAt", codeNegative, "compareAt must be zero or greater")
+			valid = false
+		} else if item.CompareAt.Set && item.CompareAt.Value != nil && *item.CompareAt.Value > common.MaxPrice {
+			errs.add(i, "compareAt", codeOutOfRange, "compareAt must be at most 1000000000000")
 			valid = false
 		}
 		applyTo := applyToBoth

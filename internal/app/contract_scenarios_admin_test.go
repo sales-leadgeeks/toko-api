@@ -69,6 +69,9 @@ func (c *contract) staffCatalog() {
 	c.call(request{op: "GET /api/v1/admin/products", as: c.owner, want: 200})
 	c.call(request{op: "GET /api/v1/admin/products", query: "status=x", as: c.owner, want: 400})
 	c.call(request{op: "POST /api/v1/admin/products", as: c.owner, want: 400, body: obj{"title": ""}})
+	// Such a price times a quantity could overflow, and the goods would be free.
+	c.call(request{op: "POST /api/v1/admin/products", as: c.owner, want: 400, body: obj{"title": "Dear", "price": 1_000_000_000_001}})
+	c.call(request{op: "POST /api/v1/admin/products", as: c.owner, want: 400, body: obj{"title": "Dear", "price": 1, "variants": list{obj{"price": 1_000_000_000_001}}}})
 	c.call(request{op: "POST /api/v1/admin/products", as: c.owner, want: 409, body: obj{"title": "Again", "slug": item.slug, "price": 1}})
 	c.call(request{op: "GET /api/v1/admin/products/{id}", path: []string{unknownID}, as: c.owner, want: 404})
 	c.call(request{op: "PATCH /api/v1/admin/products/{id}", path: []string{item.id}, as: c.owner, want: 204, body: obj{"title": "Renamed", "compareAt": nil}})
@@ -79,6 +82,7 @@ func (c *contract) staffCatalog() {
 	}}})
 	c.call(request{op: "POST /api/v1/admin/products/bulk/price", as: c.owner, want: 422, body: obj{"items": list{obj{"productId": unknownID, "price": 1}}}})
 	c.call(request{op: "POST /api/v1/admin/products/bulk/price", as: c.owner, want: 400, body: obj{"items": list{}}})
+	c.call(request{op: "POST /api/v1/admin/products/bulk/price", as: c.owner, want: 422, body: obj{"items": list{obj{"productId": unknownID, "price": 1_000_000_000_001}}}})
 	c.call(request{op: "POST /api/v1/admin/products/bulk/stock", as: c.owner, want: 200, body: obj{"items": list{obj{"variantId": item.variant, "delta": 5}}}})
 	c.call(request{op: "POST /api/v1/admin/products/bulk/status", as: c.owner, want: 200, body: obj{"items": list{obj{"productId": item.id, "status": "draft"}}}})
 

@@ -131,7 +131,7 @@ func (h *Handler) view(ctx context.Context, svc *Service, cart dbgen.Cart) (map[
 			"unitPrice":     it.UnitPrice,
 			"baseUnitPrice": it.BaseUnitPrice,
 			"campaignId":    nullableUUID(it.CampaignID),
-			"subtotal":      it.Subtotal,
+			"subtotal":      int64(it.Qty) * it.UnitPrice,
 			"imageUrl":      nullableText(it.ImageUrl),
 		})
 	}

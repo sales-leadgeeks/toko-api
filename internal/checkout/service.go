@@ -598,7 +598,7 @@ func (s *Service) createOrderTx(ctx context.Context, att attempt, cID pgtype.UUI
 			Slug:      it.Slug,
 			Qty:       it.Qty,
 			UnitPrice: it.UnitPrice,
-			Subtotal:  it.Subtotal,
+			Subtotal:  int64(it.Qty) * it.UnitPrice, // as the total was calculated
 		}); err != nil {
 			return placed{}, err
 		}

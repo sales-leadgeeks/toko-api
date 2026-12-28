@@ -733,6 +733,8 @@ func TestTheSecondPaymentIsOwedWhenTheGoodsAreBack(t *testing.T) {
 	require.Equal(t, []any{false, true}, shown())
 	c.call(mark)
 	c.exec(`UPDATE returns SET status = 'RECEIVED' WHERE id = $1`, back)
+	refused := c.call(request{op: "POST /api/v1/admin/returns/{returnId}/refund", path: []string{back}, as: c.owner, want: 409, body: obj{}})
+	require.Contains(t, refused.str("error.message"), "return the other payment")
 	require.Equal(t, []any{false, false}, shown())
 	mark.want = 200
 	c.call(mark)

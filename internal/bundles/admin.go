@@ -26,7 +26,7 @@ const (
 	minItems   = 2
 	maxItems   = 10
 	maxItemQty = 99
-	maxPrice   = 1_000_000_000_000
+	maxPrice   = common.MaxPrice
 	maxTiers   = 10
 	maxTierQty = 10_000
 	maxLimit   = 100
