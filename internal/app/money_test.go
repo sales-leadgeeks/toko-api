@@ -586,6 +586,32 @@ func TestAFailedSecondQuoteShowsNoPrices(t *testing.T) {
 	require.Equal(t, shown, c.db.Int(`SELECT unit_price FROM cart_items WHERE cart_id = $1`, cart))
 }
 
+// Every payment link keeps the stock of the order for its time.
+func TestAnOldOrderGetsNoOtherPaymentLink(t *testing.T) {
+	c := newContract(t)
+	item, address := c.seedCatalog("ol"), c.address()
+	cart := c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": c.cart(item)}}).str("data.cartId")
+	checkout := request{op: "POST /api/v1/checkout", as: c.customer, want: 201, header: map[string]string{"Idempotency-Key": "old-" + c.run}, body: obj{
+		"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}}
+	order := c.call(checkout).str("data.orderId")
+	links := func() int { return c.db.Int(`SELECT count(*) FROM payments WHERE order_id = $1`, order) }
+	intent := request{op: "POST /api/v1/payments/intent", as: c.customer, want: 200, body: obj{"orderId": order}}
+	end := func() { c.exec(`UPDATE payments SET expires_at = now() - interval '1 minute' WHERE order_id = $1`, order) }
+
+	end()
+	c.exec(`UPDATE orders SET created_at = now() - interval '110 minutes' WHERE id = $1`, order)
+	c.call(intent)
+	require.Equal(t, 2, links())
+	c.exec(`UPDATE orders SET created_at = now() - interval '121 minutes' WHERE id = $1`, order)
+	c.call(intent) // the link that is open is good until its end
+	end()
+	intent.want = 409
+	require.Equal(t, "ORDER_NOT_PAYABLE", c.call(intent).str("error.code"))
+	checkout.want = 200
+	c.call(checkout)
+	require.Equal(t, 2, links())
+}
+
 // The customer paid through two links, and staff refund the one that settled the order.
 func TestTheOtherOfTwoPaymentsStaysTheCustomers(t *testing.T) {
 	c := newContract(t)

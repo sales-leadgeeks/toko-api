@@ -306,7 +306,7 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 
 		loginFailures:     limit("RATE_LIMIT_LOGIN_ACCOUNT", 50, 900, nil),
 		accountMail:       limit("RATE_LIMIT_ACCOUNT_MAIL", 5, 3600, nil),
-		newsletterAddress: limit("RATE_LIMIT_NEWSLETTER_ADDRESS", 5, 3600, nil),
+		newsletterAddress: limit("RATE_LIMIT_NEWSLETTER_ADDRESS", 5, 86400, nil),
 		strangerMail:      limit("RATE_LIMIT_STRANGER_MAIL", 500, 3600, nil),
 		orders:            successes(limit("RATE_LIMIT_ORDER_ADDRESS", 400, 86400, ofAddress("orders"))),
 		proofs:            successes(limit("RATE_LIMIT_PROOF_ADDRESS", 100, 86400, ofAddress("proofs"))),

@@ -131,7 +131,7 @@ Stop both services first (`sudo systemctl stop toko-api toko-worker`), or the sh
 damaged database. Then, into a new, empty database:
 
 ```sh
-createdb -O <user in DATABASE_URL> toko_restored
+sudo -u postgres createdb -O <user in DATABASE_URL> toko_restored
 TARGET_DATABASE_URL=postgres://<user in DATABASE_URL>:.../toko_restored /opt/toko-api/ops/restore.sh toko-<time>.dump
 ```
 
@@ -159,7 +159,7 @@ For a database of many gigabytes one transaction is slow. Then use
 
 ### After a restore
 
-Do these in order. Step 4 is about money. First, when the restored database is a new one, name it in both places:
+Do these in order. Steps 4 and 5 are about money. First, when the restored database is a new one, name it in both places:
 
 - `DATABASE_URL` in `/opt/toko-api/.env`. A shell that has the old value already keeps it, and the programs you start
   there would change the old database. So set it again and look:
@@ -181,24 +181,29 @@ Do these in order. Step 4 is about money. First, when the restored database is a
    ON CONFLICT (day) DO UPDATE SET last_value = order_number_counters.last_value + 50000;
    UPDATE invoice_counters SET last_number = last_number + 1000;
    ```
-3. Set `WORKER_JOBS_ENABLED=false` and start the API only. With the jobs on, orders
-   whose payment is missing in the restored data would be expired and their stock
-   sold again.
-4. Find the payments made after the time of the backup in the provider's dashboard
-   (Midtrans: Transactions, Xendit: Invoices). For each one:
-   - the order exists here: send the notification again from the dashboard, or
-     confirm it with `POST /api/v1/admin/orders/{id}/confirm-payment` and `{"method": "gateway"}`;
-   - the order does not exist here: contact the customer, then create the order again
-     or refund the payment at the provider.
-5. Bring the rest up to date. Tell staff to pack, send and refund nothing before this is done, or customers get
-   parcels and money twice:
-   - **Parcels** in the courier's list since the backup: their orders are `PAID` or `PACKED` here again. Record each
+3. Tell staff that nobody packs, sends, cancels or refunds anything until step 5 is done: orders look as they did at
+   the time of the backup, and customers would get parcels and money twice. Then set `WORKER_JOBS_ENABLED=false` and
+   start the API only. With the jobs on, orders whose payment is missing in the restored data would be expired and
+   their stock sold again.
+4. Bring in the payments made after the time of the backup, all of them before step 8:
+   - **At the provider** (Midtrans: Transactions, Xendit: Invoices): send the notification again from the dashboard, or
+     confirm the order with `POST /api/v1/admin/orders/{id}/confirm-payment` and `{"method": "gateway"}`. Send the
+     notifications of payments that were taken back again, too.
+   - **Transfers on the bank statement:** confirm the order with the same request without `method`. Their proofs are
+     lost, so nothing here points to them.
+   - The order does not exist here: contact the customer, then create the order again or return the money.
+5. Bring in what staff did after the time of the backup:
+   - **Parcels** in the courier's list: their orders are `PAID` or `PACKED` here again. Record each
      with `POST /api/v1/admin/orders/{id}/shipment` and set its status. The customer gets the mail about it again.
-   - **Refunds** in the provider's dashboard and on the bank statement since the backup: record each on its return with
+   - **Cancelled orders**, as far as staff remember them or the customer has the mail: cancel them again. One that was
+     paid then appears in `GET /api/v1/admin/payments/refund-needed`. If its money was returned already, pay nobody and
+     only close it with `POST /api/v1/admin/payments/{id}/mark-refunded`.
+   - **Refunds of returns** in the provider's dashboard and on the bank statement: record each on its return with
      `POST /api/v1/admin/returns/{id}/refund` and `{"method": "manual", "amount": <amount>}`, never through the gateway.
      A return that was requested after the backup is gone; the customer has to request it again first.
-   - **Cancelled orders** since the backup, as far as staff remember them or the customer has the mail: cancel them again.
-   - **Stock** of products that were sold after the backup: compare it with reality.
+   - **Stock** of products that were sold: compare it with reality.
+
+   Now staff can go on.
 6. Delete again the accounts that were deleted after the backup. The audit log of the replaced
    database lists them, if it can still be read:
    `SELECT DISTINCT actor_user_id FROM audit_logs WHERE method = 'DELETE' AND path = '/api/v1/users/me' AND status = 204 AND created_at > '<time of the backup>';`
@@ -253,12 +258,12 @@ nothing in production.
 
 1. Fetch the newest set from the off-site storage and decrypt it on a machine that is
    not the production host.
-2. `createdb -O <user> toko_drill`, then run `restore.sh` into it as that user. It must end with
+2. `sudo -u postgres createdb -O <user> toko_drill`, then run `restore.sh` into it as that user. It must end with
    `restored N tables`.
 3. Start the API of the same release against it, without the worker, with its own Redis and without
    any real key, so that no provider and no customer notices: `APP_ENV=staging`,
-   `PAYMENT_PROVIDER=stub`, `SHIPPING_PROVIDER=rajaongkir-mock`, `NOTIFY_EMAIL_ENABLED=false`, no
-   `SMTP_HOST`. `/health/ready` answers 200, a product page and an old order can be read.
+   `JWT_SECRET` with a new random value (`openssl rand -hex 32`), `PAYMENT_PROVIDER=stub`,
+   `SHIPPING_PROVIDER=rajaongkir-mock`, `NOTIFY_EMAIL_ENABLED=false`, no `SMTP_HOST`. `/health/ready` answers 200, a product page and an old order can be read.
 4. With WAL archiving: recover to a time you choose, and check that the last order
    before it is there.
 5. Drop the database and delete the files: they hold customer data.

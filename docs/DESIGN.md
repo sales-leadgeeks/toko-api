@@ -161,7 +161,7 @@ their consent.
 | `RATE_LIMIT_INBOX_MAX` | 20 a day | inbox behind other spellings of an address (`+` tags, dots at Gmail) that nobody has confirmed, each for password reset, confirmation and the other mail; more are not sent |
 | `RATE_LIMIT_WRITING` | 60 in 3600 s | user, over support tickets, their messages, product questions and reviews |
 | `RATE_LIMIT_NEWSLETTER` | 30 in 300 s | address |
-| `RATE_LIMIT_NEWSLETTER_ADDRESS` | 5 in 3600 s | mail address |
+| `RATE_LIMIT_NEWSLETTER_ADDRESS` | 5 in 86400 s | mail address |
 | `RATE_LIMIT_PUSH_TEST` | 5 in 60 s | user |
 | `RATE_LIMIT_VOTE` | 30 in 60 s | user |
 | `RATE_LIMIT_SHIPPING_QUOTE` | 30 in 60 s | user, or address of a guest, over quotes, drafts and checkouts |

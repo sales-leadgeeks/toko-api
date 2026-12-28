@@ -52,7 +52,7 @@ order run one after the other, so two calls at the same moment give the same int
 | 403 | `TENANT_FORBIDDEN` | The user is not a member of the store |
 | 404 | `NOT_FOUND` | No such order, or an order of another customer or store |
 | 409 | `RESERVATION_EXPIRED` | The order is `expired` and its stock is released. The customer must order again |
-| 409 | `ORDER_NOT_PAYABLE` | The order is not `pending_payment` for another reason (already paid, cancelled) |
+| 409 | `ORDER_NOT_PAYABLE` | The order is not `pending_payment` for another reason (already paid, cancelled), or it was made more than two hours ago and needs another payment link |
 | 409 | `INTENT_IN_PROGRESS` | Another request is still creating the intent after 20 seconds. Try again after a few seconds |
 | 409 | `IDEMPOTENT_REPLAY` | The `Idempotency-Key` was already used. An intent created by the first request is still valid |
 
@@ -64,7 +64,8 @@ no payment link.
   minutes) for **every** method, including virtual account and bank transfer, so the customer
   cannot pay after the local deadline.
 - After an intent has expired, and while the order is still `pending_payment` (deadline + grace, see 6.4), a new call
-  creates a new intent with a new deadline; the stock stays reserved.
+  creates a new intent with a new deadline; the stock stays reserved. From two hours after the checkout on it is
+  `409 ORDER_NOT_PAYABLE`, with a message for the customer: the order ends with its last deadline.
 
 ---
 

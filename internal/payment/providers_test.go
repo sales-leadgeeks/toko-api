@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -209,6 +210,23 @@ func TestMidtransVerifyWebhookSignature(t *testing.T) {
 				t.Fatalf("Status = %v, want %v", result.Status, tc.wantStatus)
 			}
 		})
+	}
+}
+
+// The signature covers the code, not the status: the message about a payment that waits
+// must not pass as one that succeeded.
+func TestMidtransPaidNeedsItsStatusCode(t *testing.T) {
+	const key = "SB-Mid-server-test-key"
+	for _, tc := range []struct {
+		code, status string
+		valid        bool
+	}{{"200", "settlement", true}, {"200", "capture", true}, {"201", "settlement", false}, {"201", "capture", false}, {"201", "pending", true}, {"202", "deny", true}, {"202", "expire", true}} {
+		sum := sha512.Sum512([]byte("order-1" + tc.code + "150000.00" + key))
+		body := fmt.Sprintf(`{"order_id":"order-1","status_code":%q,"gross_amount":"150000.00","transaction_status":%q,"signature_key":%q}`, tc.code, tc.status, hex.EncodeToString(sum[:]))
+		result, err := (Midtrans{ServerKey: key}).VerifyWebhook(nil, []byte(body))
+		if err != nil || result.Valid != tc.valid {
+			t.Fatalf("%s %s: valid = %v (%v), want %v", tc.code, tc.status, result.Valid, result.Err, tc.valid)
+		}
 	}
 }
 

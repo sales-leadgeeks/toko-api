@@ -4804,7 +4804,7 @@ paths:
           description: Order not found
         '409':
           description: |
-            The order cannot take a payment now (the check also runs under the order row lock after the provider call, so an order that expired, was cancelled or was paid meanwhile gets no live payment link). `RESERVATION_EXPIRED`: the order is `EXPIRED` (the checkout-expiry job or a provider expiry released its stock); the customer must order again. `ORDER_NOT_PAYABLE`: the order is paid, cancelled or otherwise not `PENDING_PAYMENT`. `INTENT_IN_PROGRESS`: another request is creating the intent for this order and did not finish within about 20 seconds; retry after a few seconds (the retry reuses the intent that request created).
+            The order cannot take a payment now (the check also runs under the order row lock after the provider call, so an order that expired, was cancelled or was paid meanwhile gets no live payment link). `RESERVATION_EXPIRED`: the order is `EXPIRED` (the checkout-expiry job or a provider expiry released its stock); the customer must order again. `ORDER_NOT_PAYABLE`: the order is paid, cancelled or otherwise not `PENDING_PAYMENT`, or its checkout was more than two hours ago and its last payment link has expired. `INTENT_IN_PROGRESS`: another request is creating the intent for this order and did not finish within about 20 seconds; retry after a few seconds (the retry reuses the intent that request created).
             `IDEMPOTENT_REPLAY`: a request with the same `Idempotency-Key` is still in flight or already succeeded (see the `Idempotency-Key` parameter).
           content:
             application/json:

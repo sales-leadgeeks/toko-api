@@ -1471,6 +1471,9 @@ the refund from the dashboard (`manual`, with the `amount` that was refunded the
 - `POST /checkout` and `POST /payments/{orderId}/proof` answer `429` after 400 orders and 100 proofs from one
   address in a day, over all its accounts, and shipping quotes after 600 that the courier service had to answer. So do `POST /search/saved` after 300, and tickets, messages, questions and
   reviews after 600 together.
+- `POST /payments/intent` answers `409 ORDER_NOT_PAYABLE` from two hours after the checkout on, when the last payment
+  link has expired: show the message, which asks to order again. The checkout answers without a payment link then, when it is
+  repeated with the same key.
 - A cart has at most 100 lines: `409 CART_FULL` from `POST /carts/{id}/items` and `/bundles`, and from the
   checkout for an older cart. `POST /checkout` answers `409 TOO_MANY_ORDERS` after 20 orders in 24 hours.
   **UI:** show both messages.

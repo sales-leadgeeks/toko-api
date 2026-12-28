@@ -88,8 +88,12 @@ func TestCountAfterTheClientIsGone(t *testing.T) {
 	h := Handler{Limiter: Limiter{Client: client}, Config: Config{Window: time.Minute, Max: 1}}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	h.Count(httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx), "k")
-	if _, reached := h.Reached(httptest.NewRequest(http.MethodGet, "/", nil), "k"); !reached {
+	gone := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
+	h.Count(gone, "k")
+	if _, reached := h.Reached(gone, "k"); !reached {
 		t.Fatal("the event was not counted")
+	}
+	if h.Allow(httptest.NewRecorder(), gone, "k") {
+		t.Fatal("a request above the limit passes when the client hangs up")
 	}
 }

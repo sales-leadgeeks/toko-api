@@ -285,6 +285,9 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return zero, err
 	}
+	if time.Since(order.CreatedAt.Time) > maxOrderWait {
+		return zero, common.NewAppError(CodeOrderNotPayable, "batas waktu pembayaran pesanan ini sudah lewat; silakan pesan ulang", http.StatusConflict, ErrOrderNotPayable)
+	}
 
 	req := IntentRequest{
 		OrderID:         cart.UUIDString(orderUUID),
@@ -346,6 +349,10 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 	}
 	return payment, nil
 }
+
+// maxOrderWait is how long after the checkout an unpaid order gets another payment link.
+// Each link keeps the stock of the order for its time.
+const maxOrderWait = 2 * time.Hour
 
 // StatusRefundPending is reported by ConsolidatedStatus when the order has a
 // PAID payment but is not in a paid state (the money arrived after the order

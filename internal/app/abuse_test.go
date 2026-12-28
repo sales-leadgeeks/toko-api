@@ -316,6 +316,9 @@ func TestAuditEntriesStaySmall(t *testing.T) {
 	long := strings.Repeat("x", 10_000)
 	c.from("198.51.100.9", http.MethodPost, "/api/v1/auth/refresh?q="+long, "", "User-Agent", c.run+long, "X-Request-ID", long)
 	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM audit_logs WHERE user_agent LIKE $1 AND length(user_agent) = 500 AND length(metadata::text) < 600 AND length(coalesce(request_id, '')) <= 500`, c.run+"x%"))
+	// A path that no route has, in characters of three bytes.
+	c.from("198.51.100.9", http.MethodPost, "/api/v1/auth/"+strings.Repeat("%E2%82%AC", 3000), "", "User-Agent", c.run+"-euro")
+	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM audit_logs WHERE user_agent = $1 AND pg_column_size(audit_logs.*) < 1200 AND octet_length(path) <= 500 AND route = '(no route)'`, c.run+"-euro"))
 }
 
 func TestSearchesThatMatchByTrickAreNotCounted(t *testing.T) {

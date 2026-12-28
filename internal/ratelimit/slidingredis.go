@@ -28,6 +28,8 @@ func (l Limiter) hold(ctx context.Context, key string, window time.Duration, max
 		return undo, true, max, time.Now().Add(window), nil
 	}
 
+	// Counted also when the client hangs up.
+	ctx = context.WithoutCancel(ctx)
 	now := time.Now()
 	until := now.Add(window)
 	score := float64(now.UnixNano())
@@ -56,7 +58,7 @@ func (l Limiter) hold(ctx context.Context, key string, window time.Duration, max
 		// the window with refusals, and nobody is served until it drops.
 		err = l.Client.ZRem(ctx, redisKey, member).Err()
 	}
-	undo = func() { l.Client.ZRem(context.WithoutCancel(ctx), redisKey, member) }
+	undo = func() { l.Client.ZRem(ctx, redisKey, member) }
 	return undo, allowed, remaining, until, err
 }
 
@@ -65,5 +67,6 @@ func (l Limiter) Count(ctx context.Context, key string, window time.Duration) (i
 	if l.Client == nil || window <= 0 {
 		return 0, nil
 	}
+	ctx = context.WithoutCancel(ctx)
 	return l.Client.ZCount(ctx, l.Prefix+key, fmt.Sprintf("%f", float64(time.Now().Add(-window).UnixNano())), "+inf").Result()
 }

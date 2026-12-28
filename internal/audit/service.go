@@ -71,7 +71,7 @@ func (s Service) Record(ctx context.Context, actor Actor, action, resourceType, 
 	method := req.Method
 	route := obs.RoutePatternFromContext(req.Context())
 	if route == "" {
-		route = strings.TrimSpace(req.URL.Path)
+		route = "(no route)" // the path has a column of its own
 	}
 	normalizedAction := buildAction(action, method, route)
 	normalizedResource := buildResource(resourceType, route)
@@ -209,10 +209,13 @@ func toJSONB(metadata []byte, query string) []byte {
 // storable is s without what a text column refuses. An entry must not get lost because
 // the client sent such a byte. It is cut, since the client chooses its length, too.
 func storable(s string) string {
-	return common.Truncate(strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "?"), maxText)
+	if len(s) > maxText {
+		s = strings.ToValidUTF8(s[:maxText], "") // not half a character
+	}
+	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "?")
 }
 
-// maxText is the longest path, query or name of a browser in an entry, in characters.
+// maxText is the longest path, query or name of a browser in an entry, in bytes.
 const maxText = 500
 
 // storableJSON is storable for the texts of a JSON document.

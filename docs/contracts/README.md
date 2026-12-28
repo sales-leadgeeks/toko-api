@@ -208,7 +208,7 @@ the last 1000. With one of them they use a default of 50, a maximum of 200, and 
 | Alert mail to such addresses, the same way | 300 in 3600 s | `RATE_LIMIT_UNCONFIRMED_ALERT_MAIL` |
 | Mail to one inbox under other spellings (`budi+1@example.com`, dots at Gmail) that were never confirmed; more are not sent, and the answer is the same | 20 a day | `RATE_LIMIT_INBOX_MAX` (no `_WINDOW_SEC`) |
 | Newsletter, per address | 30 in 300 s | `RATE_LIMIT_NEWSLETTER` |
-| Newsletter subscription, per email address | 5 in 3600 s | `RATE_LIMIT_NEWSLETTER_ADDRESS` |
+| Newsletter subscription, per email address | 5 in 86400 s | `RATE_LIMIT_NEWSLETTER_ADDRESS` |
 | Test push, per user | 5 in 60 s | `RATE_LIMIT_PUSH_TEST` |
 | Helpful votes, per user | 30 in 60 s | `RATE_LIMIT_VOTE` |
 | Shipping quotes, checkout drafts and checkouts together, per user or address | 30 in 60 s | `RATE_LIMIT_SHIPPING_QUOTE` |
