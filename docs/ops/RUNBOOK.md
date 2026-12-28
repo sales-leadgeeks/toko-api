@@ -222,9 +222,8 @@ A push to `main` runs `.github/workflows/deploy.yml`. It uploads the binaries an
 3. `/health/ready` must answer `200` within 60 s, and both services must stay active, without a restart by systemd, for another 15 s.
 4. When step 2 or 3 fails and the programs are other ones than before, `bin/*.prev` is put back, the services restart and are checked again. The workflow run fails either way. The rejected binaries stay as `bin/*.failed` until the next successful release; `journalctl -u toko-api -u toko-worker` has the reason.
 
-**Two runs at once.** A run that was cancelled goes on on the host. The next one waits for it for up to 20 minutes. When
-the programs were uploaded a second time meanwhile, the first run activates nothing and says `another release was uploaded
-meanwhile`: run the workflow of the latest push again.
+**Two runs at once.** A run that was cancelled goes on on the host. The next one waits for it for up to 20 minutes. Each
+uploads to a directory of its own (`bin/upload.<run>`), so they do not mix.
 
 **Migrations are not rolled back.** By policy a migration only adds to the schema, so the previous release works with the new schema: add columns with a default or nullable, never rename or drop something the previous release uses, and remove it one release later.
 
@@ -379,7 +378,8 @@ recorded as `PAID`. The order and its stock, which was given back, stay as they 
 
 1. `GET /api/v1/admin/payments/refund-needed` lists the payments of a store (admin: Refunds). The
    log line is `payment.late: payment captured for an order that is no longer payable; refund required`.
-2. Refund the listed `amount` in the provider's dashboard.
+2. Refund the listed `amount` in the provider's dashboard. Not when the payment has `reversed: true`: the provider took
+   that money back already, so go on with step 3 and pay nobody.
 3. Record it with `POST /api/v1/admin/payments/{id}/mark-refunded`. This does not call the provider.
    `409 NOT_REFUNDABLE` for a listed payment means that the refund of a return is in progress: finish
    that one first (`GET /api/v1/admin/returns`).

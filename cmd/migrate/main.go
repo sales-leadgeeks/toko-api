@@ -28,14 +28,16 @@ import (
 	"github.com/golang-migrate/migrate/v4/database"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
-	"github.com/joho/godotenv"
 	"github.com/lib/pq"
 
 	toko "github.com/noah-isme/backend-toko"
+	"github.com/noah-isme/backend-toko/internal/config"
 )
 
 func main() {
-	_ = godotenv.Load()
+	if err := config.LoadFile(); err != nil {
+		fmt.Fprintf(os.Stderr, "migrate: %v\n", err)
+	}
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "migrate: %v\n", err)
 		os.Exit(1)

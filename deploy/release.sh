@@ -3,10 +3,12 @@
 # Activates an uploaded release on the host and puts the previous one back when
 # the new one does not work.
 #
-# The deploy workflow uploads bin/{api,worker,migrate}.new to APP_DIR and pipes
-# this script over SSH:
+# The deploy workflow uploads api, worker and migrate to a directory of its run in
+# APP_DIR/bin and pipes this script over SSH:
 #
-#   ssh user@host 'bash -s' < deploy/release.sh
+#   ssh user@host 'UPLOAD=upload.<run> bash -s' < deploy/release.sh
+#
+# Without UPLOAD the programs are bin/{api,worker,migrate}.new.
 #
 # Steps:
 #   1. migrate.new up. When it fails nothing else has changed: the running
@@ -39,6 +41,8 @@ SYSTEMCTL=${SYSTEMCTL:-sudo systemctl}
 SYSTEMCTL_SHOW=${SYSTEMCTL_SHOW:-systemctl}
 # Port of the API on this host. Default: PORT in APP_DIR/.env, else 8080.
 HEALTH_PORT=${HEALTH_PORT:-}
+# The directory below bin/ with the programs of this run. Another run can upload meanwhile.
+UPLOAD=${UPLOAD:-}
 # Replaces the whole URL, for an API that does not listen on localhost.
 HEALTH_URL=${HEALTH_URL:-}
 # How long the API may take to become ready, and how long both services are
@@ -181,22 +185,29 @@ main() {
     flock -w "$LOCK_SECONDS" 9 || die "another release is still running on the host"
   fi
 
-  local name uploaded
+  local name
+  if [ -n "$UPLOAD" ]; then
+    [[ "$UPLOAD" =~ ^upload\.[0-9.]+$ ]] || die "UPLOAD must look like upload.<number>"
+    for name in "${BINARIES[@]}"; do
+      [ -s "bin/$UPLOAD/$name" ] || die "bin/$UPLOAD/$name was not uploaded"
+    done
+    for name in "${BINARIES[@]}"; do
+      mv -f "bin/$UPLOAD/$name" "bin/$name.new"
+    done
+    rmdir "bin/$UPLOAD"
+    # Those of runs that were cancelled before their release.
+    find bin -maxdepth 1 -type d -name 'upload.*' -mtime +1 -exec rm -rf {} +
+  fi
   for name in "${BINARIES[@]}"; do
     [ -s "bin/$name.new" ] || die "bin/$name.new was not uploaded"
     chmod +x "bin/$name.new"
   done
-  uploaded=$(cksum bin/*.new)
 
   log "Applying migrations"
   if ! ./bin/migrate.new up </dev/null >bin/migrate.log 2>&1; then
     die "the migration failed; the running release was not touched. Why: $APP_DIR/bin/migrate.log on the host. Recovery: RUNBOOK, \"Release and rollback\""
   fi
   log "$(tail -n 1 bin/migrate.log)"
-
-  if [ "$(cksum bin/*.new)" != "$uploaded" ]; then
-    die "another release was uploaded meanwhile, so nothing was activated; run the workflow of the latest push again"
-  fi
 
   # A push that changes documents only builds the same binaries. bin/*.prev then has to stay
   # the release before, and nothing has to restart.

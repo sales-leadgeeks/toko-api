@@ -13,6 +13,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog"
 
+	"github.com/noah-isme/backend-toko/internal/common"
 	"github.com/noah-isme/backend-toko/internal/resilience"
 )
 
@@ -399,7 +400,7 @@ func waitFor(wg *sync.WaitGroup, d time.Duration) bool {
 // handleFailure queues the next attempt, or dead-letters the task after its
 // last one. A task whose dead letter could not be stored stays in the queue.
 func (w Worker) handleFailure(ctx context.Context, queueKey, processingKey, raw string, msg taskMessage, cause error) {
-	msg.LastError = cause.Error()
+	msg.LastError = common.ErrorText(cause, 1000)
 	exhausted := msg.MaxAttempts > 0 && msg.Attempt >= msg.MaxAttempts
 	if exhausted && w.pushToDLQ(ctx, msg) {
 		_ = w.R.ZRem(ctx, processingKey, raw).Err()

@@ -36,6 +36,7 @@ It is not legal advice: have a lawyer confirm the periods and texts below.
 | Two-factor secrets | `user_two_factor`, `user_recovery_codes` | security | switched off or the account is deleted; encrypted or hashed |
 | Audit log: user, address, browser, action | `audit_logs` | security | `AUDIT_LOG_RETENTION_DAYS`; not removed with the account |
 | Events of orders, parcels, returns and alerts | `domain_events` | mail and webhooks | not deleted; the mail address is removed with the account |
+| Deliveries to webhook endpoints | `webhook_deliveries`, `webhook_dlq` | sending them again | not deleted (about 850 MB for a million) |
 | Privacy choices | `user_privacy_preferences`, `privacy_preference_changes` | evidence of consent | the account is deleted |
 
 The periods hold only while the worker's periodic jobs run (`WORKER_JOBS_ENABLED=true`, OP-02): the

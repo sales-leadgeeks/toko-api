@@ -5,7 +5,8 @@ to the production host. The code for all of it is finished.
 
 Production is one host with the services `toko-api` and `toko-worker`. Their settings are in
 `/opt/toko-api/.env`, one `NAME=value` per line. "Set a variable" below means: change that file,
-then restart the services that are named, and look at the log: `journalctl -u toko-api -n 50`. A missing or
+then restart the services that are named, and look at the log (the same for `toko-worker`):
+`journalctl -u toko-api --since '5 min ago' -o cat | grep -E '"level":"(warn|error|fatal)"|panic'`. A missing or
 dangerous value keeps a program from starting, and the last lines say why. A number, duration or switch that it
 cannot read (`12%`, `365d`) is ignored: `the value of this setting cannot be read and is ignored`, with its name.
 
@@ -378,7 +379,8 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 - **What:** archive the write-ahead log with pgBackRest or WAL-G, or use the option of
   the database provider.
 - **Why:** a nightly backup can lose a day of orders; this cuts it to about five minutes.
-- **How:** [WAL archiving](ops/DISASTER_RECOVERY.md#wal-archiving).
+- **How:** [WAL archiving](ops/DISASTER_RECOVERY.md#wal-archiving). `archive_mode` needs a restart of PostgreSQL, so
+  the shop is away for some seconds: choose a quiet time. A failing archive fills the disk; set up the alerts named there first.
 - **Verify:** `last_archived_time` in `pg_stat_archiver` is younger than 15 minutes, and
   a test recovery works.
 - **Roll back:** `archive_mode = off` and a restart of Postgres.
@@ -551,7 +553,8 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 ## OP-28 Set the request limits for the real traffic
 
 - **What:** `RATE_LIMIT_EXEMPT_ADDRESSES` for `toko-api`, and no `RATE_LIMIT_GLOBAL_MAX` below 12000 in
-  `/opt/toko-api/.env`.
+  `/opt/toko-api/.env`. Remove `RATE_LIMIT_IP_MAX`, `RATE_LIMIT_USER_MAX` and `RATE_LIMIT_LOGIN_MAX` when they are there:
+  release 000070 took all visitors behind the proxy for one address, so they may have been raised for that reason.
 - **Why:** the server of the storefront renders product pages with requests from its one address and
   without a token. At more than about 60 product pages a minute they come without title and
   description, because one guest address may send 120 requests a minute. `RATE_LIMIT_GLOBAL_MAX` (12000

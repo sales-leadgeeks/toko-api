@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 )
 
 // host is a stand-in for the production host. Its "binaries" are text files
@@ -228,17 +229,83 @@ func TestABrokenReleaseAfterAnInterruptedOne(t *testing.T) {
 	}
 }
 
-// The script of a cancelled run waits for its migration, and the next push uploads its
-// programs meanwhile.
-func TestNothingIsActivatedAfterAnotherUpload(t *testing.T) {
+// Each run has a directory for its programs. The next push can upload while the script of a
+// cancelled run still works.
+func TestEachRunHasItsOwnUpload(t *testing.T) {
+	h := withV1(t)
+	put := func(run, version string) {
+		h.upload(version, works)
+		dir := filepath.Join(h.dir, "bin", "upload."+run)
+		require.NoError(t, os.Mkdir(dir, 0o755))
+		for _, name := range []string{"api", "worker", "migrate"} {
+			require.NoError(t, os.Rename(filepath.Join(h.dir, "bin", name+".new"), filepath.Join(dir, name)))
+		}
+	}
+	put("8.1", "v3")
+	put("7.1", "v2")
+	require.NoError(t, os.Remove(filepath.Join(h.dir, "bin", "upload.8.1", "migrate"))) // not there yet
+	code, out := h.release("UPLOAD=upload.7.1")
+	require.Zero(t, code, out)
+	require.Equal(t, "v2 v2 v2", h.installed(""))
+	require.NoDirExists(t, filepath.Join(h.dir, "bin", "upload.7.1"))
+
+	code, out = h.release("UPLOAD=upload.8.1")
+	require.Equal(t, 1, code, out)
+	require.Contains(t, out, "bin/upload.8.1/migrate was not uploaded")
+	require.Equal(t, "v2 v2", h.running())
+	code, _ = h.release("UPLOAD=../../etc")
+	require.Equal(t, 1, code)
+}
+
+// The steps of the workflow that reach the host, with ssh and scp that work on this machine.
+func TestTheWorkflowReleases(t *testing.T) {
+	raw, err := os.ReadFile("../.github/workflows/deploy.yml")
+	require.NoError(t, err)
+	var workflow struct {
+		Jobs map[string]struct {
+			Env   map[string]string
+			Steps []struct{ Name, Run string }
+		}
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &workflow))
 	h := withV1(t)
 	h.upload("v2", works)
-	h.write("bin/migrate.new", strings.Replace(h.read("bin/migrate.new"), "exit 0", "echo 'api v3 works' > bin/api.new\nexit 0", 1))
-	code, out := h.release()
-	require.Equal(t, 1, code, out)
-	require.Contains(t, out, "another release was uploaded meanwhile")
-	require.Equal(t, "v1 v1 v1", h.installed(""))
-	require.Equal(t, "v1 v1", h.running())
+	tools, checkout := t.TempDir(), t.TempDir()
+	stub := func(name, script string) {
+		require.NoError(t, os.WriteFile(filepath.Join(tools, name), []byte("#!/bin/bash\n"+script), 0o755))
+	}
+	// Without the options and the host, the last argument is the command or the target.
+	stub("ssh", `exec bash -c "${@: -1}"`)
+	stub("scp", `files=(); while [ $# -gt 1 ]; do case $1 in -i|-P) shift 2 ;; *) files+=("$1"); shift ;; esac; done; exec cp "${files[@]}" "${1#*:}"`)
+	require.NoError(t, os.MkdirAll(filepath.Join(checkout, "dist"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(checkout, "deploy"), 0o755))
+	for _, name := range []string{"api", "worker", "migrate"} {
+		require.NoError(t, os.Rename(filepath.Join(h.dir, "bin", name+".new"), filepath.Join(checkout, "dist", name)))
+	}
+	script, err := os.ReadFile("release.sh")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(checkout, "deploy", "release.sh"), script, 0o644))
+
+	ran := 0
+	for _, job := range workflow.Jobs {
+		for _, step := range job.Steps {
+			if step.Name != "Upload release binaries" && step.Name != "Release" {
+				continue
+			}
+			ran++
+			require.Equal(t, "upload.${{ github.run_id }}.${{ github.run_attempt }}", job.Env["UPLOAD"])
+			cmd := exec.Command("bash", "-c", strings.ReplaceAll(step.Run, "/opt/toko-api", h.dir))
+			cmd.Dir = checkout
+			cmd.Env = append(append(os.Environ(), h.env...), "PATH="+tools+":"+os.Getenv("PATH"), "UPLOAD=upload.77.1", "HEALTH_PORT=",
+				"DEPLOY_USER=deploy", "DEPLOY_HOST=host", "DEPLOY_PORT=22", "APP_DIR="+h.dir, "SYSTEMCTL=./systemctl", "SYSTEMCTL_SHOW=./systemctl",
+				"HEALTH_TIMEOUT=1", "STABLE_SECONDS=1", "POLL_INTERVAL=0.1")
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%s: %s", step.Name, out)
+		}
+	}
+	require.Equal(t, 2, ran)
+	require.Equal(t, "v2 v2", h.running())
+	require.Equal(t, "v1 v1 v1", h.installed(".prev"))
 }
 
 func TestOneReleaseAtATime(t *testing.T) {

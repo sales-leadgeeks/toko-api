@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -220,8 +221,27 @@ var DefaultPushEndpointAllowedHosts = []string{
 
 // Load reads configuration from environment variables and optional .env files.
 func Load() (*Config, error) {
-	_ = godotenv.Load()
+	fileErr := LoadFile()
+	cfg, err := load()
+	if fileErr != nil {
+		if err != nil {
+			return nil, fmt.Errorf("%w; %w", err, fileErr)
+		}
+		cfg.Ignored = append(cfg.Ignored, ".env")
+	}
+	return cfg, err
+}
 
+// LoadFile puts the settings of the file .env into the environment, if there is one. The
+// error does not repeat the line, which can hold a password.
+func LoadFile() error {
+	if err := godotenv.Load(); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return errors.New("the file .env cannot be read and is ignored as a whole: look for an unclosed quote or a line without =")
+	}
+	return nil
+}
+
+func load() (*Config, error) {
 	k := &source{Koanf: koanf.New(".")}
 	if err := k.Load(env.Provider("", ".", func(s string) string { return s }), nil); err != nil {
 		return nil, fmt.Errorf("load env: %w", err)

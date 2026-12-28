@@ -99,6 +99,7 @@ return `{ "data": AlertSubscription }`.
 | 401    | `UNAUTHORIZED`     | No/invalid token. |
 | 404    | `NOT_FOUND`        | Product not in this tenant, or `variantId` is not a variant of `productId`. |
 | 409    | `ALREADY_IN_STOCK` | `BACK_IN_STOCK` requested while the target can already be bought. Hide the "notify me" button when the product or variant is sellable. |
+| 409    | `LIMIT_REACHED`    | The customer has 200 alerts in this store (`details.limit`). |
 
 "Sellable" is exactly the rule the cart uses when adding a line. A variant is
 sellable when its `stock > 0` (the product's `inStock` flag is not consulted

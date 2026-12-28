@@ -15,7 +15,9 @@ groups:
           description: "More than 1 % of the requests failed with a 5xx over the last 5 minutes."
           runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#http-errors-and-slow-answers"
       - alert: HighErrorRateCritical
-        expr: sum(rate(toko_http_requests_total{status=~"5.."}[5m])) / sum(rate(toko_http_requests_total[5m])) > 0.03
+        expr: >-
+          sum(rate(toko_http_requests_total{status=~"5.."}[5m])) / sum(rate(toko_http_requests_total[5m])) > 0.03
+          and sum(increase(toko_http_requests_total{status=~"5.."}[5m])) > 5
         for: 3m
         labels:
           severity: critical

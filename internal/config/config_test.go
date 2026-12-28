@@ -4,6 +4,7 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -535,4 +536,17 @@ func TestValuesThatCannotBeReadAreNamed(t *testing.T) {
 	require.Equal(t, 4, cfg.HTTPMaxPerAddress)
 	require.Equal(t, 200, cfg.HTTPMaxInFlight)
 	require.False(t, cfg.WorkerJobsEnabled)
+}
+
+// One unclosed quote makes the whole file unreadable. The message must not repeat the line.
+func TestAnUnreadableEnvFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, LoadFile(), "no file")
+	require.NoError(t, os.WriteFile(".env", []byte("DATABASE_URL=postgres://x\nSMTP_PASSWORD=\"geheim\n"), 0o600))
+	t.Setenv("DATABASE_URL", "")
+	_, err := Load()
+	require.ErrorContains(t, err, "unclosed quote")
+	require.NotContains(t, err.Error(), "geheim")
+	_, err = LoadForTests(map[string]string{"DATABASE_URL": "postgres://user:pass@localhost:5432/app?sslmode=disable", "REDIS_URL": "redis://localhost:6379/0", "JWT_SECRET": "secret"})
+	require.NoError(t, err, "the process has its settings from somewhere else")
 }

@@ -104,7 +104,7 @@ func MustRegisterDomainMetrics(namespace string, reg prometheus.Registerer) {
 			Namespace: namespace,
 			Name:      "webhook_attempt_duration_ms",
 			Help:      "Latency for webhook delivery attempts in milliseconds.",
-			Buckets:   []float64{10, 25, 50, 100, 250, 500, 1000, 2500, 5000},
+			Buckets:   []float64{10, 25, 50, 100, 250, 500, 1000, 1500, 2500, 5000},
 		}, []string{"result"})
 		WebhookDispatchAttempts = prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace: namespace,

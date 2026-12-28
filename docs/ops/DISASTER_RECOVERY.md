@@ -119,7 +119,8 @@ on. The settings that matter:
   five minutes are lost.
 - A full base backup every week and an incremental one every day.
 - An alert when `pg_stat_archiver.last_archived_time` is older than 15 minutes or
-  `failed_count` grows.
+  `failed_count` grows, and one on the free disk space: while the archive command fails, PostgreSQL keeps
+  every log file, until the disk is full and the shop stops.
 
 Keep the nightly dump too. It is independent of the server's version and files,
 and a single table can be read from it.
@@ -129,9 +130,12 @@ and a single table can be read from it.
 Into a new, empty database:
 
 ```sh
-createdb toko_restored
-TARGET_DATABASE_URL=postgres://.../toko_restored /opt/toko-api/ops/restore.sh toko-<time>.dump
+createdb -O <user in DATABASE_URL> toko_restored
+TARGET_DATABASE_URL=postgres://<user in DATABASE_URL>:.../toko_restored /opt/toko-api/ops/restore.sh toko-<time>.dump
 ```
+
+The database and the restore belong to the user of the shop. With another user the tables would belong to
+that one, and neither the migrations nor the API could use them.
 
 `restore.sh` checks the checksum, refuses a database that has tables, restores in
 one transaction, compares the rows of every table with the backup, and prints them
@@ -158,10 +162,7 @@ Do these in order. Step 4 is about money.
 
 1. Run the migrations of the release you start: `./bin/migrate up` in `/opt/toko-api`. A dump can
    be older than the programs.
-2. Set `WORKER_JOBS_ENABLED=false` and start the API only. With the jobs on, orders
-   whose payment is missing in the restored data would be expired and their stock
-   sold again.
-3. Skip the numbers that were given out after the backup. Customers have them on orders and
+2. Before the API starts, skip the numbers that were given out after the backup. Customers have them on orders and
    invoices, and a transfer that names one must not be booked on another order. With the day of the
    backup (UTC) in place of `2026-12-27`:
    ```sql
@@ -170,6 +171,9 @@ Do these in order. Step 4 is about money.
    ON CONFLICT (day) DO UPDATE SET last_value = order_number_counters.last_value + 50000;
    UPDATE invoice_counters SET last_number = last_number + 1000;
    ```
+3. Set `WORKER_JOBS_ENABLED=false` and start the API only. With the jobs on, orders
+   whose payment is missing in the restored data would be expired and their stock
+   sold again.
 4. Find the payments made after the time of the backup in the provider's dashboard
    (Midtrans: Transactions, Xendit: Invoices). For each one:
    - the order exists here: send the notification again from the dashboard, or
@@ -215,9 +219,10 @@ What the API does while Redis is away is in the [runbook](RUNBOOK.md#redis-outag
    used) in the GitHub environment `production` and run "Deploy Production" again. GitHub can repeat
    a run for 30 days; later push an empty commit to `main`:
    `git commit --allow-empty -m "chore: deploy to the new host"`.
-5. Move the DNS records. Payment providers and couriers call the public name, so
+5. After a restore: steps 1 to 3 of "After a restore", so that no new order gets a number that a customer has.
+6. Move the DNS records. Payment providers and couriers call the public name, so
    nothing changes for them.
-6. Continue with "After a restore".
+7. Continue with step 4 of "After a restore".
 
 ## Restore drill
 
@@ -226,7 +231,7 @@ nothing in production.
 
 1. Fetch the newest set from the off-site storage and decrypt it on a machine that is
    not the production host.
-2. `createdb toko_drill`, then run `restore.sh` into it. It must end with
+2. `createdb -O <user> toko_drill`, then run `restore.sh` into it as that user. It must end with
    `restored N tables`.
 3. Start the API of the same release against it, without the worker, with its own Redis and without
    any real key, so that no provider and no customer notices: `APP_ENV=staging`,

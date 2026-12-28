@@ -50,6 +50,8 @@ jobs:
       DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
       DEPLOY_USER: ${{ vars.DEPLOY_USER }}
       DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+      # The directory below bin/ on the host for the programs of this run.
+      UPLOAD: upload.${{ github.run_id }}.${{ github.run_attempt }}
 
     steps:
       - name: Checkout repository
@@ -135,23 +137,18 @@ jobs:
         run: |
           set -euo pipefail
 
-          scp \
+          # A directory of this run: the script of a cancelled run may still be working.
+          ssh \
             -i ~/.ssh/deploy_key \
-            -P "$DEPLOY_PORT" \
-            dist/api \
-            "$DEPLOY_USER@$DEPLOY_HOST:/opt/toko-api/bin/api.new"
+            -p "$DEPLOY_PORT" \
+            "$DEPLOY_USER@$DEPLOY_HOST" \
+            "mkdir -p /opt/toko-api/bin/$UPLOAD"
 
           scp \
             -i ~/.ssh/deploy_key \
             -P "$DEPLOY_PORT" \
-            dist/worker \
-            "$DEPLOY_USER@$DEPLOY_HOST:/opt/toko-api/bin/worker.new"
-
-          scp \
-            -i ~/.ssh/deploy_key \
-            -P "$DEPLOY_PORT" \
-            dist/migrate \
-            "$DEPLOY_USER@$DEPLOY_HOST:/opt/toko-api/bin/migrate.new"
+            dist/api dist/worker dist/migrate \
+            "$DEPLOY_USER@$DEPLOY_HOST:/opt/toko-api/bin/$UPLOAD/"
 
       - name: Release
         # deploy/release.sh migrates, activates the binaries, checks health, and
@@ -174,4 +171,4 @@ jobs:
             -o ServerAliveCountMax=8 \
             -p "$DEPLOY_PORT" \
             "$DEPLOY_USER@$DEPLOY_HOST" \
-            "HEALTH_PORT=$HEALTH_PORT bash -s" < deploy/release.sh
+            "HEALTH_PORT=$HEALTH_PORT UPLOAD=$UPLOAD bash -s" < deploy/release.sh
