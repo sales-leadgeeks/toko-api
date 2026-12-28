@@ -163,6 +163,7 @@ their consent.
 | `RATE_LIMIT_SHIPPING_QUOTE` | 30 in 60 s | user, or address of a guest, over quotes, drafts and checkouts |
 | `RATE_LIMIT_COURIER`, `RATE_LIMIT_COURIER_GUESTS` | 60 and 600 in 3600 s | user or address of a guest, and all guests together; only quotes that are not cached |
 | `RATE_LIMIT_DATA_EXPORT` | 5 in 3600 s | user |
+| `RATE_LIMIT_SEARCH_EVENT` | 200 in 86400 s | user, or address of a guest; more searches are not remembered, without an error |
 | `RATE_LIMIT_PRODUCT_VIEW`, `RATE_LIMIT_EXPOSURE` | 60 in 60 s | user, or address of a guest |
 | `RATE_LIMIT_CALLBACK` | 3000 in 60 s | address, for payment providers and couriers |
 
@@ -170,7 +171,7 @@ Each is set by `<name>_MAX` and `<name>_WINDOW_SEC`. The first three apply to ev
 addresses in `RATE_LIMIT_EXEMPT_ADDRESSES` do not count for the first three as guests. Above a limit the answer is `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. The windows slide and are counted in Redis; without
 Redis nothing is limited.
 
-Of one address, `HTTP_MAX_PER_ADDRESS` (8) requests run at once in each process, whatever they are. The others wait
+Of one address, `HTTP_MAX_PER_ADDRESS` (4) requests run at once in each process, whatever they are. The others wait
 for up to 30 seconds, at most 100 of them; then the answer is `429`, too. Event streams and the addresses in
 `RATE_LIMIT_EXEMPT_ADDRESSES` do not wait.
 

@@ -153,6 +153,7 @@ func newContract(t *testing.T, overrides ...string) *contract {
 		"JWT_SECRET":                    "contract",
 		"PUBLIC_BASE_URL":               "http://localhost:3000",
 		"REDIS_CACHE_PREFIX":            "contract-cache-" + run,
+		"SEARCH_TRENDING_CACHE_SEC":     "0",
 		"QUEUE_REDIS_PREFIX":            "contract-queue-" + run,
 		"RATE_LIMIT_REDIS_PREFIX":       "contract-rl-" + run + ":",
 		"RATE_LIMIT_GLOBAL_MAX":         "100000",

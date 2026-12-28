@@ -64,12 +64,16 @@ var exportSections = []struct {
 		UNION ALL
 		SELECT 'question', question_id, created_at FROM question_votes WHERE user_id = $1`},
 	{key: "supportTickets", sql: `
-		SELECT s.subject, s.status, s.created_at AS "createdAt",
-		       (SELECT COALESCE(jsonb_agg(jsonb_build_object('from', CASE WHEN m.author_id = s.user_id THEN 'customer' ELSE 'agent' END,
-		               'message', m.body, 'createdAt', m.created_at) ORDER BY m.created_at), '[]')
-		        FROM (SELECT x.*, sum(octet_length(x.body)) OVER (ORDER BY x.created_at, x.id) - octet_length(x.body) AS before
-		              FROM support_messages x WHERE x.ticket_id = s.id) m WHERE m.before <= 5000000) AS messages -- maxExportSize
-		FROM support_tickets s WHERE s.user_id = $1 ORDER BY s.created_at`},
+		WITH sized AS ( -- the sizes alone, up to maxExportSize
+		  SELECT m.id, sum(octet_length(m.body)) OVER (ORDER BY m.created_at, m.id) - octet_length(m.body) AS before
+		  FROM support_messages m JOIN support_tickets s ON s.id = m.ticket_id WHERE s.user_id = $1
+		), kept AS (
+		  SELECT m.ticket_id, jsonb_agg(jsonb_build_object('from', CASE WHEN m.author_id = $1 THEN 'customer' ELSE 'agent' END,
+		         'message', m.body, 'createdAt', m.created_at) ORDER BY m.created_at, m.id) AS messages
+		  FROM sized JOIN support_messages m ON m.id = sized.id WHERE sized.before <= 5000000 GROUP BY m.ticket_id
+		)
+		SELECT s.subject, s.status, s.created_at AS "createdAt", COALESCE(kept.messages, '[]') AS messages
+		FROM support_tickets s LEFT JOIN kept ON kept.ticket_id = s.id WHERE s.user_id = $1 ORDER BY s.created_at`},
 	{key: "supportAnswers", sql: `
 		SELECT m.body AS message, m.created_at AS "createdAt" FROM support_messages m JOIN support_tickets s ON s.id = m.ticket_id
 		WHERE m.author_id = $1 AND s.user_id <> $1 ORDER BY m.created_at`},

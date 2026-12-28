@@ -1,0 +1,22 @@
+package catalog
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestFirstWords(t *testing.T) {
+	for q, want := range map[string]string{
+		"":                       "",
+		"sepatu lari":            "sepatu lari",
+		"sepatu lari merah biru": "sepatu lari merah",
+		`"di""ke""ya""no"`:       `"di""ke""ya""`,
+		"t-shirt anak-anak":      "t-shirt anak-",
+		"कुर्ता साड़ी":           "कुर्ता साड़ी",
+	} {
+		require.Equal(t, want, firstWords(q, 3), q)
+	}
+	require.Equal(t, 15, strings.Count(firstWords(strings.Repeat("a.", 100), maxQueryWords), "."+"a"))
+}

@@ -1688,7 +1688,8 @@ paths:
       description: >
         Sent once per search a visitor makes. With a token the query joins the customer's recent
         queries. A query that matches a product counts towards suggestions and trending; that of a
-        customer only with the consent in the privacy preferences.
+        customer only with the consent in the privacy preferences. Only the first 200 searches of a visitor in a day
+        are remembered; the answer stays the same.
       requestBody:
         required: true
         content:

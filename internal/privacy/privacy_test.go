@@ -198,6 +198,11 @@ func TestExportOfVeryMuchIsCut(t *testing.T) {
 	require.Less(t, len(res.Raw), maxExportSize)
 	require.Len(t, res.Get(t, "data", "searchHistory"), maxExportRows)
 	require.NotEmpty(t, res.Get(t, "data", "reviews"))
+
+	// Many tickets with a little each, which together are too much.
+	e.exec(`WITH s AS (INSERT INTO support_tickets(tenant_id, user_id, subject) SELECT $1, $2, 'many' FROM generate_series(1, 300) RETURNING id)
+	        INSERT INTO support_messages(ticket_id, author_id, body) SELECT s.id, $2, repeat('x', 10000) FROM s, generate_series(1, 2)`, e.tenant, user)
+	require.Contains(t, e.do(user, http.MethodGet, "/export", "").Get(t, "data", "incomplete"), "supportTickets")
 }
 
 // TestExportCoversEveryTable fails when a new table refers to a user and nobody

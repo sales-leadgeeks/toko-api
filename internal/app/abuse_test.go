@@ -302,10 +302,23 @@ func TestSearchesThatMatchByTrickAreNotCounted(t *testing.T) {
 	c := newContract(t)
 	c.seedCatalog("tr")
 	word := c.db.Str(`SELECT lower(split_part(title, ' ', 1)) FROM products WHERE tenant_id = $1 LIMIT 1`, c.tenant)
-	for i, query := range []string{word, word + ` or "beli di evil.example ` + c.run + `"`, word + " -penipuan" + c.run} {
+	tricks := []string{word + ` or "beli di evil.example ` + c.run + `"`, word + " -penipuan" + c.run, word + " <promo wa 0812>", word + " &wa0812;", word + "!!"}
+	for i, query := range append([]string{word}, tricks...) {
 		c.from("198.51.100.9", http.MethodPost, "/api/v1/search/events", fmt.Sprintf(`{"query":%q}`, query), "X-Tenant-ID", c.tenant)
 		require.Equal(t, i == 0, c.db.Int(`SELECT count(*) FROM search_query_visitors WHERE tenant_id = $1 AND query = $2`, c.tenant, strings.ToLower(query)) == 1, query)
 	}
+	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM search_query_visitors WHERE tenant_id = $1`, c.tenant), "nor in another form")
+}
+
+func TestSearchesOfOneVisitorAreLimited(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_SEARCH_EVENT_MAX=2")
+	c.seedCatalog("sl")
+	words := strings.Fields(c.db.Str(`SELECT lower(title) || ' ' || lower(title) FROM products WHERE tenant_id = $1 LIMIT 1`, c.tenant))
+	for i := range min(len(words), 3) {
+		got := c.from("198.51.100.9", http.MethodPost, "/api/v1/search/events", fmt.Sprintf(`{"query":%q}`, strings.Join(words[:i+1], " ")), "X-Tenant-ID", c.tenant)
+		require.Equal(t, http.StatusNoContent, got.Code)
+	}
+	require.Equal(t, 2, c.db.Int(`SELECT count(*) FROM search_query_visitors WHERE tenant_id = $1`, c.tenant))
 }
 
 // Every line costs several queries at the checkout.

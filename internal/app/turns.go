@@ -68,7 +68,9 @@ func (t *turns) take(ctx context.Context, from string) (leave func(), ok bool) {
 
 // isStream tells an event stream, which lasts for minutes and has limits of its own.
 func isStream(r *http.Request) bool {
-	return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/events")
+	parts := strings.Split(r.URL.Path, "/")
+	n := len(parts)
+	return r.Method == http.MethodGet && n > 3 && parts[n-1] == "events" && (parts[n-3] == "orders" || parts[n-3] == "tickets")
 }
 
 func tooManyAtOnce(w http.ResponseWriter, message string) {

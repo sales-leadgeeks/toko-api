@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -300,6 +301,21 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	}, nil
 }
 
+// firstWords cuts q after its first most words. Words end where the text search ends them,
+// so also at punctuation.
+func firstWords(q string, most int) string {
+	words, inside := 0, false
+	for i, r := range q {
+		was := inside
+		if inside = unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r); inside && !was {
+			if words++; words > most {
+				return strings.TrimSpace(q[:i])
+			}
+		}
+	}
+	return q
+}
+
 // ParseListParams normalises raw query values into strongly typed filters.
 func (s *Service) ParseListParams(values url.Values) (ListParams, error) {
 	params := ListParams{
@@ -311,9 +327,7 @@ func (s *Service) ParseListParams(values url.Values) (ListParams, error) {
 		return params, badRequest("q", fmt.Sprintf("q must be at most %d characters", MaxQueryRunes), fmt.Errorf("q has %d characters", n))
 	}
 	// Every word makes the search slower, and the first ones find the product.
-	if words := strings.Fields(params.Query); len(words) > maxQueryWords {
-		params.Query = strings.Join(words[:maxQueryWords], " ")
-	}
+	params.Query = firstWords(params.Query, maxQueryWords)
 	for _, filter := range []struct {
 		name string
 		into *[]string

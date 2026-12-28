@@ -171,6 +171,32 @@ func TestPopularQueriesNeedSeveralVisitors(t *testing.T) {
 	require.Equal(t, 0, e.d.Int(`SELECT count(*) FROM search_query_visitors WHERE tenant_id = $1 AND visitor LIKE '%' || $2 || '%'`, e.tenant, fx.UUIDString(a.User)[:8]))
 }
 
+// The list adds up a month of searches, so it is not made for every request.
+func TestTrendingIsKeptForAWhile(t *testing.T) {
+	e := newEnv(t)
+	add := func(query string) {
+		e.exec(`INSERT INTO search_query_visitors(tenant_id, query, visitor) SELECT $1, $2, 'v' || n FROM generate_series(1, 3) n`, e.tenant, query)
+	}
+	svc := &search.Service{Q: e.d.Q, TrendingFor: time.Hour}
+	list := func(limit int) (out []string) {
+		found, err := svc.Trending(t.Context(), e.tenant, limit)
+		require.NoError(t, err)
+		for _, s := range found {
+			out = append(out, s.Value)
+		}
+		return out
+	}
+	require.Empty(t, list(5))
+	add("kaos")
+	require.Equal(t, []string{"kaos"}, list(5), "nothing is not kept")
+	add("jaket")
+	require.Equal(t, []string{"kaos"}, list(5))
+	svc.TrendingFor = time.Nanosecond
+	require.Equal(t, []string{"jaket", "kaos"}, list(5))
+	svc.TrendingFor = time.Hour
+	require.Equal(t, []string{"jaket"}, list(1), "a shorter list of the same")
+}
+
 func TestSuggestions(t *testing.T) {
 	e := newEnv(t)
 	for i := range 4 {

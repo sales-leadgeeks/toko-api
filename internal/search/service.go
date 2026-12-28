@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -39,6 +40,17 @@ type Service struct {
 	VisitorKey []byte
 	// Consent tells whether a customer agreed to be counted.
 	Consent func(ctx context.Context, user pgtype.UUID) (bool, error)
+	// TrendingFor is how long a list of trending searches is shown before it is made
+	// again: it adds up all searches of a month.
+	TrendingFor time.Duration
+
+	mu       sync.Mutex
+	trending map[pgtype.UUID]trendingList
+}
+
+type trendingList struct {
+	at   time.Time
+	list []Suggestion
 }
 
 // SavedSearch is the API shape of a saved search.
@@ -137,11 +149,14 @@ func (s *Service) Record(ctx context.Context, tenantID, userID pgtype.UUID, quer
 			return fmt.Errorf("record search history: %w", err)
 		}
 	}
+	if q = wordsOf(q); q == "" || visitor == "" {
+		return nil
+	}
 	found, err := s.Q.QueryMatchesProduct(ctx, dbgen.QueryMatchesProductParams{TenantID: tenantID, Q: q})
 	if err != nil {
 		return fmt.Errorf("match search query: %w", err)
 	}
-	if !found || visitor == "" {
+	if !found {
 		return nil
 	}
 	mac := hmac.New(sha256.New, s.VisitorKey)
@@ -171,7 +186,30 @@ func (s *Service) ClearRecent(ctx context.Context, tenantID, userID pgtype.UUID)
 
 // Trending returns the queries most visitors made in the last 30 days.
 func (s *Service) Trending(ctx context.Context, tenantID pgtype.UUID, limit int) ([]Suggestion, error) {
-	return s.popular(ctx, tenantID, "", limit)
+	s.mu.Lock()
+	known := s.trending[tenantID]
+	fresh := time.Since(known.at) < s.TrendingFor
+	if !fresh && known.list != nil {
+		// One request looks again, the others go on with what is known.
+		s.trending[tenantID] = trendingList{at: time.Now(), list: known.list}
+	}
+	s.mu.Unlock()
+	if !fresh {
+		list, err := s.popular(ctx, tenantID, "", maxLimit)
+		if err != nil {
+			return nil, err
+		}
+		known.list = list
+		if s.TrendingFor > 0 && len(list) > 0 { // an unknown store has none
+			s.mu.Lock()
+			if s.trending == nil {
+				s.trending = map[pgtype.UUID]trendingList{}
+			}
+			s.trending[tenantID] = trendingList{at: time.Now(), list: list}
+			s.mu.Unlock()
+		}
+	}
+	return known.list[:min(limit, len(known.list))], nil
 }
 
 func (s *Service) popular(ctx context.Context, tenantID pgtype.UUID, prefix string, limit int) ([]Suggestion, error) {
@@ -199,9 +237,12 @@ func (s *Service) Suggest(ctx context.Context, tenantID pgtype.UUID, text string
 	}
 	// Products fill what the other groups leave, and always get half the room.
 	group := max(1, limit/6)
-	out, err := s.popular(ctx, tenantID, q, group)
-	if err != nil {
-		return nil, err
+	out := []Suggestion{}
+	if words := wordsOf(q); words != "" {
+		var err error
+		if out, err = s.popular(ctx, tenantID, words, group); err != nil {
+			return nil, err
+		}
 	}
 	prefix := escapeLike(q) + "%"
 	pattern := "%" + prefix

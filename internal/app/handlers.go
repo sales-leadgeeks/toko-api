@@ -200,7 +200,13 @@ func (w *wiring) store(h *handlers, images *media.Service, personal *privacy.Ser
 
 	// What visitors do is counted under a keyed hash, and only with their consent.
 	consent := personal.AllowsAnalytics
-	h.Search = &search.Handler{Svc: &search.Service{Q: w.queries, VisitorKey: []byte("search-visitor:" + cfg.JWTSecret), Consent: consent}}
+	h.Search = &search.Handler{
+		Limit: func(r *http.Request) bool { return w.limits.searches.Count(r, "search-event:"+customerOrAddress(r)) },
+		Svc: &search.Service{
+			Q: w.queries, VisitorKey: []byte("search-visitor:" + cfg.JWTSecret), Consent: consent,
+			TrendingFor: time.Duration(envInt("SEARCH_TRENDING_CACHE_SEC", 60)) * time.Second,
+		},
+	}
 	h.ProductViews = &recommendations.Views{Q: w.queries, VisitorKey: []byte("product-view-visitor:" + cfg.JWTSecret), Consent: consent}
 	h.Experiments = &experiments.Handler{Svc: &experiments.Service{
 		Pool: w.Pool, Q: w.queries, SubjectKey: []byte("experiment-subject:" + cfg.JWTSecret), Consent: consent, Enabled: cfg.Features.Experiments,

@@ -70,7 +70,7 @@ If the traffic is real, raise the limits (OP-28).
 ## Too many requests at once
 
 Alerts: `InFlightSaturationWarning`, `InFlightSaturationCritical`. The API serves
-`HTTP_MAX_INFLIGHT` (400) requests at once; more have to wait. Of one address only `HTTP_MAX_PER_ADDRESS` (8)
+`HTTP_MAX_INFLIGHT` (400) requests at once; more have to wait. Of one address only `HTTP_MAX_PER_ADDRESS` (4)
 run at once, so if everything is slow at little load, `TRUSTED_PROXIES` may be wrong (OP-10).
 
 - Usually something is slow and requests pile up: go on as for

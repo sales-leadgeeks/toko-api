@@ -229,7 +229,7 @@ func Link(baseURL, path, token string) string {
 
 const maxPlainName = 60
 
-var looksLikeAddress = regexp.MustCompile(`[/@]|\.\S`)
+var looksLikeAddress = regexp.MustCompile(`[/@]|[.。．｡]\S`)
 
 // plainName drops names of people and stores that mail programs would turn into a link.
 // Anybody can register somebody else's address, so a name must not carry an
@@ -242,7 +242,7 @@ func plainName(name string) string {
 	return name
 }
 
-var link = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://\S*|\S*@\S*|(?:[a-z0-9-]+\.)+[a-z]{2,}\S*`)
+var link = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://\S*|\S*@\S*|(?:[\p{L}\p{M}\p{N}-]+[.。．｡])+\p{L}[\p{L}\p{M}-]+\S*`)
 
 // WithoutLinks takes out of a text what mail programs would turn into a link. It is for
 // texts that anybody can have sent to somebody else, such as an address of a delivery.

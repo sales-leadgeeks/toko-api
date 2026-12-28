@@ -49,6 +49,8 @@ type limits struct {
 	// Mail to addresses nobody has confirmed, all together: a flood of it must not use up
 	// the mail account, which also sends the mail about orders.
 	strangerMail ratelimit.Handler
+	// Searches of one visitor that are remembered. They are added up for suggestions.
+	searches ratelimit.Handler
 }
 
 func chain(first, second middleware) middleware {
@@ -151,6 +153,7 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 		accountMail:       limit("RATE_LIMIT_ACCOUNT_MAIL", 5, 3600, nil),
 		newsletterAddress: limit("RATE_LIMIT_NEWSLETTER_ADDRESS", 5, 3600, nil),
 		strangerMail:      limit("RATE_LIMIT_STRANGER_MAIL", 500, 3600, nil),
+		searches:          limit("RATE_LIMIT_SEARCH_EVENT", 200, 86400, nil),
 	}
 }
 

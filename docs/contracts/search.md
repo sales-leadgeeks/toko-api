@@ -9,7 +9,7 @@ The product search itself is `GET /api/v1/products?q=...` ([catalog.md](catalog.
 | Endpoint | Access | Answer |
 |---|---|---|
 | `GET /api/v1/search/suggestions?q=sep&limit=10` | public | popular queries, then categories, brands and products that match |
-| `GET /api/v1/search/trending?limit=10` | public | the queries most visitors made in the last 30 days |
+| `GET /api/v1/search/trending?limit=10` | public | the queries most visitors made in the last 30 days, up to a minute old |
 | `GET /api/v1/search/recent?limit=10` | customer | the customer's own latest queries |
 | `DELETE /api/v1/search/recent` | customer | `204`, forgets them |
 
@@ -33,8 +33,9 @@ POST /api/v1/search/events
 
 The storefront sends it once per search a visitor makes, with the token when the visitor is signed in. The text is compared in lower case with single spaces; a text shorter than 2 or longer than 100 characters is ignored.
 
+- Only the first 200 searches of a visitor in a day are remembered (`RATE_LIMIT_SEARCH_EVENT`); the answer to more is `204`, too.
 - With a token, the query joins the customer's recent queries (kept for 180 days, exported and deleted with the account).
-- A query that matches at least one product counts towards suggestions and trending. That of a signed-in customer counts only with the consent in the [privacy preferences](privacy.md#preferences). It is shown only after 3 different visitors made it. Visitors are told apart by a keyed hash that is deleted after 30 days.
+- A query that matches at least one product counts towards suggestions and trending, with its letters and digits only (`t-shirt` as `t shirt`). That of a signed-in customer counts only with the consent in the [privacy preferences](privacy.md#preferences). It is shown only after 3 different visitors made it. Visitors are told apart by a keyed hash that is deleted after 30 days.
 
 ## 3. Saved searches
 

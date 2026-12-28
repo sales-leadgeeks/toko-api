@@ -36,7 +36,8 @@ type Config struct {
 	DBConnMaxLifetime        time.Duration
 	DBStatementCacheCapacity int
 	HTTPMaxInFlight          int
-	// HTTPMaxPerAddress is how many requests of one address run at once; 0 is no limit.
+	// HTTPMaxPerAddress is how many requests of one address run at once; 0 is no limit. It is
+	// below DBMaxOpenConns, so that one address never has all connections.
 	HTTPMaxPerAddress     int
 	HTTPReadHeaderTimeout time.Duration // HTTP_READ_HEADER_TIMEOUT_SEC, default 10
 	HTTPReadTimeout       time.Duration // HTTP_READ_TIMEOUT_SEC, default 60
@@ -257,7 +258,7 @@ func Load() (*Config, error) {
 		DBConnMaxLifetime:        time.Duration(parsePositiveIntAllowZero(k.String("DB_CONN_MAX_LIFETIME_MIN"), 30)) * time.Minute,
 		DBStatementCacheCapacity: parsePositiveIntAllowZero(k.String("DB_STATEMENT_CACHE_CAPACITY"), 256),
 		HTTPMaxInFlight:          parsePositiveIntAllowZero(k.String("HTTP_MAX_INFLIGHT"), 400),
-		HTTPMaxPerAddress:        parsePositiveIntAllowZero(k.String("HTTP_MAX_PER_ADDRESS"), 8),
+		HTTPMaxPerAddress:        parsePositiveIntAllowZero(k.String("HTTP_MAX_PER_ADDRESS"), 4),
 		HTTPReadHeaderTimeout:    time.Duration(parsePositiveIntAllowZero(k.String("HTTP_READ_HEADER_TIMEOUT_SEC"), 10)) * time.Second,
 		HTTPReadTimeout:          time.Duration(parsePositiveIntAllowZero(k.String("HTTP_READ_TIMEOUT_SEC"), 60)) * time.Second,
 		HTTPWriteTimeout:         time.Duration(parsePositiveIntAllowZero(k.String("HTTP_WRITE_TIMEOUT_SEC"), 90)) * time.Second,

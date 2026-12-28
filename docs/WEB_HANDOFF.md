@@ -1416,7 +1416,7 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
   names the sections that were cut because they are longer than 20,000 entries or 5 MB; it is empty for
   everybody who only shops.
 - `POST /products/{id}/reviews` answers `429` after 60 reviews, questions and support messages in an hour.
-- Of one address, 8 requests run at once; the next 100 wait. The server of the storefront does not, once it
+- Of one address, 4 requests run at once; the next 100 wait. The server of the storefront does not, once it
   is in `RATE_LIMIT_EXEMPT_ADDRESSES` (OP-28).
 - Without `page`, the support tickets are the last 1000. The favorites are the last 1000, the sessions the
   last 100.

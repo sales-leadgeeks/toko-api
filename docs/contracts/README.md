@@ -212,7 +212,7 @@ The lists of support tickets and the staff lists of customers and inventory answ
 | Experiment exposures, per user or address | 60 in 60 s | `RATE_LIMIT_EXPOSURE` |
 | Callbacks of payment providers and couriers, per address | 3000 in 60 s | `RATE_LIMIT_CALLBACK` |
 
-Of one address, 8 requests run at once (`HTTP_MAX_PER_ADDRESS`). The next 100 wait for their turn, for up to 30
+Of one address, 4 requests run at once (`HTTP_MAX_PER_ADDRESS`). The next 100 wait for their turn, for up to 30
 seconds; the answer to more is `429 RATE_LIMIT_EXCEEDED`, too.
 
 These are the defaults. `<setting>_MAX` and `<setting>_WINDOW_SEC` change them. Every request except the callbacks counts

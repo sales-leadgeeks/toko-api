@@ -220,7 +220,8 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 - 2026-12-27: Requests that are expensive have limits of their own: 100 lines in a cart, 20 orders of a
   customer in a day, five data exports in an hour and one at a time. One account could otherwise keep all
   database connections busy.
-- 2026-12-28: Of one address, eight requests run at once and the others wait (`HTTP_MAX_PER_ADDRESS`). A limit
+- 2026-12-28: Of one address, four requests run at once and the others wait (`HTTP_MAX_PER_ADDRESS`), one
+  less than the API has database connections. A limit
   per minute does not help when the whole minute is sent at the same moment. Refusing instead of waiting
   would break pages that load many things at once.
 - 2026-12-28: An order whose payment the provider took back cannot be packed or shipped. Until then only a

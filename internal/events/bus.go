@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 
+	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/tenant"
 )
@@ -204,10 +205,7 @@ func (b *Bus) Dispatch(ctx context.Context, ev dbgen.DomainEvent) error {
 		}
 	}
 	if joined != nil {
-		msg := joined.Error()
-		if len(msg) > maxDispatchErrorLen {
-			msg = msg[:maxDispatchErrorLen]
-		}
+		msg := common.ErrorText(joined, maxDispatchErrorLen)
 		if recErr := b.Store.RecordDomainEventDispatchFailure(ctx, dbgen.RecordDomainEventDispatchFailureParams{
 			ID:                ev.ID,
 			LastDispatchError: pgtype.Text{String: msg, Valid: true},

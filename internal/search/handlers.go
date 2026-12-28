@@ -21,6 +21,8 @@ const (
 
 type Handler struct {
 	Svc *Service
+	// Limit counts a search of the visitor. Above the limit searches are not remembered.
+	Limit func(*http.Request) bool
 }
 
 // MountPublic registers the routes anyone can call. auth reads a token when there
@@ -90,7 +92,7 @@ func (h *Handler) record(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		err = common.ErrMissingTenant()
 	}
-	if err == nil {
+	if err == nil && (h.Limit == nil || h.Limit(r)) {
 		user, signedIn := common.UserUUID(r)
 		visitor := ratelimit.AddressKey(common.ClientIP(r))
 		if common.TokenRejected(r.Context()) {

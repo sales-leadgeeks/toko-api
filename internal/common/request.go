@@ -52,6 +52,12 @@ func Truncate(s string, most int) string {
 	return s
 }
 
+// ErrorText is the message of err for a column of the database: at most most characters, and
+// nothing that Postgres refuses. It may repeat what another server answered.
+func ErrorText(err error, most int) string {
+	return Truncate(strings.ReplaceAll(strings.ToValidUTF8(err.Error(), "?"), "\x00", ""), most)
+}
+
 // MaxStock is the most pieces staff can enter for a variant. Sums and the pieces that come
 // back from orders have to fit as well.
 const MaxStock = 1_000_000_000

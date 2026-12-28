@@ -3,6 +3,7 @@ package search
 import (
 	"encoding/json"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/noah-isme/backend-toko/internal/common"
@@ -61,6 +62,15 @@ func normaliseQuery(query string) string {
 		return ""
 	}
 	return q
+}
+
+// wordsOf leaves only the letters and digits of a normalised query. Popular queries are
+// shown to everybody, and the text search ignores more than it seems to: tags, entities and
+// punctuation could carry a message.
+func wordsOf(query string) string {
+	return normaliseQuery(strings.Join(strings.FieldsFunc(query, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r)
+	}), " "))
 }
 
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)

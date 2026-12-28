@@ -339,3 +339,19 @@ func TestStoreMailCarriesNoAdvertisement(t *testing.T) {
 		require.NotContains(t, msg.Text+msg.HTML, "halo@shop.example")
 	}
 }
+
+func TestWithoutLinks(t *testing.T) {
+	for text, want := range map[string]string{
+		"Jl. Merdeka 1, Blok A.2":           "Jl. Merdeka 1, Blok A.2",
+		"harga 1.500.000 kurang 2.5 kg":     "harga 1.500.000 kurang 2.5 kg",
+		"klik https://evil.example/a ya":    "klik ya",
+		"klik evil.com/x ya":                "klik ya",
+		"klik тест.com/abc ya":              "klik ya",
+		"klik tokoку.com ya":                "klik ya",
+		"klik www.例え.jp/a ya":               "klik ya",
+		"klik hadiah。com ya":                "klik ya",
+		"tulis ke penipu@evil.example saja": "tulis ke saja",
+	} {
+		require.Equal(t, want, WithoutLinks(text), text)
+	}
+}
