@@ -115,7 +115,7 @@ func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request)
 			Amount:        row.Amount,
 			OrderStatus:   strings.ToLower(string(row.OrderStatus)),
 			PaidAt:        timestamp(row.PaidAt).UTC().Format(timeLayout),
-			Reversed:      slices.Contains(reversed, row.ID),
+			Reversed:      slices.ContainsFunc(reversed, func(r dbgen.ListReversedPaymentsRow) bool { return r.PaymentID == row.ID }),
 			CustomerEmail: nullableString(row.Email),
 		})
 	}

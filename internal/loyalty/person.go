@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 )
 
@@ -31,7 +32,7 @@ func (a *account) person(ctx context.Context, tenantID, userID pgtype.UUID) (per
 	if err != nil {
 		return out, fmt.Errorf("load customer: %w", err)
 	}
-	out.email = normaliseEmail(user.Email)
+	out.email = common.Inbox(user.Email)
 	used, err := a.q.ListUsedAddresses(ctx, dbgen.ListUsedAddressesParams{UserID: userID, TenantID: tenantID})
 	if err != nil {
 		return out, fmt.Errorf("load addresses: %w", err)
@@ -67,22 +68,6 @@ func overlap(a, b map[string]bool) bool {
 		}
 	}
 	return false
-}
-
-// normaliseEmail returns the mailbox an address delivers to: the part after a plus
-// is a tag, and Gmail ignores dots.
-func normaliseEmail(raw string) string {
-	local, domain, _ := strings.Cut(strings.ToLower(strings.TrimSpace(raw)), "@")
-	if name, _, tagged := strings.Cut(local, "+"); tagged && name != "" {
-		local = name
-	}
-	if domain == "googlemail.com" {
-		domain = "gmail.com"
-	}
-	if domain == "gmail.com" {
-		local = strings.ReplaceAll(local, ".", "")
-	}
-	return local + "@" + domain
 }
 
 // normalisePhone returns the digits of a number without the country code, so that

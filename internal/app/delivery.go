@@ -125,15 +125,17 @@ func (d *Delivery) EmailWorker(cfg *config.Config, queries *dbgen.Queries, home 
 // mayMail limits the mail about orders and alerts to addresses that nobody has confirmed, all
 // together: with many accounts somebody could have it sent to strangers, and the mail
 // provider would block the shop.
-func mayMail(queries *dbgen.Queries, client *redis.Client) func(context.Context, string) (bool, error) {
+func mayMail(queries *dbgen.Queries, client *redis.Client) func(context.Context, string) (bool, func(), error) {
 	limiter := ratelimit.Limiter{Client: client, Prefix: env("RATE_LIMIT_REDIS_PREFIX", "rl:")}
 	window, most := time.Duration(envInt("RATE_LIMIT_UNCONFIRMED_MAIL_WINDOW_SEC", 3600))*time.Second, envInt("RATE_LIMIT_UNCONFIRMED_MAIL_MAX", 1000)
-	return func(ctx context.Context, to string) (bool, error) {
+	const key = "unconfirmed-mail"
+	return func(ctx context.Context, to string) (bool, func(), error) {
 		confirmed, err := queries.IsAddressConfirmed(ctx, to)
 		if err != nil || confirmed {
-			return confirmed, err
+			return confirmed, func() {}, err
 		}
-		allowed, _, _, err := limiter.Allow(ctx, "unconfirmed-mail", window, most)
-		return allowed || err != nil, nil // without Redis nothing is limited
+		// Counted after it was sent: one that is tried again counts once.
+		n, err := limiter.Count(ctx, key, window)
+		return err != nil || most <= 0 || n < int64(most), func() { _, _, _, _ = limiter.Allow(ctx, key, window, most) }, nil // without Redis nothing is limited
 	}
 }

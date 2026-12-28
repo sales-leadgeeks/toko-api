@@ -9,9 +9,16 @@ RETURNING id;
 -- name: ListSupportTickets :many
 -- unread counts the messages of the other side after the last sign that this side
 -- read the ticket: it said so, or it wrote.
+WITH page AS (
+  SELECT * FROM support_tickets x
+  WHERE x.tenant_id = sqlc.arg(tenant_id) AND (sqlc.arg(is_staff)::boolean OR x.user_id = sqlc.arg(user_id))
+    AND (sqlc.narg(status)::text IS NULL OR x.status = sqlc.narg(status)::text)
+  ORDER BY x.updated_at DESC, x.id
+  LIMIT sqlc.narg(limit_value)::int OFFSET sqlc.arg(offset_value)::int
+)
 SELECT t.id, t.subject, t.status, t.priority, t.order_id, t.created_at, t.updated_at,
        m.last_message_at::timestamptz AS last_message_at, m.unread
-FROM support_tickets t
+FROM page t
 CROSS JOIN LATERAL (
   SELECT max(x.created_at) AS last_message_at,
          count(*) FILTER (WHERE (x.author_id = t.user_id) = sqlc.arg(is_staff)::boolean AND x.created_at > GREATEST(
@@ -21,10 +28,7 @@ CROSS JOIN LATERAL (
            '-infinity'::timestamptz)) AS unread
   FROM support_messages x WHERE x.ticket_id = t.id
 ) m
-WHERE t.tenant_id = sqlc.arg(tenant_id) AND (sqlc.arg(is_staff)::boolean OR t.user_id = sqlc.arg(user_id))
-  AND (sqlc.narg(status)::text IS NULL OR t.status = sqlc.narg(status)::text)
-ORDER BY t.updated_at DESC, t.id
-LIMIT sqlc.narg(limit_value)::int OFFSET sqlc.arg(offset_value)::int;
+ORDER BY t.updated_at DESC, t.id;
 
 -- name: CountSupportTickets :one
 SELECT COUNT(*) FROM support_tickets t

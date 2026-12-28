@@ -23,8 +23,8 @@ RETURNING id;
 SELECT DISTINCT p.order_id FROM payments p
 JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'
 JOIN payment_events back ON back.payment_id = p.id
-  AND (back.status = 'FAILED' OR back.status = 'REFUNDED' AND back.payload->>'event' IS DISTINCT FROM 'admin.mark_refunded'
-       AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.order_id = p.order_id))
+  AND (back.status = 'FAILED' OR back.status = 'REFUNDED' AND back.payload->>'transaction_status' = 'refund'
+       AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.order_id = p.order_id AND r.status <> 'FAILED'))
   AND (back.created_at > paid.created_at
        OR back.payload->>'transaction_status' IN ('cancel', 'chargeback', 'refund') AND back.payload->>'transaction_id' = paid.payload->>'transaction_id')
 WHERE p.order_id = ANY(sqlc.arg(ids)::uuid[]) AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
@@ -54,19 +54,22 @@ SELECT (EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status = 'R
 -- came before the one that said paid.
 -- A refund that somebody made in the provider's dashboard counts as well. One made here has a
 -- row in refunds before the provider hears of it.
-SELECT DISTINCT paid.payment_id
+-- only_refunded tells that nothing else than such a refund happened.
+SELECT paid.payment_id, bool_and(back.status = 'REFUNDED')::boolean AS only_refunded
 FROM payment_events paid
 JOIN payment_events back ON back.payment_id = paid.payment_id
-  AND (back.status = 'FAILED' OR back.status = 'REFUNDED' AND back.payload->>'event' IS DISTINCT FROM 'admin.mark_refunded'
-       AND NOT EXISTS (SELECT 1 FROM payments p JOIN refunds r ON r.order_id = p.order_id WHERE p.id = paid.payment_id))
+  AND (back.status = 'FAILED' OR back.status = 'REFUNDED' AND back.payload->>'transaction_status' = 'refund'
+       AND NOT EXISTS (SELECT 1 FROM payments p JOIN refunds r ON r.order_id = p.order_id AND r.status <> 'FAILED' WHERE p.id = paid.payment_id))
   AND (back.created_at > paid.created_at
        OR back.payload->>'transaction_status' IN ('cancel', 'chargeback', 'refund') AND back.payload->>'transaction_id' = paid.payload->>'transaction_id')
 WHERE paid.payment_id = ANY(sqlc.arg(ids)::uuid[]) AND paid.status = 'PAID'
   AND NOT EXISTS (SELECT 1 FROM payment_events known WHERE known.payment_id = paid.payment_id AND known.status = 'PAID'
-                  AND known.payload->>'transaction_id' <> back.payload->>'transaction_id');
+                  AND known.payload->>'transaction_id' <> back.payload->>'transaction_id')
+GROUP BY paid.payment_id;
 
 -- name: HasChargeback :one
 SELECT EXISTS (SELECT 1 FROM payment_events WHERE payment_id = $1 AND payload->>'transaction_status' = 'chargeback');
 
 -- name: HasRefunds :one
-SELECT EXISTS (SELECT 1 FROM refunds WHERE order_id = $1);
+-- One that the provider refused moved no money, and is why staff go to its dashboard.
+SELECT EXISTS (SELECT 1 FROM refunds WHERE order_id = $1 AND status <> 'FAILED');

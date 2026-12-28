@@ -55,6 +55,22 @@ func Truncate(s string, most int) string {
 // OrderNumber is the number of an order as a customer typed it.
 func OrderNumber(typed string) string { return strings.ToUpper(strings.TrimSpace(typed)) }
 
+// Inbox returns the mailbox an address delivers to: the part after a plus is a tag, and
+// Gmail ignores dots.
+func Inbox(email string) string {
+	local, domain, _ := strings.Cut(strings.ToLower(strings.TrimSpace(email)), "@")
+	if name, _, tagged := strings.Cut(local, "+"); tagged && name != "" {
+		local = name
+	}
+	if domain == "googlemail.com" {
+		domain = "gmail.com"
+	}
+	if domain == "gmail.com" {
+		local = strings.ReplaceAll(local, ".", "")
+	}
+	return local + "@" + domain
+}
+
 // ErrorText is the message of err for a column of the database: at most most characters, and
 // nothing that Postgres refuses. It may repeat what another server answered.
 func ErrorText(err error, most int) string {

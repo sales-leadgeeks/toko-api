@@ -378,15 +378,53 @@ func TestMailToUnconfirmedAddressesIsLimited(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = client.Close() }()
 	may := mayMail(c.db.Q, client)
-	for i, want := range []bool{true, true, false} {
-		ok, err := may(t.Context(), fmt.Sprintf("stranger%d-%s@example.com", i, c.run))
+	for i, want := range []bool{true, true, true, false} {
+		ok, sent, err := may(t.Context(), fmt.Sprintf("stranger%d-%s@example.com", i, c.run))
 		require.NoError(t, err)
 		require.Equal(t, want, ok, i)
+		if i > 0 { // the first one could not be sent and is tried again
+			sent()
+		}
 	}
 	c.exec(`UPDATE users SET email_verified_at = now() WHERE id = $1`, c.customer.id)
-	ok, err := may(t.Context(), strings.ToUpper(c.customer.email))
+	ok, _, err := may(t.Context(), strings.ToUpper(c.customer.email))
 	require.NoError(t, err)
 	require.True(t, ok, "a confirmed address")
+}
+
+// One address can have many accounts, each with limits of its own.
+func TestAccountsOfOneAddressShareSomeLimits(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_COURIER_ADDRESS_MAX=1", "RATE_LIMIT_ORDER_ADDRESS_MAX=2", "RATE_LIMIT_PROOF_ADDRESS_MAX=1")
+	item := c.seedCatalog("sa")
+	for i, name := range []string{"first", "second", "third"} {
+		who := c.register(name)
+		c.exec(`UPDATE product_variants SET weight_gram = $2 WHERE id = $1`, item.variant, 5000+i)
+		cart := c.call(request{op: "POST /api/v1/carts/merge", as: who, want: 200, body: obj{"cartId": c.cart(item)}}).str("data.cartId")
+		quote := request{op: "POST /api/v1/carts/{id}/quote/shipping", path: []string{cart}, as: who, want: 200, body: obj{"destination": "Bandung", "courier": "jne"}}
+		order := request{op: "POST /api/v1/checkout", as: who, want: 400, body: obj{"cartId": cart, "shippingAddressId": cart, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}}
+		if i > 0 {
+			quote.want = 429
+		}
+		if i > 1 {
+			order.want = 429
+		}
+		c.call(quote)
+		c.call(order)
+	}
+}
+
+func TestMailToOneInboxIsLimitedWithTags(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_ACCOUNT_MAIL_MAX=1")
+	for i := range 3 {
+		address := fmt.Sprintf("victim%s+%d@example.com", c.run, i)
+		c.from("198.51.100.77", http.MethodPost, "/api/v1/auth/register", fmt.Sprintf(`{"name":"V","email":%q,"password":"long-enough-1"}`, address), "X-Tenant-ID", c.tenant)
+		arrived := func() bool { return c.mail.take(address, "/verify-email") != "" }
+		if i == 0 {
+			require.Eventually(t, arrived, 5*time.Second, 5*time.Millisecond)
+		} else {
+			require.Never(t, arrived, 200*time.Millisecond, 20*time.Millisecond)
+		}
+	}
 }
 
 func TestReviewsAreLimited(t *testing.T) {

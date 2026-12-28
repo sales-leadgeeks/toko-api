@@ -38,6 +38,9 @@ type limits struct {
 	writing     middleware // support messages, reviews and product questions of one customer
 	export      middleware // of everything stored about a customer
 	quote       middleware // shipping quotes, and what they may ask the courier service
+	// One address can have many accounts, each with limits of its own.
+	orders middleware // checkouts
+	proofs middleware // transfer proofs
 
 	// Guessing one account's password from many addresses. More than one address may
 	// try, so that nobody can lock an account from a single one.
@@ -58,14 +61,22 @@ func chain(first, second middleware) middleware {
 }
 
 // askCourier limits the calls to the courier service, which counts them, for one customer or
-// address and for all guests together. Quotes from the cache are free.
-func askCourier(each, guests ratelimit.Handler) middleware {
+// guest, for all of one address, and for all guests together. Quotes from the cache are free.
+func askCourier(each, addresses, guests ratelimit.Handler, own func(*http.Request) bool) middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := shipping.WithAsker(r.Context(), func() error {
 				from := customerOrAddress(r)
-				if err := each.Try(w, r, "courier:"+from); err != nil || strings.HasPrefix(from, "user:") {
+				if err := each.Try(w, r, "courier:"+from); err != nil {
 					return err
+				}
+				if !own(r) {
+					if err := addresses.Try(w, r, "courier-address:"+address(r)); err != nil {
+						return err
+					}
+				}
+				if strings.HasPrefix(from, "user:") {
+					return nil
 				}
 				return guests.Try(w, r, "courier-guests")
 			})
@@ -101,6 +112,14 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 	known := func(r *http.Request) bool {
 		from, err := netip.ParseAddr(common.ClientIP(r))
 		return err == nil && slices.ContainsFunc(exempt, func(p netip.Prefix) bool { return p.Contains(from.Unmap()) })
+	}
+	ofAddress := func(what string) func(*http.Request) string {
+		return func(r *http.Request) string {
+			if known(r) {
+				return ""
+			}
+			return what + "-address:" + address(r)
+		}
 	}
 	return limits{
 		own: known,
@@ -143,7 +162,7 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 		productView: limit("RATE_LIMIT_PRODUCT_VIEW", 60, 60, func(r *http.Request) string { return "product-view:" + customerOrAddress(r) }).Middleware,
 		quote: chain(
 			limit("RATE_LIMIT_SHIPPING_QUOTE", 30, 60, func(r *http.Request) string { return "shipping-quote:" + customerOrAddress(r) }).Middleware,
-			askCourier(limit("RATE_LIMIT_COURIER", 200, 86400, nil), limit("RATE_LIMIT_COURIER_GUESTS", 600, 3600, nil)),
+			askCourier(limit("RATE_LIMIT_COURIER", 200, 86400, nil), limit("RATE_LIMIT_COURIER_ADDRESS", 600, 86400, nil), limit("RATE_LIMIT_COURIER_GUESTS", 600, 3600, nil), known),
 		),
 		export:   limit("RATE_LIMIT_DATA_EXPORT", 5, 3600, func(r *http.Request) string { return "data-export:" + customerOrAddress(r) }).Middleware,
 		writing:  limit("RATE_LIMIT_WRITING", 60, 3600, func(r *http.Request) string { return "writing:" + customerOrAddress(r) }).Middleware,
@@ -153,6 +172,8 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 		accountMail:       limit("RATE_LIMIT_ACCOUNT_MAIL", 5, 3600, nil),
 		newsletterAddress: limit("RATE_LIMIT_NEWSLETTER_ADDRESS", 5, 3600, nil),
 		strangerMail:      limit("RATE_LIMIT_STRANGER_MAIL", 500, 3600, nil),
+		orders:            limit("RATE_LIMIT_ORDER_ADDRESS", 400, 86400, ofAddress("orders")).Middleware,
+		proofs:            limit("RATE_LIMIT_PROOF_ADDRESS", 100, 86400, ofAddress("proofs")).Middleware,
 		searches:          limit("RATE_LIMIT_SEARCH_EVENT", 200, 86400, nil),
 	}
 }

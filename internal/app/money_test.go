@@ -429,6 +429,7 @@ func TestAPaymentTakenBackBeforeItWasTold(t *testing.T) {
 		}
 		owed := c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200})
 		require.Equal(t, []any{order, true}, []any{owed.at("data.0.orderId"), owed.at("data.0.reversed")}, "after %q", earlier)
+		require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2`, c.owner.id, order))
 	}
 }
 
@@ -494,6 +495,33 @@ func TestARefundInTheDashboardOfTheProvider(t *testing.T) {
 	owed := c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200})
 	require.Equal(t, []any{order, true}, []any{owed.at("data.0.orderId"), owed.at("data.0.reversed")})
 	require.Equal(t, "REFUNDED", c.call(request{op: "GET /api/v1/payments/{orderId}/status", path: []string{order}, as: c.customer, want: 200}).str("data.status"))
+
+	// Staff record a return that they refunded there. A chargeback after that is money lost twice.
+	order = c.order(item, c.address())
+	c.pay(order)
+	record := request{op: "POST /api/v1/admin/returns/{returnId}/refund", path: []string{c.approvedReturn(order)}, as: c.owner, want: 409}
+	send(order, "refund")
+	require.Contains(t, c.call(record).str("error.message"), "record it with method manual")
+	record.want, record.body = 200, obj{"method": "manual"}
+	c.call(record)
+	require.Equal(t, "PAID REFUNDED", c.status(order))
+	require.NotContains(t, told(order), "dua kali")
+
+	order = c.order(item, c.address())
+	c.pay(order)
+	send(order, "refund")
+	send(order, "chargeback")
+	require.Contains(t, told(order), "membayar dua kali")
+
+	// The provider refused a refund from here, so staff went to its dashboard.
+	order = c.order(item, c.address())
+	c.pay(order)
+	c.exec(`INSERT INTO refunds(tenant_id, return_id, order_id, payment_id, provider, provider_ref, amount, reason, status)
+		SELECT $1, $2, $3, id, 'midtrans', '', 1000, 'x', 'FAILED' FROM payments WHERE order_id = $3`, c.tenant, c.approvedReturn(order), order)
+	send(order, "refund")
+	require.Contains(t, told(order), "Jangan transfer apa pun")
+	pack.path, pack.want, pack.body = []string{order}, 409, obj{"status": "PACKED"}
+	c.call(pack)
 
 	// A refund that was made here is known, and the provider tells of it, too.
 	order = c.order(item, c.address())

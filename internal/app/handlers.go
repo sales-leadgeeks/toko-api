@@ -16,6 +16,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/cart"
 	"github.com/noah-isme/backend-toko/internal/catalog"
 	"github.com/noah-isme/backend-toko/internal/checkout"
+	"github.com/noah-isme/backend-toko/internal/common"
 	"github.com/noah-isme/backend-toko/internal/experiments"
 	"github.com/noah-isme/backend-toko/internal/favorites"
 	"github.com/noah-isme/backend-toko/internal/invoice"
@@ -151,7 +152,7 @@ func (w *wiring) account(h *handlers) {
 			APIBaseURL:  cfg.APIPublicBaseURL,
 		},
 		AddressAttempts: func(rw http.ResponseWriter, r *http.Request, email string) bool {
-			if !w.limits.newsletterAddress.Allow(rw, r, "newsletter-address:"+ratelimit.EmailKey(email)) {
+			if !w.limits.newsletterAddress.Allow(rw, r, "newsletter-address:"+ratelimit.EmailKey(common.Inbox(email))) {
 				return false
 			}
 			if !w.limits.mayMailStranger(r) {

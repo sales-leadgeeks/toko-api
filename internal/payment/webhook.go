@@ -422,12 +422,16 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 				return res, fmt.Errorf("hold payment: %w", err)
 			}
 		}
+		before, err := q.ListReversedPayments(ctx, []pgtype.UUID{payment.ID})
+		if err != nil {
+			return res, fmt.Errorf("look for a reversal: %w", err)
+		}
 		// The payment and the order stay; the event tells staff what happened.
 		if err := q.InsertPaymentEvent(ctx, dbgen.InsertPaymentEventParams{PaymentID: payment.ID, Status: newStatus, Payload: result.ProviderPayload}); err != nil {
 			return res, fmt.Errorf("insert payment event: %w", err)
 		}
 		if res.reversed {
-			if err := notifyOfReversal(ctx, q, order, payment, origin.IsSecond); err != nil {
+			if err := notifyOfReversal(ctx, q, order, payment, origin.IsSecond, before); err != nil {
 				return res, err
 			}
 		}
@@ -452,6 +456,14 @@ func (h Webhook) applyCallback(ctx context.Context, providerKey string, orderID 
 	if res.paymentChanged {
 		switch newStatus {
 		case dbgen.PaymentStatusPAID:
+			// The callback about its end can have come first.
+			if ended, err := q.ListReversedPayments(ctx, []pgtype.UUID{payment.ID}); err != nil {
+				return res, fmt.Errorf("look for a reversal: %w", err)
+			} else if len(ended) > 0 {
+				if err := notifyOfReversal(ctx, q, order, payment, false, nil); err != nil {
+					return res, err
+				}
+			}
 			settled, slugs, notCommitted, err := h.settlePaid(ctx, q, order)
 			if err != nil {
 				return res, err
@@ -697,8 +709,17 @@ func (h Webhook) announce(ctx context.Context, providerLabel string, res settlem
 // payment back.
 const PaymentReversedType = "payment.reversed"
 
-func notifyOfReversal(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment, second bool) error {
-	return tellStaff(ctx, q, order, payment, "Pembayaran ditarik kembali", reversalText(order, second, "Penyedia pembayaran menarik kembali"))
+// notifyOfReversal tells staff that the provider took a payment back. before is what was
+// known of it.
+func notifyOfReversal(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment, second bool, before []dbgen.ListReversedPaymentsRow) error {
+	text := reversalText(order, second, "Penyedia pembayaran menarik kembali")
+	if len(before) > 0 {
+		if !before[0].OnlyRefunded {
+			return nil // told already
+		}
+		text = paidTwiceText(order.OrderNumber.String)
+	}
+	return tellStaff(ctx, q, order, payment, "Pembayaran ditarik kembali", text)
 }
 
 func tellStaff(ctx context.Context, q *dbgen.Queries, order dbgen.Order, payment dbgen.Payment, title, body string) error {

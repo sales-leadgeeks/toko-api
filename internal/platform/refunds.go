@@ -401,6 +401,11 @@ func (h *Handler) reserveRefund(ctx context.Context, tenantID, returnID pgtype.U
 	// tell whether it paid, and the return stays blocked until then.
 	if reversed, err := dbgen.New(tx).ListReversedPayments(ctx, []pgtype.UUID{att.paymentID}); err != nil {
 		return att, internalError(ctx, err, "failed to look for a reversal")
+	} else if len(reversed) > 0 && reversed[0].OnlyRefunded {
+		// Staff paid the customer in the provider's dashboard and record it here.
+		if input.Method != manualRefund {
+			return att, &apiError{status: 409, code: "PAYMENT_REVERSED", message: "this payment was refunded in the dashboard of the payment provider already; record it with method manual"}
+		}
 	} else if att.reversed = len(reversed) > 0; att.reversed && att.mode != refundModeRetrySameKey {
 		return att, &apiError{status: 409, code: "PAYMENT_REVERSED", message: "the payment provider took this payment back already, so the customer must not be paid; reject the return"}
 	}
@@ -664,7 +669,10 @@ func (h *Handler) finalizeRefund(r *http.Request, att refundAttempt) (refundOutc
 	}); err != nil {
 		return out, err
 	}
-	if att.reversed {
+	// Asked again: the provider can have taken the payment back while the gateway paid.
+	if reversed, err := dbgen.New(tx).ListReversedPayments(ctx, []pgtype.UUID{att.paymentID}); err != nil {
+		return out, fmt.Errorf("look for a reversal: %w", err)
+	} else if len(reversed) > 0 && !reversed[0].OnlyRefunded {
 		if err := payment.TellPaidTwice(ctx, dbgen.New(tx), att.orderID, att.paymentID); err != nil {
 			return out, err
 		}

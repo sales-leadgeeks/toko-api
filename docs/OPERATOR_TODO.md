@@ -87,7 +87,9 @@ The entries follow in the order of their numbers. Remove an entry when it is don
      expired sessions, what is in guest carts 90 days after they expired, and failed tasks older than
      `QUEUE_DLQ_RETENTION_DAYS` (90). A value of that variable in an old `.env` was ignored before and
      counts now.
-  5. Tell staff: cancelling a paid order now puts its goods back into stock. Until the release they do that
+  5. `grep PRICING_TAX_RATE_BPS /opt/toko-api/.env`: with `0` the running release charges 11 % all the same, and the
+     new one charges no tax. Remove the line if the tax is right as it is.
+  6. Tell staff: cancelling a paid order now puts its goods back into stock. Until the release they do that
      by hand; whoever goes on would count the goods twice.
 - **How:** open a pull request from the branch of the fork, wait for CI, and merge it at a quiet time.
 - **Verify:** the run "Deploy Production" is green and its log ends with `Released`.
@@ -559,6 +561,9 @@ The entries follow in the order of their numbers. Remove an entry when it is don
   without a token. At more than about 60 product pages a minute they come without title and
   description, because one guest address may send 120 requests a minute. `RATE_LIMIT_GLOBAL_MAX` (12000
   a minute by default) counts all guests together; an old, lower value refuses customers in a busy hour.
+  Three limits count all accounts of one address in a day (`RATE_LIMIT_ORDER_ADDRESS_MAX`, `RATE_LIMIT_PROOF_ADDRESS_MAX`,
+  `RATE_LIMIT_COURIER_ADDRESS_MAX`): raise them for the days of a big sale, since customers of a mobile network share
+  addresses, and check that the RajaOngkir plan allows more calls a day than 600.
 - **How:** when the storefront's server calls the API over the internet, set
   `RATE_LIMIT_EXEMPT_ADDRESSES=<its addresses>`, separated by commas. Only addresses that you alone use: whoever
   shares one has no limit as a guest. Do not raise the limits per address for everybody instead; they keep a

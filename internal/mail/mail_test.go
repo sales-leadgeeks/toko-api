@@ -353,6 +353,7 @@ func TestWithoutLinks(t *testing.T) {
 		"klik тест.com/abc ya":              "klik тест. com/abc ya",
 		"klik www.例え.jp/a ya":               "klik www. 例え. jp/a ya",
 		"klik hadiah。com ya":                "klik hadiah。 com ya",
+		"klik hadiah.\u00adcom ya":          "klik hadiah. com ya",
 		"tulis ke penipu@evil.example saja": "tulis ke saja",
 	} {
 		require.Equal(t, want, WithoutLinks(text), text)

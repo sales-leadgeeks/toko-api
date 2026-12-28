@@ -175,9 +175,16 @@ func (q *Queries) ListSupportMessages(ctx context.Context, arg ListSupportMessag
 }
 
 const listSupportTickets = `-- name: ListSupportTickets :many
+WITH page AS (
+  SELECT id, tenant_id, user_id, order_id, subject, status, priority, created_at, updated_at, customer_read_at, staff_read_at FROM support_tickets x
+  WHERE x.tenant_id = $2 AND ($1::boolean OR x.user_id = $3)
+    AND ($4::text IS NULL OR x.status = $4::text)
+  ORDER BY x.updated_at DESC, x.id
+  LIMIT $6::int OFFSET $5::int
+)
 SELECT t.id, t.subject, t.status, t.priority, t.order_id, t.created_at, t.updated_at,
        m.last_message_at::timestamptz AS last_message_at, m.unread
-FROM support_tickets t
+FROM page t
 CROSS JOIN LATERAL (
   SELECT max(x.created_at) AS last_message_at,
          count(*) FILTER (WHERE (x.author_id = t.user_id) = $1::boolean AND x.created_at > GREATEST(
@@ -187,10 +194,7 @@ CROSS JOIN LATERAL (
            '-infinity'::timestamptz)) AS unread
   FROM support_messages x WHERE x.ticket_id = t.id
 ) m
-WHERE t.tenant_id = $2 AND ($1::boolean OR t.user_id = $3)
-  AND ($4::text IS NULL OR t.status = $4::text)
 ORDER BY t.updated_at DESC, t.id
-LIMIT $6::int OFFSET $5::int
 `
 
 type ListSupportTicketsParams struct {

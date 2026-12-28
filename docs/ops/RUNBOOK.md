@@ -253,6 +253,9 @@ returned. The older release cannot refund such a payment at Midtrans either: ref
 `POST /api/v1/admin/payments/{id}/mark-refunded` records that only for an expired or cancelled order; leave a return open
 until the newer release is back, which can record it (`{"method": "manual"}`). Order numbers go on in the older, lower range of the day.
 It does not put the goods of a cancelled paid order back into stock: staff do that by hand again.
+`PRICING_TAX_RATE_BPS=0` is 11 % there: the older release does not accept 0. With `QUANTITY_PRICING_ENABLED=true` it keeps the
+price for many pieces when a shopper takes fewer: give the lines their normal price right after the rollback, sales excepted:
+`UPDATE cart_items i SET unit_price = v.price, subtotal = v.price * i.qty FROM product_variants v WHERE v.id = i.variant_id AND i.campaign_id IS NULL AND i.unit_price < v.price;`
 With `VOUCHER_RESERVE_AT_CHECKOUT=true` switch that off first, and go back only when
 `SELECT count(*) FROM voucher_usages WHERE status = 'RESERVED'` is 0: the older release never gives such a use back.
 
@@ -434,7 +437,8 @@ is recorded at once; the worker job `refunds` asks the provider every hour (`JOB
   counting the order as sold: keep it in your books. If the provider pays after all, for example after a dispute, the
   customer orders again and staff confirm the payment of the new order. When "pembayaran kedua" was taken back, the order is still paid.
 - **Refunded in the provider's dashboard** instead of here: a full refund is like a payment that was taken back. A part is only
-  announced: orders and reports here do not know of it. Refund here whenever a return exists.
+  announced: orders and reports here do not know of it. When a return exists, record the refund on it with
+  `{"method": "manual"}`; then orders, reports and points are right.
 - **A part taken back, or a chargeback after a refund:** staff are told, and the order does not change. Dispute it in the
   provider's dashboard; the loss is not recorded here.
 

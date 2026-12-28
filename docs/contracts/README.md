@@ -209,6 +209,9 @@ the last 1000. With one of them they use a default of 50, a maximum of 200, and 
 | Those of them that the courier service has to answer, per user or address | 200 in 86400 s | `RATE_LIMIT_COURIER` |
 | The same for all guests together | 600 in 3600 s | `RATE_LIMIT_COURIER_GUESTS` |
 | Searches of one visitor that are remembered; the answer to more is the same | 200 in 86400 s | `RATE_LIMIT_SEARCH_EVENT` |
+| Checkouts from one address, over all accounts | 400 in 86400 s | `RATE_LIMIT_ORDER_ADDRESS` |
+| Transfer proofs from one address, over all accounts | 100 in 86400 s | `RATE_LIMIT_PROOF_ADDRESS` |
+| Calls to the courier service from one address, over all accounts | 600 in 86400 s | `RATE_LIMIT_COURIER_ADDRESS` |
 | Data export, per user | 5 in 3600 s | `RATE_LIMIT_DATA_EXPORT` |
 | Product views, per user or address | 60 in 60 s | `RATE_LIMIT_PRODUCT_VIEW` |
 | Experiment exposures, per user or address | 60 in 60 s | `RATE_LIMIT_EXPOSURE` |

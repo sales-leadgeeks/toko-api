@@ -356,7 +356,7 @@ const StatusRefundPending = "REFUND_PENDING"
 type statusQueries interface {
 	GetCurrentPaymentByOrder(ctx context.Context, orderID pgtype.UUID) (dbgen.Payment, error)
 	GetOrderByID(ctx context.Context, id pgtype.UUID) (dbgen.Order, error)
-	ListReversedPayments(ctx context.Context, ids []pgtype.UUID) ([]pgtype.UUID, error)
+	ListReversedPayments(ctx context.Context, ids []pgtype.UUID) ([]dbgen.ListReversedPaymentsRow, error)
 }
 
 var _ statusQueries = (*dbgen.Queries)(nil)

@@ -1389,7 +1389,8 @@ open; until it knows the new key it opens the list.
 
 Each payment of `GET /admin/payments/refund-needed` has `reversed`. `true` means that the provider took the
 money back already: say "do not pay the customer" instead of "refund by hand", and offer `mark-refunded` only.
-The refund of a return of such an order answers `409 PAYMENT_REVERSED`; offer to reject the return.
+The refund of a return of such an order answers `409 PAYMENT_REVERSED`; show its message, and offer to reject the
+return or, after a refund in the provider's dashboard, to record it (`{"method": "manual"}`).
 
 The conversion report has `expiredOrders`: orders that were never paid in time. They
 used to be missing; `cancelledOrders` are the cancelled ones only.
@@ -1437,6 +1438,8 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
   which no answer has, so it never shows.
 - A customer can have 200 product alerts in a store (`409 LIMIT_REACHED` from `POST /alerts`), and gets at most ten
   alert mails in a week; the app shows all of them.
+- `POST /checkout` and `POST /payments/{orderId}/proof` answer `429` after 400 checkouts and 100 proofs from one
+  address in a day, over all its accounts.
 - A cart has at most 100 lines: `409 CART_FULL` from `POST /carts/{id}/items` and `/bundles`, and from the
   checkout for an older cart. `POST /checkout` answers `409 TOO_MANY_ORDERS` after 20 orders in 24 hours.
   **UI:** show both messages.

@@ -108,10 +108,10 @@ func TestReferralCodes(t *testing.T) {
 
 func TestOnePersonInManySpellings(t *testing.T) {
 	for _, email := range []string{"budi.s@gmail.com", "Budi.S+toko@Gmail.com", "bud.is@googlemail.com", " budis@gmail.com "} {
-		require.Equal(t, "budis@gmail.com", normaliseEmail(email))
+		require.Equal(t, "budis@gmail.com", common.Inbox(email))
 	}
-	require.Equal(t, "budi.s@example.com", normaliseEmail("budi.s+x@example.com"), "dots count elsewhere")
-	require.NotEqual(t, normaliseEmail("+a@example.com"), normaliseEmail("+b@example.com"))
+	require.Equal(t, "budi.s@example.com", common.Inbox("budi.s+x@example.com"), "dots count elsewhere")
+	require.NotEqual(t, common.Inbox("+a@example.com"), common.Inbox("+b@example.com"))
 
 	for _, phone := range []string{"081234567890", "+62 812-3456-7890", "62812 3456 7890", "0062 81234567890", "+62 (0) 812 3456 7890"} {
 		require.Equal(t, "81234567890", normalisePhone(phone))

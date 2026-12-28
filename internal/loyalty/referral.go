@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 
+	"github.com/noah-isme/backend-toko/internal/common"
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/obs"
 )
@@ -201,7 +202,7 @@ func (a *account) judge(ctx context.Context, tenantID pgtype.UUID, referral dbge
 		return outcomeSameAddress, nil
 	}
 	for _, other := range known {
-		if normaliseEmail(other.Email) == referee.email || referee.phones[normalisePhone(other.Phone)] || referee.phones[normalisePhone(other.OrderPhone)] {
+		if common.Inbox(other.Email) == referee.email || referee.phones[normalisePhone(other.Phone)] || referee.phones[normalisePhone(other.OrderPhone)] {
 			return outcomeKnownPerson, nil
 		}
 	}

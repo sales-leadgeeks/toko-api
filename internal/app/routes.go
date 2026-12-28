@@ -183,7 +183,7 @@ func (w *wiring) buyingRoutes(v chi.Router, h *handlers) {
 
 	// Without once: checkout keeps the Idempotency-Key on the order itself.
 	// Both ask the courier service for the rate.
-	member.With(w.limits.quote).Post("/checkout", h.Checkout.Checkout)
+	member.With(w.limits.orders, w.limits.quote).Post("/checkout", h.Checkout.Checkout)
 	member.With(w.limits.quote, once).Post("/checkout/draft", h.Checkout.CreateDraft)
 
 	member.Get("/orders", h.CustomerOrders.List)
@@ -199,7 +199,7 @@ func (w *wiring) buyingRoutes(v chi.Router, h *handlers) {
 	member.With(once).Post("/payments/intent", h.PaymentIntents.Intent)
 	member.Get("/payments/{orderId}/status", h.PaymentIntents.Status)
 	member.Get("/payments/{orderId}/instructions", h.PaymentIntents.Instructions)
-	member.Post("/payments/{orderId}/proof", h.Proofs.Upload)
+	member.With(w.limits.proofs).Post("/payments/{orderId}/proof", h.Proofs.Upload)
 }
 
 // callbackRoutes are called by payment providers and couriers. The handlers check their

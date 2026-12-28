@@ -540,6 +540,7 @@ type Querier interface {
 	GetVoucherUsageByOrder(ctx context.Context, arg GetVoucherUsageByOrderParams) (VoucherUsage, error)
 	GetWebhookEndpoint(ctx context.Context, id pgtype.UUID) (WebhookEndpoint, error)
 	HasChargeback(ctx context.Context, paymentID pgtype.UUID) (bool, error)
+	// One that the provider refused moved no money, and is why staff go to its dashboard.
 	HasRefunds(ctx context.Context, orderID pgtype.UUID) (bool, error)
 	HasReviewed(ctx context.Context, arg HasReviewedParams) (bool, error)
 	// Whether the account is signed in from this address.
@@ -723,7 +724,8 @@ type Querier interface {
 	// came before the one that said paid.
 	// A refund that somebody made in the provider's dashboard counts as well. One made here has a
 	// row in refunds before the provider hears of it.
-	ListReversedPayments(ctx context.Context, ids []pgtype.UUID) ([]pgtype.UUID, error)
+	// only_refunded tells that nothing else than such a refund happened.
+	ListReversedPayments(ctx context.Context, ids []pgtype.UUID) ([]ListReversedPaymentsRow, error)
 	// Who already brought this referrer a reward.
 	ListRewardedReferees(ctx context.Context, arg ListRewardedRefereesParams) ([]ListRewardedRefereesRow, error)
 	ListRunningExperiments(ctx context.Context, tenantID pgtype.UUID) ([]ListRunningExperimentsRow, error)

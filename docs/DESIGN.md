@@ -163,13 +163,14 @@ their consent.
 | `RATE_LIMIT_VOTE` | 30 in 60 s | user |
 | `RATE_LIMIT_SHIPPING_QUOTE` | 30 in 60 s | user, or address of a guest, over quotes, drafts and checkouts |
 | `RATE_LIMIT_COURIER`, `RATE_LIMIT_COURIER_GUESTS` | 200 in 86400 s, and 600 in 3600 s | user or address of a guest, and all guests together; only quotes that are not cached |
+| `RATE_LIMIT_COURIER_ADDRESS`, `RATE_LIMIT_ORDER_ADDRESS`, `RATE_LIMIT_PROOF_ADDRESS` | 600, 400 and 100 in 86400 s | address, over all its accounts: calls to the courier service, checkouts, transfer proofs |
 | `RATE_LIMIT_DATA_EXPORT` | 5 in 3600 s | user |
 | `RATE_LIMIT_SEARCH_EVENT` | 200 in 86400 s | user, or address of a guest; more searches are not remembered, without an error |
 | `RATE_LIMIT_PRODUCT_VIEW`, `RATE_LIMIT_EXPOSURE` | 60 in 60 s | user, or address of a guest |
 | `RATE_LIMIT_CALLBACK` | 3000 in 60 s | address, for payment providers and couriers |
 
 Each is set by `<name>_MAX` and `<name>_WINDOW_SEC`. The first three apply to every request below `/api/v1` except the callbacks. A refused request does not count. The
-addresses in `RATE_LIMIT_EXEMPT_ADDRESSES` do not count for the first three as guests. Above a limit the answer is `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. The windows slide and are counted in Redis; without
+addresses in `RATE_LIMIT_EXEMPT_ADDRESSES` do not count for the first three as guests, nor for the three over all accounts of an address. Above a limit the answer is `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. The windows slide and are counted in Redis; without
 Redis nothing is limited.
 
 Of one address, `HTTP_MAX_PER_ADDRESS` (4) requests run at once in each process, whatever they are. The others wait

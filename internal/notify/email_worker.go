@@ -46,8 +46,8 @@ type EmailWorker struct {
 	// RelayHost names the SMTP relay in redacted errors (SMTP_HOST).
 	RelayHost string
 	// MayMail, when set, is asked before a mail is sent. It limits the mail to addresses that
-	// nobody has confirmed, which can belong to strangers.
-	MayMail func(ctx context.Context, to string) (bool, error)
+	// nobody has confirmed, which can belong to strangers. sent counts one that was sent.
+	MayMail func(ctx context.Context, to string) (ok bool, sent func(), err error)
 	Logger  *zerolog.Logger
 }
 
@@ -92,8 +92,9 @@ func (w *EmailWorker) Handle(ctx context.Context, payload []byte) error {
 		logger.Debug().Msg("email task skipped: the customer is gone or does not want it")
 		return nil
 	}
+	sent := func() {}
 	if w.MayMail != nil {
-		if ok, err := w.MayMail(ctx, to); err != nil {
+		if ok, sent, err = w.MayMail(ctx, to); err != nil {
 			return fmt.Errorf("email worker: %w", err)
 		} else if !ok {
 			logger.Warn().Msg("email dropped: too many mails to unconfirmed addresses in this hour (RATE_LIMIT_UNCONFIRMED_MAIL)")
@@ -107,6 +108,7 @@ func (w *EmailWorker) Handle(ctx context.Context, payload []byte) error {
 	msg.To = to
 	sendErr := common.SendEmail(w.Mail, msg)
 	if sendErr == nil {
+		sent()
 		return nil
 	}
 

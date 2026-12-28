@@ -15,6 +15,7 @@ import (
 	"strings"
 	texttemplate "text/template"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/noah-isme/backend-toko/internal/common"
@@ -253,6 +254,12 @@ var (
 // WithoutLinks changes a text so that mail programs find no link in it. It is for texts
 // that anybody can have sent to somebody else, such as an address of a delivery.
 func WithoutLinks(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) { // invisible: a soft hyphen can hide the dot from linkDot
+			return -1
+		}
+		return r
+	}, s)
 	return oneLine(linkDot.ReplaceAllString(link.ReplaceAllString(s, " "), "$1 $2"))
 }
 

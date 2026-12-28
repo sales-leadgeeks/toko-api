@@ -380,7 +380,7 @@ func (h *Handler) mayMail(w http.ResponseWriter, r *http.Request, kind, email st
 // accountMailKey counts each kind of mail for itself: asking for confirmation mails must not
 // keep somebody from getting a new password.
 func accountMailKey(kind, email string) string {
-	return "account-mail:" + kind + ":" + ratelimit.EmailKey(email)
+	return "account-mail:" + kind + ":" + ratelimit.EmailKey(common.Inbox(email))
 }
 
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {

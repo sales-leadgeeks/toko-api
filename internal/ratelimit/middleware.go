@@ -70,7 +70,7 @@ func (h Handler) Refuse(w http.ResponseWriter, resetAt time.Time) {
 // Reached reports whether key was counted as often as allowed, and until when at most.
 // It counts nothing: together with Count it limits only what went wrong.
 func (h Handler) Reached(r *http.Request, key string) (until time.Time, reached bool) {
-	n, err := h.Limiter.count(r.Context(), key, h.Config.Window)
+	n, err := h.Limiter.Count(r.Context(), key, h.Config.Window)
 	if err != nil && h.OnError != nil {
 		h.OnError(err)
 	}

@@ -34,9 +34,10 @@ func (q *Queries) HasChargeback(ctx context.Context, paymentID pgtype.UUID) (boo
 }
 
 const hasRefunds = `-- name: HasRefunds :one
-SELECT EXISTS (SELECT 1 FROM refunds WHERE order_id = $1)
+SELECT EXISTS (SELECT 1 FROM refunds WHERE order_id = $1 AND status <> 'FAILED')
 `
 
+// One that the provider refused moved no money, and is why staff go to its dashboard.
 func (q *Queries) HasRefunds(ctx context.Context, orderID pgtype.UUID) (bool, error) {
 	row := q.db.QueryRow(ctx, hasRefunds, orderID)
 	var exists bool
@@ -63,8 +64,8 @@ const listReversedOrders = `-- name: ListReversedOrders :many
 SELECT DISTINCT p.order_id FROM payments p
 JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'
 JOIN payment_events back ON back.payment_id = p.id
-  AND (back.status = 'FAILED' OR back.status = 'REFUNDED' AND back.payload->>'event' IS DISTINCT FROM 'admin.mark_refunded'
-       AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.order_id = p.order_id))
+  AND (back.status = 'FAILED' OR back.status = 'REFUNDED' AND back.payload->>'transaction_status' = 'refund'
+       AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.order_id = p.order_id AND r.status <> 'FAILED'))
   AND (back.created_at > paid.created_at
        OR back.payload->>'transaction_status' IN ('cancel', 'chargeback', 'refund') AND back.payload->>'transaction_id' = paid.payload->>'transaction_id')
 WHERE p.order_id = ANY($1::uuid[]) AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
@@ -96,17 +97,23 @@ func (q *Queries) ListReversedOrders(ctx context.Context, ids []pgtype.UUID) ([]
 }
 
 const listReversedPayments = `-- name: ListReversedPayments :many
-SELECT DISTINCT paid.payment_id
+SELECT paid.payment_id, bool_and(back.status = 'REFUNDED')::boolean AS only_refunded
 FROM payment_events paid
 JOIN payment_events back ON back.payment_id = paid.payment_id
-  AND (back.status = 'FAILED' OR back.status = 'REFUNDED' AND back.payload->>'event' IS DISTINCT FROM 'admin.mark_refunded'
-       AND NOT EXISTS (SELECT 1 FROM payments p JOIN refunds r ON r.order_id = p.order_id WHERE p.id = paid.payment_id))
+  AND (back.status = 'FAILED' OR back.status = 'REFUNDED' AND back.payload->>'transaction_status' = 'refund'
+       AND NOT EXISTS (SELECT 1 FROM payments p JOIN refunds r ON r.order_id = p.order_id AND r.status <> 'FAILED' WHERE p.id = paid.payment_id))
   AND (back.created_at > paid.created_at
        OR back.payload->>'transaction_status' IN ('cancel', 'chargeback', 'refund') AND back.payload->>'transaction_id' = paid.payload->>'transaction_id')
 WHERE paid.payment_id = ANY($1::uuid[]) AND paid.status = 'PAID'
   AND NOT EXISTS (SELECT 1 FROM payment_events known WHERE known.payment_id = paid.payment_id AND known.status = 'PAID'
                   AND known.payload->>'transaction_id' <> back.payload->>'transaction_id')
+GROUP BY paid.payment_id
 `
+
+type ListReversedPaymentsRow struct {
+	PaymentID    pgtype.UUID `json:"payment_id"`
+	OnlyRefunded bool        `json:"only_refunded"`
+}
 
 // Those of ids that the provider took back after they were captured. What happened to
 // another try than the one that was paid does not count: when staff confirm a payment, the
@@ -114,19 +121,20 @@ WHERE paid.payment_id = ANY($1::uuid[]) AND paid.status = 'PAID'
 // came before the one that said paid.
 // A refund that somebody made in the provider's dashboard counts as well. One made here has a
 // row in refunds before the provider hears of it.
-func (q *Queries) ListReversedPayments(ctx context.Context, ids []pgtype.UUID) ([]pgtype.UUID, error) {
+// only_refunded tells that nothing else than such a refund happened.
+func (q *Queries) ListReversedPayments(ctx context.Context, ids []pgtype.UUID) ([]ListReversedPaymentsRow, error) {
 	rows, err := q.db.Query(ctx, listReversedPayments, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []pgtype.UUID
+	var items []ListReversedPaymentsRow
 	for rows.Next() {
-		var payment_id pgtype.UUID
-		if err := rows.Scan(&payment_id); err != nil {
+		var i ListReversedPaymentsRow
+		if err := rows.Scan(&i.PaymentID, &i.OnlyRefunded); err != nil {
 			return nil, err
 		}
-		items = append(items, payment_id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
