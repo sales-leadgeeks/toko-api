@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/rs/zerolog"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
@@ -20,12 +21,11 @@ import (
 func TestHTTPMetricsLabels(t *testing.T) {
 	registry := prometheus.NewRegistry()
 	metrics := obs.NewHTTPMetrics("toko", []float64{1, 10}, registry)
-	handler := obs.HTTPObs{Metrics: metrics}.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
+	handler := chi.NewRouter()
+	handler.Use(obs.HTTPObs{Metrics: metrics}.Middleware)
+	handler.Get("/health/{what}", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
 	req := httptest.NewRequest(http.MethodGet, "/health/ready", nil)
-	req = req.WithContext(obs.WithRoutePattern(req.Context(), "/health/ready"))
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
 
@@ -33,7 +33,7 @@ func TestHTTPMetricsLabels(t *testing.T) {
 		t.Fatalf("expected 204 got %d", rr.Code)
 	}
 
-	total := testutil.ToFloat64(metrics.ReqTotal.WithLabelValues(http.MethodGet, "/health/ready", "204"))
+	total := testutil.ToFloat64(metrics.ReqTotal.WithLabelValues(http.MethodGet, "/health/{what}", "204"))
 	if total != 1 {
 		t.Fatalf("expected counter to be 1, got %v", total)
 	}

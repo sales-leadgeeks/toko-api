@@ -224,8 +224,8 @@ func TestMidtransPaidNeedsItsStatusCode(t *testing.T) {
 		sum := sha512.Sum512([]byte("order-1" + tc.code + "150000.00" + key))
 		body := fmt.Sprintf(`{"order_id":"order-1","status_code":%q,"gross_amount":"150000.00","transaction_status":%q,"signature_key":%q}`, tc.code, tc.status, hex.EncodeToString(sum[:]))
 		result, err := (Midtrans{ServerKey: key}).VerifyWebhook(nil, []byte(body))
-		if err != nil || result.Valid != tc.valid {
-			t.Fatalf("%s %s: valid = %v (%v), want %v", tc.code, tc.status, result.Valid, result.Err, tc.valid)
+		if result.Valid != tc.valid || (err == nil) != tc.valid { // an error is logged and is not about the signature
+			t.Fatalf("%s %s: valid = %v (%v), want %v", tc.code, tc.status, result.Valid, err, tc.valid)
 		}
 	}
 }

@@ -409,7 +409,7 @@ func (m Midtrans) VerifyWebhook(_ *http.Request, body []byte) (WebhookVerifyResu
 	status := normaliseMidtransStatus(payload.TransactionStatus, payload.FraudStatus)
 	if status == "PAID" && payload.StatusCode != "200" {
 		// The signature covers only the code. Midtrans sends 200 for a payment that succeeded.
-		return WebhookVerifyResult{Valid: false, Err: fmt.Errorf("status code %q does not fit a payment that succeeded", payload.StatusCode)}, nil
+		return WebhookVerifyResult{}, fmt.Errorf("midtrans order %s: transaction status %q with status code %q", payload.OrderID, payload.TransactionStatus, payload.StatusCode)
 	}
 
 	orderID, reference := payload.OrderID, ""

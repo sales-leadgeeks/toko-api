@@ -21,6 +21,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/notify"
 	"github.com/noah-isme/backend-toko/internal/redisclient"
+	"github.com/noah-isme/backend-toko/internal/testutil/mediafixture"
 )
 
 // from sends a JSON request from a network address, without checking the document.
@@ -310,6 +311,25 @@ func TestStaffHaveALimitOfTheirOwn(t *testing.T) {
 	}
 }
 
+// Every photo is decoded and stored in three sizes, so a review with photos has a limit
+// that counts it also when something fails later.
+func TestReviewsWithPhotosAreLimited(t *testing.T) {
+	c := newContract(t, "RATE_LIMIT_REVIEW_PHOTOS_MAX=2", "RATE_LIMIT_REVIEW_PHOTOS_ADDRESS_MAX=3")
+	products := 0
+	review := func(who account, content []byte, want int) {
+		products++
+		body, form := multipartBody("photos", "a.jpg", "image/jpeg", content, "rating", "5")
+		c.call(request{op: "POST /api/v1/products/{id}/reviews", path: []string{c.seedCatalog(fmt.Sprintf("rp%d", products)).id}, as: who, raw: body, contentType: form, want: want})
+	}
+	photo, first, second := mediafixture.JPEG(60, 40), c.register("first"), c.register("second")
+	review(first, []byte("no photo"), 415) // costs nothing
+	review(first, photo, 201)
+	review(first, photo, 201)
+	review(first, photo, 429)
+	review(second, photo, 201)
+	review(second, photo, 429)
+}
+
 // The path, the query and the name of the browser are up to the client.
 func TestAuditEntriesStaySmall(t *testing.T) {
 	c := newContract(t)
@@ -318,7 +338,9 @@ func TestAuditEntriesStaySmall(t *testing.T) {
 	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM audit_logs WHERE user_agent LIKE $1 AND length(user_agent) = 500 AND length(metadata::text) < 600 AND length(coalesce(request_id, '')) <= 500`, c.run+"x%"))
 	// A path that no route has, in characters of three bytes.
 	c.from("198.51.100.9", http.MethodPost, "/api/v1/auth/"+strings.Repeat("%E2%82%AC", 3000), "", "User-Agent", c.run+"-euro")
-	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM audit_logs WHERE user_agent = $1 AND pg_column_size(audit_logs.*) < 1200 AND octet_length(path) <= 500 AND route = '(no route)'`, c.run+"-euro"))
+	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM audit_logs WHERE user_agent = $1 AND pg_column_size(audit_logs.*) < 1200 AND octet_length(path) <= 500 AND route = '/api/v1/auth/*'`, c.run+"-euro"))
+	c.from("198.51.100.9", http.MethodPost, "/api/v1/auth/login", "{}", "User-Agent", c.run+"-login")
+	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM audit_logs WHERE user_agent = $1 AND action = 'POST /api/v1/auth/login' AND route = '/api/v1/auth/login'`, c.run+"-login"))
 }
 
 func TestSearchesThatMatchByTrickAreNotCounted(t *testing.T) {

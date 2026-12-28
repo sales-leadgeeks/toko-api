@@ -22,7 +22,10 @@ func hashPassword(ctx context.Context, password string) (hash string, err error)
 
 func checkPassword(ctx context.Context, password, hash string) (matches bool, err error) {
 	err = withHashing(ctx, func() error {
-		// A hash that cannot be read matches no password.
+		// A hash that cannot be read matches no password, and takes as long to say so.
+		if _, _, _, err := argon2id.DecodeHash(hash); err != nil {
+			hash = placeholderHash()
+		}
 		matches, _ = argon2id.ComparePasswordAndHash(password, hash)
 		return nil
 	})

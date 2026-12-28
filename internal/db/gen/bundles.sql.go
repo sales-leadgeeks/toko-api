@@ -339,9 +339,10 @@ func (q *Queries) LockProductForTiers(ctx context.Context, arg LockProductForTie
 }
 
 const moveCartBundles = `-- name: MoveCartBundles :exec
-INSERT INTO cart_bundles (cart_id, bundle_id, qty)
-SELECT $1, g.bundle_id, g.qty FROM cart_bundles g WHERE g.cart_id = $2
-ON CONFLICT (cart_id, bundle_id) DO UPDATE SET qty = GREATEST(cart_bundles.qty, EXCLUDED.qty)
+INSERT INTO cart_bundles (cart_id, bundle_id, qty, shown_discount)
+SELECT $1, g.bundle_id, g.qty, g.shown_discount FROM cart_bundles g WHERE g.cart_id = $2
+ON CONFLICT (cart_id, bundle_id) DO UPDATE SET qty = GREATEST(cart_bundles.qty, EXCLUDED.qty),
+  shown_discount = GREATEST(cart_bundles.shown_discount, EXCLUDED.shown_discount)
 `
 
 type MoveCartBundlesParams struct {
@@ -349,7 +350,8 @@ type MoveCartBundlesParams struct {
 	FromCart pgtype.UUID `json:"from_cart"`
 }
 
-// For the merge of a guest cart: the larger number of sets wins, as for the lines.
+// For the merge of a guest cart: the larger number of sets wins, as for the lines, and the
+// larger discount that the customer has seen.
 func (q *Queries) MoveCartBundles(ctx context.Context, arg MoveCartBundlesParams) error {
 	_, err := q.db.Exec(ctx, moveCartBundles, arg.ToCart, arg.FromCart)
 	return err

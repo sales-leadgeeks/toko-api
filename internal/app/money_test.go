@@ -608,7 +608,9 @@ func TestAnOldOrderGetsNoOtherPaymentLink(t *testing.T) {
 	c.call(intent) // the link that is open is good until its end
 	end()
 	intent.want = 409
-	require.Equal(t, "ORDER_NOT_PAYABLE", c.call(intent).str("error.code"))
+	require.Contains(t, c.call(intent).str("error.message"), "silakan pesan ulang")
+	c.exec(`INSERT INTO payment_proofs(order_id, user_id, filename, content_type, content) VALUES ($1, $2, 'a.png', 'image/png', 'x')`, order, c.customer.id)
+	require.Contains(t, c.call(intent).str("error.message"), "jangan membayar atau memesan lagi")
 	checkout.want = 200
 	c.call(checkout)
 	require.Equal(t, 2, links())
@@ -662,6 +664,7 @@ func TestStaffHearOfTheRestThatWasRefundedOutside(t *testing.T) {
 	c.call(status)
 	owed := c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200})
 	require.Equal(t, true, owed.at("data.0.reversed"))
+	require.Equal(t, "REFUNDED", c.call(request{op: "GET /api/v1/payments/{orderId}/status", path: []string{order}, as: c.customer, want: 200}).str("data.status"))
 }
 
 // Paid twice, sent, and the customer returns it. Somebody refunds the first payment outside.
@@ -689,8 +692,13 @@ func TestTheSecondPaymentWaitsForTheReturn(t *testing.T) {
 	send(order, "refund")
 	require.Contains(t, told(), "setelah retur itu selesai")
 	require.Equal(t, []any{order + "-two", false, true}, shown(), "the return decides")
+	second := c.db.Str(`SELECT id::text FROM payments WHERE provider_reference = $1`, order+"-two")
+	mark := request{op: "POST /api/v1/admin/payments/{id}/mark-refunded", path: []string{second}, as: c.owner, want: 409}
+	c.call(mark)
 	c.call(request{op: "POST /api/v1/admin/returns/{returnId}/refund", path: []string{refund}, as: c.owner, want: 200, body: obj{"method": "manual"}})
 	require.Equal(t, []any{order + "-two", false, false}, shown(), "the goods come back, so it is the customer's")
+	mark.want = 200
+	c.call(mark)
 }
 
 // Without a rate the shopper sees no draft, and no new prices.
@@ -701,6 +709,24 @@ func TestAFailedDraftShowsNoPrices(t *testing.T) {
 	c.call(request{op: "GET /api/v1/carts/{id}", path: []string{cart}, as: c.customer, want: 200})
 	c.exec(`UPDATE product_variants SET price = price + 50000 WHERE id = $1`, item.variant)
 	c.call(request{op: "POST /api/v1/checkout/draft", as: c.customer, want: 400, body: obj{"cartId": cart, "shippingAddressId": address, "shippingService": "jne-NONE"}})
+	refused := c.call(request{op: "POST /api/v1/checkout", as: c.customer, want: 409, body: obj{"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}})
+	require.Equal(t, "PRICE_CHANGED", refused.str("error.code"))
+}
+
+// The guest cart showed a lower price than the customer's own cart. After the merge the
+// checkout must not charge the higher one without a word.
+func TestAMergeKeepsThePriceThatWasShown(t *testing.T) {
+	c := newContract(t)
+	item, address := c.seedCatalog("mp"), c.address()
+	merge := func(guest string) string {
+		return c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": guest}}).str("data.cartId")
+	}
+	price := func(change int) { c.exec(`UPDATE product_variants SET price = price + $2 WHERE id = $1`, item.variant, change) }
+	cart := merge(c.cart(item))
+	price(-2000)
+	guest := c.cart(item)
+	price(2000)
+	require.Equal(t, cart, merge(guest))
 	refused := c.call(request{op: "POST /api/v1/checkout", as: c.customer, want: 409, body: obj{"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}})
 	require.Equal(t, "PRICE_CHANGED", refused.str("error.code"))
 }

@@ -65,7 +65,8 @@ no payment link.
   cannot pay after the local deadline.
 - After an intent has expired, and while the order is still `pending_payment` (deadline + grace, see 6.4), a new call
   creates a new intent with a new deadline; the stock stays reserved. From two hours after the checkout on it is
-  `409 ORDER_NOT_PAYABLE`, with a message for the customer: the order ends with its last deadline.
+  `409 ORDER_NOT_PAYABLE`, with a message for the customer: the order ends with its last deadline, or its transfer proof
+  is being checked.
 
 ---
 

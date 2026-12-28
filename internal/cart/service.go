@@ -654,6 +654,9 @@ func (s *Service) mergeLine(ctx context.Context, cartID pgtype.UUID, item dbgen.
 		if more := int64(item.Qty) - own; err == nil && more > 0 {
 			_, err = s.Q.UpdateCartItemQty(ctx, dbgen.UpdateCartItemQtyParams{ID: existing.ID, CartID: cartID, Qty: existing.Qty + int32(more)})
 		}
+		if err == nil {
+			err = s.Q.LowerCartItemPrice(ctx, dbgen.LowerCartItemPriceParams{ID: existing.ID, CartID: cartID, UnitPrice: item.UnitPrice})
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("merge cart line: %w", err)

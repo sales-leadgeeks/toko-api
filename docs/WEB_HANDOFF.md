@@ -790,7 +790,8 @@ The review form already sends `multipart/form-data` with `rating`, `comment` and
 
 Errors: `400 VALIDATION_ERROR` (`details.field`), `413 PAYLOAD_TOO_LARGE`, `415
 UNSUPPORTED_MEDIA_TYPE`, `503 STORAGE_UNAVAILABLE` (photos cannot be stored; the same
-review without photos is accepted).
+review without photos is accepted), `429 RATE_LIMIT_EXCEEDED` after 10 reviews with photos of a customer, or 50 from an
+address, in a day (one without photos is still accepted).
 
 **UI:** offer photos only while `features.mediaUploads` (WEB-47) is `true`. On `STORAGE_UNAVAILABLE`, keep the text and offer to send the review without
 photos. Allow the CDN host in `next.config.mjs`.
@@ -1476,7 +1477,7 @@ the refund from the dashboard (`manual`, with the `amount` that was refunded the
   address in a day, over all its accounts, and shipping quotes after 600 that the courier service had to answer. So do `POST /search/saved` after 300, and tickets, messages, questions and
   reviews after 600 together.
 - `POST /payments/intent` answers `409 ORDER_NOT_PAYABLE` from two hours after the checkout on, when the last payment
-  link has expired: show the message, which asks to order again. The checkout answers without a payment link then, when it is
+  link has expired: show the message. It asks to order again or, after a transfer proof, to wait.  The checkout answers without a payment link then, when it is
   repeated with the same key.
 - A cart has at most 100 lines: `409 CART_FULL` from `POST /carts/{id}/items` and `/bundles`, and from the
   checkout for an older cart. `POST /checkout` answers `409 TOO_MANY_ORDERS` after 20 orders in 24 hours.

@@ -62,6 +62,7 @@ type limits struct {
 	// Searches of one visitor that are remembered. They are added up for suggestions.
 	searches, searchesOfAddress ratelimit.Handler
 	wrongPasswords              ratelimit.Handler // per address
+	photos, photosOfAddress     ratelimit.Handler // reviews with photos
 }
 
 func chain(steps ...middleware) middleware {
@@ -312,6 +313,8 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 		proofs:            successes(limit("RATE_LIMIT_PROOF_ADDRESS", 100, 86400, ofAddress("proofs"))),
 		saved:             successes(limit("RATE_LIMIT_SAVED_SEARCH_ADDRESS", 300, 86400, ofAddress("saved-searches"))),
 		wrongPasswords:    limit("RATE_LIMIT_LOGIN", 10, 300, loginOf),
+		photos:            limit("RATE_LIMIT_REVIEW_PHOTOS", 10, 86400, nil),
+		photosOfAddress:   limit("RATE_LIMIT_REVIEW_PHOTOS_ADDRESS", 50, 86400, ofAddress("review-photos")),
 		searchesOfAddress: limit("RATE_LIMIT_SEARCH_EVENT_ADDRESS", 1000, 86400, ofAddress("search-events")),
 		disguised:         inboxes{limiter: limiter, perDay: envInt("RATE_LIMIT_INBOX_MAX", 20)},
 		searches:          limit("RATE_LIMIT_SEARCH_EVENT", 200, 86400, nil),

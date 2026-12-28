@@ -217,6 +217,8 @@ the last 1000. With one of them they use a default of 50, a maximum of 200, and 
 | The same for all guests together | 600 in 3600 s | `RATE_LIMIT_COURIER_GUESTS` |
 | Searches of one visitor that are remembered; the answer to more is the same | 200 in 86400 s | `RATE_LIMIT_SEARCH_EVENT` |
 | The same from one address, over all visitors | 1000 in 86400 s | `RATE_LIMIT_SEARCH_EVENT_ADDRESS` |
+| Reviews with photos of one customer | 10 in 86400 s | `RATE_LIMIT_REVIEW_PHOTOS` |
+| The same from one address, over all accounts | 50 in 86400 s | `RATE_LIMIT_REVIEW_PHOTOS_ADDRESS` |
 | Tickets, messages, questions and reviews from one address, over all accounts | 600 in 86400 s | `RATE_LIMIT_WRITING_ADDRESS` |
 | Saved searches from one address, over all accounts | 300 in 86400 s | `RATE_LIMIT_SAVED_SEARCH_ADDRESS` |
 | Orders from one address, over all accounts | 400 in 86400 s | `RATE_LIMIT_ORDER_ADDRESS` |

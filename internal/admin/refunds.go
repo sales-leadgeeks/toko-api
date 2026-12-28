@@ -26,6 +26,28 @@ type refundTxQueries interface {
 	AdminLockPaymentForRefund(ctx context.Context, arg dbgen.AdminLockPaymentForRefundParams) (int64, error)
 	AdminMarkPaymentRefunded(ctx context.Context, arg dbgen.AdminMarkPaymentRefundedParams) (dbgen.AdminMarkPaymentRefundedRow, error)
 	InsertPaymentEvent(ctx context.Context, arg dbgen.InsertPaymentEventParams) error
+	GetOrderStatus(ctx context.Context, id pgtype.UUID) (dbgen.OrderStatus, error)
+	HasOpenReturn(ctx context.Context, orderID pgtype.UUID) (bool, error)
+	ListReversedOrders(ctx context.Context, ids []pgtype.UUID) ([]pgtype.UUID, error)
+}
+
+// waitsForReturn tells whether a return decides if this payment pays for goods that were
+// sent: the other payment of the order is gone.
+func waitsForReturn(ctx context.Context, q refundTxQueries, order pgtype.UUID) (bool, error) {
+	status, err := q.GetOrderStatus(ctx, order)
+	if err != nil || !sent(status) {
+		return false, err
+	}
+	open, err := q.HasOpenReturn(ctx, order)
+	if err != nil || !open {
+		return false, err
+	}
+	unpaid, err := q.ListReversedOrders(ctx, []pgtype.UUID{order})
+	return len(unpaid) > 0, err
+}
+
+func sent(status dbgen.OrderStatus) bool {
+	return status == dbgen.OrderStatusSHIPPED || status == dbgen.OrderStatusOUTFORDELIVERY || status == dbgen.OrderStatusDELIVERED
 }
 
 var _ refundTxQueries = (*dbgen.Queries)(nil)
@@ -102,12 +124,11 @@ func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request)
 		common.WriteError(w, r, err, "list refund-needed payments")
 		return
 	}
-	ids, sent := make([]pgtype.UUID, 0, len(rows)), []pgtype.UUID{}
+	ids, orders := make([]pgtype.UUID, 0, len(rows)), []pgtype.UUID{}
 	for _, row := range rows {
 		ids = append(ids, row.ID)
-		switch row.OrderStatus {
-		case dbgen.OrderStatusSHIPPED, dbgen.OrderStatusOUTFORDELIVERY, dbgen.OrderStatusDELIVERED:
-			sent = append(sent, row.OrderID)
+		if sent(row.OrderStatus) {
+			orders = append(orders, row.OrderID)
 		}
 	}
 	reversed, err := h.Q.ListReversedPayments(ctx, ids)
@@ -115,7 +136,7 @@ func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request)
 		common.WriteError(w, r, err, "look for payments that were taken back")
 		return
 	}
-	unpaid, err := h.Q.ListReversedOrders(ctx, sent)
+	unpaid, err := h.Q.ListReversedOrders(ctx, orders)
 	if err != nil {
 		common.WriteError(w, r, err, "look for orders whose payment was taken back")
 		return
@@ -173,6 +194,11 @@ func (h *OrdersHandler) MarkRefunded(w http.ResponseWriter, r *http.Request) {
 		row, txErr = q.AdminMarkPaymentRefunded(ctx, dbgen.AdminMarkPaymentRefundedParams{ID: id, TenantID: tenantID})
 		if txErr != nil {
 			return txErr
+		}
+		if waits, txErr := waitsForReturn(ctx, q, row.OrderID); txErr != nil {
+			return txErr
+		} else if waits {
+			return pgx.ErrNoRows // answered like the refund of a return that is not finished
 		}
 		payload, _ := json.Marshal(map[string]any{
 			"event":   MarkRefundedEvent,

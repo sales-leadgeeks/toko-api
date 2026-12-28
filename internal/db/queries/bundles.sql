@@ -24,10 +24,12 @@ ON CONFLICT (cart_id, bundle_id) DO UPDATE SET qty = LEAST(cart_bundles.qty + EX
 DELETE FROM cart_bundles WHERE cart_id = sqlc.arg(cart_id);
 
 -- name: MoveCartBundles :exec
--- For the merge of a guest cart: the larger number of sets wins, as for the lines.
-INSERT INTO cart_bundles (cart_id, bundle_id, qty)
-SELECT sqlc.arg(to_cart), g.bundle_id, g.qty FROM cart_bundles g WHERE g.cart_id = sqlc.arg(from_cart)
-ON CONFLICT (cart_id, bundle_id) DO UPDATE SET qty = GREATEST(cart_bundles.qty, EXCLUDED.qty);
+-- For the merge of a guest cart: the larger number of sets wins, as for the lines, and the
+-- larger discount that the customer has seen.
+INSERT INTO cart_bundles (cart_id, bundle_id, qty, shown_discount)
+SELECT sqlc.arg(to_cart), g.bundle_id, g.qty, g.shown_discount FROM cart_bundles g WHERE g.cart_id = sqlc.arg(from_cart)
+ON CONFLICT (cart_id, bundle_id) DO UPDATE SET qty = GREATEST(cart_bundles.qty, EXCLUDED.qty),
+  shown_discount = GREATEST(cart_bundles.shown_discount, EXCLUDED.shown_discount);
 
 -- name: CreateOrderBundle :exec
 INSERT INTO order_bundles (order_id, bundle_id, name, qty, discount)

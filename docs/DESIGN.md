@@ -168,6 +168,7 @@ their consent.
 | `RATE_LIMIT_COURIER`, `RATE_LIMIT_COURIER_GUESTS` | 200 in 86400 s, and 600 in 3600 s | user or address of a guest, and all guests together; only quotes that are not cached |
 | `RATE_LIMIT_COURIER_ADDRESS`, `RATE_LIMIT_ORDER_ADDRESS`, `RATE_LIMIT_PROOF_ADDRESS`, `RATE_LIMIT_WRITING_ADDRESS`, `RATE_LIMIT_SAVED_SEARCH_ADDRESS`, `RATE_LIMIT_SEARCH_EVENT_ADDRESS` | 600, 400, 100, 600, 300 and 1000 in 86400 s | address, over all its accounts: calls to the courier service, orders, transfer proofs, what `RATE_LIMIT_WRITING` counts, saved searches, searches that are remembered. Only requests that succeed count |
 | `RATE_LIMIT_DATA_EXPORT` | 5 in 3600 s | user |
+| `RATE_LIMIT_REVIEW_PHOTOS`, `RATE_LIMIT_REVIEW_PHOTOS_ADDRESS` | 10 and 50 in 86400 s | user, and address over all its accounts: reviews with photos, also those that fail later |
 | `RATE_LIMIT_SEARCH_EVENT` | 200 in 86400 s | user, or address of a guest; more searches are not remembered, without an error |
 | `RATE_LIMIT_PRODUCT_VIEW`, `RATE_LIMIT_EXPOSURE` | 60 in 60 s | user, or address of a guest |
 | `RATE_LIMIT_CALLBACK` | 3000 in 60 s | address, for payment providers and couriers |

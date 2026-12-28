@@ -1,25 +1,16 @@
 package obs
 
-import "context"
+import (
+	"context"
 
-// routePatternKey is the context key storing matched route pattern.
-type routePatternKey struct{}
+	"github.com/go-chi/chi/v5"
+)
 
-// WithRoutePattern stores the matched router pattern on the context.
-func WithRoutePattern(ctx context.Context, pattern string) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, routePatternKey{}, pattern)
-}
-
-// RoutePatternFromContext extracts the route pattern from context if present.
+// RoutePatternFromContext is the pattern of the route that chi found for a request, such
+// as /api/v1/orders/{orderId}. It is known only after the handler ran, and "" before.
 func RoutePatternFromContext(ctx context.Context) string {
-	if ctx == nil {
-		return ""
-	}
-	if v, ok := ctx.Value(routePatternKey{}).(string); ok {
-		return v
+	if rc := chi.RouteContext(ctx); rc != nil {
+		return rc.RoutePattern()
 	}
 	return ""
 }

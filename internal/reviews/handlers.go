@@ -32,6 +32,8 @@ var sorts = []string{"recent", "rating", "helpful"}
 
 type Handler struct {
 	Svc *Service
+	// PhotoLimit, when set, counts a review with photos, or refuses it.
+	PhotoLimit func(w http.ResponseWriter, r *http.Request) error
 }
 
 // List is public. With a valid token, my_vote holds the viewer's vote.
@@ -87,6 +89,12 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		err = common.ErrValidation("rating", "rating must be between 1 and 5")
 	case utf8.RuneCountInString(req.Comment) > maxCommentLen:
 		err = common.ErrValidation("comment", "comment is too long")
+	}
+	for i := 0; i < len(req.photos) && err == nil; i++ {
+		err = h.Svc.Media.Check(req.photos[i])
+	}
+	if err == nil && len(req.photos) > 0 && h.PhotoLimit != nil {
+		err = h.PhotoLimit(w, r)
 	}
 	if err != nil {
 		common.WriteError(w, r, err, "create review")

@@ -62,6 +62,16 @@ type refundTxStub struct {
 	txOfCalls      []int
 }
 
+func (*refundTxStub) GetOrderStatus(context.Context, pgtype.UUID) (dbgen.OrderStatus, error) {
+	return dbgen.OrderStatusCANCELLED, nil
+}
+
+func (*refundTxStub) HasOpenReturn(context.Context, pgtype.UUID) (bool, error) { return false, nil }
+
+func (*refundTxStub) ListReversedOrders(context.Context, []pgtype.UUID) ([]pgtype.UUID, error) {
+	return nil, nil
+}
+
 func (s *refundTxStub) AdminLockPaymentForRefund(context.Context, dbgen.AdminLockPaymentForRefundParams) (int64, error) {
 	return s.refundedBefore, s.lockErr
 }

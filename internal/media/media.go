@@ -76,13 +76,8 @@ func (s *Service) Upload(ctx context.Context, folder string, file []byte) (Store
 		return Stored{}, unavailable(nil)
 	}
 	picture, err := render(ctx, file)
-	switch {
-	case errors.Is(err, errUnsupported):
-		return Stored{}, common.NewAppError("UNSUPPORTED_MEDIA_TYPE", "the file must be a JPEG, PNG, WebP or GIF image", http.StatusUnsupportedMediaType, nil)
-	case errors.Is(err, errTooLarge):
-		return Stored{}, common.ErrValidation("file", fmt.Sprintf("the image must have at most %d pixels per side", MaxSide))
-	case err != nil:
-		return Stored{}, err
+	if err != nil {
+		return Stored{}, refusal(err)
 	}
 	base := folder + "/" + uuid.NewString() + "/"
 	largest := picture.renditions[0]
@@ -168,6 +163,26 @@ func (s *Service) DeleteLeftovers(ctx context.Context) (deleted int, err error) 
 			return deleted, nil
 		}
 	}
+}
+
+// Check refuses what Upload refuses by the head of a file. Of several files, check all
+// before the first upload: that one is work, and is not taken back at once.
+func (s *Service) Check(file []byte) error {
+	if s == nil {
+		return unavailable(nil)
+	}
+	_, err := check(file)
+	return refusal(err)
+}
+
+func refusal(err error) error {
+	switch {
+	case errors.Is(err, errUnsupported):
+		return common.NewAppError("UNSUPPORTED_MEDIA_TYPE", "the file must be a JPEG, PNG, WebP or GIF image", http.StatusUnsupportedMediaType, nil)
+	case errors.Is(err, errTooLarge):
+		return common.ErrValidation("file", fmt.Sprintf("the image must have at most %d pixels per side", MaxSide))
+	}
+	return err
 }
 
 func unavailable(err error) error {

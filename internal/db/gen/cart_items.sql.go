@@ -302,6 +302,24 @@ func (q *Queries) LockCartItems(ctx context.Context, cartID pgtype.UUID) ([]pgty
 	return items, nil
 }
 
+const lowerCartItemPrice = `-- name: LowerCartItemPrice :exec
+UPDATE cart_items SET unit_price = $1, subtotal = qty * $1
+WHERE id = $2 AND cart_id = $3 AND unit_price > $1
+`
+
+type LowerCartItemPriceParams struct {
+	UnitPrice int64       `json:"unit_price"`
+	ID        pgtype.UUID `json:"id"`
+	CartID    pgtype.UUID `json:"cart_id"`
+}
+
+// For the merge: the lower price that the customer has seen, in either cart. The checkout
+// asks when the goods cost more now.
+func (q *Queries) LowerCartItemPrice(ctx context.Context, arg LowerCartItemPriceParams) error {
+	_, err := q.db.Exec(ctx, lowerCartItemPrice, arg.UnitPrice, arg.ID, arg.CartID)
+	return err
+}
+
 const refreshCartPrices = `-- name: RefreshCartPrices :many
 WITH current AS (
   SELECT i.id, i.unit_price AS old_price, i.campaign_id AS old_campaign, COALESCE(i.variant_id, only_one.id) AS variant_id,

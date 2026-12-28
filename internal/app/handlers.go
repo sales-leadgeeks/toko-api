@@ -196,7 +196,19 @@ func (w *wiring) store(h *handlers, images *media.Service, personal *privacy.Ser
 	h.Products = catalog.NewHandler(catalog.HandlerConfig{Service: products})
 	h.Storefront = &storefront.Handler{Q: w.queries, Features: cfg.Features, Currency: cfg.CurrencyCode}
 	h.Campaigns = &campaign.Handler{Pool: w.Pool}
-	h.Reviews = &reviews.Handler{Svc: &reviews.Service{Q: w.queries, Pool: w.Pool, Media: images}}
+	h.Reviews = &reviews.Handler{
+		Svc: &reviews.Service{Q: w.queries, Pool: w.Pool, Media: images},
+		PhotoLimit: func(rw http.ResponseWriter, r *http.Request) error {
+			if err := w.limits.photos.Try(rw, r, "review-photos:"+customerOrAddress(r)); err != nil {
+				return err
+			}
+			all := w.limits.photosOfAddress
+			if key := all.Config.Key(r); key != "" {
+				return all.Try(rw, r, key)
+			}
+			return nil
+		},
+	}
 	h.Questions = &qa.Handler{Svc: &qa.Service{Q: w.queries, Pool: w.Pool}}
 
 	// What visitors do is counted under a keyed hash, and only with their consent.

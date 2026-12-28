@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -64,11 +63,6 @@ func (o HTTPObs) Middleware(next http.Handler) http.Handler {
 
 		route := RoutePatternFromContext(r.Context())
 		if route == "" {
-			if rc := chi.RouteContext(r.Context()); rc != nil {
-				route = rc.RoutePattern()
-			}
-		}
-		if route == "" {
 			route = "unknown"
 		}
 		status, method := strconv.Itoa(recorder.Status()), methodLabel(r.Method)
@@ -89,29 +83,11 @@ func methodLabel(method string) string {
 	return "other"
 }
 
-// RoutePatternMiddleware injects the matched route pattern into request context.
-func RoutePatternMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		if rc := chi.RouteContext(ctx); rc != nil {
-			if pattern := rc.RoutePattern(); pattern != "" {
-				ctx = WithRoutePattern(ctx, pattern)
-			}
-		}
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
-}
-
 // TracingMiddleware starts an OpenTelemetry span for each incoming request.
 func TracingMiddleware(next http.Handler) http.Handler {
 	tracer := otel.Tracer("http.server")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		route := RoutePatternFromContext(r.Context())
-		if route == "" {
-			if rc := chi.RouteContext(r.Context()); rc != nil {
-				route = rc.RoutePattern()
-			}
-		}
 		if route == "" {
 			route = r.URL.Path
 		}

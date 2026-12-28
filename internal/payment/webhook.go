@@ -185,6 +185,7 @@ func (h Webhook) Handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if !result.Valid {
 		span.RecordError(errors.New("invalid signature"))
+		h.logger().Warn().Err(result.Err).Str("provider", providerLabel).Msg("payment callback refused")
 		common.JSONError(w, http.StatusUnauthorized, "INVALID_SIGNATURE", "signature verification failed", nil)
 		return
 	}

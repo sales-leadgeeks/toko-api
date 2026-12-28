@@ -64,7 +64,6 @@ func (w *wiring) edge(r chi.Router, bodyLimits []security.BodyLimitOverride) {
 	r.Use(obs.RequestID)
 	r.Use(obs.Recoverer(w.Logger))
 	r.Use(security.TrustedProxies(cfg.TrustedProxies))
-	r.Use(obs.RoutePatternMiddleware)
 	if w.TracingEnabled {
 		r.Use(obs.TracingMiddleware)
 	}

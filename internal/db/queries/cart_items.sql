@@ -74,6 +74,12 @@ WHERE id = sqlc.arg(id)
   AND cart_id = sqlc.arg(cart_id)
 RETURNING id, cart_id, product_id, variant_id, title, slug, qty, unit_price, subtotal, campaign_id;
 
+-- name: LowerCartItemPrice :exec
+-- For the merge: the lower price that the customer has seen, in either cart. The checkout
+-- asks when the goods cost more now.
+UPDATE cart_items SET unit_price = sqlc.arg(unit_price), subtotal = qty * sqlc.arg(unit_price)
+WHERE id = sqlc.arg(id) AND cart_id = sqlc.arg(cart_id) AND unit_price > sqlc.arg(unit_price);
+
 -- name: DeleteCartItem :exec
 DELETE FROM cart_items
 WHERE id = $1

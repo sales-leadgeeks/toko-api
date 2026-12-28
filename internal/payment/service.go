@@ -287,6 +287,11 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 		return zero, err
 	}
 	if time.Since(order.CreatedAt.Time) > maxOrderWait {
+		if proofs, err := s.Q.CountPaymentProofs(ctx, orderUUID); err != nil {
+			return zero, fmt.Errorf("look for a transfer proof: %w", err)
+		} else if proofs > 0 {
+			return zero, common.NewAppError(CodeOrderNotPayable, "bukti transfer pesanan ini sedang diperiksa; jangan membayar atau memesan lagi", http.StatusConflict, ErrOrderNotPayable)
+		}
 		return zero, common.NewAppError(CodeOrderNotPayable, "batas waktu pembayaran pesanan ini sudah lewat; silakan pesan ulang", http.StatusConflict, ErrOrderNotPayable)
 	}
 
@@ -430,7 +435,8 @@ func (s *Service) ConsolidatedStatus(ctx context.Context, orderID string) (strin
 func consolidatedStatus(ctx context.Context, q statusQueries, orderUUID pgtype.UUID) (string, error) {
 	payment, err := q.GetCurrentPaymentByOrder(ctx, orderUUID)
 	if err == nil {
-		if payment.Status != dbgen.PaymentStatusPAID {
+		partly := payment.Status == dbgen.PaymentStatusPARTIALLYREFUNDED
+		if payment.Status != dbgen.PaymentStatusPAID && !partly {
 			return string(payment.Status), nil
 		}
 		ord, err := q.GetOrderByID(ctx, orderUUID)
@@ -442,6 +448,8 @@ func consolidatedStatus(ctx context.Context, q statusQueries, orderUUID pgtype.U
 		}
 		if left, err := reservation.MoneyLeft(ctx, q, orderUUID); err != nil {
 			return "", err
+		} else if left && partly {
+			return string(payment.Status), nil
 		} else if left {
 			return StatusRefundPending, nil
 		}

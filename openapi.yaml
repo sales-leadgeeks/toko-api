@@ -1352,7 +1352,7 @@ paths:
                   description: Up to 5 images of at most 5 MB each
                   items: { type: string, format: binary }
       responses:
-        '429': { description: '`RATE_LIMIT_EXCEEDED`: too many reviews, questions and support messages of one customer in an hour, or of one address in a day' }
+        '429': { description: '`RATE_LIMIT_EXCEEDED`: too many reviews, questions and support messages of one customer in an hour, or of one address in a day; or more than 10 reviews with photos of one customer, or 50 of one address, in a day' }
         '201':
           description: Created review
           content:

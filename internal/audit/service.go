@@ -71,7 +71,7 @@ func (s Service) Record(ctx context.Context, actor Actor, action, resourceType, 
 	method := req.Method
 	route := obs.RoutePatternFromContext(req.Context())
 	if route == "" {
-		route = "(no route)" // the path has a column of its own
+		route = "(no route)" // the path has a column of its own, and the client chose it
 	}
 	normalizedAction := buildAction(action, method, route)
 	normalizedResource := buildResource(resourceType, route)

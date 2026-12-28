@@ -192,7 +192,7 @@ func TestReviewPhotos(t *testing.T) {
 	}{
 		"six photos":  {"5", []web.File{jpeg, jpeg, jpeg, jpeg, jpeg, jpeg}, 400, "VALIDATION_ERROR"},
 		"no rating":   {"", []web.File{jpeg}, 400, "VALIDATION_ERROR"},
-		"not a photo": {"5", []web.File{photo([]byte("<html>"))}, 415, "UNSUPPORTED_MEDIA_TYPE"},
+		"not a photo": {"5", []web.File{jpeg, photo([]byte("<html>"))}, 415, "UNSUPPORTED_MEDIA_TYPE"},
 		"too large":   {"5", []web.File{photo(make([]byte, media.MaxFileBytes+1))}, 413, "PAYLOAD_TOO_LARGE"},
 	} {
 		res := post(e.caller(), tc.rating, tc.files...)

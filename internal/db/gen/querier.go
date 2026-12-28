@@ -821,6 +821,9 @@ type Querier interface {
 	// Locks, in ascending id, the vouchers the orders hold a reservation on. Vouchers
 	// come last in the lock order of internal/reservation.
 	LockVouchersReservedByOrders(ctx context.Context, orderIds []pgtype.UUID) ([]pgtype.UUID, error)
+	// For the merge: the lower price that the customer has seen, in either cart. The checkout
+	// asks when the goods cost more now.
+	LowerCartItemPrice(ctx context.Context, arg LowerCartItemPriceParams) error
 	MarkAlertDeliveryDelivered(ctx context.Context, arg MarkAlertDeliveryDeliveredParams) error
 	// Schedules a retry at next_attempt_at, or gives up when give_up is true.
 	MarkAlertDeliveryFailed(ctx context.Context, arg MarkAlertDeliveryFailedParams) error
@@ -843,7 +846,8 @@ type Querier interface {
 	// Products that became visible in (since, until] and match a saved search. total
 	// counts all of them, also beyond the limit.
 	MatchNewProducts(ctx context.Context, arg MatchNewProductsParams) ([]MatchNewProductsRow, error)
-	// For the merge of a guest cart: the larger number of sets wins, as for the lines.
+	// For the merge of a guest cart: the larger number of sets wins, as for the lines, and the
+	// larger discount that the customer has seen.
 	MoveCartBundles(ctx context.Context, arg MoveCartBundlesParams) error
 	// The only way the program changes a balance: the ledger row is written with it.
 	MoveLoyaltyPoints(ctx context.Context, arg MoveLoyaltyPointsParams) (int32, error)

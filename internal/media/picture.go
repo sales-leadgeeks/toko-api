@@ -52,27 +52,36 @@ type picture struct {
 	renditions             []rendition // the largest first
 }
 
-// render checks an uploaded file and makes the stored copies. They are encoded
-// again from the pixels, so nothing else in the file, such as the place a photo
-// was taken, is published.
-func render(ctx context.Context, file []byte) (picture, error) {
+// check looks only at the head of a file, which costs little.
+func check(file []byte) (format string, err error) {
 	config, format, err := image.DecodeConfig(bytes.NewReader(file))
 	if err != nil {
-		return picture{}, errUnsupported
+		return "", errUnsupported
 	}
 	if config.Width > MaxSide || config.Height > MaxSide || config.Width < 1 || config.Height < 1 {
-		return picture{}, errTooLarge
+		return "", errTooLarge
 	}
 	perPixel := bytesPerPixel(config.ColorModel)
 	if format == "jpeg" {
 		passes, ok := jpegBytes(file)
 		if !ok {
-			return picture{}, errUnsupported
+			return "", errUnsupported
 		}
 		perPixel = max(perPixel, passes)
 	}
 	if config.Width*config.Height*perPixel > maxDecoded {
-		return picture{}, errTooLarge
+		return "", errTooLarge
+	}
+	return format, nil
+}
+
+// render checks an uploaded file and makes the stored copies. They are encoded
+// again from the pixels, so nothing else in the file, such as the place a photo
+// was taken, is published.
+func render(ctx context.Context, file []byte) (picture, error) {
+	format, err := check(file)
+	if err != nil {
+		return picture{}, err
 	}
 	select {
 	case decoding <- struct{}{}:
