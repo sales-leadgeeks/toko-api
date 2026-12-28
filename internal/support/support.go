@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -63,7 +64,7 @@ type message struct {
 
 func newMessage(row dbgen.ListSupportMessagesRow) message {
 	m := message{
-		ID: row.ID.String(), TicketID: row.TicketID.String(), AuthorID: row.AuthorID.String(),
+		ID: row.ID.String(), TicketID: row.TicketID.String(), AuthorID: uuid.UUID(row.AuthorID.Bytes).String(), // zeros: the author's account is deleted
 		AuthorType: "agent", Message: row.Body, CreatedAt: row.CreatedAt.Time,
 	}
 	if row.ByCustomer {

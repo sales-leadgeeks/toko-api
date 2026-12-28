@@ -168,7 +168,7 @@ Do these in order. Step 4 is about money. First, when the restored database is a
   psql "$DATABASE_URL" -c 'SELECT current_database()'   # the restored one
   ```
 - `DATABASE_URL` in `/etc/toko-backup.env`, or the nightly backup goes on saving the old database. Then
-  `sudo systemctl start toko-backup && journalctl -u toko-backup -n 3`: the last line names the database.
+  `sudo systemctl start toko-backup && journalctl -u toko-backup -o cat | grep '^backup of' | tail -1` names the database.
 
 1. Run the migrations of the release you start: `./bin/migrate up` in `/opt/toko-api`. A dump can
    be older than the programs.
@@ -190,7 +190,15 @@ Do these in order. Step 4 is about money. First, when the restored database is a
      confirm it with `POST /api/v1/admin/orders/{id}/confirm-payment` and `{"method": "gateway"}`;
    - the order does not exist here: contact the customer, then create the order again
      or refund the payment at the provider.
-5. Compare stock with reality for products sold after the backup.
+5. Bring the rest up to date. Tell staff to pack, send and refund nothing before this is done, or customers get
+   parcels and money twice:
+   - **Parcels** in the courier's list since the backup: their orders are `PAID` or `PACKED` here again. Record each
+     with `POST /api/v1/admin/orders/{id}/shipment` and set its status. The customer gets the mail about it again.
+   - **Refunds** in the provider's dashboard and on the bank statement since the backup: record each on its return with
+     `POST /api/v1/admin/returns/{id}/refund` and `{"method": "manual", "amount": <amount>}`, never through the gateway.
+     A return that was requested after the backup is gone; the customer has to request it again first.
+   - **Cancelled orders** since the backup, as far as staff remember them or the customer has the mail: cancel them again.
+   - **Stock** of products that were sold after the backup: compare it with reality.
 6. Delete again the accounts that were deleted after the backup. The audit log of the replaced
    database lists them, if it can still be read:
    `SELECT DISTINCT actor_user_id FROM audit_logs WHERE method = 'DELETE' AND path = '/api/v1/users/me' AND status = 204 AND created_at > '<time of the backup>';`

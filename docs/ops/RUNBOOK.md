@@ -177,7 +177,8 @@ server leaves dead letters.
 1. `GET /api/v1/admin/queue/dlq?kind=email-delivery` shows them with a short `lastError`. The full
    error is in the worker's log; search for the `event_id`.
 2. Remove the cause. `GET /api/v1/admin/queue/stats?kind=email-delivery` shows how much waits.
-   `too many mails to unconfirmed addresses` is the limit `RATE_LIMIT_UNCONFIRMED_MAIL_MAX` (1000 an hour): somebody uses the
+   `too many mails to unconfirmed addresses` is the limit `RATE_LIMIT_UNCONFIRMED_MAIL_MAX` (1000 an hour), or for alerts
+   `RATE_LIMIT_UNCONFIRMED_ALERT_MAIL_MAX` (300): somebody uses the
    shop to send mail to strangers, or it has more orders than that. This shows who they go to; then raise it:
    `SELECT e.payload->>'email', count(*) FROM queue_dlq d JOIN domain_events e ON d.idem_key = 'email:' || e.id WHERE d.kind = 'email-delivery' GROUP BY 1 ORDER BY 2 DESC LIMIT 20;`
 3. Send them again: `POST /api/v1/admin/queue/dlq/replay` with `{"kind": "email-delivery", "limit": 50}`
@@ -239,7 +240,7 @@ cd /opt/toko-api
 for b in api worker migrate; do cmp -s bin/$b bin/$b.prev || echo "$b differs"; done   # no line: there is no older release here
 for b in api worker migrate; do cp -p bin/$b.prev bin/$b.tmp && mv bin/$b.tmp bin/$b; done
 sudo systemctl restart toko-api toko-worker
-curl -fsS -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$(sed -n 's/^PORT=//p' .env | tail -1 | grep . || echo 8080)/health/ready"
+curl -fsS --retry 20 --retry-delay 1 --retry-connrefused -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$(sed -n 's/^PORT=//p' .env | tail -1 | grep . || echo 8080)/health/ready"
 ```
 Until the next release, do not use `./bin/worker forget-account`: an older worker may not know it, and starts as a second
 worker instead.

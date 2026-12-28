@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
 
@@ -43,6 +44,7 @@ func newEnv(t *testing.T) *env {
 	r.Get("/tickets/{ticketId}/events", h.Events)
 	r.Post("/tickets/{ticketId}/read", h.Read)
 	r.Get("/admin/tickets", h.AdminList)
+	r.Get("/admin/tickets/{ticketId}/messages", h.AdminMessages)
 	r.Post("/admin/tickets/{ticketId}/messages", h.AdminWrite)
 	r.Patch("/admin/tickets/{ticketId}", h.AdminSetStatus)
 	r.Get("/admin/tickets/{ticketId}/events", h.AdminEvents)
@@ -88,6 +90,23 @@ func TestUnreadCounts(t *testing.T) {
 	list := e.do(e.customer, http.MethodGet, "/tickets", "")
 	require.Equal(t, "PENDING_CUSTOMER", list.Get(t, "data", 0, "status"))
 	require.NotNil(t, list.Get(t, "data", 0, "lastMessageAt"))
+}
+
+// Staff who leave delete their account. Their answers stay, without an author.
+func TestAnAnswerOfADeletedAccount(t *testing.T) {
+	e := newEnv(t)
+	id := e.ticket()
+	e.do(e.staff, http.MethodPost, "/admin/tickets/"+id+"/messages", `{"message":"Besok"}`)
+	_, err := e.d.Pool.Exec(t.Context(), `UPDATE support_messages SET author_id = NULL WHERE ticket_id = $1 AND body = 'Besok'`, id)
+	require.NoError(t, err)
+	for path, who := range map[string]web.Caller{"/tickets/": e.customer, "/admin/tickets/": e.staff} {
+		answer := e.do(who, http.MethodGet, path+id+"/messages", "")
+		require.Equal(t, http.StatusOK, answer.Status, path)
+		require.Equal(t, "agent", answer.Get(t, "data", 1, "authorType"))
+		require.Equal(t, uuid.Nil.String(), answer.Get(t, "data", 1, "authorId"))
+	}
+	require.EqualValues(t, 1, e.unread(e.customer, "/tickets"))
+	require.EqualValues(t, 0, e.unread(e.staff, "/admin/tickets"), "staff have answered")
 }
 
 func TestTicketLimits(t *testing.T) {

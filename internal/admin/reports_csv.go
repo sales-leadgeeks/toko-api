@@ -18,7 +18,7 @@ import (
 
 const (
 	csvFlushEvery     = 500
-	csvProductPage    = 1000
+	csvProductPage    = 25000 // each page computes the whole report
 	csvProductMaxRows = 100000
 )
 

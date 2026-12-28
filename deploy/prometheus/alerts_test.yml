@@ -230,6 +230,59 @@ tests:
               description: "Route /api/v1/products p95 above 350 ms."
               runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#http-errors-and-slow-answers"
 
+  - name: the same with the labels of Prometheus 3
+    interval: 1m
+    input_series:
+      # 30 requests a minute, all between 500 and 1000 ms.
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/products", le="500.0"}'
+        values: '0x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/products", le="1000.0"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/products", le="+Inf"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_count{route="/api/v1/products"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/admin/orders", le="500.0"}'
+        values: '0x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/admin/orders", le="+Inf"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_count{route="/api/v1/admin/orders"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/products", le="350.0"}'
+        values: '0x20'
+      # 4 requests a minute, of which one in 5 minutes is slow.
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/orders", le="350.0"}'
+        values: '0+4x4 19+4x15'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/orders", le="500.0"}'
+        values: '0+4x4 19+4x15'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/orders", le="+Inf"}'
+        values: '0+4x20'
+      - series: 'toko_http_request_duration_ms_count{route="/api/v1/orders"}'
+        values: '0+4x20'
+      # A checkout waits for the payment provider.
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/checkout", le="350.0"}'
+        values: '0x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/checkout", le="+Inf"}'
+        values: '0+30x20'
+      - series: 'toko_http_request_duration_ms_count{route="/api/v1/checkout"}'
+        values: '0+30x20'
+      # One request in 5 minutes.
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/returns", le="500.0"}'
+        values: '0x20'
+      - series: 'toko_http_request_duration_ms_bucket{route="/api/v1/returns", le="+Inf"}'
+        values: '0x5 1x5 2x5 3x5'
+      - series: 'toko_http_request_duration_ms_count{route="/api/v1/returns"}'
+        values: '0x5 1x5 2x5 3x5'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HighLatencyP95Critical
+        exp_alerts:
+          - exp_labels: {severity: critical, route: /api/v1/products}
+            exp_annotations:
+              summary: "p95 latency severe"
+              description: "Route /api/v1/products p95 above 350 ms."
+              runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#http-errors-and-slow-answers"
+
   - name: database pool saturation
     interval: 1m
     input_series:

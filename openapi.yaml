@@ -8494,7 +8494,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         ticketId: { type: string, format: uuid }
-        authorId: { type: string, format: uuid }
+        authorId: { type: string, format: uuid, description: 'All zeros when the author deleted the account' }
         authorType: { type: string, enum: [customer, agent] }
         message: { type: string }
         createdAt: { type: string, format: date-time }

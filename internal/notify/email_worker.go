@@ -110,7 +110,7 @@ func (w *EmailWorker) Handle(ctx context.Context, payload []byte) error {
 		switch verdict {
 		case MailLater:
 			// Tried again, and then a dead letter, which staff can send later.
-			return errors.New("too many mails to unconfirmed addresses in this hour (RATE_LIMIT_UNCONFIRMED_MAIL)")
+			return errors.New("too many mails to unconfirmed addresses in this hour (RATE_LIMIT_UNCONFIRMED_MAIL, for alerts RATE_LIMIT_UNCONFIRMED_ALERT_MAIL)")
 		case MailNever:
 			logger.Warn().Msg("email dropped: too many mails to one inbox today (RATE_LIMIT_INBOX_MAX)")
 			return nil

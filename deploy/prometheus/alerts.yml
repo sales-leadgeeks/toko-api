@@ -27,12 +27,12 @@ groups:
           runbook_url: "https://github.com/noah-isme/toko-api/blob/main/docs/ops/RUNBOOK.md#http-errors-and-slow-answers"
       # Routes of the shop with at least 15 requests in 5 minutes. Reports and exports for staff
       # may take longer, and so do requests that wait for the courier or the payment provider. A few
-      # slow requests are not a trend.
+      # slow requests are not a trend. Prometheus 3 writes the limit of a bucket as 250.0.
       - alert: HighLatencyP95Warning
         expr: >-
           histogram_quantile(0.95, sum by (le, route) (rate(toko_http_request_duration_ms_bucket{route=~"/api/v1/.*",route!~"/api/v1/(admin|analytics)/.*|/api/v1/checkout.*|/api/v1/payments/intent|.*/quote/shipping"}[5m]))) > 250
           and on (route) sum by (route) (rate(toko_http_request_duration_ms_count[5m])) > 0.05
-          and on (route) (sum by (route) (increase(toko_http_request_duration_ms_count[5m])) - sum by (route) (increase(toko_http_request_duration_ms_bucket{le="250"}[5m]))) > 5
+          and on (route) (sum by (route) (increase(toko_http_request_duration_ms_count[5m])) - sum by (route) (increase(toko_http_request_duration_ms_bucket{le=~"250([.]0)?"}[5m]))) > 5
         for: 5m
         labels:
           severity: warning
@@ -44,7 +44,7 @@ groups:
         expr: >-
           histogram_quantile(0.95, sum by (le, route) (rate(toko_http_request_duration_ms_bucket{route=~"/api/v1/.*",route!~"/api/v1/(admin|analytics)/.*|/api/v1/checkout.*|/api/v1/payments/intent|.*/quote/shipping"}[5m]))) > 350
           and on (route) sum by (route) (rate(toko_http_request_duration_ms_count[5m])) > 0.05
-          and on (route) (sum by (route) (increase(toko_http_request_duration_ms_count[5m])) - sum by (route) (increase(toko_http_request_duration_ms_bucket{le="350"}[5m]))) > 5
+          and on (route) (sum by (route) (increase(toko_http_request_duration_ms_count[5m])) - sum by (route) (increase(toko_http_request_duration_ms_bucket{le=~"350([.]0)?"}[5m]))) > 5
         for: 3m
         labels:
           severity: critical

@@ -752,7 +752,8 @@ type Querier interface {
 	// already has.
 	ListSupportMessages(ctx context.Context, arg ListSupportMessagesParams) ([]ListSupportMessagesRow, error)
 	// unread counts the messages of the other side after the last sign that this side
-	// read the ticket: it said so, or it wrote.
+	// read the ticket: it said so, or it wrote. Staff who deleted their account have no
+	// author_id any more; the customer always has one.
 	ListSupportTickets(ctx context.Context, arg ListSupportTicketsParams) ([]ListSupportTicketsRow, error)
 	// product_sales is a derived counter maintained only by the worker refresh job
 	// (internal/catalog/popularity.go). Paid states must match the popularity rule:

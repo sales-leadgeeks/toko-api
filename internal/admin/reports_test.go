@@ -414,7 +414,7 @@ func TestSalesByCategoryCSV(t *testing.T) {
 func TestSalesByProductCSVIteratesPages(t *testing.T) {
 	stub := &stubReports{timezone: "UTC", products: func(arg dbgen.AdminReportSalesByProductParams) []dbgen.AdminReportSalesByProductRow {
 		n := int(arg.LimitValue)
-		if arg.OffsetValue >= 1000 {
+		if arg.OffsetValue >= csvProductPage {
 			n = 3
 		}
 		rows := make([]dbgen.AdminReportSalesByProductRow, n)
@@ -429,10 +429,10 @@ func TestSalesByProductCSVIteratesPages(t *testing.T) {
 		t.Fatalf("status %d", rec.Code)
 	}
 	records := readCSV(t, rec)
-	if len(records) != 1004 {
-		t.Fatalf("expected header + 1003 rows, got %d", len(records))
+	if len(records) != 1+csvProductPage+3 {
+		t.Fatalf("expected header + %d rows, got %d", csvProductPage+3, len(records))
 	}
-	if len(stub.productP) != 2 || stub.productP[0].OffsetValue != 0 || stub.productP[0].LimitValue != 1000 || stub.productP[1].OffsetValue != 1000 {
+	if len(stub.productP) != 2 || stub.productP[0].OffsetValue != 0 || stub.productP[0].LimitValue != csvProductPage || stub.productP[1].OffsetValue != csvProductPage {
 		t.Fatalf("unexpected paging: %+v", stub.productP)
 	}
 	if records[1][1] != "'+P" {

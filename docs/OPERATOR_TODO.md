@@ -63,7 +63,7 @@ The entries follow in the order of their numbers. Remove an entry when it is don
   `noah-isme/toko-api`.
 - **Why:** the work was done in the fork. A push to `main` of `noah-isme/toko-api` is what deploys to
   production.
-- **Before:** OP-30, OP-16 (at least one backup), OP-15, OP-03 and OP-12. On the host,
+- **Before:** OP-30, OP-16 (at least one backup), OP-15, OP-10, OP-03 and OP-12. On the host,
   `cd /opt/toko-api && ./bin/migrate version` prints `current schema: version 70`. With a lower number
   read [Migrations 000040-000070](ops/RUNBOOK.md#migrations-000040-000070-older-databases) first; the
   release applies 000071 to 000106. Do not release during the nightly backup: `pg_dump` holds locks
@@ -259,9 +259,10 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 - **How:** list IPs or CIDRs separated by commas and keep the local ones, for example
   `127.0.0.0/8,::1/128,<proxy range>`. Restart `toko-api`. A proxy or tunnel on the
   same machine needs no change, provided it sends `X-Forwarded-For`. The API port
-  must not be reachable around the proxy.
-- **Verify:** sign in, then `GET /api/v1/auth/sessions`: `ipAddress` is your own
-  public address.
+  must not be reachable around the proxy. Set it before the release (OP-01); release 000070 does not know
+  the variable, so it changes nothing until then.
+- **Verify:** right after the release, sign in, then `GET /api/v1/auth/sessions`: `ipAddress` is your own
+  public address. Before the release it is always that of the proxy, also when the setting is right.
 - **Roll back:** remove the variable and restart.
 
 ## OP-11 Protect the metrics endpoint
@@ -636,5 +637,5 @@ The entries follow in the order of their numbers. Remove an entry when it is don
   staff PATCH "orders/<id>/status" -d '{"status": "CANCELLED"}'          # a packed order whose payment was taken back or refunded
   ```
 - **Verify:** the order is `PAID` in the admin area.
-- **Roll back:** nothing to roll back. A payment confirmed by mistake is refunded with the last command, or
-  the order is cancelled and the payment closed in the list of refunds.
+- **Roll back:** nothing to roll back. After a payment that was confirmed by mistake, cancel the order with the last
+  command and close the payment in the list of refunds (`mark-refunded`).

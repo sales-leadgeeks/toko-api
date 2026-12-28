@@ -8,7 +8,8 @@ RETURNING id;
 
 -- name: ListSupportTickets :many
 -- unread counts the messages of the other side after the last sign that this side
--- read the ticket: it said so, or it wrote.
+-- read the ticket: it said so, or it wrote. Staff who deleted their account have no
+-- author_id any more; the customer always has one.
 WITH page AS (
   SELECT * FROM support_tickets x
   WHERE x.tenant_id = sqlc.arg(tenant_id) AND (sqlc.arg(is_staff)::boolean OR x.user_id = sqlc.arg(user_id))
@@ -21,10 +22,10 @@ SELECT t.id, t.subject, t.status, t.priority, t.order_id, t.created_at, t.update
 FROM page t
 CROSS JOIN LATERAL (
   SELECT max(x.created_at) AS last_message_at,
-         count(*) FILTER (WHERE (x.author_id = t.user_id) = sqlc.arg(is_staff)::boolean AND x.created_at > GREATEST(
+         count(*) FILTER (WHERE (x.author_id IS NOT DISTINCT FROM t.user_id) = sqlc.arg(is_staff)::boolean AND x.created_at > GREATEST(
            CASE WHEN sqlc.arg(is_staff)::boolean THEN t.staff_read_at ELSE t.customer_read_at END,
            (SELECT max(own.created_at) FROM support_messages own
-            WHERE own.ticket_id = t.id AND (own.author_id = t.user_id) <> sqlc.arg(is_staff)::boolean),
+            WHERE own.ticket_id = t.id AND (own.author_id IS NOT DISTINCT FROM t.user_id) <> sqlc.arg(is_staff)::boolean),
            '-infinity'::timestamptz)) AS unread
   FROM support_messages x WHERE x.ticket_id = t.id
 ) m
@@ -66,7 +67,7 @@ WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id) AND (sqlc.arg(is_sta
 -- already has.
 SELECT latest.id, latest.ticket_id, latest.author_id, latest.body, latest.created_at, latest.by_customer
 FROM (
-  SELECT m.id, m.ticket_id, m.author_id, m.body, m.created_at, (m.author_id = t.user_id)::boolean AS by_customer,
+  SELECT m.id, m.ticket_id, m.author_id, m.body, m.created_at, (m.author_id IS NOT DISTINCT FROM t.user_id)::boolean AS by_customer,
          sum(length(m.body)) OVER (ORDER BY m.created_at DESC, m.id DESC) - length(m.body) AS newer
   FROM support_messages m
   JOIN support_tickets t ON t.id = m.ticket_id
