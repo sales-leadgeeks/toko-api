@@ -24,7 +24,7 @@ func TestOneAddressTakesTurns(t *testing.T) {
 	const most = 4
 	release := make(chan struct{})
 	var running, highest atomic.Int32
-	shop := inFlight(400, most, never, isOwn)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	shop := inFlight(400, most, nil, never, isOwn)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/slow" {
 			if now := running.Add(1); now > highest.Load() {
 				highest.Store(now)
@@ -101,7 +101,7 @@ func TestTheLineOfAnAddress(t *testing.T) {
 func TestTheServerOfTheStorefrontTakesNoTurns(t *testing.T) {
 	var running atomic.Int32
 	release := make(chan struct{})
-	shop := inFlight(400, 1, never, isOwn)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+	shop := inFlight(400, 1, nil, never, isOwn)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		running.Add(1)
 		<-release
 	}))

@@ -222,6 +222,10 @@ A push to `main` runs `.github/workflows/deploy.yml`. It uploads the binaries an
 3. `/health/ready` must answer `200` within 60 s, and both services must stay active, without a restart by systemd, for another 15 s.
 4. When step 2 or 3 fails and the programs are other ones than before, `bin/*.prev` is put back, the services restart and are checked again. The workflow run fails either way. The rejected binaries stay as `bin/*.failed` until the next successful release; `journalctl -u toko-api -u toko-worker` has the reason.
 
+**Two runs at once.** A run that was cancelled goes on on the host. The next one waits for it for up to 20 minutes. When
+the programs were uploaded a second time meanwhile, the first run activates nothing and says `another release was uploaded
+meanwhile`: run the workflow of the latest push again.
+
 **Migrations are not rolled back.** By policy a migration only adds to the schema, so the previous release works with the new schema: add columns with a default or nullable, never rename or drop something the previous release uses, and remove it one release later.
 
 **The run says that the previous release is not healthy either (exit code 2).** The cause is not the release: check PostgreSQL (`/health/ready` is `503` without it) and Redis (the API does not start without it).

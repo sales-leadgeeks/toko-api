@@ -59,7 +59,14 @@ func (h *CatalogHandler) afterProductChanges(ctx context.Context, source string,
 	if h.Events == nil {
 		return
 	}
-	catalog.EmitProductChanges(ctx, h.Events, tenantIDFromContext(ctx), source, changes)
+	// Only webhooks use these events, and an import can have 15,000 of them.
+	tenantID := tenantIDFromContext(ctx)
+	if h.Q != nil {
+		if listens, err := h.Q.HasWebhookEndpoint(cacheCtx, tenantID); err == nil && !listens {
+			return
+		}
+	}
+	catalog.EmitProductChanges(ctx, h.Events, tenantID, source, changes)
 }
 
 // recordCatalogAudit writes an explicit audit row for a catalog operation with

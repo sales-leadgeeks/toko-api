@@ -542,6 +542,7 @@ type Querier interface {
 	HasReviewed(ctx context.Context, arg HasReviewedParams) (bool, error)
 	// Whether the account is signed in from this address.
 	HasSessionFrom(ctx context.Context, arg HasSessionFromParams) (bool, error)
+	HasWebhookEndpoint(ctx context.Context, tenantID pgtype.UUID) (bool, error)
 	// The provider has the money and decides whether to take it. The order must not expire
 	// before that.
 	HoldPaymentForReview(ctx context.Context, arg HoldPaymentForReviewParams) error

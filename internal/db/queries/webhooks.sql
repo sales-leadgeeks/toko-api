@@ -31,6 +31,9 @@ WHERE tenant_id = sqlc.arg(tenant_id)
 ORDER BY created_at DESC
 LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(page_offset);
 
+-- name: HasWebhookEndpoint :one
+SELECT EXISTS (SELECT 1 FROM webhook_endpoints WHERE tenant_id = sqlc.arg(tenant_id) AND active);
+
 -- name: DeleteWebhookEndpoint :execrows
 DELETE FROM webhook_endpoints
 WHERE id = sqlc.arg(id)

@@ -104,6 +104,7 @@ var bestEffort = []struct{ query, on, why string }{
 	{"SELECT c.id,c.name", "/admin/flash-sales/", "the sale has changed; the answer is shorter"},
 	{"AdminGetOrderStatus", "/orders/bulk/", "the answer lists the order as failed"},
 	{"AdminUpdateOrderStatusIfAllowed", "/orders/bulk/", "the answer lists the order as failed"},
+	{"HasWebhookEndpoint", "/admin/products", "the change is made, and its events are stored in any case"},
 	{"IsOrderRefunded", "/orders/bulk/", "the answer lists the order as failed"},
 	{"ListReversedOrders", "/orders/bulk/", "the answer lists the order as failed"},
 	{"GetUserByEmail", "/auth/register", "the confirmation mail; the customer can ask for another"},

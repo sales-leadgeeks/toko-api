@@ -262,6 +262,17 @@ func (q *Queries) GetWebhookEndpoint(ctx context.Context, id pgtype.UUID) (Webho
 	return i, err
 }
 
+const hasWebhookEndpoint = `-- name: HasWebhookEndpoint :one
+SELECT EXISTS (SELECT 1 FROM webhook_endpoints WHERE tenant_id = $1 AND active)
+`
+
+func (q *Queries) HasWebhookEndpoint(ctx context.Context, tenantID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasWebhookEndpoint, tenantID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertWebhookDlq = `-- name: InsertWebhookDlq :one
 INSERT INTO webhook_dlq (delivery_id, reason)
 VALUES ($1, $2)

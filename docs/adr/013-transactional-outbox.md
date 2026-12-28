@@ -20,7 +20,8 @@ the commit.
 - `dispatched_at` is set when all of them succeeded. The outbox relay of the worker repeats the others.
 - Every receiver knows the event id and ignores a second time.
 - Price and stock changes of products are the exception. They are stored after the commit, and one that
-  cannot be stored is logged. Only webhooks use them.
+  cannot be stored is logged. Only webhooks use them, so a store without an active endpoint has none
+  of changes in the admin area.
 
 ## Consequences
 

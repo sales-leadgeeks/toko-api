@@ -130,6 +130,13 @@ func newOpsEnv(t *testing.T) *opsEnv {
 	return e
 }
 
+// listen adds a webhook, without which nobody needs the events of products.
+func (e *opsEnv) listen() {
+	e.t.Helper()
+	_, err := e.pool.Exec(context.Background(), `INSERT INTO webhook_endpoints(tenant_id, name, url, secret, active, topics) VALUES ($1, 'erp', 'https://erp.example/hook', 's', true, '{product.price_changed,product.stock_changed,product.status_changed}')`, e.tenA)
+	require.NoError(e.t, err)
+}
+
 func (e *opsEnv) cleanup() {
 	ctx := context.Background()
 	tenants := []string{e.tenA, e.tenB}
@@ -382,6 +389,7 @@ func TestIntegrationBulkPrice(t *testing.T) {
 	qv := e.variant(q.ID, e.sku("Q1"), 5000, 10)
 	other := e.product(e.tenB, "Other", 1)
 	cartSvc := &cart.Service{Q: e.q, Pool: e.pool}
+	e.listen()
 
 	// applyTo=both (default): product and every variant price.
 	rec := e.postJSON("/admin/products/bulk/price", e.tenA, map[string]any{"items": []map[string]any{{"productId": p.ID, "price": 12000, "compareAt": 15000}}})
@@ -668,6 +676,7 @@ func TestIntegrationBulkStatusHidesProduct(t *testing.T) {
 	_, err = e.pool.Exec(bg, `INSERT INTO vouchers(code,value,tenant_id) VALUES($1,100,$2)`, voucherCode, e.tenA)
 	require.NoError(t, err)
 
+	e.listen()
 	rec := e.postJSON("/admin/products/bulk/status", e.tenA, map[string]any{"items": []map[string]any{{"productId": draft.ID, "status": "draft"}, {"productId": late.ID, "status": "archived"}}})
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	require.EqualValues(t, 2, e.scalar(`SELECT COUNT(*) FROM domain_events WHERE tenant_id=$1 AND topic='product.status_changed'`, e.tenA))
@@ -861,6 +870,7 @@ func TestIntegrationOrdersExport(t *testing.T) {
 
 func TestIntegrationImport(t *testing.T) {
 	e := newOpsEnv(t)
+	e.listen()
 	bg := context.Background()
 	_, err := e.pool.Exec(bg, `INSERT INTO categories(tenant_id,name,slug) VALUES($1,'Sepatu','it-sepatu-'||$2)`, e.tenA, strings.ToLower(e.tag))
 	require.NoError(t, err)

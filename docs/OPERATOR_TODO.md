@@ -5,8 +5,9 @@ to the production host. The code for all of it is finished.
 
 Production is one host with the services `toko-api` and `toko-worker`. Their settings are in
 `/opt/toko-api/.env`, one `NAME=value` per line. "Set a variable" below means: change that file,
-then restart the services that are named. A program that does not accept a value does not start;
-`journalctl -u toko-api -n 50` says why.
+then restart the services that are named, and look at the log: `journalctl -u toko-api -n 50`. A missing or
+dangerous value keeps a program from starting, and the last lines say why. A number, duration or switch that it
+cannot read (`12%`, `365d`) is ignored: `the value of this setting cannot be read and is ignored`, with its name.
 
 ```sh
 sudo systemctl restart toko-api toko-worker

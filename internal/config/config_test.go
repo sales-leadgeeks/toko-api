@@ -513,3 +513,17 @@ func TestLoyaltyStores(t *testing.T) {
 	_, err := load(map[string]string{"LOYALTY_PROGRAM_STORES": "default"})
 	require.ErrorContains(t, err, "LOYALTY_PROGRAM_STORES")
 }
+
+func TestValuesThatCannotBeReadAreNamed(t *testing.T) {
+	env := map[string]string{
+		"DATABASE_URL": "postgres://user:pass@localhost:5432/app?sslmode=disable", "REDIS_URL": "redis://localhost:6379/0", "JWT_SECRET": "secret",
+		"PRICING_TAX_RATE_BPS": "12%", "HTTP_MAX_PER_ADDRESS": "eight", "ACCESS_TOKEN_TTL": "15", "WORKER_JOBS_ENABLED": "ture",
+		"HTTP_MAX_INFLIGHT": "200", "SHIPPING_QUOTE_CACHE_TTL": "0",
+	}
+	cfg, err := LoadForTests(env)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"PRICING_TAX_RATE_BPS", "HTTP_MAX_PER_ADDRESS", "ACCESS_TOKEN_TTL", "WORKER_JOBS_ENABLED"}, cfg.Ignored)
+	require.Equal(t, 4, cfg.HTTPMaxPerAddress)
+	require.Equal(t, 200, cfg.HTTPMaxInFlight)
+	require.False(t, cfg.WorkerJobsEnabled)
+}

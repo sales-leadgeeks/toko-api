@@ -2,8 +2,6 @@ package config
 
 import (
 	"time"
-
-	"github.com/knadh/koanf/v2"
 )
 
 // JobsConfig configures the worker's periodic jobs (checkout expiry and
@@ -60,17 +58,17 @@ type JobsConfig struct {
 
 const minJobInterval = 5 * time.Second
 
-func loadJobsConfig(k *koanf.Koanf) JobsConfig {
+func loadJobsConfig(k *source) JobsConfig {
 	sec := func(key string, def int) time.Duration {
-		return time.Duration(parsePositiveIntAllowZero(k.String(key), def)) * time.Second
+		return time.Duration(parsePositiveIntAllowZero(k, key, def)) * time.Second
 	}
 	hours := func(key string, def int) time.Duration {
-		return time.Duration(parsePositiveIntAllowZero(k.String(key), def)) * time.Hour
+		return time.Duration(parsePositiveIntAllowZero(k, key, def)) * time.Hour
 	}
 	c := JobsConfig{
-		WorkerJobsEnabled:            parseBoolWithDefault(k.String("WORKER_JOBS_ENABLED"), false),
+		WorkerJobsEnabled:            parseBoolWithDefault(k, "WORKER_JOBS_ENABLED", false),
 		JobLockTTL:                   sec("JOB_LOCK_TTL_SEC", 300),
-		JobBatchSize:                 parsePositiveIntAllowZero(k.String("JOB_BATCH_SIZE"), 100),
+		JobBatchSize:                 parsePositiveIntAllowZero(k, "JOB_BATCH_SIZE", 100),
 		JobCheckoutExpiryInterval:    sec("JOB_CHECKOUT_EXPIRY_INTERVAL_SEC", 60),
 		JobSearchAlertsInterval:      sec("JOB_SEARCH_ALERTS_INTERVAL_SEC", 900),
 		JobLowStockInterval:          sec("JOB_LOW_STOCK_INTERVAL_SEC", 300),
@@ -87,9 +85,9 @@ func loadJobsConfig(k *koanf.Koanf) JobsConfig {
 		JobShipmentTrackingInterval:  sec("JOB_SHIPMENT_TRACKING_INTERVAL_SEC", 300),
 		ShipmentTrackBackoffBase:     sec("SHIPMENT_TRACK_BACKOFF_BASE_SEC", 900),
 		ShipmentTrackBackoffMax:      sec("SHIPMENT_TRACK_BACKOFF_MAX_SEC", 21600),
-		ShipmentTrackMaxCallsPerTick: parsePositiveIntAllowZero(k.String("SHIPMENT_TRACK_MAX_CALLS_PER_TICK"), 50),
-		ShipmentTrackMaxAttempts:     parsePositiveIntAllowZero(k.String("SHIPMENT_TRACK_MAX_ATTEMPTS"), 200),
-		ShipmentTrackMaxAgeDays:      parsePositiveIntAllowZero(k.String("SHIPMENT_TRACK_MAX_AGE_DAYS"), 30),
+		ShipmentTrackMaxCallsPerTick: parsePositiveIntAllowZero(k, "SHIPMENT_TRACK_MAX_CALLS_PER_TICK", 50),
+		ShipmentTrackMaxAttempts:     parsePositiveIntAllowZero(k, "SHIPMENT_TRACK_MAX_ATTEMPTS", 200),
+		ShipmentTrackMaxAgeDays:      parsePositiveIntAllowZero(k, "SHIPMENT_TRACK_MAX_AGE_DAYS", 30),
 		ShipmentTrackSilentAfter:     hours("SHIPMENT_TRACK_SILENT_AFTER_HOURS", 48),
 	}
 	if c.JobLockTTL < minJobInterval {

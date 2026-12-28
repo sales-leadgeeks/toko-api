@@ -35,7 +35,9 @@ type Config struct {
 	WorkerDBMaxIdleConns     int
 	DBConnMaxLifetime        time.Duration
 	DBStatementCacheCapacity int
-	HTTPMaxInFlight          int
+	// Ignored are the names of settings whose value could not be read.
+	Ignored         []string
+	HTTPMaxInFlight int
 	// HTTPMaxPerAddress is how many requests of one address run at once; 0 is no limit. It is
 	// below DBMaxOpenConns, so that one address never has all connections.
 	HTTPMaxPerAddress     int
@@ -220,28 +222,28 @@ var DefaultPushEndpointAllowedHosts = []string{
 func Load() (*Config, error) {
 	_ = godotenv.Load()
 
-	k := koanf.New(".")
+	k := &source{Koanf: koanf.New(".")}
 	if err := k.Load(env.Provider("", ".", func(s string) string { return s }), nil); err != nil {
 		return nil, fmt.Errorf("load env: %w", err)
 	}
 
-	catalogTTL := parsePositiveIntAllowZero(k.String("REDIS_CACHE_TTL_CATALOG_SEC"), 0)
+	catalogTTL := parsePositiveIntAllowZero(k, "REDIS_CACHE_TTL_CATALOG_SEC", 0)
 	if catalogTTL <= 0 {
-		catalogTTL = parsePositiveInt(k.String("CATALOG_CACHE_TTL_SEC"), 120)
+		catalogTTL = parsePositiveInt(k, "CATALOG_CACHE_TTL_SEC", 120)
 	}
-	analyticsTTL := parsePositiveIntAllowZero(k.String("REDIS_CACHE_TTL_ANALYTICS_SEC"), 0)
+	analyticsTTL := parsePositiveIntAllowZero(k, "REDIS_CACHE_TTL_ANALYTICS_SEC", 0)
 	if analyticsTTL <= 0 {
-		analyticsTTL = parsePositiveIntAllowZero(k.String("ANALYTICS_CACHE_TTL_SEC"), 120)
+		analyticsTTL = parsePositiveIntAllowZero(k, "ANALYTICS_CACHE_TTL_SEC", 120)
 	}
 
-	retryBaseMs := parsePositiveIntAllowZero(k.String("RETRY_BASE_MS"), 200)
-	queueBackoffBaseMs := parsePositiveIntAllowZero(k.String("QUEUE_BACKOFF_BASE_MS"), 0)
+	retryBaseMs := parsePositiveIntAllowZero(k, "RETRY_BASE_MS", 200)
+	queueBackoffBaseMs := parsePositiveIntAllowZero(k, "QUEUE_BACKOFF_BASE_MS", 0)
 	if queueBackoffBaseMs <= 0 {
 		queueBackoffBaseMs = retryBaseMs
 	}
-	queueJitter := parseFloatAllowZero(k.String("QUEUE_BACKOFF_JITTER_PCT"), 0)
+	queueJitter := parseFloatAllowZero(k, "QUEUE_BACKOFF_JITTER_PCT", 0)
 	if queueJitter <= 0 {
-		queueJitter = parseFloatAllowZero(k.String("RETRY_JITTER_PCT"), 0.2)
+		queueJitter = parseFloatAllowZero(k, "RETRY_JITTER_PCT", 0.2)
 	}
 
 	cfg := &Config{
@@ -251,24 +253,24 @@ func Load() (*Config, error) {
 		RedisURL:                 k.String("REDIS_URL"),
 		RedisCachePrefix:         strings.TrimSpace(valueOrDefault(k.String("REDIS_CACHE_PREFIX"), "cache")),
 		QueueRedisPrefix:         strings.TrimSpace(valueOrDefault(k.String("QUEUE_REDIS_PREFIX"), "q")),
-		DBMaxOpenConns:           parsePositiveIntAllowZero(k.String("DB_MAX_OPEN_CONNS"), 5),
-		DBMaxIdleConns:           parsePositiveIntAllowZero(k.String("DB_MAX_IDLE_CONNS"), 1),
-		WorkerDBMaxOpenConns:     parsePositiveIntAllowZero(k.String("WORKER_DB_MAX_OPEN_CONNS"), 2),
-		WorkerDBMaxIdleConns:     parsePositiveIntAllowZero(k.String("WORKER_DB_MAX_IDLE_CONNS"), 1),
-		DBConnMaxLifetime:        time.Duration(parsePositiveIntAllowZero(k.String("DB_CONN_MAX_LIFETIME_MIN"), 30)) * time.Minute,
-		DBStatementCacheCapacity: parsePositiveIntAllowZero(k.String("DB_STATEMENT_CACHE_CAPACITY"), 256),
-		HTTPMaxInFlight:          parsePositiveIntAllowZero(k.String("HTTP_MAX_INFLIGHT"), 400),
-		HTTPMaxPerAddress:        parsePositiveIntAllowZero(k.String("HTTP_MAX_PER_ADDRESS"), 4),
-		HTTPReadHeaderTimeout:    time.Duration(parsePositiveIntAllowZero(k.String("HTTP_READ_HEADER_TIMEOUT_SEC"), 10)) * time.Second,
-		HTTPReadTimeout:          time.Duration(parsePositiveIntAllowZero(k.String("HTTP_READ_TIMEOUT_SEC"), 60)) * time.Second,
-		HTTPWriteTimeout:         time.Duration(parsePositiveIntAllowZero(k.String("HTTP_WRITE_TIMEOUT_SEC"), 90)) * time.Second,
-		HTTPIdleTimeout:          time.Duration(parsePositiveIntAllowZero(k.String("HTTP_IDLE_TIMEOUT_SEC"), 120)) * time.Second,
+		DBMaxOpenConns:           parsePositiveIntAllowZero(k, "DB_MAX_OPEN_CONNS", 5),
+		DBMaxIdleConns:           parsePositiveIntAllowZero(k, "DB_MAX_IDLE_CONNS", 1),
+		WorkerDBMaxOpenConns:     parsePositiveIntAllowZero(k, "WORKER_DB_MAX_OPEN_CONNS", 2),
+		WorkerDBMaxIdleConns:     parsePositiveIntAllowZero(k, "WORKER_DB_MAX_IDLE_CONNS", 1),
+		DBConnMaxLifetime:        time.Duration(parsePositiveIntAllowZero(k, "DB_CONN_MAX_LIFETIME_MIN", 30)) * time.Minute,
+		DBStatementCacheCapacity: parsePositiveIntAllowZero(k, "DB_STATEMENT_CACHE_CAPACITY", 256),
+		HTTPMaxInFlight:          parsePositiveIntAllowZero(k, "HTTP_MAX_INFLIGHT", 400),
+		HTTPMaxPerAddress:        parsePositiveIntAllowZero(k, "HTTP_MAX_PER_ADDRESS", 4),
+		HTTPReadHeaderTimeout:    time.Duration(parsePositiveIntAllowZero(k, "HTTP_READ_HEADER_TIMEOUT_SEC", 10)) * time.Second,
+		HTTPReadTimeout:          time.Duration(parsePositiveIntAllowZero(k, "HTTP_READ_TIMEOUT_SEC", 60)) * time.Second,
+		HTTPWriteTimeout:         time.Duration(parsePositiveIntAllowZero(k, "HTTP_WRITE_TIMEOUT_SEC", 90)) * time.Second,
+		HTTPIdleTimeout:          time.Duration(parsePositiveIntAllowZero(k, "HTTP_IDLE_TIMEOUT_SEC", 120)) * time.Second,
 		JWTSecret:                k.String("JWT_SECRET"),
 		JWTIssuer:                strings.TrimSpace(valueOrDefault(k.String("JWT_ISSUER"), "backend-toko")),
 		JWTAudience:              strings.TrimSpace(valueOrDefault(k.String("JWT_AUDIENCE"), "toko-frontend")),
-		JWTClockSkew:             time.Duration(parsePositiveIntAllowZero(k.String("JWT_CLOCK_SKEW_SEC"), 60)) * time.Second,
+		JWTClockSkew:             time.Duration(parsePositiveIntAllowZero(k, "JWT_CLOCK_SKEW_SEC", 60)) * time.Second,
 		CORSAllowedOrigins:       splitAndTrim(k.String("CORS_ALLOWED_ORIGINS")),
-		MediaStorageEnabled:      parseBool(k.String("MEDIA_STORAGE_ENABLED")),
+		MediaStorageEnabled:      parseBool(k, "MEDIA_STORAGE_ENABLED"),
 		MediaS3Endpoint:          strings.TrimSpace(k.String("MEDIA_S3_ENDPOINT")),
 		MediaS3Region:            strings.TrimSpace(valueOrDefault(k.String("MEDIA_S3_REGION"), "auto")),
 		MediaS3Bucket:            strings.TrimSpace(k.String("MEDIA_S3_BUCKET")),
@@ -276,24 +278,24 @@ func Load() (*Config, error) {
 		MediaS3SecretKey:         strings.TrimSpace(k.String("MEDIA_S3_SECRET_ACCESS_KEY")),
 		MediaPublicBaseURL:       strings.TrimSpace(k.String("MEDIA_PUBLIC_BASE_URL")),
 		MetricsToken:             strings.TrimSpace(k.String("METRICS_TOKEN")),
-		StaffTwoFactorEnabled:    parseBool(k.String("STAFF_2FA_ENABLED")),
+		StaffTwoFactorEnabled:    parseBool(k, "STAFF_2FA_ENABLED"),
 		TwoFactorEncryptionKey:   strings.TrimSpace(k.String("TWO_FACTOR_ENCRYPTION_KEY")),
 		TwoFactorIssuer:          strings.TrimSpace(valueOrDefault(k.String("TWO_FACTOR_ISSUER"), "Toko")),
-		MarketingMaxPerWeek:      max(parsePositiveInt(k.String("MARKETING_MAX_PER_WEEK"), 3), 1),
+		MarketingMaxPerWeek:      max(parsePositiveInt(k, "MARKETING_MAX_PER_WEEK", 3), 1),
 		Features: features.Set{
-			MediaUploads:      parseBool(k.String("MEDIA_STORAGE_ENABLED")),
-			OrderEvents:       parseBool(k.String("ORDER_EVENTS_ENABLED")),
-			SupportChat:       parseBool(k.String("SUPPORT_CHAT_ENABLED")),
-			RecommendationsV2: parseBool(k.String("RECOMMENDATIONS_V2_ENABLED")),
-			Experiments:       parseBool(k.String("EXPERIMENTS_ENABLED")),
-			CartReminders:     parseBool(k.String("CART_REMINDERS_ENABLED")),
-			LoyaltyProgram:    parseBool(k.String("LOYALTY_PROGRAM_ENABLED")),
-			Referrals:         parseBool(k.String("REFERRALS_ENABLED")) && parseBool(k.String("LOYALTY_PROGRAM_ENABLED")),
-			Bundles:           parseBool(k.String("BUNDLES_ENABLED")),
-			QuantityPricing:   parseBool(k.String("QUANTITY_PRICING_ENABLED")),
-			StaffTwoFactor:    parseBool(k.String("STAFF_2FA_ENABLED")),
+			MediaUploads:      parseBool(k, "MEDIA_STORAGE_ENABLED"),
+			OrderEvents:       parseBool(k, "ORDER_EVENTS_ENABLED"),
+			SupportChat:       parseBool(k, "SUPPORT_CHAT_ENABLED"),
+			RecommendationsV2: parseBool(k, "RECOMMENDATIONS_V2_ENABLED"),
+			Experiments:       parseBool(k, "EXPERIMENTS_ENABLED"),
+			CartReminders:     parseBool(k, "CART_REMINDERS_ENABLED"),
+			LoyaltyProgram:    parseBool(k, "LOYALTY_PROGRAM_ENABLED"),
+			Referrals:         parseBool(k, "REFERRALS_ENABLED") && parseBool(k, "LOYALTY_PROGRAM_ENABLED"),
+			Bundles:           parseBool(k, "BUNDLES_ENABLED"),
+			QuantityPricing:   parseBool(k, "QUANTITY_PRICING_ENABLED"),
+			StaffTwoFactor:    parseBool(k, "STAFF_2FA_ENABLED"),
 
-			NewsletterDoubleOptIn: parseBool(k.String("NEWSLETTER_DOUBLE_OPT_IN")),
+			NewsletterDoubleOptIn: parseBool(k, "NEWSLETTER_DOUBLE_OPT_IN"),
 		},
 		MidtransServerKey:        k.String("MIDTRANS_SERVER_KEY"),
 		MidtransBaseURL:          strings.TrimSpace(k.String("MIDTRANS_BASE_URL")),
@@ -305,115 +307,115 @@ func Load() (*Config, error) {
 		PaymentBankAccountNumber: strings.TrimSpace(k.String("PAYMENT_BANK_ACCOUNT_NUMBER")),
 		PaymentQRURL:             strings.TrimSpace(k.String("PAYMENT_QR_URL")),
 		PaymentProvider:          strings.ToLower(valueOrDefault(k.String("PAYMENT_PROVIDER"), "midtrans")),
-		PaymentSandbox:           parseBool(k.String("PAYMENT_SANDBOX")),
-		PaymentIntentTTL:         time.Duration(parsePositiveInt(k.String("PAYMENT_INTENT_EXPIRES_MIN"), 15)) * time.Minute,
+		PaymentSandbox:           parseBool(k, "PAYMENT_SANDBOX"),
+		PaymentIntentTTL:         time.Duration(parsePositiveInt(k, "PAYMENT_INTENT_EXPIRES_MIN", 15)) * time.Minute,
 		PaymentCallbackBaseURL:   strings.TrimSpace(k.String("PAYMENT_CALLBACK_BASE_URL")),
 		RajaOngkirAPIKey:         k.String("RAJAONGKIR_API_KEY"),
 		RajaOngkirBaseURL:        strings.TrimSpace(k.String("RAJAONGKIR_BASE_URL")),
 		ShippingOriginCode:       valueOrDefault(k.String("SHIPPING_ORIGIN_CODE"), ""),
-		ShippingTrackReplayTTL:   time.Duration(parsePositiveInt(k.String("SHIPPING_TRACK_REPLAY_TTL_SEC"), 600)) * time.Second,
+		ShippingTrackReplayTTL:   time.Duration(parsePositiveInt(k, "SHIPPING_TRACK_REPLAY_TTL_SEC", 600)) * time.Second,
 		ShippingProvider:         strings.ToLower(valueOrDefault(k.String("SHIPPING_PROVIDER"), "rajaongkir")),
 		ShippingWebhookSecret:    strings.TrimSpace(k.String("SHIPPING_WEBHOOK_SECRET")),
-		NotifyOnShipped:          parseBoolWithDefault(k.String("NOTIFY_ON_SHIPPED"), true),
-		NotifyOnOutForDelivery:   parseBoolWithDefault(k.String("NOTIFY_ON_OUT_FOR_DELIVERY"), true),
-		NotifyOnDelivered:        parseBoolWithDefault(k.String("NOTIFY_ON_DELIVERED"), true),
-		AccessTokenTTL:           parseDuration(k.String("ACCESS_TOKEN_TTL"), "15m"),
-		RefreshTokenTTL:          parseDuration(k.String("REFRESH_TOKEN_TTL"), "720h"),
-		PasswordResetTTL:         parseDuration(k.String("PASSWORD_RESET_TTL"), "1h"),
+		NotifyOnShipped:          parseBoolWithDefault(k, "NOTIFY_ON_SHIPPED", true),
+		NotifyOnOutForDelivery:   parseBoolWithDefault(k, "NOTIFY_ON_OUT_FOR_DELIVERY", true),
+		NotifyOnDelivered:        parseBoolWithDefault(k, "NOTIFY_ON_DELIVERED", true),
+		AccessTokenTTL:           parseDuration(k, "ACCESS_TOKEN_TTL", "15m"),
+		RefreshTokenTTL:          parseDuration(k, "REFRESH_TOKEN_TTL", "720h"),
+		PasswordResetTTL:         parseDuration(k, "PASSWORD_RESET_TTL", "1h"),
 		RefreshCookieName:        valueOrDefault(k.String("REFRESH_COOKIE_NAME"), "rt"),
 		RefreshCookieDomain:      strings.TrimSpace(k.String("REFRESH_COOKIE_DOMAIN")),
-		RefreshCookieSecure:      parseBool(k.String("REFRESH_COOKIE_SECURE")),
+		RefreshCookieSecure:      parseBool(k, "REFRESH_COOKIE_SECURE"),
 		RefreshCookieSameSite:    parseSameSite(k.String("REFRESH_COOKIE_SAMESITE")),
 		PublicBaseURL:            strings.TrimSpace(k.String("PUBLIC_BASE_URL")),
 		APIPublicBaseURL:         strings.TrimRight(strings.TrimSpace(k.String("API_PUBLIC_BASE_URL")), "/"),
-		NewsletterDoubleOptIn:    parseBoolWithDefault(k.String("NEWSLETTER_DOUBLE_OPT_IN"), false),
-		CatalogDefaultPage:       parsePositiveInt(k.String("CATALOG_DEFAULT_PAGE"), 1),
-		CatalogDefaultLimit:      parsePositiveInt(k.String("CATALOG_DEFAULT_LIMIT"), 20),
-		CatalogMaxLimit:          parsePositiveInt(k.String("CATALOG_MAX_LIMIT"), 100),
+		NewsletterDoubleOptIn:    parseBoolWithDefault(k, "NEWSLETTER_DOUBLE_OPT_IN", false),
+		CatalogDefaultPage:       parsePositiveInt(k, "CATALOG_DEFAULT_PAGE", 1),
+		CatalogDefaultLimit:      parsePositiveInt(k, "CATALOG_DEFAULT_LIMIT", 20),
+		CatalogMaxLimit:          parsePositiveInt(k, "CATALOG_MAX_LIMIT", 100),
 		CatalogCacheTTL:          time.Duration(catalogTTL) * time.Second,
-		CartTTL:                  time.Duration(parsePositiveInt(k.String("CART_TTL_HOURS"), 168)) * time.Hour,
-		PricingTaxRateBPS:        parsePositiveInt(k.String("PRICING_TAX_RATE_BPS"), 1100),
+		CartTTL:                  time.Duration(parsePositiveInt(k, "CART_TTL_HOURS", 168)) * time.Hour,
+		PricingTaxRateBPS:        parsePositiveInt(k, "PRICING_TAX_RATE_BPS", 1100),
 		CurrencyCode:             valueOrDefault(k.String("CURRENCY_CODE"), "IDR"),
-		IdempotencyTTL:           time.Duration(parsePositiveInt(k.String("IDEMPOTENCY_TTL_SEC"), 600)) * time.Second,
-		VoucherDefaultPriority:   parsePositiveIntAllowZero(k.String("VOUCHER_DEFAULT_PRIORITY"), 100),
-		VoucherPerUserLimit:      parsePositiveIntAllowZero(k.String("VOUCHER_PER_USER_LIMIT_DEFAULT"), 1),
+		IdempotencyTTL:           time.Duration(parsePositiveInt(k, "IDEMPOTENCY_TTL_SEC", 600)) * time.Second,
+		VoucherDefaultPriority:   parsePositiveIntAllowZero(k, "VOUCHER_DEFAULT_PRIORITY", 100),
+		VoucherPerUserLimit:      parsePositiveIntAllowZero(k, "VOUCHER_PER_USER_LIMIT_DEFAULT", 1),
 
-		VoucherReserveAtCheckout:      parseBool(k.String("VOUCHER_RESERVE_AT_CHECKOUT")),
-		CheckoutRequireIdempotencyKey: parseBool(k.String("CHECKOUT_REQUIRE_IDEMPOTENCY_KEY")),
-		StoreSignup:                   parseBool(k.String("STORE_SIGNUP_ENABLED")),
-		CheckoutMaxOrdersPerDay:       parsePositiveIntAllowZero(k.String("CHECKOUT_MAX_ORDERS_PER_DAY"), 20),
-		CheckoutMaxUnpaidOrders:       parsePositiveIntAllowZero(k.String("CHECKOUT_MAX_UNPAID_ORDERS"), 5),
+		VoucherReserveAtCheckout:      parseBool(k, "VOUCHER_RESERVE_AT_CHECKOUT"),
+		CheckoutRequireIdempotencyKey: parseBool(k, "CHECKOUT_REQUIRE_IDEMPOTENCY_KEY"),
+		StoreSignup:                   parseBool(k, "STORE_SIGNUP_ENABLED"),
+		CheckoutMaxOrdersPerDay:       parsePositiveIntAllowZero(k, "CHECKOUT_MAX_ORDERS_PER_DAY", 20),
+		CheckoutMaxUnpaidOrders:       parsePositiveIntAllowZero(k, "CHECKOUT_MAX_UNPAID_ORDERS", 5),
 		AnalyticsCacheTTL:             time.Duration(analyticsTTL) * time.Second,
-		AnalyticsDefaultRange:         parsePositiveIntAllowZero(k.String("ANALYTICS_DEFAULT_RANGE_DAYS"), 30),
-		NotifyEmailEnabled:            parseBoolWithDefault(k.String("NOTIFY_EMAIL_ENABLED"), true),
+		AnalyticsDefaultRange:         parsePositiveIntAllowZero(k, "ANALYTICS_DEFAULT_RANGE_DAYS", 30),
+		NotifyEmailEnabled:            parseBoolWithDefault(k, "NOTIFY_EMAIL_ENABLED", true),
 		NotifyEmailFrom:               valueOrDefault(k.String("NOTIFY_FROM_EMAIL"), "no-reply@toko.local"),
 		NotifyEmailTopics:             parseTopicToggles(k, "NOTIFY_EMAIL_TOPIC_", true),
 		SMTPHost:                      strings.TrimSpace(k.String("SMTP_HOST")),
-		SMTPPort:                      parsePositiveInt(k.String("SMTP_PORT"), 587),
+		SMTPPort:                      parsePositiveInt(k, "SMTP_PORT", 587),
 		SMTPUsername:                  k.String("SMTP_USERNAME"),
 		SMTPPassword:                  k.String("SMTP_PASSWORD"),
 		// Falls back to NOTIFY_FROM_EMAIL so a deployment only has to set the
 		// sender address once.
 		SMTPFrom:                   valueOrDefault(k.String("SMTP_FROM"), valueOrDefault(k.String("NOTIFY_FROM_EMAIL"), "no-reply@toko.local")),
-		SMTPImplicitTLS:            parseBool(k.String("SMTP_IMPLICIT_TLS")),
-		SMTPAllowInsecureTLS:       parseBool(k.String("SMTP_ALLOW_INSECURE_TLS")),
-		SMTPTimeout:                time.Duration(parsePositiveInt(k.String("SMTP_TIMEOUT_SEC"), 10)) * time.Second,
-		WebhookDeliveryEnabled:     parseBoolWithDefault(k.String("WEBHOOK_DELIVERY_ENABLED"), true),
-		WebhookDefaultMaxAttempts:  parsePositiveIntAllowZero(k.String("WEBHOOK_DEFAULT_MAX_ATTEMPTS"), 6),
-		WebhookBackoffBaseSec:      parsePositiveIntAllowZero(k.String("WEBHOOK_BACKOFF_BASE_SEC"), 5),
-		WebhookRequestTimeout:      time.Duration(parsePositiveIntAllowZero(k.String("WEBHOOK_REQUEST_TIMEOUT_MS"), 5000)) * time.Millisecond,
-		WebhookAllowInsecureTLS:    parseBool(k.String("WEBHOOK_ALLOW_INSECURE_TLS")),
-		WebhookAllowPrivateTargets: parseBoolWithDefault(k.String("WEBHOOK_ALLOW_PRIVATE_TARGETS"), strings.EqualFold(strings.TrimSpace(valueOrDefault(k.String("APP_ENV"), "development")), "development")),
-		WebhookReplayTTL:           time.Duration(parsePositiveIntAllowZero(k.String("WEBHOOK_REPLAY_TTL_SEC"), 600)) * time.Second,
-		CircuitPaymentMinReq:       parsePositiveIntAllowZero(k.String("CB_PAYMENT_MIN_REQUESTS"), 20),
-		CircuitPaymentFailureRate:  parseFloatAllowZero(k.String("CB_PAYMENT_FAILURE_RATE_THRESHOLD"), 0.5),
-		CircuitPaymentOpenFor:      time.Duration(parsePositiveIntAllowZero(k.String("CB_PAYMENT_OPEN_SEC"), 30)) * time.Second,
-		CircuitShippingMinReq:      parsePositiveIntAllowZero(k.String("CB_SHIPPING_MIN_REQUESTS"), 20),
-		CircuitShippingFailureRate: parseFloatAllowZero(k.String("CB_SHIPPING_FAILURE_RATE_THRESHOLD"), 0.5),
-		CircuitShippingOpenFor:     time.Duration(parsePositiveIntAllowZero(k.String("CB_SHIPPING_OPEN_SEC"), 30)) * time.Second,
-		CircuitWebhookMinReq:       parsePositiveIntAllowZero(k.String("CB_WEBHOOK_MIN_REQUESTS"), 5),
-		CircuitWebhookFailureRate:  parseFloatAllowZero(k.String("CB_WEBHOOK_FAILURE_RATE_THRESHOLD"), 0.5),
-		CircuitWebhookOpenFor:      time.Duration(parsePositiveIntAllowZero(k.String("CB_WEBHOOK_OPEN_SEC"), 30)) * time.Second,
+		SMTPImplicitTLS:            parseBool(k, "SMTP_IMPLICIT_TLS"),
+		SMTPAllowInsecureTLS:       parseBool(k, "SMTP_ALLOW_INSECURE_TLS"),
+		SMTPTimeout:                time.Duration(parsePositiveInt(k, "SMTP_TIMEOUT_SEC", 10)) * time.Second,
+		WebhookDeliveryEnabled:     parseBoolWithDefault(k, "WEBHOOK_DELIVERY_ENABLED", true),
+		WebhookDefaultMaxAttempts:  parsePositiveIntAllowZero(k, "WEBHOOK_DEFAULT_MAX_ATTEMPTS", 6),
+		WebhookBackoffBaseSec:      parsePositiveIntAllowZero(k, "WEBHOOK_BACKOFF_BASE_SEC", 5),
+		WebhookRequestTimeout:      time.Duration(parsePositiveIntAllowZero(k, "WEBHOOK_REQUEST_TIMEOUT_MS", 5000)) * time.Millisecond,
+		WebhookAllowInsecureTLS:    parseBool(k, "WEBHOOK_ALLOW_INSECURE_TLS"),
+		WebhookAllowPrivateTargets: parseBoolWithDefault(k, "WEBHOOK_ALLOW_PRIVATE_TARGETS", strings.EqualFold(strings.TrimSpace(valueOrDefault(k.String("APP_ENV"), "development")), "development")),
+		WebhookReplayTTL:           time.Duration(parsePositiveIntAllowZero(k, "WEBHOOK_REPLAY_TTL_SEC", 600)) * time.Second,
+		CircuitPaymentMinReq:       parsePositiveIntAllowZero(k, "CB_PAYMENT_MIN_REQUESTS", 20),
+		CircuitPaymentFailureRate:  parseFloatAllowZero(k, "CB_PAYMENT_FAILURE_RATE_THRESHOLD", 0.5),
+		CircuitPaymentOpenFor:      time.Duration(parsePositiveIntAllowZero(k, "CB_PAYMENT_OPEN_SEC", 30)) * time.Second,
+		CircuitShippingMinReq:      parsePositiveIntAllowZero(k, "CB_SHIPPING_MIN_REQUESTS", 20),
+		CircuitShippingFailureRate: parseFloatAllowZero(k, "CB_SHIPPING_FAILURE_RATE_THRESHOLD", 0.5),
+		CircuitShippingOpenFor:     time.Duration(parsePositiveIntAllowZero(k, "CB_SHIPPING_OPEN_SEC", 30)) * time.Second,
+		CircuitWebhookMinReq:       parsePositiveIntAllowZero(k, "CB_WEBHOOK_MIN_REQUESTS", 5),
+		CircuitWebhookFailureRate:  parseFloatAllowZero(k, "CB_WEBHOOK_FAILURE_RATE_THRESHOLD", 0.5),
+		CircuitWebhookOpenFor:      time.Duration(parsePositiveIntAllowZero(k, "CB_WEBHOOK_OPEN_SEC", 30)) * time.Second,
 		RetryBase:                  time.Duration(retryBaseMs) * time.Millisecond,
-		RetryMaxAttempts:           parsePositiveIntAllowZero(k.String("RETRY_MAX_ATTEMPTS"), 5),
-		RetryJitterPercent:         parseFloatAllowZero(k.String("RETRY_JITTER_PCT"), 0.2),
-		OutboundTimeout:            time.Duration(parsePositiveIntAllowZero(k.String("OUTBOUND_TIMEOUT_MS"), 5000)) * time.Millisecond,
-		QueueVisibilityTimeout:     time.Duration(parsePositiveIntAllowZero(k.String("QUEUE_VISIBILITY_TIMEOUT_SEC"), 60)) * time.Second,
-		QueueMaxAttempts:           parsePositiveIntAllowZero(k.String("QUEUE_MAX_ATTEMPTS"), 8),
+		RetryMaxAttempts:           parsePositiveIntAllowZero(k, "RETRY_MAX_ATTEMPTS", 5),
+		RetryJitterPercent:         parseFloatAllowZero(k, "RETRY_JITTER_PCT", 0.2),
+		OutboundTimeout:            time.Duration(parsePositiveIntAllowZero(k, "OUTBOUND_TIMEOUT_MS", 5000)) * time.Millisecond,
+		QueueVisibilityTimeout:     time.Duration(parsePositiveIntAllowZero(k, "QUEUE_VISIBILITY_TIMEOUT_SEC", 60)) * time.Second,
+		QueueMaxAttempts:           parsePositiveIntAllowZero(k, "QUEUE_MAX_ATTEMPTS", 8),
 		QueueBackoffBase:           time.Duration(queueBackoffBaseMs) * time.Millisecond,
 		QueueBackoffJitter:         queueJitter,
-		QueueDLQRetention:          time.Duration(parsePositiveIntAllowZero(k.String("QUEUE_DLQ_RETENTION_DAYS"), 90)) * 24 * time.Hour,
-		QueueConcurrencyWebhook:    parsePositiveIntAllowZero(k.String("QUEUE_CONCURRENCY_WEBHOOK"), 16),
-		QueueConcurrencyEmail:      parsePositiveIntAllowZero(k.String("QUEUE_CONCURRENCY_EMAIL"), 8),
-		LockTTL:                    time.Duration(parsePositiveIntAllowZero(k.String("LOCK_TTL_SEC"), 45)) * time.Second,
-		LockRetryBackoff:           time.Duration(parsePositiveIntAllowZero(k.String("LOCK_RETRY_MS"), 80)) * time.Millisecond,
-		WorkerShutdownGrace:        time.Duration(parsePositiveIntAllowZero(k.String("WORKER_SHUTDOWN_GRACE_SEC"), 25)) * time.Second,
-		WorkerHeartbeatInterval:    time.Duration(parsePositiveIntAllowZero(k.String("WORKER_HEARTBEAT_SEC"), 5)) * time.Second,
-		WorkerJobSoftDeadline:      time.Duration(parsePositiveIntAllowZero(k.String("WORKER_JOB_SOFT_DEADLINE_SEC"), 20)) * time.Second,
+		QueueDLQRetention:          time.Duration(parsePositiveIntAllowZero(k, "QUEUE_DLQ_RETENTION_DAYS", 90)) * 24 * time.Hour,
+		QueueConcurrencyWebhook:    parsePositiveIntAllowZero(k, "QUEUE_CONCURRENCY_WEBHOOK", 16),
+		QueueConcurrencyEmail:      parsePositiveIntAllowZero(k, "QUEUE_CONCURRENCY_EMAIL", 8),
+		LockTTL:                    time.Duration(parsePositiveIntAllowZero(k, "LOCK_TTL_SEC", 45)) * time.Second,
+		LockRetryBackoff:           time.Duration(parsePositiveIntAllowZero(k, "LOCK_RETRY_MS", 80)) * time.Millisecond,
+		WorkerShutdownGrace:        time.Duration(parsePositiveIntAllowZero(k, "WORKER_SHUTDOWN_GRACE_SEC", 25)) * time.Second,
+		WorkerHeartbeatInterval:    time.Duration(parsePositiveIntAllowZero(k, "WORKER_HEARTBEAT_SEC", 5)) * time.Second,
+		WorkerJobSoftDeadline:      time.Duration(parsePositiveIntAllowZero(k, "WORKER_JOB_SOFT_DEADLINE_SEC", 20)) * time.Second,
 		WorkerMetricsAddr:          strings.TrimSpace(valueOrDefault(k.String("WORKER_METRICS_ADDR"), "127.0.0.1:8081")),
-		APIMaxShutdownGrace:        time.Duration(parsePositiveIntAllowZero(k.String("API_MAX_SHUTDOWN_GRACE_SEC"), 30)) * time.Second,
-		AdminDLQPageSize:           parsePositiveIntAllowZero(k.String("ADMIN_DLQ_PAGE_SIZE"), 50),
-		ProductSalesRefresh:        time.Duration(parsePositiveIntAllowZero(k.String("PRODUCT_SALES_REFRESH_SEC"), 300)) * time.Second,
+		APIMaxShutdownGrace:        time.Duration(parsePositiveIntAllowZero(k, "API_MAX_SHUTDOWN_GRACE_SEC", 30)) * time.Second,
+		AdminDLQPageSize:           parsePositiveIntAllowZero(k, "ADMIN_DLQ_PAGE_SIZE", 50),
+		ProductSalesRefresh:        time.Duration(parsePositiveIntAllowZero(k, "PRODUCT_SALES_REFRESH_SEC", 300)) * time.Second,
 
 		PushVAPIDPublicKey:          strings.TrimSpace(k.String("PUSH_VAPID_PUBLIC_KEY")),
 		PushVAPIDPrivateKey:         strings.TrimSpace(k.String("PUSH_VAPID_PRIVATE_KEY")),
-		PushTTL:                     time.Duration(parsePositiveIntAllowZero(k.String("PUSH_TTL_SEC"), 86400)) * time.Second,
+		PushTTL:                     time.Duration(parsePositiveIntAllowZero(k, "PUSH_TTL_SEC", 86400)) * time.Second,
 		PushEndpointAllowedHosts:    splitAndTrim(strings.ToLower(k.String("PUSH_ENDPOINT_ALLOWED_HOSTS"))),
-		PushMaxSubscriptionsPerUser: parsePositiveIntAllowZero(k.String("PUSH_MAX_SUBSCRIPTIONS_PER_USER"), 10),
-		QueueConcurrencyPush:        parsePositiveIntAllowZero(k.String("QUEUE_CONCURRENCY_PUSH"), 4),
-		OutboxRelayInterval:         time.Duration(parsePositiveIntAllowZero(k.String("OUTBOX_RELAY_INTERVAL_SEC"), 15)) * time.Second,
-		OutboxRelayMinAge:           time.Duration(parsePositiveIntAllowZero(k.String("OUTBOX_RELAY_MIN_AGE_SEC"), 30)) * time.Second,
-		OutboxRelayMaxAge:           time.Duration(parsePositiveIntAllowZero(k.String("OUTBOX_RELAY_MAX_AGE_SEC"), 86400)) * time.Second,
-		OutboxRelayMaxAttempts:      parsePositiveIntAllowZero(k.String("OUTBOX_RELAY_MAX_ATTEMPTS"), 10),
+		PushMaxSubscriptionsPerUser: parsePositiveIntAllowZero(k, "PUSH_MAX_SUBSCRIPTIONS_PER_USER", 10),
+		QueueConcurrencyPush:        parsePositiveIntAllowZero(k, "QUEUE_CONCURRENCY_PUSH", 4),
+		OutboxRelayInterval:         time.Duration(parsePositiveIntAllowZero(k, "OUTBOX_RELAY_INTERVAL_SEC", 15)) * time.Second,
+		OutboxRelayMinAge:           time.Duration(parsePositiveIntAllowZero(k, "OUTBOX_RELAY_MIN_AGE_SEC", 30)) * time.Second,
+		OutboxRelayMaxAge:           time.Duration(parsePositiveIntAllowZero(k, "OUTBOX_RELAY_MAX_AGE_SEC", 86400)) * time.Second,
+		OutboxRelayMaxAttempts:      parsePositiveIntAllowZero(k, "OUTBOX_RELAY_MAX_ATTEMPTS", 10),
 
 		// Server-side shipping quotes (shipping.Quoter), shared by the quote
 		// endpoint, the checkout draft and the checkout. The client's
 		// weightGram is ignored; goods without a weight use SHIPPING_DEFAULT_WEIGHT_GRAM.
 		// SHIPPING_COURIERS is the comma-separated courier allow-list.
 		// SHIPPING_QUOTE_CACHE_TTL is a Go duration ("0" disables the cache).
-		ShippingDefaultWeightGram: parsePositiveInt(k.String("SHIPPING_DEFAULT_WEIGHT_GRAM"), 1000),
+		ShippingDefaultWeightGram: parsePositiveInt(k, "SHIPPING_DEFAULT_WEIGHT_GRAM", 1000),
 		ShippingCouriers:          parseCouriers(k.String("SHIPPING_COURIERS")),
-		ShippingQuoteCacheTTL:     parseDuration(k.String("SHIPPING_QUOTE_CACHE_TTL"), "15m"),
+		ShippingQuoteCacheTTL:     parseDuration(k, "SHIPPING_QUOTE_CACHE_TTL", "15m"),
 	}
 	if cfg.APIMaxShutdownGrace <= 0 {
 		cfg.APIMaxShutdownGrace = 30 * time.Second
@@ -422,7 +424,7 @@ func Load() (*Config, error) {
 	if strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "development") {
 		drain = 0 // no load balancer, and restarts should be quick
 	}
-	cfg.APIShutdownDrain = time.Duration(parsePositiveIntAllowZero(k.String("API_SHUTDOWN_DRAIN_SEC"), drain)) * time.Second
+	cfg.APIShutdownDrain = time.Duration(parsePositiveIntAllowZero(k, "API_SHUTDOWN_DRAIN_SEC", drain)) * time.Second
 	cfg.ShippingProvider = resolveShippingProvider(cfg.AppEnv, cfg.ShippingProvider, cfg.RajaOngkirAPIKey)
 	cfg.JobsConfig = loadJobsConfig(k)
 	exempt, err := parseAddresses("RATE_LIMIT_EXEMPT_ADDRESSES", k.String("RATE_LIMIT_EXEMPT_ADDRESSES"))
@@ -624,6 +626,7 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	cfg.Ignored = k.ignored
 	return cfg, nil
 }
 
@@ -811,7 +814,7 @@ func validateProduction(cfg *Config) error {
 	if cfg.SMTPAllowInsecureTLS {
 		return errors.New("production SMTP_ALLOW_INSECURE_TLS must be false")
 	}
-	if parseBool(os.Getenv("OBS_ENABLE_PPROF")) && (strings.TrimSpace(os.Getenv("SECURE_PPROF_BASIC_AUTH_USER")) == "" || strings.TrimSpace(os.Getenv("SECURE_PPROF_BASIC_AUTH_PASS")) == "") {
+	if on, _ := Switch(os.Getenv("OBS_ENABLE_PPROF")); on && (strings.TrimSpace(os.Getenv("SECURE_PPROF_BASIC_AUTH_USER")) == "" || strings.TrimSpace(os.Getenv("SECURE_PPROF_BASIC_AUTH_PASS")) == "") {
 		return errors.New("production pprof requires SECURE_PPROF_BASIC_AUTH_USER and SECURE_PPROF_BASIC_AUTH_PASS")
 	}
 	if cfg.NotifyEmailEnabled && strings.TrimSpace(cfg.SMTPHost) == "" {
@@ -893,12 +896,12 @@ func splitAndTrim(value string) []string {
 	return result
 }
 
-func parseTopicToggles(k *koanf.Koanf, prefix string, fallback bool) map[string]bool {
+func parseTopicToggles(k *source, prefix string, fallback bool) map[string]bool {
 	topics := events.DefaultTopics()
 	toggles := make(map[string]bool, len(topics))
 	for _, topic := range topics {
 		key := prefix + strings.ToUpper(strings.ReplaceAll(topic, ".", "_"))
-		toggles[topic] = parseBoolWithDefault(k.String(key), fallback)
+		toggles[topic] = parseBoolWithDefault(k, key, fallback)
 	}
 	return toggles
 }
@@ -922,69 +925,79 @@ func valueOrDefault(value, fallback string) string {
 	return fallback
 }
 
-func parseDuration(value, fallback string) time.Duration {
-	base := strings.TrimSpace(value)
-	if base == "" {
-		base = fallback
-	}
-	d, err := time.ParseDuration(base)
-	if err != nil {
-		d, _ = time.ParseDuration(fallback)
-	}
-	return d
+// source is the environment. ignored are the settings whose value could not be read, so
+// that the default is used.
+type source struct {
+	*koanf.Koanf
+	ignored []string
 }
 
-func parsePositiveInt(value string, fallback int) int {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
+// read returns what parse makes of a setting, or fallback when it is not set or parse
+// does not accept it.
+func read[T any](k *source, key string, fallback T, parse func(string) (T, bool)) T {
+	value := strings.TrimSpace(k.String(key))
+	if value == "" {
 		return fallback
 	}
-	parsed, err := strconv.Atoi(trimmed)
-	if err != nil || parsed <= 0 {
+	parsed, ok := parse(value)
+	if !ok {
+		k.ignored = append(k.ignored, key)
 		return fallback
 	}
 	return parsed
 }
 
-func parsePositiveIntAllowZero(value string, fallback int) int {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return fallback
-	}
-	parsed, err := strconv.Atoi(trimmed)
-	if err != nil || parsed < 0 {
-		return fallback
-	}
-	return parsed
+func parseDuration(k *source, key, fallback string) time.Duration {
+	base, _ := time.ParseDuration(fallback)
+	return read(k, key, base, func(value string) (time.Duration, bool) {
+		d, err := time.ParseDuration(value)
+		return d, err == nil
+	})
 }
 
-func parseBool(value string) bool {
+func parsePositiveInt(k *source, key string, fallback int) int {
+	return read(k, key, fallback, func(value string) (int, bool) {
+		n, err := strconv.Atoi(value)
+		return n, err == nil && n > 0
+	})
+}
+
+func parsePositiveIntAllowZero(k *source, key string, fallback int) int {
+	return read(k, key, fallback, func(value string) (int, bool) {
+		n, err := strconv.Atoi(value)
+		return n, err == nil && n >= 0
+	})
+}
+
+func parseBool(k *source, key string) bool { return parseBoolWithDefault(k, key, false) }
+
+// parseBoolWithDefault takes what it does not know as off, also when the default is on.
+func parseBoolWithDefault(k *source, key string, fallback bool) bool {
+	return read(k, key, fallback, func(value string) (bool, bool) {
+		on, known := Switch(value)
+		if !known {
+			k.ignored = append(k.ignored, key)
+		}
+		return on, true
+	})
+}
+
+// Switch reads the value of a setting that is on or off.
+func Switch(value string) (on, known bool) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
+	case "1", "t", "true", "yes", "on":
+		return true, true
+	case "0", "f", "false", "no", "off":
+		return false, true
 	}
+	return false, false
 }
 
-func parseBoolWithDefault(value string, fallback bool) bool {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return fallback
-	}
-	return parseBool(trimmed)
-}
-
-func parseFloatAllowZero(value string, fallback float64) float64 {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return fallback
-	}
-	parsed, err := strconv.ParseFloat(trimmed, 64)
-	if err != nil || parsed < 0 {
-		return fallback
-	}
-	return parsed
+func parseFloatAllowZero(k *source, key string, fallback float64) float64 {
+	return read(k, key, fallback, func(value string) (float64, bool) {
+		f, err := strconv.ParseFloat(value, 64)
+		return f, err == nil && f >= 0
+	})
 }
 
 func parseSameSite(value string) http.SameSite {

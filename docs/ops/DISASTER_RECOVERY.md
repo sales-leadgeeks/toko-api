@@ -154,27 +154,36 @@ For a database of many gigabytes one transaction is slow. Then use
 
 ### After a restore
 
-Do these in order. Step 3 is about money.
+Do these in order. Step 4 is about money.
 
 1. Run the migrations of the release you start: `./bin/migrate up` in `/opt/toko-api`. A dump can
    be older than the programs.
 2. Set `WORKER_JOBS_ENABLED=false` and start the API only. With the jobs on, orders
    whose payment is missing in the restored data would be expired and their stock
    sold again.
-3. Find the payments made after the time of the backup in the provider's dashboard
+3. Skip the numbers that were given out after the backup. Customers have them on orders and
+   invoices, and a transfer that names one must not be booked on another order. With the day of the
+   backup (UTC) in place of `2026-12-27`:
+   ```sql
+   INSERT INTO order_number_counters (day, last_value)
+   SELECT day::date, 50000 FROM generate_series('2026-12-27'::date, (now() AT TIME ZONE 'UTC')::date, interval '1 day') AS day
+   ON CONFLICT (day) DO UPDATE SET last_value = order_number_counters.last_value + 50000;
+   UPDATE invoice_counters SET last_number = last_number + 1000;
+   ```
+4. Find the payments made after the time of the backup in the provider's dashboard
    (Midtrans: Transactions, Xendit: Invoices). For each one:
    - the order exists here: send the notification again from the dashboard, or
      confirm it with `POST /api/v1/admin/orders/{id}/confirm-payment` and `{"method": "gateway"}`;
    - the order does not exist here: contact the customer, then create the order again
      or refund the payment at the provider.
-4. Compare stock with reality for products sold after the backup.
-5. Delete again the accounts that were deleted after the backup, as described in
+5. Compare stock with reality for products sold after the backup.
+6. Delete again the accounts that were deleted after the backup, as described in
    [DATA_PROTECTION.md](DATA_PROTECTION.md). The audit log of the replaced database lists
    them, if it can still be read.
-6. Empty the caches: `redis-cli --scan --pattern 'cache:*' | xargs -r redis-cli del`.
+7. Empty the caches: `redis-cli --scan --pattern 'cache:*' | xargs -r redis-cli del`.
    Leave the queue; tasks of events that no longer exist are dropped with a log line.
-7. Switch the jobs and the worker on again.
-8. Refresh tokens issued after the backup are unknown: those customers sign in again.
+8. Switch the jobs and the worker on again.
+9. Refresh tokens issued after the backup are unknown: those customers sign in again.
 
 ## Redis
 
@@ -198,7 +207,9 @@ What the API does while Redis is away is in the [runbook](RUNBOOK.md#redis-outag
 1. Create a host with PostgreSQL 16, Redis 7, the systemd units, the sudo rules of the deploy user
    and the proxy.
 2. Create `/opt/toko-api/bin` and `/opt/toko-api/.env` (from the secret store) for the
-   deploy user.
+   deploy user. **Set `WORKER_JOBS_ENABLED=false` in it**, unless the database survived: the
+   deploy in step 4 starts the worker, which would otherwise expire orders that were paid after the
+   backup. Step 8 of "After a restore" switches the jobs on again.
 3. Restore the database (above), or point `DATABASE_URL` to the one that survived.
 4. Set `DEPLOY_HOST`, `DEPLOY_USER` and `DEPLOY_PORT` (and `DEPLOY_KNOWN_HOSTS`, when it is
    used) in the GitHub environment `production` and run "Deploy Production" again. GitHub can repeat

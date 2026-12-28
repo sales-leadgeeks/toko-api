@@ -28,6 +28,7 @@ func main() {
 		panic(err)
 	}
 	logger := app.NewLogger("env", cfg.AppEnv)
+	app.WarnIgnored(cfg.Ignored...)
 	if cfg.AppEnv == "development" && cfg.ShippingProvider == "rajaongkir-mock" {
 		logger.Warn().Msg("shipping provider is using deterministic mock rates in development")
 	}

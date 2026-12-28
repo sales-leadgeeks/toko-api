@@ -46,6 +46,9 @@ HEALTH_URL=${HEALTH_URL:-}
 HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-60}
 STABLE_SECONDS=${STABLE_SECONDS:-15}
 POLL_INTERVAL=${POLL_INTERVAL:-1}
+# How long the API may be not ready at the end, and how long to wait for another release.
+READY_SECONDS=${READY_SECONDS:-10}
+LOCK_SECONDS=${LOCK_SECONDS:-1200}
 
 BINARIES=(api worker migrate)
 
@@ -132,10 +135,15 @@ healthy() {
     log "A service crashed and was restarted"
     return 1
   fi
-  if ! ready; then
-    log "The API stopped being ready"
-    return 1
-  fi
+  # One probe can fail while every database connection is busy.
+  deadline=$((SECONDS + READY_SECONDS))
+  until ready; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      log "The API stopped being ready"
+      return 1
+    fi
+    sleep "$POLL_INTERVAL"
+  done
 }
 
 roll_back() {
@@ -167,17 +175,28 @@ main() {
     die "curl or wget is needed for the health check"
   URL=$(health_url) || die "the port of the API is not a number: set HEALTH_PORT"
 
-  local name
+  # A cancelled workflow run leaves its script running. One release at a time.
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>bin/release.lock
+    flock -w "$LOCK_SECONDS" 9 || die "another release is still running on the host"
+  fi
+
+  local name uploaded
   for name in "${BINARIES[@]}"; do
     [ -s "bin/$name.new" ] || die "bin/$name.new was not uploaded"
     chmod +x "bin/$name.new"
   done
+  uploaded=$(cksum bin/*.new)
 
   log "Applying migrations"
   if ! ./bin/migrate.new up </dev/null >bin/migrate.log 2>&1; then
     die "the migration failed; the running release was not touched. Why: $APP_DIR/bin/migrate.log on the host. Recovery: RUNBOOK, \"Release and rollback\""
   fi
   log "$(tail -n 1 bin/migrate.log)"
+
+  if [ "$(cksum bin/*.new)" != "$uploaded" ]; then
+    die "another release was uploaded meanwhile, so nothing was activated; run the workflow of the latest push again"
+  fi
 
   # A push that changes documents only builds the same binaries. bin/*.prev then has to stay
   # the release before, and nothing has to restart.

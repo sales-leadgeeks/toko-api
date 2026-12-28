@@ -1,11 +1,16 @@
 package app
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/rs/zerolog"
+
+	"github.com/noah-isme/backend-toko/internal/config"
 )
 
 // Settings of the HTTP server's edge (OBS_*, SECURITY_*, RATE_LIMIT_*, HEALTH_*,
@@ -19,27 +24,49 @@ func env(key, fallback string) string {
 }
 
 func envBool(key string, fallback bool) bool {
-	switch strings.ToLower(env(key, "")) {
-	case "1", "t", "true", "yes", "on":
-		return true
-	case "0", "f", "false", "no", "off":
-		return false
+	value := env(key, "")
+	if value == "" {
+		return fallback
 	}
-	return fallback
+	on, known := config.Switch(value)
+	if !known {
+		WarnIgnored(key)
+		return fallback
+	}
+	return on
+}
+
+// WarnIgnored logs settings whose value cannot be read, without the value.
+func WarnIgnored(keys ...string) {
+	for _, key := range keys {
+		zerolog.Ctx(context.Background()).Warn().Str("setting", key).Msg("the value of this setting cannot be read and is ignored")
+	}
 }
 
 func envFloat(key string, fallback float64) float64 {
-	if parsed, err := strconv.ParseFloat(env(key, ""), 64); err == nil {
-		return parsed
+	value := env(key, "")
+	if value == "" {
+		return fallback
 	}
-	return fallback
+	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		WarnIgnored(key)
+		return fallback
+	}
+	return parsed
 }
 
 func envInt(key string, fallback int) int {
-	if parsed, err := strconv.Atoi(env(key, "")); err == nil {
-		return parsed
+	value := env(key, "")
+	if value == "" {
+		return fallback
 	}
-	return fallback
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		WarnIgnored(key)
+		return fallback
+	}
+	return parsed
 }
 
 // envPositive is envInt for a setting that 0 would switch off.

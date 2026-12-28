@@ -228,6 +228,37 @@ func TestABrokenReleaseAfterAnInterruptedOne(t *testing.T) {
 	}
 }
 
+// The script of a cancelled run waits for its migration, and the next push uploads its
+// programs meanwhile.
+func TestNothingIsActivatedAfterAnotherUpload(t *testing.T) {
+	h := withV1(t)
+	h.upload("v2", works)
+	h.write("bin/migrate.new", strings.Replace(h.read("bin/migrate.new"), "exit 0", "echo 'api v3 works' > bin/api.new\nexit 0", 1))
+	code, out := h.release()
+	require.Equal(t, 1, code, out)
+	require.Contains(t, out, "another release was uploaded meanwhile")
+	require.Equal(t, "v1 v1 v1", h.installed(""))
+	require.Equal(t, "v1 v1", h.running())
+}
+
+func TestOneReleaseAtATime(t *testing.T) {
+	if _, err := exec.LookPath("flock"); err != nil {
+		t.Skip("flock is not installed")
+	}
+	h := withV1(t)
+	other := exec.Command("flock", filepath.Join(h.dir, "bin", "release.lock"), "sleep", "30")
+	require.NoError(t, other.Start())
+	defer func() { _ = other.Process.Kill(); _ = other.Wait() }()
+	require.Eventually(t, func() bool {
+		return exec.Command("flock", "-n", filepath.Join(h.dir, "bin", "release.lock"), "true").Run() != nil
+	}, 5*time.Second, 10*time.Millisecond)
+	h.upload("v2", works)
+	code, out := h.release("LOCK_SECONDS=1")
+	require.Equal(t, 1, code, out)
+	require.Contains(t, out, "another release is still running")
+	require.Equal(t, "v1 v1 v1", h.installed(""))
+}
+
 // A push that changes documents only must not replace the release to go back to.
 func TestReleaseOfTheSamePrograms(t *testing.T) {
 	h := withV1(t)

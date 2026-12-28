@@ -42,6 +42,7 @@ func main() {
 	}
 
 	logger := app.NewLogger("component", "worker")
+	app.WarnIgnored(cfg.Ignored...)
 	obs.MustRegisterDomainMetrics(app.MetricsNamespace(), nil)
 
 	// Registered first so it runs last, after the pool and Redis are closed.

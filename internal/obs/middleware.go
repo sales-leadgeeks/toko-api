@@ -59,10 +59,8 @@ func (o HTTPObs) Middleware(next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		recorder := NewStatusRecorder(w)
-		o.Metrics.InFlight.Inc()
 		start := time.Now()
 		next.ServeHTTP(recorder, r)
-		o.Metrics.InFlight.Dec()
 
 		route := RoutePatternFromContext(r.Context())
 		if route == "" {

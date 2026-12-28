@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/noah-isme/backend-toko/internal/admin"
@@ -67,9 +68,12 @@ func (w *wiring) edge(r chi.Router, bodyLimits []security.BodyLimitOverride) {
 	if w.TracingEnabled {
 		r.Use(obs.TracingMiddleware)
 	}
+	var busy prometheus.Gauge
 	if w.MetricsEnabled {
 		buckets := obs.ParseBucketsCSV(env("OBS_METRICS_BUCKETS_MS", ""))
-		r.Use(obs.HTTPObs{Metrics: obs.NewHTTPMetrics(MetricsNamespace(), buckets, nil)}.Middleware)
+		metrics := obs.NewHTTPMetrics(MetricsNamespace(), buckets, nil)
+		busy = metrics.InFlight
+		r.Use(obs.HTTPObs{Metrics: metrics}.Middleware)
 	}
 	r.Use(obs.RequestLogger{Logger: w.Logger}.Middleware)
 	// A second time, inside the metrics and the access log, so they see the 500.
@@ -88,7 +92,7 @@ func (w *wiring) edge(r chi.Router, bodyLimits []security.BodyLimitOverride) {
 	body := security.BodyLimit{Max: int64(envPositive("SECURITY_BODY_LIMIT_BYTES", defaultBodyLimit)), Overrides: bodyLimits}
 	r.Use(body.Middleware)
 	// After the body was read: a client that sends it slowly holds no slot.
-	r.Use(inFlight(cfg.HTTPMaxInFlight, cfg.HTTPMaxPerAddress, body.Streams, w.limits.own))
+	r.Use(inFlight(cfg.HTTPMaxInFlight, cfg.HTTPMaxPerAddress, busy, body.Streams, w.limits.own))
 	if envBool("SECURITY_CSRF_ENABLED", true) {
 		r.Use(security.CSRF{
 			Header:         env("SECURITY_CSRF_HEADER", "X-CSRF-Token"),
@@ -108,11 +112,15 @@ const maxTransfersPerAddress = 8
 // large answers take is up to the client, so they have slots of their own, a quarter of the
 // others, and never hold up the shop. Health checks need no slot. Other answers are sent
 // after the slot was given back. Of one address, perAddress requests run at once.
-func inFlight(limit, perAddress int, upload, own func(*http.Request) bool) middleware {
+// busy counts the slots in use, without those for transfers.
+func inFlight(limit, perAddress int, busy prometheus.Gauge, upload, own func(*http.Request) bool) middleware {
 	if limit <= 0 {
 		limit = 400
 	}
 	slots, transfers := make(chan struct{}, limit), make(chan struct{}, max(limit/4, 1))
+	if busy == nil {
+		busy = prometheus.NewGauge(prometheus.GaugeOpts{})
+	}
 	open := counter{open: map[string]int{}}
 	lines := turns{most: perAddress, lines: map[string]*line{}}
 	return func(next http.Handler) http.Handler {
@@ -148,6 +156,9 @@ func inFlight(limit, perAddress int, upload, own func(*http.Request) bool) middl
 			}
 			select {
 			case slots <- struct{}{}:
+				if !transfer {
+					busy.Inc()
+				}
 				held := &heldAnswer{ResponseWriter: w, large: func() bool {
 					// Only a request that changes nothing can be refused after its work is done.
 					harmless := r.Method == http.MethodGet || r.Method == http.MethodHead
@@ -160,6 +171,7 @@ func inFlight(limit, perAddress int, upload, own func(*http.Request) bool) middl
 					select {
 					case transfers <- struct{}{}:
 						<-slots
+						busy.Dec()
 						slots, transfer = transfers, true
 						leave()
 						return true
@@ -169,7 +181,12 @@ func inFlight(limit, perAddress int, upload, own func(*http.Request) bool) middl
 					}
 				}}
 				func() {
-					defer func() { <-slots }()
+					defer func() {
+						<-slots
+						if !transfer {
+							busy.Dec()
+						}
+					}()
 					next.ServeHTTP(held, r)
 				}()
 				leave()
