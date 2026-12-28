@@ -435,8 +435,7 @@ func (s *Service) ConsolidatedStatus(ctx context.Context, orderID string) (strin
 func consolidatedStatus(ctx context.Context, q statusQueries, orderUUID pgtype.UUID) (string, error) {
 	payment, err := q.GetCurrentPaymentByOrder(ctx, orderUUID)
 	if err == nil {
-		partly := payment.Status == dbgen.PaymentStatusPARTIALLYREFUNDED
-		if payment.Status != dbgen.PaymentStatusPAID && !partly {
+		if payment.Status != dbgen.PaymentStatusPAID && payment.Status != dbgen.PaymentStatusPARTIALLYREFUNDED {
 			return string(payment.Status), nil
 		}
 		ord, err := q.GetOrderByID(ctx, orderUUID)
@@ -448,8 +447,6 @@ func consolidatedStatus(ctx context.Context, q statusQueries, orderUUID pgtype.U
 		}
 		if left, err := reservation.MoneyLeft(ctx, q, orderUUID); err != nil {
 			return "", err
-		} else if left && partly {
-			return string(payment.Status), nil
 		} else if left {
 			return StatusRefundPending, nil
 		}

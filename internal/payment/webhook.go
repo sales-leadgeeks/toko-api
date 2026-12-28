@@ -814,9 +814,9 @@ func noteOutsideRefund(ctx context.Context, q *dbgen.Queries, order dbgen.Order,
 			"Jika ada pengajuan retur, catat pengembalian ini pada retur itu dengan metode manual dan jumlah yang dikembalikan, bukan lewat gateway"+askOperator)
 	}
 	const what = "Di dashboard penyedia pembayaran, dana dikembalikan untuk"
-	if open, err := q.HasOpenReturn(ctx, order.ID); err != nil {
+	if open, err := q.GetOpenReturnStatus(ctx, order.ID); err != nil {
 		return fmt.Errorf("look for a return: %w", err)
-	} else if open && !origin.IsSecond {
+	} else if open != "" && !origin.IsSecond {
 		text := what + " pembayaran pesanan " + number + ". Jangan transfer apa pun kepada pelanggan. " +
 			"Catat pengembalian ini pada pengajuan retur pesanan itu dengan metode manual, bukan lewat gateway" + askOperator
 		if other, err := anotherPaymentLeft(ctx, q, order, payment); err != nil {
@@ -872,6 +872,15 @@ func reversalText(ctx context.Context, q *dbgen.Queries, order dbgen.Order, paym
 	other, err := anotherPaymentLeft(ctx, q, order, payment)
 	if err != nil {
 		return "", err
+	}
+	if other && !second {
+		if open, err := q.GetOpenReturnStatus(ctx, order.ID); err != nil {
+			return "", fmt.Errorf("look for a return: %w", err)
+		} else if open != "" {
+			return what + " salah satu dari dua pembayaran pesanan " + order.OrderNumber.String + " (referensi " + gatewayReference(payment) + "). " +
+				"Ada pengajuan retur. Selama barang belum kembali, jangan transfer apa pun kepada pelanggan. Begitu barang diterima kembali, " +
+				"pembayaran yang lain milik pelanggan: kembalikan menurut daftar pengembalian dana, tandai sebagai sudah dikembalikan, lalu tolak returnya.", nil
+		}
 	}
 	return whatIsLeft(order, gatewayReference(payment), second, other, what), nil
 }

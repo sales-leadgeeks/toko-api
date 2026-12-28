@@ -59,4 +59,15 @@ func TestIntegrationTrimPushSubscriptionsKeepsMostRecentlySubscribed(t *testing.
 		endpoints = append(endpoints, s.Endpoint)
 	}
 	require.ElementsMatch(t, []string{"https://fcm.googleapis.com/fcm/send/0", "https://fcm.googleapis.com/fcm/send/3"}, endpoints)
+
+	// Somebody else signs in at the same browser.
+	var next pgtype.UUID
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO users(name,email,password_hash) VALUES('IT','it-push-next-'||$1||'@example.test','x') RETURNING id`, hex.EncodeToString(b)).Scan(&next))
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, next) })
+	_, err = q.CreatePushSubscription(ctx, dbgen.CreatePushSubscriptionParams{UserID: next, Endpoint: "https://fcm.googleapis.com/fcm/send/0", P256dh: "p", Auth: "a"})
+	require.NoError(t, err)
+	subs, err = q.GetPushSubscriptionsByUser(ctx, user)
+	require.NoError(t, err)
+	require.Len(t, subs, 1)
+	require.Equal(t, "https://fcm.googleapis.com/fcm/send/3", subs[0].Endpoint)
 }

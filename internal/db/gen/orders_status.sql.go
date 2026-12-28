@@ -11,6 +11,18 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const getOpenReturnStatus = `-- name: GetOpenReturnStatus :one
+SELECT COALESCE((SELECT status FROM returns WHERE order_id = $1 AND status IN ('REQUESTED', 'APPROVED', 'RECEIVED') LIMIT 1), '')::text
+`
+
+// At most one return of an order is open. "" without one.
+func (q *Queries) GetOpenReturnStatus(ctx context.Context, orderID pgtype.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getOpenReturnStatus, orderID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getOrderStatus = `-- name: GetOrderStatus :one
 SELECT status FROM orders WHERE id = $1
 `
@@ -40,17 +52,6 @@ SELECT EXISTS (SELECT 1 FROM refunds WHERE order_id = $1 AND settled_at IS NULL 
 // A refund that is under way, or whose outcome is not known or not recorded.
 func (q *Queries) HasOpenRefund(ctx context.Context, orderID pgtype.UUID) (bool, error) {
 	row := q.db.QueryRow(ctx, hasOpenRefund, orderID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
-const hasOpenReturn = `-- name: HasOpenReturn :one
-SELECT EXISTS (SELECT 1 FROM returns WHERE order_id = $1 AND status IN ('REQUESTED', 'APPROVED', 'RECEIVED'))
-`
-
-func (q *Queries) HasOpenReturn(ctx context.Context, orderID pgtype.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, hasOpenReturn, orderID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

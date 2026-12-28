@@ -2412,8 +2412,9 @@ paths:
           schema: { type: string, enum: [me] }
       responses:
         '400': { description: '`VALIDATION_ERROR`: `anonId` has more than 128 characters (`details.field`)' }
+        '401': { description: '`owner=me` without a valid token' }
         '200':
-          description: The active cart. Without `anonId`, and without `owner=me` together with a valid token, an error body with the code `NO_CONTENT` (still status 200)
+          description: The active cart. Without `anonId` and `owner=me`, an error body with the code `NO_CONTENT` (still status 200)
           content:
             application/json:
               schema:
@@ -6356,10 +6357,9 @@ paths:
       parameters:
         - name: range
           in: query
-          description: Rolling window. Unrecognized values fall back to 30d.
+          description: Rolling window that ends now, `all` or a number of days such as `7d`. Any other value counts as `30d`.
           schema:
             type: string
-            enum: [7d, 30d, 90d, all]
             default: 30d
       responses:
         '200':
@@ -8848,7 +8848,7 @@ components:
       type: object
       required: [range, totalRevenue, revenueOrders, totalOrders, totalCustomers, totalProducts, averageOrderValue, topProducts]
       properties:
-        range: { type: string, enum: [7d, 30d, 90d, all] }
+        range: { type: string, description: 'The window that was used: `all` or a number of days such as `7d`' }
         totalRevenue: { type: integer, description: Net revenue (IDR) of orders matching the revenue rule }
         revenueOrders: { type: integer, description: Orders matching the revenue rule }
         totalOrders: { type: integer, description: "All orders in range, any status" }

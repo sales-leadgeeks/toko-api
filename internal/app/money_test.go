@@ -701,6 +701,33 @@ func TestTheSecondPaymentWaitsForTheReturn(t *testing.T) {
 	c.call(mark)
 }
 
+// The same with a chargeback: its return cannot be refunded, but the other payment is owed
+// as soon as the goods are back.
+func TestTheSecondPaymentIsOwedWhenTheGoodsAreBack(t *testing.T) {
+	c := newContract(t)
+	order := c.order(c.seedCatalog("gb"), c.address())
+	c.pay(order)
+	c.exec(`INSERT INTO payments(order_id, tenant_id, provider, status, amount, provider_reference) SELECT id, tenant_id, 'midtrans', 'PENDING', pricing_total, id::text || '-two' FROM orders WHERE id = $1`, order)
+	callback := request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(order+"-two", "settlement", order)}
+	c.call(callback)
+	back := c.approvedReturn(order)
+	c.exec(`UPDATE orders SET status = 'DELIVERED' WHERE id = $1`, order)
+	callback.body = c.midtransCallback(order, "chargeback")
+	c.call(callback)
+	require.Contains(t, c.db.Str(`SELECT body FROM notifications WHERE type = 'payment.reversed' AND user_id = $1 AND data->>'adminOrderId' = $2 ORDER BY created_at DESC, id LIMIT 1`, c.owner.id, order), "Begitu barang diterima kembali")
+	shown := func() []any {
+		owed := c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200})
+		return []any{owed.at("data.0.reversed"), owed.at("data.0.refundInProgress")}
+	}
+	mark := request{op: "POST /api/v1/admin/payments/{id}/mark-refunded", path: []string{c.db.Str(`SELECT id::text FROM payments WHERE provider_reference = $1`, order+"-two")}, as: c.owner, want: 409}
+	require.Equal(t, []any{false, true}, shown())
+	c.call(mark)
+	c.exec(`UPDATE returns SET status = 'RECEIVED' WHERE id = $1`, back)
+	require.Equal(t, []any{false, false}, shown())
+	mark.want = 200
+	c.call(mark)
+}
+
 // Without a rate the shopper sees no draft, and no new prices.
 func TestAFailedDraftShowsNoPrices(t *testing.T) {
 	c := newContract(t)
@@ -721,7 +748,9 @@ func TestAMergeKeepsThePriceThatWasShown(t *testing.T) {
 	merge := func(guest string) string {
 		return c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": guest}}).str("data.cartId")
 	}
-	price := func(change int) { c.exec(`UPDATE product_variants SET price = price + $2 WHERE id = $1`, item.variant, change) }
+	price := func(change int) {
+		c.exec(`UPDATE product_variants SET price = price + $2 WHERE id = $1`, item.variant, change)
+	}
 	cart := merge(c.cart(item))
 	price(-2000)
 	guest := c.cart(item)

@@ -13,6 +13,7 @@
 # Steps:
 #   1. migrate.new up. When it fails nothing else has changed: the running
 #      release keeps running.
+#      Nor does anything change while Redis is away, since the API needs it to start.
 #   2. Keep the current binaries as bin/*.prev, move the new ones into place and
 #      restart the services. Nothing is replaced when the new ones are the same
 #      and the services are healthy.
@@ -53,6 +54,9 @@ POLL_INTERVAL=${POLL_INTERVAL:-1}
 # How long the API may be not ready at the end, and how long to wait for another release.
 READY_SECONDS=${READY_SECONDS:-10}
 LOCK_SECONDS=${LOCK_SECONDS:-1200}
+# After several crashes systemd refuses to start a service for 10 seconds
+# (StartLimitIntervalSec), also the release before it.
+RESTART_RETRY_SECONDS=${RESTART_RETRY_SECONDS:-11}
 
 BINARIES=(api worker migrate)
 
@@ -90,6 +94,18 @@ ready() {
   fi
 }
 
+# redis_away tells whether the running API says that Redis does not answer. It goes on
+# without Redis, but none starts without it.
+redis_away() {
+  local body
+  if command -v curl >/dev/null 2>&1; then
+    body=$(curl -s --max-time 5 "$URL" 2>/dev/null) || true
+  else
+    body=$(wget -q -O - -T 5 -t 1 "$URL" 2>/dev/null) || true
+  fi
+  [[ $body == *'"redis":"'* && $body != *'"redis":"ok"'* ]]
+}
+
 active() { $SYSTEMCTL is-active --quiet "$1" </dev/null; }
 
 # restarts prints how often systemd restarted the services by itself, or
@@ -102,6 +118,9 @@ restart_services() {
   local service
   for service in "$API_SERVICE" "$WORKER_SERVICE"; do
     log "Restarting $service"
+    $SYSTEMCTL restart "$service" </dev/null && continue
+    log "Restarting $service failed; trying again in ${RESTART_RETRY_SECONDS}s"
+    sleep "$RESTART_RETRY_SECONDS"
     $SYSTEMCTL restart "$service" </dev/null || {
       log "Restarting $service failed"
       return 1
@@ -226,6 +245,10 @@ main() {
     rm -f bin/api.new bin/worker.new bin/migrate.new
     log "Released: the programs are the same as before"
     return 0
+  fi
+
+  if redis_away; then
+    die "Redis does not answer, and no release starts without it; the running one was not touched. Run the workflow again when Redis is back"
   fi
 
   log "Activating the new release"

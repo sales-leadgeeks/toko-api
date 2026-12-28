@@ -774,7 +774,8 @@ UNAVAILABLE` after 15 seconds; nothing is saved then.
 **UI:** show the upload only while `features.mediaUploads` (WEB-47) is `true`; otherwise it
 answers `503`. Add an upload area with drag to reorder and an alt text field. Prefer
 `imageDetails` for `srcset` and `alt`, and fall back to `images`. Build the gallery from one of these only: `thumbnail` is a
-smaller file of the first picture, and today's mapper (`src/lib/api/mappers/product.ts`) puts it in front of them. Allow the CDN
+smaller file of the first picture, and today's storefront puts it in front of them twice: in `src/lib/api/mappers/product.ts`, and with `galleryImages` in
+`src/components/product-detail.tsx`. Allow the CDN
 host in `next.config.mjs`.
 
 ### WEB-39 Review photos
@@ -837,7 +838,7 @@ threshold.
 When more than 10 variants fall in the same check, for example right after a store
 switched the alerts on, staff get one notification with `data: {"count": 37}`.
 
-**UI:** add the switch next to the threshold in settings. Link the notification to
+**UI:** add the switch next to the threshold, which is on `/admin/inventory`. Link the notification to
 `/admin/inventory?stockStatus=low`.
 
 ### WEB-33 Bulk order status
@@ -1274,7 +1275,8 @@ be rewarded, so do not promise points for them.
 New notification types: `loyalty_points_earned` (`data: {"orderId", "points"}`) and
 `loyalty_referral_reward` (`data: {"points"}`).
 
-**UI:** replace `TIER_BENEFITS` thresholds and `REWARD_CATALOG` costs with this
+**UI:** `TierProgressCard.tsx` counts the points to the next tier from `points`; use `lifetime_points`, which the tiers
+follow and a redemption does not lower. replace `TIER_BENEFITS` thresholds and `REWARD_CATALOG` costs with this
 data, and send the reward's `id` as `reward_id`. The history then shows the reward's name.
 Redeeming takes the points and records it; staff hand out the reward. No
 endpoint lists the redeemed rewards for staff yet; customers see theirs in `GET
@@ -1479,6 +1481,7 @@ the refund from the dashboard (`manual`, with the `amount` that was refunded the
 - `POST /payments/intent` answers `409 ORDER_NOT_PAYABLE` from two hours after the checkout on, when the last payment
   link has expired: show the message. It asks to order again or, after a transfer proof, to wait.  The checkout answers without a payment link then, when it is
   repeated with the same key.
+- An address can be sent to `POST /newsletter/subscribe` five times a day, then the answer is `429`.
 - A cart has at most 100 lines: `409 CART_FULL` from `POST /carts/{id}/items` and `/bundles`, and from the
   checkout for an older cart. `POST /checkout` answers `409 TOO_MANY_ORDERS` after 20 orders in 24 hours.
   **UI:** show both messages.
@@ -1499,7 +1502,10 @@ the refund from the dashboard (`manual`, with the `amount` that was refunded the
   `{"endpoint", "keys"}` does. A customer who never chose gets `enabled: true`, so today's switch is on
   and nobody is ever asked: subscribe when the browser has no subscription, whatever `enabled` says. No answer has an
 `endpoint`, so "registered" and the test button come from the browser's own subscription as well. Subscribing does not
-change `enabled`, so switching on sends `PATCH /push/preferences` with `{"enabled": true}`, too. The
+change `enabled`, so switching on sends `PATCH /push/preferences` with `{"enabled": true}`, too. Before signing out send
+`DELETE /push/subscription?endpoint=`, and subscribe again after a sign-in only when the same account had subscribed in
+this browser: otherwise the next person at it gets pushes about orders. A browser belongs to the account that subscribed
+last. The
   kinds a customer can switch are `types.order_update`, `types.promo_updates` and `types.stock_updates`;
   the other switches of the page do nothing and have to go.
 - A link to reset a password works once. A new password ends the other

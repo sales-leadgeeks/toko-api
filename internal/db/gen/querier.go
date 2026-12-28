@@ -290,6 +290,8 @@ type Querier interface {
 	CreatePayment(ctx context.Context, arg CreatePaymentParams) (Payment, error)
 	CreatePaymentProof(ctx context.Context, arg CreatePaymentProofParams) (pgtype.UUID, error)
 	CreatePriceTier(ctx context.Context, arg CreatePriceTierParams) error
+	// A browser belongs to the account that subscribed last: the one before must not send its
+	// orders to whoever uses the browser now.
 	CreatePushSubscription(ctx context.Context, arg CreatePushSubscriptionParams) (PushSubscription, error)
 	// Every statement is scoped to the tenant and the product. Votes belong to a
 	// question, so they are only changed after LockQuestion found it.
@@ -450,6 +452,8 @@ type Querier interface {
 	GetLoyaltyTransactionCount(ctx context.Context, arg GetLoyaltyTransactionCountParams) (int64, error)
 	GetLoyaltyTransactions(ctx context.Context, arg GetLoyaltyTransactionsParams) ([]GetLoyaltyTransactionsRow, error)
 	GetMailRecipient(ctx context.Context, id pgtype.UUID) (GetMailRecipientRow, error)
+	// At most one return of an order is open. "" without one.
+	GetOpenReturnStatus(ctx context.Context, orderID pgtype.UUID) (string, error)
 	GetOrderByID(ctx context.Context, id pgtype.UUID) (Order, error)
 	// Settlement writers (payment webhook, admin payment confirmation, checkout
 	// expiry, customer cancel, payment intent creation) lock the order row first;
@@ -545,7 +549,6 @@ type Querier interface {
 	HasChargeback(ctx context.Context, paymentID pgtype.UUID) (bool, error)
 	// A refund that is under way, or whose outcome is not known or not recorded.
 	HasOpenRefund(ctx context.Context, orderID pgtype.UUID) (bool, error)
-	HasOpenReturn(ctx context.Context, orderID pgtype.UUID) (bool, error)
 	// Somebody refunded a part in the provider's dashboard, and nothing was refunded here.
 	HasOutsidePartialRefund(ctx context.Context, paymentID pgtype.UUID) (bool, error)
 	// One that the provider refused moved no money, and is why staff go to its dashboard.

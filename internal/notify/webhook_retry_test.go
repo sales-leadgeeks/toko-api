@@ -12,6 +12,7 @@ import (
 	miniredis "github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	redis "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
@@ -166,6 +167,19 @@ func TestFailedDeliveryReachesTheEndpointAgain(t *testing.T) {
 	require.NoError(t, dispatcher.EnqueueDelivery(context.Background(), uuidString(row.ID), 0, 5))
 	require.Eventually(t, func() bool { return store.with(nil).Status == dbgen.DeliveryStatusDELIVERED }, 5*time.Second, 20*time.Millisecond)
 	require.Equal(t, int32(2), calls.Load())
+}
+
+// Deleting an endpoint deletes its deliveries, but not their tasks.
+func TestATaskOfADeletedEndpointIsDropped(t *testing.T) {
+	_, dispatcher, client := deliveryRig(t, 1, func(http.ResponseWriter, *http.Request) { t.Error("nothing is sent") })
+	dispatcher.Store = noDelivery{dispatcher.Store}
+	require.NoError(t, notify.DeliveryWorker{Dispatcher: dispatcher, Locker: lock.Locker{R: client}}.Handle(context.Background(), []byte(uuid.NewString())))
+}
+
+type noDelivery struct{ notify.Store }
+
+func (noDelivery) GetDeliveryByID(context.Context, pgtype.UUID) (dbgen.WebhookDelivery, error) {
+	return dbgen.WebhookDelivery{}, pgx.ErrNoRows
 }
 
 func TestReplayedDeliveryIsQueued(t *testing.T) {

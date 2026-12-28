@@ -36,3 +36,5 @@ Shared concerns:
   the gateway about a refund whose outcome is unknown.
 - 2026-10: A Redis lock per order keeps two requests from creating two intents.
 - 2026-12: Each gateway has its own circuit breaker ([ADR-009](009-circuit-breaker-resilience.md)).
+- 2026-12: A Midtrans callback is about the payment with its `order_id` in `payments.provider_reference`, not about the
+  latest one: an order can have several links.

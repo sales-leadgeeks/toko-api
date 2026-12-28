@@ -115,7 +115,7 @@ An open breaker closes by itself. A state that does not change may also mean tha
 the service. Restarting the process closes it.
 
 ## Redis outage
-The API and the worker need Redis to **start**: a wrong `REDIS_URL` then fails the deploy instead of running without it. An outage **later** stops neither. Alerts: `RedisUnavailable`, `RedisCommandErrors`, `LockFailOpen`, `IdempotencyFailOpen`.
+The API and the worker need Redis to **start**: a wrong `REDIS_URL` then fails the deploy instead of running without it. An outage **later** stops neither. Until Redis is back do not restart them, nor the host; a release refuses by itself. If one is `failed` afterwards, restart it. Alerts: `RedisUnavailable`, `RedisCommandErrors`, `LockFailOpen`, `IdempotencyFailOpen`.
 
 Commands wait at most 2 s for a connection and 1 s for an answer (`dial_timeout`, `read_timeout` and `write_timeout` in `REDIS_URL` change that). After three failures the API stops asking and tries again every 3 s (`breaker_state{target="redis"}`), so requests stay fast.
 
@@ -231,7 +231,7 @@ uploads to a directory of its own (`bin/upload.<run>`), so they do not mix.
 
 **Migrations are not rolled back.** By policy a migration only adds to the schema, so the previous release works with the new schema: add columns with a default or nullable, never rename or drop something the previous release uses, and remove it one release later.
 
-**The run says that the previous release is not healthy either (exit code 2).** The cause is not the release: check PostgreSQL (`/health/ready` is `503` without it) and Redis (the API does not start without it).
+**The run says that the previous release is not healthy either (exit code 2).** The cause is usually not the release: check PostgreSQL (`/health/ready` is `503` without it) and Redis (the API does not start without it). Then `systemctl status toko-api toko-worker`: systemd gives a service up that crashed several times in a row, so restart one that is `failed` with `sudo systemctl restart <service>`.
 
 **Roll back by hand**, for example when an error shows up hours later. `bin/*.prev` is the release that ran before the last
 one with other programs; a push that changed documents only leaves it alone, and is never rolled back.
@@ -628,7 +628,7 @@ similar titles 100 to 120 ms; both grow with the number of products.
 
 ## Migrations
 
-### Migrations 000071-000106 (vouchers to carts)
+### Migrations 000071-000108 (vouchers to push)
 
 All of them only add to the schema and are compatible with the previous binaries.
 
@@ -654,6 +654,8 @@ All of them only add to the schema and are compatible with the previous binaries
 | 000104 | nullable `payments.provider_reference` | ACCESS EXCLUSIVE on `payments`, milliseconds |
 | 000105 | nullable `users.tokens_valid_from` | ACCESS EXCLUSIVE on `users`, milliseconds |
 | 000106 | index on the open carts of a customer, built concurrently | none that a request waits for |
+| 000107 | index on the refunds of an order, built concurrently | none that a request waits for |
+| 000108 | index on the browsers of push subscriptions, built concurrently | none that a request waits for |
 | 000072, 000074, 000076, 000079, 000080, 000084, 000093, 000096-000099, 000102 | indexes on `voucher_usages`, `orders`, `loyalty_transactions`, `payments`, `refunds`, `domain_events`, `carts`, `shipments`, `payment_events` and `reviews` | built `CONCURRENTLY`; writes continue |
 
 Renaming a category or brand writes the search text of its products at once, and checkouts of these products wait (3.5 s for

@@ -27,7 +27,7 @@ type refundTxQueries interface {
 	AdminMarkPaymentRefunded(ctx context.Context, arg dbgen.AdminMarkPaymentRefundedParams) (dbgen.AdminMarkPaymentRefundedRow, error)
 	InsertPaymentEvent(ctx context.Context, arg dbgen.InsertPaymentEventParams) error
 	GetOrderStatus(ctx context.Context, id pgtype.UUID) (dbgen.OrderStatus, error)
-	HasOpenReturn(ctx context.Context, orderID pgtype.UUID) (bool, error)
+	GetOpenReturnStatus(ctx context.Context, orderID pgtype.UUID) (string, error)
 	ListReversedOrders(ctx context.Context, ids []pgtype.UUID) ([]pgtype.UUID, error)
 }
 
@@ -38,8 +38,8 @@ func waitsForReturn(ctx context.Context, q refundTxQueries, order pgtype.UUID) (
 	if err != nil || !sent(status) {
 		return false, err
 	}
-	open, err := q.HasOpenReturn(ctx, order)
-	if err != nil || !open {
+	open, err := q.GetOpenReturnStatus(ctx, order)
+	if err != nil || open == "" || open == "RECEIVED" { // the goods are back
 		return false, err
 	}
 	unpaid, err := q.ListReversedOrders(ctx, []pgtype.UUID{order})
@@ -144,7 +144,7 @@ func (h *OrdersHandler) ListRefundNeeded(w http.ResponseWriter, r *http.Request)
 	items := make([]refundNeededPaymentDTO, 0, len(rows))
 	for _, row := range rows {
 		// With an open return it is not decided whether the goods come back.
-		paysForGoods := slices.Contains(unpaid, row.OrderID)
+		paysForGoods := slices.Contains(unpaid, row.OrderID) && !row.GoodsBack
 		items = append(items, refundNeededPaymentDTO{
 			ID:               uuidString(row.ID),
 			OrderID:          uuidString(row.OrderID),

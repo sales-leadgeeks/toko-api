@@ -87,8 +87,9 @@ SELECT (EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = sqlc.arg(pay
    AND NOT EXISTS (SELECT 1 FROM refunds r JOIN payments p ON p.order_id = r.order_id
                    WHERE p.id = sqlc.arg(payment_id) AND (r.payment_id = p.id OR r.payment_id IS NULL) AND r.status <> 'FAILED'))::boolean;
 
--- name: HasOpenReturn :one
-SELECT EXISTS (SELECT 1 FROM returns WHERE order_id = $1 AND status IN ('REQUESTED', 'APPROVED', 'RECEIVED'));
-
 -- name: ListCapturedPayments :many
 SELECT id FROM payments WHERE order_id = $1 AND status IN ('PAID', 'PARTIALLY_REFUNDED');
+
+-- name: GetOpenReturnStatus :one
+-- At most one return of an order is open. "" without one.
+SELECT COALESCE((SELECT status FROM returns WHERE order_id = $1 AND status IN ('REQUESTED', 'APPROVED', 'RECEIVED') LIMIT 1), '')::text;

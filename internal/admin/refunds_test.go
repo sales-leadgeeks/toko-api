@@ -66,7 +66,9 @@ func (*refundTxStub) GetOrderStatus(context.Context, pgtype.UUID) (dbgen.OrderSt
 	return dbgen.OrderStatusCANCELLED, nil
 }
 
-func (*refundTxStub) HasOpenReturn(context.Context, pgtype.UUID) (bool, error) { return false, nil }
+func (*refundTxStub) GetOpenReturnStatus(context.Context, pgtype.UUID) (string, error) {
+	return "", nil
+}
 
 func (*refundTxStub) ListReversedOrders(context.Context, []pgtype.UUID) ([]pgtype.UUID, error) {
 	return nil, nil

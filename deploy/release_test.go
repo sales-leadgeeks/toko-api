@@ -44,10 +44,11 @@ echo "systemctl $*" >> state/calls
 case "$1" in
   restart)
     name=${2#toko-}
+    if [ "$name" = worker ] && [ -f state/limited ]; then rm state/limited; echo "start request repeated too quickly" >&2; exit 1; fi
     cp "bin/$name" "state/$2"
     if [ "$name" = api ] && grep -q api-wont-start "bin/$name"; then exit 1; fi ;;
   is-active)
-    if [ "${!#}" = toko-worker ] && grep -q worker-dies state/toko-worker; then exit 3; fi ;;
+    if [ "${!#}" = toko-worker ] && grep -q worker-dies state/toko-worker; then touch state/limited; exit 3; fi ;;
   show)
     if grep -q worker-loops state/toko-worker; then echo x >> state/restarts; fi
     echo 0; wc -l < state/restarts ;;
@@ -67,7 +68,11 @@ func newHost(t *testing.T) *host {
 		if r.URL.Path != "/health/ready" || strings.Contains(h.read("state/toko-api"), apiNotReady) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
-		_, _ = w.Write([]byte("secret-body"))
+		redis := "ok"
+		if h.read("state/redis-away") != "" {
+			redis = "unavailable"
+		}
+		_, _ = fmt.Fprintf(w, `{"redis":%q,"db":"secret-body"}`, redis)
 	}))
 	t.Cleanup(h.health.Close)
 	h.write(".env", "DATABASE_URL=postgres://user:secret-password@db/toko\nSUPPORT=1\nexport PORT=\"8081\"\nPORT = '"+h.port()+"' # the API\n")
@@ -113,7 +118,7 @@ func (h *host) release(env ...string) (int, string) {
 	cmd.Dir = h.t.TempDir()
 	cmd.Env = append(append(os.Environ(),
 		"APP_DIR="+h.dir, "SYSTEMCTL=./systemctl", "SYSTEMCTL_SHOW=./systemctl",
-		"HEALTH_TIMEOUT=1", "STABLE_SECONDS=1", "POLL_INTERVAL=0.1"), append(h.env, env...)...)
+		"HEALTH_TIMEOUT=1", "STABLE_SECONDS=1", "POLL_INTERVAL=0.1", "RESTART_RETRY_SECONDS=0.1"), append(h.env, env...)...)
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
@@ -416,6 +421,25 @@ func TestReleaseWithAFailedMigrationChangesNothing(t *testing.T) {
 	code, _ = h.release()
 	require.Zero(t, code)
 	require.Equal(t, "v3 v3", h.running())
+}
+
+// The shop goes on without Redis, but a release started then would close it.
+func TestNoReleaseWhileRedisIsAway(t *testing.T) {
+	t.Parallel()
+	h := withV1(t)
+	h.write("state/redis-away", "yes")
+	h.upload("v2", works)
+	code, out := h.release()
+	require.Equal(t, 1, code)
+	require.Contains(t, out, "Redis does not answer")
+	require.Equal(t, "v1 v1", h.running())
+	require.Equal(t, "v1 v1 v1", h.installed(""))
+
+	h.write("state/redis-away", "")
+	h.upload("v2", works)
+	code, _ = h.release()
+	require.Zero(t, code)
+	require.Equal(t, "v2 v2", h.running())
 }
 
 func TestReleaseReportsWhenNothingWorks(t *testing.T) {

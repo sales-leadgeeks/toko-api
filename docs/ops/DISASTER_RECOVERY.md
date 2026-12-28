@@ -185,6 +185,11 @@ Do these in order. Steps 4 and 5 are about money. First, when the restored datab
    the time of the backup, and customers would get parcels and money twice. Then set `WORKER_JOBS_ENABLED=false` and
    start the API only. With the jobs on, orders whose payment is missing in the restored data would be expired and
    their stock sold again.
+   - **Before the start,** take back what the restore undid: staff rights that were withdrawn since the backup, then prices,
+     vouchers and sales. The replaced database lists the changes, if it can still be read:
+     `SELECT created_at, actor_user_id, method, path FROM audit_logs WHERE path LIKE '/api/v1/admin/%' AND method <> 'GET' AND status < 300 AND created_at > '<time of the backup>' ORDER BY 1;`
+     Without it ask the staff. Withdraw a right before anybody can sign in:
+     `UPDATE tenant_memberships SET role = 'CUSTOMER', updated_at = now() WHERE user_id = '<id>' AND tenant_id = '<store>';`
 4. Bring in the payments made after the time of the backup, all of them before step 8:
    - **At the provider** (Midtrans: Transactions, Xendit: Invoices): send the notification again from the dashboard, or
      confirm the order with `POST /api/v1/admin/orders/{id}/confirm-payment` and `{"method": "gateway"}`. Send the
@@ -220,7 +225,7 @@ Redis holds nothing that must be restored. When its data is lost:
 
 | Data | Effect |
 |---|---|
-| Queue (`q:*`) | Emails, pushes and webhook deliveries that were queued are gone. The outbox relay queues again what was not dispatched. For events that were dispatched but not delivered: `UPDATE domain_events SET dispatched_at = NULL, dispatch_attempts = 0 WHERE topic LIKE 'order.%' AND occurred_at > '<time of the loss minus an hour>';` within `OUTBOX_RELAY_MAX_AGE_SEC` (24 h). Customers may get such an email twice. Webhook deliveries that stay `PENDING` or `FAILED` can be sent with `POST /api/v1/admin/webhook-deliveries/{id}/replay`. |
+| Queue (`q:*`) | Emails, pushes and webhook deliveries that were queued are gone. The outbox relay queues again what was not dispatched. For events that were dispatched but not delivered: `UPDATE domain_events SET dispatched_at = NULL, dispatch_attempts = 0 WHERE (topic LIKE 'order.%' OR topic LIKE 'payment.%' OR topic LIKE 'shipment.%' OR topic LIKE 'return.%') AND occurred_at > '<time of the loss minus an hour>';` within `OUTBOX_RELAY_MAX_AGE_SEC` (24 h). Customers may get such an email twice. Webhook deliveries that stay `PENDING` or `FAILED` can be sent with `POST /api/v1/admin/webhook-deliveries/{id}/replay`. |
 | Dead letters | Kept: they are in PostgreSQL (`queue_dlq`). |
 | Idempotency keys, replay markers | A request or callback repeated within 10 minutes is handled again. Checkout is not affected: it keeps its key on the order. Payment callbacks are safe to repeat. |
 | Rate limits, caches, locks | Rebuilt by themselves. |
@@ -234,13 +239,16 @@ What the API does while Redis is away is in the [runbook](RUNBOOK.md#redis-outag
 ## Host lost
 
 1. Create a host with PostgreSQL 16, Redis 7, the systemd units, the sudo rules of the deploy user
-   and the proxy.
+   and the proxy, and the database user of the shop:
+   `sudo -u postgres createuser --pwprompt <user in DATABASE_URL>`.
 2. Create `/opt/toko-api/bin` and `/opt/toko-api/.env` (from the secret store) for the
    deploy user. **Set `WORKER_JOBS_ENABLED=false` in it**, unless the database survived: the
    deploy in step 4 starts the worker, which would otherwise expire orders that were paid after the
    backup. Step 8 of "After a restore" switches the jobs on again.
 3. Copy the scripts (`scp -r scripts/ops <user>@<host>:/opt/toko-api/`), fetch the newest set from the off-site storage,
-   decrypt each file (`age -d -i <private key> -o <file> <file>.age`) and [restore](#restore) it. Or point `DATABASE_URL` to the database that survived.
+   decrypt each file (`age -d -i <private key> -o <file> <file>.age`) and [restore](#restore) it. Then put the restored database into
+   `DATABASE_URL` of `.env`, **before the next step**: with another one the release would open an empty shop. Or put the
+   database there that survived.
    Set up the timer of the nightly backup again.
 4. Set `DEPLOY_HOST`, `DEPLOY_USER` and `DEPLOY_PORT` (and `DEPLOY_KNOWN_HOSTS`, when it is
    used) in the GitHub environment `production` and run "Deploy Production" again. GitHub can repeat

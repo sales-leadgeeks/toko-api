@@ -159,7 +159,7 @@ Updates the authenticated user's push notification preferences.
 
 A value that is left out keeps the choice the user made before. `enabled` says nothing about this browser: signing out
 everywhere and a password reset delete the subscriptions, so send `POST /push/subscription` again after a sign-in when
-the browser has one.
+the browser has one and the same account had subscribed there. A browser belongs to the account that subscribed last.
 
 **Response:** `200 OK` with the stored preferences, `"success": true` and a `message`.
 

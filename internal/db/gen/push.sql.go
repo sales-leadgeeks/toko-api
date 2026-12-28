@@ -12,6 +12,9 @@ import (
 )
 
 const createPushSubscription = `-- name: CreatePushSubscription :one
+WITH before AS (
+  DELETE FROM push_subscriptions WHERE endpoint = $2 AND user_id <> $1
+)
 INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (user_id, endpoint) DO UPDATE SET
@@ -28,6 +31,8 @@ type CreatePushSubscriptionParams struct {
 	Auth     string      `json:"auth"`
 }
 
+// A browser belongs to the account that subscribed last: the one before must not send its
+// orders to whoever uses the browser now.
 func (q *Queries) CreatePushSubscription(ctx context.Context, arg CreatePushSubscriptionParams) (PushSubscription, error) {
 	row := q.db.QueryRow(ctx, createPushSubscription,
 		arg.UserID,

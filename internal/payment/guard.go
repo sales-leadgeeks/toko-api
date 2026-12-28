@@ -1,7 +1,6 @@
 package payment
 
 import (
-	"fmt"
 	"net/http"
 
 	"github.com/noah-isme/backend-toko/internal/common"
@@ -27,9 +26,9 @@ func errNotPayable(status dbgen.OrderStatus) *common.AppError {
 	switch status {
 	case dbgen.OrderStatusEXPIRED:
 		return common.NewAppError(CodeReservationExpired, "stok untuk pesanan ini sudah tidak dipesan; silakan pesan ulang", http.StatusConflict, ErrOrderNotPayable)
-	case dbgen.OrderStatusPAID:
-		return common.NewAppError(CodeOrderNotPayable, "pesanan ini sudah dibayar", http.StatusConflict, ErrOrderNotPayable)
+	case dbgen.OrderStatusCANCELLED:
+		return common.NewAppError(CodeOrderNotPayable, "pesanan ini dibatalkan dan tidak dapat dibayar lagi", http.StatusConflict, ErrOrderNotPayable)
 	default:
-		return common.NewAppError(CodeOrderNotPayable, fmt.Sprintf("order status %s does not allow payment", status), http.StatusConflict, ErrOrderNotPayable)
+		return common.NewAppError(CodeOrderNotPayable, "pesanan ini sudah dibayar", http.StatusConflict, ErrOrderNotPayable)
 	}
 }
