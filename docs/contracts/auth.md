@@ -345,7 +345,7 @@ expire; only a password reset, and becoming staff for the first time, end those 
 signed-in customer. The cart, which works by its id, takes them until they expire. **Errors:** `401 UNAUTHORIZED`, `403 TENANT_FORBIDDEN`.
 
 Push subscriptions of the account are deleted too: after the next sign-in send `POST /push/subscription` again when the
-browser still has a subscription. A password reset does the same.
+browser still has a subscription and the same account had made it. A password reset does the same.
 
 ---
 

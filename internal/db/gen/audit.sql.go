@@ -15,7 +15,7 @@ const countAuditLogsFiltered = `-- name: CountAuditLogsFiltered :one
 SELECT count(*)
 FROM audit_logs
 WHERE ($1::uuid IS NULL OR actor_user_id = $1::uuid)
-  AND ($2::text IS NULL OR action ILIKE '%' || $2::text || '%')
+  AND ($2::text IS NULL OR action ILIKE '%' || $2::text || '%' OR path ILIKE '%' || $2::text || '%')
   AND ($3::text IS NULL OR resource_type = $3::text)
   AND ($4::timestamptz IS NULL OR created_at >= $4::timestamptz)
   AND ($5::timestamptz IS NULL OR created_at <= $5::timestamptz)
@@ -134,7 +134,7 @@ SELECT
     created_at
 FROM audit_logs
 WHERE ($1::uuid IS NULL OR actor_user_id = $1::uuid)
-  AND ($2::text IS NULL OR action ILIKE '%' || $2::text || '%')
+  AND ($2::text IS NULL OR action ILIKE '%' || $2::text || '%' OR path ILIKE '%' || $2::text || '%')
   AND ($3::text IS NULL OR resource_type = $3::text)
   AND ($4::timestamptz IS NULL OR created_at >= $4::timestamptz)
   AND ($5::timestamptz IS NULL OR created_at <= $5::timestamptz)

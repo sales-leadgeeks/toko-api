@@ -53,6 +53,7 @@ order run one after the other, so two calls at the same moment give the same int
 | 404 | `NOT_FOUND` | No such order, or an order of another customer or store |
 | 409 | `RESERVATION_EXPIRED` | The order is `expired` and its stock is released. The customer must order again |
 | 409 | `ORDER_NOT_PAYABLE` | The order is not `pending_payment` for another reason (already paid, cancelled), or it was made more than two hours ago and needs another payment link |
+| 409 | `PROOF_UNDER_REVIEW` | The same after a transfer proof: staff are checking it. Show the message; the customer must not pay or order again |
 | 409 | `INTENT_IN_PROGRESS` | Another request is still creating the intent after 20 seconds. Try again after a few seconds |
 | 409 | `IDEMPOTENT_REPLAY` | The `Idempotency-Key` was already used. An intent created by the first request is still valid |
 
@@ -65,8 +66,8 @@ no payment link.
   cannot pay after the local deadline.
 - After an intent has expired, and while the order is still `pending_payment` (deadline + grace, see 6.4), a new call
   creates a new intent with a new deadline; the stock stays reserved. From two hours after the checkout on it is
-  `409 ORDER_NOT_PAYABLE`, with a message for the customer: the order ends with its last deadline, or its transfer proof
-  is being checked.
+  `409 ORDER_NOT_PAYABLE`, with a message for the customer: the order ends with its last deadline. With a transfer proof
+  it is `409 PROOF_UNDER_REVIEW`: the order waits for staff, and the customer must not order again.
 
 ---
 

@@ -39,7 +39,8 @@ Content-Type: application/json
 Authorization: Bearer <token>
 ```
 
-Registers a browser push subscription for the authenticated user.
+Registers a browser push subscription for the authenticated user. A browser belongs to the account that subscribed last:
+the one before gets no more pushes there.
 
 **Request:**
 

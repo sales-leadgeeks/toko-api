@@ -361,6 +361,8 @@ question does not exist in this store or the question belongs to another product
 - Show "Answer" only when `permissions` from `GET /auth/me` contains
   `support:write` or `catalog:write`.
 - `GET /questions/{id}` does not exist; use the list.
+- Send the token with the list of questions when somebody is signed in: `my_vote` is `null` without it, so the button never
+  looks pressed and a vote cannot be taken back. Ask guests to sign in before they vote.
 
 ### WEB-11 Helpful votes on reviews
 
@@ -1276,11 +1278,12 @@ New notification types: `loyalty_points_earned` (`data: {"orderId", "points"}`) 
 `loyalty_referral_reward` (`data: {"points"}`).
 
 **UI:** `TierProgressCard.tsx` counts the points to the next tier from `points`; use `lifetime_points`, which the tiers
-follow and a redemption does not lower. replace `TIER_BENEFITS` thresholds and `REWARD_CATALOG` costs with this
+follow and a redemption does not lower. Replace `TIER_BENEFITS` thresholds and `REWARD_CATALOG` costs with this
 data, and send the reward's `id` as `reward_id`. The history then shows the reward's name.
 Redeeming takes the points and records it; staff hand out the reward. No
 endpoint lists the redeemed rewards for staff yet; customers see theirs in `GET
-/loyalty/transactions`, so let them show it. Keep `ref` from the URL until
+/loyalty/transactions`, so let them show it. The history of today's page crashes: `TransactionHistory.tsx` has a
+`SelectItem` with an empty value; give it one, such as `all`. Keep `ref` from the URL until
 registration. Add a "Share" card on the loyalty page that names the conditions, and a
 settings page for staff.
 Show the earning rules only while `enabled` is `true`: the feature switch is per
@@ -1417,7 +1420,8 @@ open; until it knows the new key it opens the list.
 Each payment of `GET /admin/payments/refund-needed` has `reversed`. `true` means that the provider took the
 money back already, or that it pays for goods that were sent: say "do not pay the customer" instead of "refund by hand", and offer `mark-refunded` only.
 The payments in `GET /admin/payments/refund-needed` have a `reference`, the id in the provider's dashboard: show it, since
-an order that was paid twice has two. With `refundInProgress` offer neither, and link to the returns. The refund of a
+an order that was paid twice has two. With `refundInProgress` offer neither, and link to the returns: wait until the refund is
+repeated, the goods are received or the return is rejected. The refund of a
 return answers `409 REFUNDED_OUTSIDE` when a part was refunded in the dashboard and `method`, or the `amount` with
 `manual`, is missing. The refund of a return answers `409 PAYMENT_REVERSED` when the provider took the whole payment back, or
 somebody refunded all of it in the dashboard; show its message, and offer to reject the
@@ -1479,8 +1483,12 @@ the refund from the dashboard (`manual`, with the `amount` that was refunded the
   address in a day, over all its accounts, and shipping quotes after 600 that the courier service had to answer. So do `POST /search/saved` after 300, and tickets, messages, questions and
   reviews after 600 together.
 - `POST /payments/intent` answers `409 ORDER_NOT_PAYABLE` from two hours after the checkout on, when the last payment
-  link has expired: show the message. It asks to order again or, after a transfer proof, to wait.  The checkout answers without a payment link then, when it is
+  link has expired, and `409 PROOF_UNDER_REVIEW` instead when a transfer proof is being checked. Keep the second code out of
+  `PAYMENT_INTENT_CONFLICT_KEYS` in `src/entities/payment/api/hooks.tsx`: its message asks to wait, and a link to the cart
+  would lead to a second order.  The checkout answers without a payment link then, when it is
   repeated with the same key.
+- The audit log (`GET /admin/audit-logs`) has the pattern of the route in `action` (`PATCH /api/v1/admin/orders/{id}/status`)
+  and the id in `resourceId`; `path` has both. The filter `action` finds a part of the action or of the path.
 - An address can be sent to `POST /newsletter/subscribe` five times a day, then the answer is `429`.
 - A cart has at most 100 lines: `409 CART_FULL` from `POST /carts/{id}/items` and `/bundles`, and from the
   checkout for an older cart. `POST /checkout` answers `409 TOO_MANY_ORDERS` after 20 orders in 24 hours.

@@ -2099,7 +2099,8 @@ paths:
     post:
       summary: Subscribe to web push notifications
       description: |
-        Stores (upserts) a browser push subscription for the authenticated user.
+        Stores (upserts) a browser push subscription for the authenticated user. A browser belongs to the account
+        that subscribed last.
         The endpoint must be an absolute `https://` URL without credentials whose
         host is a DNS name (no IP literals) of a known push service. Default
         allowlist: `fcm.googleapis.com`, `*.push.services.mozilla.com`,
@@ -4805,7 +4806,7 @@ paths:
           description: Order not found
         '409':
           description: |
-            The order cannot take a payment now (the check also runs under the order row lock after the provider call, so an order that expired, was cancelled or was paid meanwhile gets no live payment link). `RESERVATION_EXPIRED`: the order is `EXPIRED` (the checkout-expiry job or a provider expiry released its stock); the customer must order again. `ORDER_NOT_PAYABLE`: the order is paid, cancelled or otherwise not `PENDING_PAYMENT`, or its checkout was more than two hours ago and its last payment link has expired. `INTENT_IN_PROGRESS`: another request is creating the intent for this order and did not finish within about 20 seconds; retry after a few seconds (the retry reuses the intent that request created).
+            The order cannot take a payment now (the check also runs under the order row lock after the provider call, so an order that expired, was cancelled or was paid meanwhile gets no live payment link). `RESERVATION_EXPIRED`: the order is `EXPIRED` (the checkout-expiry job or a provider expiry released its stock); the customer must order again. `ORDER_NOT_PAYABLE`: the order is paid, cancelled or otherwise not `PENDING_PAYMENT`, or its checkout was more than two hours ago and its last payment link has expired. `PROOF_UNDER_REVIEW`: the same, but the customer sent a transfer proof that staff have not looked at; show the message. `INTENT_IN_PROGRESS`: another request is creating the intent for this order and did not finish within about 20 seconds; retry after a few seconds (the retry reuses the intent that request created).
             `IDEMPOTENT_REPLAY`: a request with the same `Idempotency-Key` is still in flight or already succeeded (see the `Idempotency-Key` parameter).
           content:
             application/json:
@@ -6275,7 +6276,7 @@ paths:
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
         '409':
-          description: NOT_REFUNDABLE - the payment is not in the refund-needed set, or a return refund of it is still in progress
+          description: NOT_REFUNDABLE - the payment is not in the refund-needed set, or a return of the order is open whose refund is not finished or whose goods are not received
           content:
             application/json:
               schema:
@@ -8693,7 +8694,7 @@ components:
             captured for an order that another payment had already settled.
         paidAt: { type: string, format: date-time, description: When the payment became PAID (its last update) }
         reversed: { type: boolean, description: 'Do not pay the customer; only record it with `mark-refunded`. The provider took the money back already, for example after a chargeback, or the payment pays for goods that were sent, because the other payment of the order was taken back' }
-        refundInProgress: { type: boolean, description: 'A return of the order has to be finished first; do not pay the customer by hand before. Its refund has an unknown outcome, or it decides whether this payment pays for the goods' }
+        refundInProgress: { type: boolean, description: 'Wait for a return of the order, and do not pay the customer by hand before: its refund has an unknown outcome, or it is not known whether the goods come back. Once they are received the payment is the customer''s' }
         customerEmail: { type: string }
     AdminOrderSummary:
       type: object
@@ -9175,7 +9176,7 @@ components:
             Consolidated payment status (uppercase). `PARTIALLY_REFUNDED`: part of the paid amount
             was refunded; `REFUNDED`: all of it, or the provider took the payment of a cancelled or expired order
             back. The admin refund flows set these; refund webhooks are recorded as payment events.
-            `REFUND_PENDING`: the payment is paid but the order is expired or cancelled (a late
+            `REFUND_PENDING`: the payment is paid or was refunded in part, but the order is expired or cancelled (a late
             payment, or a paid order that was cancelled); the payment must be refunded
             (see `GET /api/v1/admin/payments/refund-needed`). An order with several payments is
             described by its captured payment if it has one, else by the latest.

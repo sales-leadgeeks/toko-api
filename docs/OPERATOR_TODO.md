@@ -558,6 +558,8 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 - **What:** `RATE_LIMIT_EXEMPT_ADDRESSES` for `toko-api`, and no `RATE_LIMIT_GLOBAL_MAX` below 12000 in
   `/opt/toko-api/.env`. Remove `RATE_LIMIT_IP_MAX`, `RATE_LIMIT_USER_MAX` and `RATE_LIMIT_LOGIN_MAX` when they are there:
   release 000070 took all visitors behind the proxy for one address, so they may have been raised for that reason.
+  A page of a product takes about 15 requests, and shoppers of a mobile network or an office share one address: when
+  many of them get `429` (see Verify), set `RATE_LIMIT_IP_MAX` and `RATE_LIMIT_USER_MAX` to 600.
 - **Why:** the server of the storefront renders product pages with requests from its one address and
   without a token. At more than about 60 product pages a minute they come without title and
   description, because one guest address may send 120 requests a minute. `RATE_LIMIT_GLOBAL_MAX` (12000

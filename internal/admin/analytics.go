@@ -49,6 +49,9 @@ type analyticsOverviewDTO struct {
 	OutOfStockProducts int64 `json:"outOfStockProducts"`
 }
 
+// maxRangeDays is a hundred years. The database has no dates for much more.
+const maxRangeDays = 36500
+
 // rangeWindow maps a UI range token (7d, 30d, 90d, all) to a [start, end)
 // window. The windows are rolling (start = now - N days, UTC), so end is left
 // invalid (NULL = unbounded); the handler still passes it to every query so a
@@ -63,7 +66,7 @@ func rangeWindow(raw string) (string, pgtype.Timestamptz, pgtype.Timestamptz) {
 	}
 	days := 30
 	if strings.HasSuffix(normalized, "d") {
-		if parsed, err := strconv.Atoi(strings.TrimSuffix(normalized, "d")); err == nil && parsed > 0 {
+		if parsed, err := strconv.Atoi(strings.TrimSuffix(normalized, "d")); err == nil && parsed > 0 && parsed <= maxRangeDays {
 			days = parsed
 		} else {
 			normalized = "30d"

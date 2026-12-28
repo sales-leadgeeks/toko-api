@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -199,14 +200,16 @@ func (w *wiring) store(h *handlers, images *media.Service, personal *privacy.Ser
 	h.Reviews = &reviews.Handler{
 		Svc: &reviews.Service{Q: w.queries, Pool: w.Pool, Media: images},
 		PhotoLimit: func(rw http.ResponseWriter, r *http.Request) error {
-			if err := w.limits.photos.Try(rw, r, "review-photos:"+customerOrAddress(r)); err != nil {
-				return err
-			}
+			err := w.limits.photos.Try(rw, r, "review-photos:"+customerOrAddress(r))
 			all := w.limits.photosOfAddress
-			if key := all.Config.Key(r); key != "" {
-				return all.Try(rw, r, key)
+			if key := all.Config.Key(r); err == nil && key != "" {
+				err = all.Try(rw, r, key)
 			}
-			return nil
+			var refused *common.AppError
+			if errors.As(err, &refused) {
+				refused.Message = "batas ulasan dengan foto untuk hari ini sudah tercapai; kirim ulasan tanpa foto, atau coba lagi besok"
+			}
+			return err
 		},
 	}
 	h.Questions = &qa.Handler{Svc: &qa.Service{Q: w.queries, Pool: w.Pool}}

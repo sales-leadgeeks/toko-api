@@ -50,7 +50,7 @@ func (r HTTPRecorder) Middleware(cfg HTTPConfig) func(http.Handler) http.Handler
 				actor = cfg.ActorFunc(req)
 			}
 
-			resourceID := ""
+			resourceID := firstParam(req)
 			if cfg.ResourceIDParam != "" {
 				resourceID = chi.URLParam(req, cfg.ResourceIDParam)
 			}
@@ -78,6 +78,19 @@ func (r HTTPRecorder) Middleware(cfg HTTPConfig) func(http.Handler) http.Handler
 			}
 		})
 	}
+}
+
+// firstParam is what a request is about: the first variable of its route, such as the order
+// of /orders/{id}/payment-proofs/{proofId}.
+func firstParam(req *http.Request) string {
+	if rc := chi.RouteContext(req.Context()); rc != nil {
+		for i, key := range rc.URLParams.Keys {
+			if key != "*" && i < len(rc.URLParams.Values) {
+				return rc.URLParams.Values[i]
+			}
+		}
+	}
+	return ""
 }
 
 func (r HTTPRecorder) actor(req *http.Request) Actor {

@@ -315,16 +315,17 @@ func TestStaffHaveALimitOfTheirOwn(t *testing.T) {
 // that counts it before the first is read.
 func TestReviewsWithPhotosAreLimited(t *testing.T) {
 	c := newContract(t, "RATE_LIMIT_REVIEW_PHOTOS_MAX=2", "RATE_LIMIT_REVIEW_PHOTOS_ADDRESS_MAX=3")
-	products := 0
+	products, last := 0, ""
 	review := func(who account, content []byte, want int) {
 		products++
 		body, form := multipartBody("photos", "a.jpg", "image/jpeg", content, "rating", "5")
-		c.call(request{op: "POST /api/v1/products/{id}/reviews", path: []string{c.seedCatalog(fmt.Sprintf("rp%d", products)).id}, as: who, raw: body, contentType: form, want: want})
+		last = string(c.call(request{op: "POST /api/v1/products/{id}/reviews", path: []string{c.seedCatalog(fmt.Sprintf("rp%d", products)).id}, as: who, raw: body, contentType: form, want: want}).raw)
 	}
 	photo, first, second := mediafixture.JPEG(60, 40), c.register("first"), c.register("second")
 	review(first, photo, 201)
 	review(first, []byte("no photo"), 415) // it was sent, so it counts
 	review(first, photo, 429)
+	require.Contains(t, last, "tanpa foto")
 	review(second, photo, 201)
 	review(second, photo, 429)
 	c.call(request{op: "POST /api/v1/products/{id}/reviews", path: []string{c.seedCatalog("rp0").id}, as: second, want: 201, body: obj{"rating": 5, "comment": "without"}})
@@ -341,6 +342,10 @@ func TestAuditEntriesStaySmall(t *testing.T) {
 	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM audit_logs WHERE user_agent = $1 AND pg_column_size(audit_logs.*) < 1200 AND octet_length(path) <= 500 AND route = '/api/v1/auth/*'`, c.run+"-euro"))
 	c.from("198.51.100.9", http.MethodPost, "/api/v1/auth/login", "{}", "User-Agent", c.run+"-login")
 	require.Equal(t, 1, c.db.Int(`SELECT count(*) FROM audit_logs WHERE user_agent = $1 AND action = 'POST /api/v1/auth/login' AND route = '/api/v1/auth/login'`, c.run+"-login"))
+	// Staff look for an order by its id.
+	c.call(request{op: "GET /api/v1/admin/orders/{id}", path: []string{unknownID}, as: c.owner, want: 404})
+	found := c.call(request{op: "GET /api/v1/admin/audit-logs", as: c.platform, query: "action=" + unknownID + "&limit=1", want: 200})
+	require.Equal(t, []any{"GET /api/v1/admin/orders/{id}", unknownID}, []any{found.at("data.0.action"), found.at("data.0.resourceId")})
 }
 
 func TestSearchesThatMatchByTrickAreNotCounted(t *testing.T) {

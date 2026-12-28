@@ -36,7 +36,7 @@ SELECT
     created_at
 FROM audit_logs
 WHERE (sqlc.narg('actor_user_id')::uuid IS NULL OR actor_user_id = sqlc.narg('actor_user_id')::uuid)
-  AND (sqlc.narg('action')::text IS NULL OR action ILIKE '%' || sqlc.narg('action')::text || '%')
+  AND (sqlc.narg('action')::text IS NULL OR action ILIKE '%' || sqlc.narg('action')::text || '%' OR path ILIKE '%' || sqlc.narg('action')::text || '%')
   AND (sqlc.narg('resource_type')::text IS NULL OR resource_type = sqlc.narg('resource_type')::text)
   AND (sqlc.narg('start_date')::timestamptz IS NULL OR created_at >= sqlc.narg('start_date')::timestamptz)
   AND (sqlc.narg('end_date')::timestamptz IS NULL OR created_at <= sqlc.narg('end_date')::timestamptz)
@@ -47,7 +47,7 @@ LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
 SELECT count(*)
 FROM audit_logs
 WHERE (sqlc.narg('actor_user_id')::uuid IS NULL OR actor_user_id = sqlc.narg('actor_user_id')::uuid)
-  AND (sqlc.narg('action')::text IS NULL OR action ILIKE '%' || sqlc.narg('action')::text || '%')
+  AND (sqlc.narg('action')::text IS NULL OR action ILIKE '%' || sqlc.narg('action')::text || '%' OR path ILIKE '%' || sqlc.narg('action')::text || '%')
   AND (sqlc.narg('resource_type')::text IS NULL OR resource_type = sqlc.narg('resource_type')::text)
   AND (sqlc.narg('start_date')::timestamptz IS NULL OR created_at >= sqlc.narg('start_date')::timestamptz)
   AND (sqlc.narg('end_date')::timestamptz IS NULL OR created_at <= sqlc.narg('end_date')::timestamptz);

@@ -99,7 +99,8 @@ UNSUPPORTED_MEDIA_TYPE` refuse a file; more than five are `400 VALIDATION_ERROR`
 be stored now (`MEDIA_STORAGE_ENABLED`), and the review works without them.
 
 Each customer can review a product once; a second review is `409 REVIEW_EXISTS`. More than 60 reviews, questions
-and support messages in an hour are `429 RATE_LIMIT_EXCEEDED`. Invalid input is `400 VALIDATION_ERROR`.
+and support messages in an hour are `429 RATE_LIMIT_EXCEEDED`, and so are more than 10 reviews with photos in a day (50 from
+one address); one without photos still works then, and the message says so. Invalid input is `400 VALIDATION_ERROR`.
 
 **Response:** `201 Created`
 

@@ -953,7 +953,8 @@ Returns a page of audit logs, newest first.
 - `page`: page number (default `1`)
 - `limit`: page size, capped at `200` (default `50`)
 - `offset`: items to skip; overrides `page`
-- `userId`, `action`, `resourceType`: exact filters
+- `userId`, `resourceType`: exact filters
+- `action`: a part of the action or of the path, such as an order id
 - `startDate`, `endDate`: RFC3339 timestamps
 
 **Response:** `200 OK`
@@ -1404,8 +1405,9 @@ Requires `refunds:write`. Lists the tenant's payments that need a manual refund:
 
 With `reversed: true` **do not pay the customer**, only record it (6.36): the provider took the money back already, for
 example after a chargeback, or the payment pays for goods that were sent, because the other payment of the order was taken
-back. With `refundInProgress: true` a return of the order has to be finished first: its refund has an unknown outcome, or it
-decides whether this payment pays for the goods. Any payment of an order can qualify, not only its latest one, so an order can appear more than once. Newest first (`paidAt` descending).
+back. With `refundInProgress: true` wait for a return of the order: its refund has an unknown outcome, so repeat it; or it is not
+known whether the goods come back. Once they are `RECEIVED` the payment is the customer's, and once the return is
+rejected it pays for the goods. Pay it back and mark it before the return is rejected. Any payment of an order can qualify, not only its latest one, so an order can appear more than once. Newest first (`paidAt` descending).
 
 **Query parameters:** `page` (default `1`), `limit` (default `20`, capped at `100`).
 
@@ -1458,7 +1460,7 @@ Requires `refunds:write`. Records that a refund-needed payment (6.35) has been r
 **Errors:**
 
 - `400 BAD_REQUEST`: `id` is not a UUID
-- `409 NOT_REFUNDABLE`: the payment is not in the refund-needed set (already refunded, never paid, it is the payment that settled a paid order, or it belongs to another tenant), or a return refund of the same payment is still in progress: finish that one first
+- `409 NOT_REFUNDABLE`: the payment is not in the refund-needed set (already refunded, never paid, it is the payment that settled a paid order, or it belongs to another tenant), or a return of the order is open: the refund of the same payment is not finished, or its goods are not `RECEIVED` yet (`refundInProgress`, 6.35)
 
 Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_REFUNDABLE`, `INTERNAL`.
 

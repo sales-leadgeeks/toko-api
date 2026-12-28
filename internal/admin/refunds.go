@@ -216,7 +216,7 @@ func (h *OrdersHandler) MarkRefunded(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			common.JSONError(w, http.StatusConflict, "NOT_REFUNDABLE", "this payment is not in the list of refunds, or the refund of a return is not finished: finish that one first", nil)
+			common.JSONError(w, http.StatusConflict, "NOT_REFUNDABLE", "this payment is not in the list of refunds, or a return of the order is open: finish its refund, or mark its goods as received, first", nil)
 			return
 		}
 		common.WriteError(w, r, err, "mark payment refunded")

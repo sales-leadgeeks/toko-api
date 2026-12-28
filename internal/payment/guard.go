@@ -16,6 +16,9 @@ const (
 	// CodeOrderNotPayable: the order is paid, cancelled or otherwise not
 	// PENDING_PAYMENT.
 	CodeOrderNotPayable = "ORDER_NOT_PAYABLE"
+	// CodeProofUnderReview has a code of its own: the storefront answers ORDER_NOT_PAYABLE with
+	// a text and a link that lead to a second order.
+	CodeProofUnderReview = "PROOF_UNDER_REVIEW"
 )
 
 // errNotPayable is the 409 CreateIntent returns for an order that is not

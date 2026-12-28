@@ -610,7 +610,9 @@ func TestAnOldOrderGetsNoOtherPaymentLink(t *testing.T) {
 	intent.want = 409
 	require.Contains(t, c.call(intent).str("error.message"), "silakan pesan ulang")
 	c.exec(`INSERT INTO payment_proofs(order_id, user_id, filename, content_type, content) VALUES ($1, $2, 'a.png', 'image/png', 'x')`, order, c.customer.id)
-	require.Contains(t, c.call(intent).str("error.message"), "jangan membayar atau memesan lagi")
+	waiting := c.call(intent)
+	require.Equal(t, "PROOF_UNDER_REVIEW", waiting.str("error.code"))
+	require.Contains(t, waiting.str("error.message"), "jangan membayar atau memesan lagi")
 	checkout.want = 200
 	c.call(checkout)
 	require.Equal(t, 2, links())

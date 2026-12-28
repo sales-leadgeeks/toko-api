@@ -290,7 +290,7 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 		if proofs, err := s.Q.CountPaymentProofs(ctx, orderUUID); err != nil {
 			return zero, fmt.Errorf("look for a transfer proof: %w", err)
 		} else if proofs > 0 {
-			return zero, common.NewAppError(CodeOrderNotPayable, "bukti transfer pesanan ini sedang diperiksa; jangan membayar atau memesan lagi", http.StatusConflict, ErrOrderNotPayable)
+			return zero, common.NewAppError(CodeProofUnderReview, "bukti transfer pesanan ini sedang diperiksa; jangan membayar atau memesan lagi", http.StatusConflict, ErrOrderNotPayable)
 		}
 		return zero, common.NewAppError(CodeOrderNotPayable, "batas waktu pembayaran pesanan ini sudah lewat; silakan pesan ulang", http.StatusConflict, ErrOrderNotPayable)
 	}
