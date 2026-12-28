@@ -720,10 +720,7 @@ Returns the request tenant's webhook endpoints (never another tenant's).
       "topics": ["order.paid"],
       "created_at": "2025-12-01T00:00:00Z",
       "updated_at": "2025-12-01T00:00:00Z",
-      "tenant_id": "tenant-uuid",
-      "endpoint_name": "ERP",
-      "endpoint_url": "https://erp.example.com/hooks",
-      "endpoint_active": true
+      "tenant_id": "tenant-uuid"
     }
   ]
 }
@@ -783,7 +780,10 @@ The deliveries of all stores.
       "response_body": null,
       "created_at": "2025-12-01T00:00:00Z",
       "updated_at": "2025-12-01T00:00:00Z",
-      "tenant_id": "tenant-uuid"
+      "tenant_id": "tenant-uuid",
+      "endpoint_name": "ERP",
+      "endpoint_url": "https://erp.example.com/hooks",
+      "endpoint_active": true
     }
   ],
   "total": 42
@@ -1093,7 +1093,7 @@ POST /api/v1/admin/products/bulk/status
 }
 ```
 
-  Row codes: `MISSING`, `AMBIGUOUS` (both ids, or both `stock` and `delta`), `INVALID_UUID`, `NEGATIVE`, `NOT_FOUND` (missing or another store's id; never distinguished), `DUPLICATE`, `INVALID_STATUS`, `INVALID_APPLY_TO`, `NEGATIVE_RESULT`, `OUT_OF_RANGE`, `NOT_ALLOWED`.
+  A number that does not fit the field, such as a barcode, is `400 BAD_REQUEST` for the whole request. Row codes: `MISSING`, `AMBIGUOUS` (both ids, or both `stock` and `delta`), `INVALID_UUID`, `NEGATIVE`, `NOT_FOUND` (missing or another store's id; never distinguished), `DUPLICATE`, `INVALID_STATUS`, `INVALID_APPLY_TO`, `NEGATIVE_RESULT`, `OUT_OF_RANGE`, `NOT_ALLOWED`.
 - Side effects match single updates: catalog cache invalidation and one `product.*` event per changed value (6.28).
 - Audit: besides the `/admin` middleware row, each bulk request that changed something writes one explicit row (`catalog.bulk.price|stock|status`, resource `catalog_bulk`) **in the same transaction**, with `metadata.items[] = {productId, variantId?, sku?, slug, changes: {field: {from, to}}}`, the actor user id and the server request id (chi's request id; a client-sent `X-Request-ID` is reused, which is how the row can be correlated with the client's request). The same request id and actor appear in the `product.*` event payloads.
 

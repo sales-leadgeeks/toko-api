@@ -104,6 +104,18 @@ func (s *mailShop) one(topic string) common.Email {
 	return sent[0]
 }
 
+// After a chargeback the customer has the money: the mail must not promise it again.
+func TestCancelMailPromisesMoneyOnce(t *testing.T) {
+	s := newMailShop(t)
+	const promise = "akan kami kembalikan"
+	require.Contains(t, s.one(events.TopicOrderCanceled).Text, promise)
+	payment := s.d.Str(`INSERT INTO payments(order_id, tenant_id, provider, status, amount) SELECT id, tenant_id, 'midtrans', 'PAID', pricing_total FROM orders WHERE id = $1 RETURNING id::text`, s.order.ID)
+	s.exec(`INSERT INTO payment_events(payment_id, status, payload, created_at) VALUES ($1, 'PAID', '{}', now() - interval '1 hour'), ($1, 'FAILED', '{}', now())`, payment)
+	require.NotContains(t, s.one(events.TopicOrderCanceled).Text, promise)
+	s.exec(`UPDATE payments SET status = 'REFUNDED' WHERE id = $1`, payment)
+	require.NotContains(t, s.one(events.TopicOrderCanceled).Text, promise)
+}
+
 func TestEmailWorkerIntegration(t *testing.T) {
 	s := newMailShop(t)
 	order := "https://shop.example/account/orders/" + fx.UUIDString(s.order.ID)

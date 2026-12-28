@@ -308,6 +308,8 @@ GET /api/v1/auth/sessions
 Authorization: Bearer <token>
 ```
 
+The last 100 active sessions, the latest first.
+
 **Response:** `200 OK`
 ```json
 {

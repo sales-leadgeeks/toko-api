@@ -47,6 +47,7 @@ func TestOneAddressTakesTurns(t *testing.T) {
 	require.Eventually(t, func() bool { return running.Load() == most }, 5*time.Second, time.Millisecond)
 	require.Equal(t, http.StatusNoContent, send(from("198.51.100.2", "/products")), "somebody else")
 	require.Equal(t, http.StatusNoContent, send(from("198.51.100.1", "/orders/1/events")), "a stream")
+	require.Equal(t, http.StatusNoContent, send(from("198.51.100.1", "/api/v1/webhooks/payment/midtrans")), "a callback")
 	close(release)
 	all.Wait()
 	close(codes)

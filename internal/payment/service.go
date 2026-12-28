@@ -355,6 +355,7 @@ const StatusRefundPending = "REFUND_PENDING"
 type statusQueries interface {
 	GetCurrentPaymentByOrder(ctx context.Context, orderID pgtype.UUID) (dbgen.Payment, error)
 	GetOrderByID(ctx context.Context, id pgtype.UUID) (dbgen.Order, error)
+	ListReversedPayments(ctx context.Context, ids []pgtype.UUID) ([]pgtype.UUID, error)
 }
 
 var _ statusQueries = (*dbgen.Queries)(nil)
@@ -429,6 +430,13 @@ func consolidatedStatus(ctx context.Context, q statusQueries, orderUUID pgtype.U
 		}
 		if orderReachedPaid(ord.Status) {
 			return string(payment.Status), nil
+		}
+		reversed, err := q.ListReversedPayments(ctx, []pgtype.UUID{payment.ID})
+		if err != nil {
+			return "", err
+		}
+		if len(reversed) > 0 { // the customer got the money from the provider
+			return string(dbgen.PaymentStatusREFUNDED), nil
 		}
 		return StatusRefundPending, nil
 	}

@@ -76,6 +76,8 @@ type Order struct {
 	Tax       int64
 	Total     int64
 	Address   []string
+	// Settled: the customer has the money of a cancelled order already.
+	Settled bool
 }
 
 // Item is one line of an order.

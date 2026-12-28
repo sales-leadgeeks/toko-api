@@ -48,6 +48,16 @@ type RefusedError struct{ Reason string }
 
 func (e *RefusedError) Error() string { return "courier service: " + e.Reason }
 
+// ShopperMessage is what a shopper can do about a failed quote, and whether asking again
+// can help.
+func ShopperMessage(err error) (message string, retryable bool) {
+	var refused *RefusedError
+	if errors.As(err, &refused) {
+		return "kurir ini tidak melayani kota tujuan; periksa kota pada alamat pengiriman, atau pilih kurir lain", false
+	}
+	return "shipping rates are unavailable, please retry", true
+}
+
 // refusedFor is how long a refusal is remembered.
 const refusedFor = 10 * time.Minute
 

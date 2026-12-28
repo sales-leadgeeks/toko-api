@@ -982,12 +982,12 @@ func (s *Service) quoteShipping(ctx context.Context, tenantID, city string, in I
 			if s.Logger != nil {
 				s.Logger.Warn().Err(err).Str("shippingService", in.ShippingService).Msg("checkout: shipping quote failed")
 			}
-			var refused *shipping.RefusedError
+			message, retryable := shipping.ShopperMessage(err)
 			return shippingQuote{}, &common.AppError{
 				HTTPStatus: http.StatusBadGateway,
 				Code:       "SHIPPING_UNAVAILABLE",
-				Message:    "shipping rates are unavailable, please retry",
-				Details:    map[string]any{"retryable": !errors.As(err, &refused)},
+				Message:    message,
+				Details:    map[string]any{"retryable": retryable},
 			}
 		}
 	}

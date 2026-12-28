@@ -137,12 +137,12 @@ customer's orders, products, voucher, total, stock.
 | 409 | `TOO_MANY_ORDERS` | The customer made 20 orders in 24 hours, cancelled ones included (`CHECKOUT_MAX_ORDERS_PER_DAY`, `details: {orders}`). The message can be shown |
 | 409 | `CART_FULL` | A cart from before has more than 100 lines (`details: {maxLines}`) |
 | 409 | `TOO_MANY_UNPAID_ORDERS` | The customer already has 5 unpaid orders (`CHECKOUT_MAX_UNPAID_ORDERS`, `details: {unpaid}`); each holds stock. The message can be shown |
-| 429 | `RATE_LIMIT_EXCEEDED` | More than 30 quotes, drafts and checkouts of one customer in a minute |
+| 429 | `RATE_LIMIT_EXCEEDED` | More than 30 quotes, drafts and checkouts of one customer in a minute, or 60 in an hour that the courier service has to answer |
 | 409 | `ORDER_TOTAL_NOT_PAYABLE` | The total is 0 or less, for example because a voucher covers everything (`details: {total}`) |
 | 409 | `CONFLICT` | The cart kept changing, or another request held the same rows for too long. Send the request again (`details: {retryable: true}`) |
 | 422 | `IDEMPOTENCY_KEY_REUSED` | See [Idempotency-Key](#idempotency-key) |
 | 500 | `INTERNAL` | An unexpected failure (`details: {requestId}`). Repeat the request with the same `Idempotency-Key` |
-| 502 | `SHIPPING_UNAVAILABLE` | The shipping provider failed. Send the request again while `details.retryable` is `true`; `false` means that the courier does not know the city |
+| 502 | `SHIPPING_UNAVAILABLE` | The shipping provider failed. Send the request again while `details.retryable` is `true`; `false` means that the courier does not deliver to the city |
 | 503 | `UNAVAILABLE` | No shipping provider is configured |
 
 ### Voucher

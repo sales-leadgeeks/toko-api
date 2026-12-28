@@ -66,11 +66,13 @@ func (t *turns) take(ctx context.Context, from string) (leave func(), ok bool) {
 	}
 }
 
-// isStream tells an event stream, which lasts for minutes and has limits of its own.
-func isStream(r *http.Request) bool {
+// takesNoTurn tells requests that have limits of their own: event streams, which last for
+// minutes, and callbacks, which a payment provider may send in a burst.
+func takesNoTurn(r *http.Request) bool {
 	parts := strings.Split(r.URL.Path, "/")
 	n := len(parts)
-	return r.Method == http.MethodGet && n > 3 && parts[n-1] == "events" && (parts[n-3] == "orders" || parts[n-3] == "tickets")
+	stream := r.Method == http.MethodGet && n > 3 && parts[n-1] == "events" && (parts[n-3] == "orders" || parts[n-3] == "tickets")
+	return stream || strings.HasPrefix(r.URL.Path, "/api/v1/webhooks/")
 }
 
 func tooManyAtOnce(w http.ResponseWriter, message string) {

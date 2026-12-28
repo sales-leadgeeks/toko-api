@@ -418,7 +418,8 @@ func (h *Handler) QuoteShipping(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		zerolog.Ctx(r.Context()).Error().Err(err).Str("courier", payload.Courier).Msg("shipping quote failed")
-		common.JSONError(w, http.StatusBadGateway, "SHIPPING_ERROR", "failed to fetch rates", nil)
+		message, retryable := shipping.ShopperMessage(err)
+		common.JSONError(w, http.StatusBadGateway, "SHIPPING_ERROR", message, map[string]any{"retryable": retryable})
 		return
 	}
 	common.JSON(w, http.StatusOK, map[string]any{"data": rates})

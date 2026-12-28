@@ -17,6 +17,11 @@ type statusStubQueries struct {
 	payment    dbgen.Payment
 	paymentErr error
 	order      dbgen.Order
+	reversed   []pgtype.UUID
+}
+
+func (q statusStubQueries) ListReversedPayments(context.Context, []pgtype.UUID) ([]pgtype.UUID, error) {
+	return q.reversed, nil
 }
 
 func (q statusStubQueries) GetCurrentPaymentByOrder(context.Context, pgtype.UUID) (dbgen.Payment, error) {
@@ -50,6 +55,14 @@ func TestConsolidatedStatusRefundPending(t *testing.T) {
 				t.Fatalf("status = %q err=%v, want %q", got, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestConsolidatedStatusOfAPaymentTakenBack(t *testing.T) {
+	q := statusStubQueries{payment: dbgen.Payment{Status: dbgen.PaymentStatusPAID}, order: dbgen.Order{Status: dbgen.OrderStatusCANCELLED}, reversed: []pgtype.UUID{{Valid: true}}}
+	got, err := consolidatedStatus(context.Background(), q, pgtype.UUID{Valid: true})
+	if err != nil || got != "REFUNDED" {
+		t.Fatalf("status = %q err=%v", got, err)
 	}
 }
 

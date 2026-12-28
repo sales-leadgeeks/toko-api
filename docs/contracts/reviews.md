@@ -98,7 +98,8 @@ metadata, such as the place they were taken. `413 PAYLOAD_TOO_LARGE` and `415
 UNSUPPORTED_MEDIA_TYPE` refuse a file; more than five are `400 VALIDATION_ERROR`; `503 STORAGE_UNAVAILABLE` means that photos cannot
 be stored now (`MEDIA_STORAGE_ENABLED`), and the review works without them.
 
-Each customer can review a product once; a second review is `409 REVIEW_EXISTS`. Invalid input is `400 VALIDATION_ERROR`.
+Each customer can review a product once; a second review is `409 REVIEW_EXISTS`. More than 60 reviews, questions
+and support messages in an hour are `429 RATE_LIMIT_EXCEEDED`. Invalid input is `400 VALIDATION_ERROR`.
 
 **Response:** `201 Created`
 

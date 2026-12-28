@@ -41,9 +41,9 @@ Perkembangannya bisa Anda lihat di halaman pesanan.
 {{define "order.canceled.subject"}}Pesanan {{.Order.Number}} dibatalkan{{end}}
 {{define "order.canceled.body"}}
 Pesanan ini dibatalkan pada {{datetime .At}}.
-
+{{if not .Order.Settled}}
 Jika Anda sudah membayarnya, dana akan kami kembalikan.
-{{end}}
+{{end}}{{end}}
 {{define "order.canceled.button"}}Lihat pesanan{{end}}
 
 {{define "payment.failed.subject"}}Pembayaran pesanan {{.Order.Number}} gagal{{end}}

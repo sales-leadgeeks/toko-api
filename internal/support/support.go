@@ -151,16 +151,14 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	common.JSON(w, http.StatusCreated, map[string]any{"data": map[string]any{"id": id.String(), "subject": in.Subject, "status": "OPEN"}})
 }
 
+// ownOrder finds an order of the caller by its id or its number.
 func (h *Handler) ownOrder(ctx context.Context, who caller, raw string) (pgtype.UUID, error) {
-	id, ok := common.ParseUUID(raw)
-	if !ok {
-		return id, common.ErrBadRequest("invalid order id")
-	}
-	_, err := h.Q.GetOrderByIDForUser(ctx, dbgen.GetOrderByIDForUserParams{ID: id, UserID: who.user, TenantID: who.tenant})
+	id, _ := common.ParseUUID(raw)
+	order, err := h.Q.FindOwnOrder(ctx, dbgen.FindOwnOrderParams{ID: id, Number: common.OrderNumber(raw), UserID: who.user, TenantID: who.tenant})
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = common.ErrNotFound("order not found")
 	}
-	return id, err
+	return order.ID, err
 }
 
 // maxTickets is the longest list for a client that does not ask for pages.

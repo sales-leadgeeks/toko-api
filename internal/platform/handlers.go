@@ -160,11 +160,6 @@ func (h *Handler) ReturnCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	orderID, err := cart.ToUUID(chi.URLParam(r, "orderId"))
-	if err != nil {
-		common.JSONError(w, 400, "BAD_REQUEST", "invalid order id", nil)
-		return
-	}
 	var input returnInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil || strings.TrimSpace(input.Reason) == "" {
 		common.JSONError(w, 400, "BAD_REQUEST", "reason is required", nil)
@@ -174,9 +169,10 @@ func (h *Handler) ReturnCreate(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "read the return")
 		return
 	}
-	var exists pgtype.UUID
-	var orderStatus string
-	if err := h.Pool.QueryRow(r.Context(), `SELECT id, status::text FROM orders WHERE id=$1 AND user_id=$2 AND tenant_id=$3`, orderID, userID, tenantID).Scan(&exists, &orderStatus); err != nil {
+	ref := chi.URLParam(r, "orderId")
+	refID, _ := common.ParseUUID(ref)
+	order, err := dbgen.New(h.Pool).FindOwnOrder(r.Context(), dbgen.FindOwnOrderParams{ID: refID, Number: common.OrderNumber(ref), UserID: userID, TenantID: tenantID})
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			common.JSONError(w, 404, "NOT_FOUND", "order not found", nil)
 		} else {
@@ -184,7 +180,7 @@ func (h *Handler) ReturnCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if orderStatus != "DELIVERED" && orderStatus != "PAID" && orderStatus != "SHIPPED" {
+	if order.Status != dbgen.OrderStatusDELIVERED && order.Status != dbgen.OrderStatusPAID && order.Status != dbgen.OrderStatusSHIPPED {
 		common.JSONError(w, 409, "RETURN_NOT_ALLOWED", "order is not eligible for return", nil)
 		return
 	}
@@ -193,7 +189,7 @@ func (h *Handler) ReturnCreate(w http.ResponseWriter, r *http.Request) {
 	var created time.Time
 	var requested dbgen.DomainEvent
 	err = pgx.BeginFunc(r.Context(), h.Pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(r.Context(), `INSERT INTO returns(tenant_id,order_id,user_id,reason,notes) VALUES($1,$2,$3,$4,NULLIF($5,'')) RETURNING id,status,created_at`, tenantID, orderID, userID, strings.TrimSpace(input.Reason), strings.TrimSpace(input.Notes)).Scan(&id, &status, &created); err != nil {
+		if err := tx.QueryRow(r.Context(), `INSERT INTO returns(tenant_id,order_id,user_id,reason,notes) VALUES($1,$2,$3,$4,NULLIF($5,'')) RETURNING id,status,created_at`, tenantID, order.ID, userID, strings.TrimSpace(input.Reason), strings.TrimSpace(input.Notes)).Scan(&id, &status, &created); err != nil {
 			return err
 		}
 		requested, err = h.recordReturn(r.Context(), tx, tenantID, id, events.TopicReturnRequested, status, nil)
@@ -208,7 +204,7 @@ func (h *Handler) ReturnCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.Events.DispatchLogged(r.Context(), requested)
-	common.JSON(w, http.StatusCreated, map[string]any{"data": map[string]any{"id": cart.UUIDString(id), "orderId": cart.UUIDString(orderID), "status": status, "reason": input.Reason, "createdAt": created}})
+	common.JSON(w, http.StatusCreated, map[string]any{"data": map[string]any{"id": cart.UUIDString(id), "orderId": cart.UUIDString(order.ID), "status": status, "reason": input.Reason, "createdAt": created}})
 }
 
 // InventoryList handles GET /admin/inventory. Each variant carries its

@@ -180,6 +180,7 @@ func TestRefundedOrderIsNotPacked(t *testing.T) {
 	require.Equal(t, true, c.call(request{op: "GET /api/v1/admin/orders/{id}", path: []string{kept}, as: c.owner, want: 200}).at("data.paymentReversed"))
 	cancel.want = 204
 	c.call(cancel)
+	require.Equal(t, "REFUNDED", c.call(request{op: "GET /api/v1/payments/{orderId}/status", path: []string{kept}, as: c.customer, want: 200}).str("data.status"), "the customer has the money")
 	require.Equal(t, 50, c.stock(item.variant))
 	owed := c.call(request{op: "GET /api/v1/admin/payments/refund-needed", as: c.owner, want: 200})
 	require.Equal(t, []any{kept, true}, []any{owed.at("data.0.orderId"), owed.at("data.0.reversed")}, "nobody has to pay the customer")
@@ -352,6 +353,39 @@ func TestWhatHappensToAnEarlierTry(t *testing.T) {
 	require.Equal(t, 1, reversals())
 	refused := c.call(request{op: "POST /api/v1/admin/returns/{returnId}/refund", path: []string{returned}, as: c.owner, want: 409, body: obj{"method": "manual"}})
 	require.Equal(t, "PAYMENT_REVERSED", refused.str("error.code"))
+}
+
+// Customers know the number of their order, not its id.
+func TestAnOrderIsFoundByItsNumber(t *testing.T) {
+	c := newContract(t)
+	order := c.order(c.seedCatalog("nr"), c.address())
+	c.pay(order)
+	number := c.db.Str(`SELECT order_number FROM orders WHERE id = $1`, order)
+	ticket := request{op: "POST /api/v1/support/tickets", as: c.customer, want: 201, body: obj{"subject": "Paket", "message": "Kapan?", "orderId": strings.ToLower(number)}}
+	c.call(ticket)
+	require.Equal(t, order, c.db.Str(`SELECT order_id::text FROM support_tickets WHERE tenant_id = $1`, c.tenant))
+	stranger := c.register("stranger")
+	ticket.as, ticket.want = stranger, 404
+	c.call(ticket)
+	back := request{op: "POST /api/v1/orders/{orderId}/returns", path: []string{number}, as: stranger, want: 404, body: obj{"reason": "Rusak"}}
+	c.call(back)
+	back.as, back.want = c.customer, 201
+	require.Equal(t, order, c.call(back).str("data.orderId"))
+	back.path, back.want = []string{"ORD-1"}, 404
+	c.call(back)
+}
+
+// The form of staff stores codes in capitals.
+func TestAVoucherCodeInSmallLetters(t *testing.T) {
+	c := newContract(t)
+	code := "HEMAT" + strings.ToUpper(c.run[:4])
+	c.exec(`INSERT INTO vouchers(tenant_id, code, value, kind, min_spend) VALUES ($1, $2, 1000, 'fixed_amount', 0)`, c.tenant, code)
+	cart := c.cart(c.seedCatalog("vc"))
+	apply := request{op: "POST /api/v1/carts/{id}/apply-voucher", path: []string{cart}, want: 200, body: obj{"code": strings.ToLower(code)}}
+	c.call(apply)
+	require.Equal(t, code, c.db.Str(`SELECT applied_voucher_code FROM carts WHERE id = $1`, cart))
+	apply.want, apply.body = 400, obj{"code": "nope"}
+	c.call(apply)
 }
 
 // Staff saw the payment in the dashboard of the provider before its callbacks arrived. An

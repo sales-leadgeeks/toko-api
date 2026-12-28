@@ -36,5 +36,7 @@ func TestWhatTheCourierRefuses(t *testing.T) {
 		var refused *RefusedError
 		require.Equal(t, c.refused, errors.As(err, &refused), name)
 		require.Less(t, len(err.Error()), 400, name)
+		_, again := ShopperMessage(err)
+		require.Equal(t, !c.refused, again, name)
 	}
 }

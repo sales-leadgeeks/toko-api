@@ -22,7 +22,7 @@ Requesting a return and refunding one accept an optional [`Idempotency-Key`](REA
 
 ## Support tickets
 
-- `POST /api/v1/support/tickets` takes `{"subject", "message", "orderId"?}`: at most 200 and 10,000 characters
+- `POST /api/v1/support/tickets` takes `{"subject", "message", "orderId"?}` (`orderId` is the id or the number of an own order): at most 200 and 10,000 characters
   (`400 VALIDATION_ERROR`), and an order of the caller. A new ticket is `OPEN`.
 - A message of the customer sets the status to `PENDING_AGENT`, a message of staff to `PENDING_CUSTOMER`. This also
   opens a `RESOLVED` or `CLOSED` ticket again.
@@ -33,7 +33,7 @@ Requesting a return and refunding one accept an optional [`Idempotency-Key`](REA
 
 ## Returns
 
-`POST /api/v1/orders/{orderId}/returns` takes `{"reason", "notes"?}`, each at most 2000 characters. The order must be `PAID`, `SHIPPED` or
+`POST /api/v1/orders/{orderId}/returns` (the id or the number of the order) takes `{"reason", "notes"?}`, each at most 2000 characters. The order must be `PAID`, `SHIPPED` or
 `DELIVERED` (`409 RETURN_NOT_ALLOWED` otherwise). An order has one open return at a time (`409 RETURN_EXISTS`).
 
 `GET /api/v1/returns` lists all returns of the customer, newest first. `GET /api/v1/admin/returns`

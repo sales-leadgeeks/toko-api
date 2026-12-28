@@ -180,8 +180,8 @@ rows, and a limit above the maximum counts as the maximum: 100 for the catalog a
 }
 ```
 
-The lists of support tickets and the staff lists of customers and inventory answer in full without `page` and
-`limit`. With one of them they use a default of 50, a maximum of 200, and answer with
+The staff lists of customers and inventory answer in full without `page` and `limit`, those of support tickets with
+the last 1000. With one of them they use a default of 50, a maximum of 200, and answer with
 `"meta": {"page", "limit", "total"}`.
 
 ---

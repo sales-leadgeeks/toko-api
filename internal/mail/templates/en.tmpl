@@ -37,9 +37,9 @@ You can follow its progress on the order page.
 {{define "order.canceled.subject"}}Order {{.Order.Number}} was cancelled{{end}}
 {{define "order.canceled.body"}}
 This order was cancelled on {{datetime .At}}.
-
+{{if not .Order.Settled}}
 If you have already paid for it, we will refund the payment.
-{{end}}
+{{end}}{{end}}
 {{define "order.canceled.button"}}View order{{end}}
 
 {{define "payment.failed.subject"}}Payment failed for order {{.Order.Number}}{{end}}

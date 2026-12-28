@@ -379,6 +379,8 @@ type Querier interface {
 	// bucket = number of edges <= price, i.e. 0 for price < edges[1], len(edges) for price >= last edge.
 	FacetPriceBucketsPublic(ctx context.Context, arg FacetPriceBucketsPublicParams) ([]FacetPriceBucketsPublicRow, error)
 	FindCartItemByProductVariant(ctx context.Context, arg FindCartItemByProductVariantParams) (CartItem, error)
+	// An order of a customer by its id or by its number, which is what customers see.
+	FindOwnOrder(ctx context.Context, arg FindOwnOrderParams) (FindOwnOrderRow, error)
 	// Recommendations from what customers bought and looked at
 	// (internal/recommendations, RECOMMENDATIONS_V2_ENABLED).
 	// ref is the id or the slug of a product.

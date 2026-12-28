@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -519,7 +520,13 @@ func (s *Service) ApplyVoucher(ctx context.Context, cartID string, code string) 
 	var applied AppliedVoucher
 	err := s.edit(ctx, cartID, lenient, func(s *Service, cart dbgen.Cart) error {
 		var err error
-		if applied, err = s.evaluateVoucher(ctx, cart, code); err != nil {
+		applied, err = s.evaluateVoucher(ctx, cart, code)
+		// Codes are usually in capitals, which people do not type.
+		var unknown *voucher.Rejection
+		if upper := strings.ToUpper(strings.TrimSpace(code)); upper != code && errors.As(err, &unknown) && unknown.Reason == voucher.ReasonNotFound {
+			applied, err = s.evaluateVoucher(ctx, cart, upper)
+		}
+		if err != nil {
 			return err
 		}
 		return s.setVoucher(ctx, cart, pgtype.Text{String: applied.Voucher.Code, Valid: true})

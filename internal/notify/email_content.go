@@ -15,6 +15,7 @@ import (
 	dbgen "github.com/noah-isme/backend-toko/internal/db/gen"
 	"github.com/noah-isme/backend-toko/internal/events"
 	"github.com/noah-isme/backend-toko/internal/mail"
+	"github.com/noah-isme/backend-toko/internal/reservation"
 )
 
 // ContentStore is what EmailContent reads. Satisfied by *dbgen.Queries.
@@ -26,6 +27,7 @@ type ContentStore interface {
 	GetReturnForMail(ctx context.Context, arg dbgen.GetReturnForMailParams) (dbgen.GetReturnForMailRow, error)
 	GetMailRecipient(ctx context.Context, id pgtype.UUID) (dbgen.GetMailRecipientRow, error)
 	GetCartForReminder(ctx context.Context, arg dbgen.GetCartForReminderParams) ([]dbgen.GetCartForReminderRow, error)
+	reservation.PaymentQueries
 }
 
 // Content is what a mail shows and its language.
@@ -155,6 +157,10 @@ func (c EmailContent) loadOrder(ctx context.Context, tenantID pgtype.UUID, event
 		}
 		if event.Topic != events.TopicOrderCanceled {
 			order.Address = addressLines(row.ShippingAddress)
+		} else if err := reservation.Paid(ctx, c.Q, orderID); err != nil {
+			if order.Settled = reservation.MoneyIsGone(err); !order.Settled {
+				return false, err
+			}
 		}
 	case events.TopicShipmentShipped, events.TopicShipmentOutForDelivery, events.TopicShipmentDelivered:
 		shipment, err := c.Q.GetShipmentForMail(ctx, dbgen.GetShipmentForMailParams{ID: event.AggregateID, TenantID: tenantID})

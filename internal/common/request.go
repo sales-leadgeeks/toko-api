@@ -52,6 +52,9 @@ func Truncate(s string, most int) string {
 	return s
 }
 
+// OrderNumber is the number of an order as a customer typed it.
+func OrderNumber(typed string) string { return strings.ToUpper(strings.TrimSpace(typed)) }
+
 // ErrorText is the message of err for a column of the database: at most most characters, and
 // nothing that Postgres refuses. It may repeat what another server answered.
 func ErrorText(err error, most int) string {

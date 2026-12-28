@@ -171,6 +171,39 @@ func (q *Queries) CreateOrderItem(ctx context.Context, arg CreateOrderItemParams
 	return err
 }
 
+const findOwnOrder = `-- name: FindOwnOrder :one
+SELECT id, status
+FROM orders
+WHERE user_id = $1
+  AND tenant_id = $2
+  AND (id = $3 OR order_number = $4::text)
+`
+
+type FindOwnOrderParams struct {
+	UserID   pgtype.UUID `json:"user_id"`
+	TenantID pgtype.UUID `json:"tenant_id"`
+	ID       pgtype.UUID `json:"id"`
+	Number   string      `json:"number"`
+}
+
+type FindOwnOrderRow struct {
+	ID     pgtype.UUID `json:"id"`
+	Status OrderStatus `json:"status"`
+}
+
+// An order of a customer by its id or by its number, which is what customers see.
+func (q *Queries) FindOwnOrder(ctx context.Context, arg FindOwnOrderParams) (FindOwnOrderRow, error) {
+	row := q.db.QueryRow(ctx, findOwnOrder,
+		arg.UserID,
+		arg.TenantID,
+		arg.ID,
+		arg.Number,
+	)
+	var i FindOwnOrderRow
+	err := row.Scan(&i.ID, &i.Status)
+	return i, err
+}
+
 const getOrderByID = `-- name: GetOrderByID :one
 SELECT id, user_id, cart_id, status, currency, pricing_subtotal, pricing_discount, pricing_tax, pricing_shipping, pricing_total, shipping_address, shipping_option, notes, created_at, updated_at, applied_voucher_code, tenant_id, order_number, idempotency_key, idempotency_fingerprint
 FROM orders

@@ -62,6 +62,14 @@ WHERE id = sqlc.arg(id)
   AND user_id = sqlc.arg(user_id)
   AND tenant_id = sqlc.arg(tenant_id);
 
+-- name: FindOwnOrder :one
+-- An order of a customer by its id or by its number, which is what customers see.
+SELECT id, status
+FROM orders
+WHERE user_id = sqlc.arg(user_id)
+  AND tenant_id = sqlc.arg(tenant_id)
+  AND (id = sqlc.narg(id) OR order_number = sqlc.arg(number)::text);
+
 -- name: GetOrderByID :one
 SELECT *
 FROM orders

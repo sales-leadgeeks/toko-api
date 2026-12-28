@@ -11,7 +11,7 @@ GET /api/v1/favorites
 Authorization: Bearer <token>
 ```
 
-The favorite products of the customer in this store, the latest first, without paging.
+The favorite products of the customer in this store, the latest 1000 first, without paging.
 
 **Response:** `200 OK`
 

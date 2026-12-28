@@ -275,8 +275,9 @@ payment is still in progress and offer a refresh.
   the payment back. Such an order cannot be packed or shipped any more (`409 PAYMENT_REVERSED` from
   `PATCH /admin/orders/{id}/status` and `POST /admin/orders/{id}/shipment`), only cancelled.
 
-**UI:** show `paymentReversed` as a warning in the list and on the order: nothing may be sent, and nobody
-pays the customer. Before cancelling a paid order, warn that the customer must be refunded by hand, unless
+**UI:** show `paymentReversed` as a warning in the list and on the order: nobody pays the customer. While the
+order is `PAID` or `PACKED`, nothing may be sent, so offer to cancel it. One that was sent cannot be cancelled;
+there it is only a hint for the books. It stays `true` until the payment is marked as refunded. Before cancelling a paid order, warn that the customer must be refunded by hand, unless
 `paymentReversed` is `true`, and link to the refund list (WEB-48) afterwards. Validate the voucher form with
 the same limits.
 
@@ -471,8 +472,16 @@ trending and recent stay empty until the client sends it.
 - **State:** planned. **Built**, waits for its release.
 - **Flag:** none
 
-These endpoints now answer in the shape `toko/src` already parses. No client change
-is needed, except for `GET /carts`; the list is here so that the mocks can follow.
+These endpoints now answer in the shape `toko/src` already parses. Three need a change of
+the client; the others are here so that the mocks can follow.
+
+- **`GET /carts`:** see below.
+- **`GET /recommendations/personalized`:** `src/lib/api/services/catalog.ts` sends it without the
+  token, so the shopper is never known. Use `requiresAuth: true` when signed in.
+- **`GET /favorites`:** the page `favorites` calls `useFavoritesQuery(userId)` and so shows only what the
+  browser remembers. Pass whether the customer is signed in as the second argument.
+
+The answers:
 
 - `POST /auth/refresh`: `{"data": {"accessToken": "..."}}`. The older top-level
   `accessToken` stays for now and will be removed later.
@@ -623,7 +632,9 @@ shopper:
 | 404 | `NOT_FOUND` | unknown product or variant (was `400`) |
 
 `POST /checkout` answers `400 OUT_OF_STOCK` with `details` `{"productId", "slug"}` when
-stock is missing, and `500` for a failure of the server (was `400`). `POST /favorites`
+stock is missing, and `500` for a failure of the server (was `400`). `502 SHIPPING_ERROR` of the quote and
+`502 SHIPPING_UNAVAILABLE` of the draft and the checkout have `details.retryable`: `false` means that the courier
+does not deliver to the city, so show the message, which asks to check the address, and no button to try again. `POST /favorites`
 answers `404` for a product that is not in the store.
 
 A request without a token is served as today.
@@ -874,7 +885,7 @@ Each return gains `refund`, which is `null` until a refund starts:
 - **Role:** as today
 - **Flag:** none
 
-These lists answer with every row, which is slow and large in a store with many
+These lists answer with every row (support tickets with the last 1000), which is slow and large in a store with many
 products or customers. They now take `page` and `limit` (default 50, at most 200). With
 one of them the answer is one page and has `meta: {"page", "limit", "total"}`. Without
 both nothing changes.
@@ -1408,7 +1419,14 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
   `429` while eight others from the same address are under way. Answers of more than 256 KB count, too.
 - The messages of a support ticket are its last 200, or fewer when they are very long. The reason and
   the notes of a return have at most 2000 characters each.
-- A stock is at most 1,000,000,000 (`400`, in bulk changes `422 OUT_OF_RANGE`).
+- A stock is at most 1,000,000,000 (`400`, in bulk changes `422 OUT_OF_RANGE`; there a number like a barcode is
+  `400` for the whole request).
+- `q` of `GET /products` counts with its first 16 words.
+- The return form and the form for a support ticket can send the number of the order (`ORD-...`), which is what
+  they ask for, as well as its id. An unknown one is `404` (was `400`).
+- A voucher code can be typed in small letters.
+- An order has `payment.expiryAt`. The countdown on the page `order/confirmation` reads `payment.paymentExpiry`,
+  which no answer has, so it never shows.
 - A cart has at most 100 lines: `409 CART_FULL` from `POST /carts/{id}/items` and `/bundles`, and from the
   checkout for an older cart. `POST /checkout` answers `409 TOO_MANY_ORDERS` after 20 orders in 24 hours.
   **UI:** show both messages.

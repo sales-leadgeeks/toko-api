@@ -2410,7 +2410,7 @@ paths:
       responses:
         '400': { description: '`VALIDATION_ERROR`: `anonId` has more than 128 characters (`details.field`)' }
         '200':
-          description: The active cart. Without a valid token and without `anonId`, an error body with the code `NO_CONTENT` (still status 200)
+          description: The active cart. Without `anonId`, and without `owner=me` together with a valid token, an error body with the code `NO_CONTENT` (still status 200)
           content:
             application/json:
               schema:
@@ -2774,7 +2774,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '502':
-          description: "`SHIPPING_ERROR`: the shipping provider failed"
+          description: "`SHIPPING_ERROR`: the shipping provider failed. `details.retryable` is `false` when the courier does not deliver to the city; show the message"
         '503':
           description: "`UNAVAILABLE`: no shipping provider is configured"
   /api/v1/carts/{id}/quote/tax:
@@ -2992,7 +2992,8 @@ paths:
         '502':
           description: |
             `SHIPPING_UNAVAILABLE`: the shipping provider failed. There is no
-            fallback to the client's value. Retryable, `details: {retryable: true}`.
+            fallback to the client's value. Send it again while `details.retryable` is `true`; `false` means that the
+            courier does not deliver to the city of the address.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
@@ -3051,7 +3052,7 @@ paths:
                     $ref: '#/components/schemas/CheckoutDraft'
         '400': { description: "`SHIPPING_SERVICE_INVALID`, or `BAD_REQUEST`: missing fields, an empty cart, an address with an empty city, or a cart or address that does not exist or is not the customer's" }
         '401': { description: Authentication required }
-        '502': { description: "`SHIPPING_UNAVAILABLE`: the shipping provider failed (retryable)" }
+        '502': { description: "`SHIPPING_UNAVAILABLE`: the shipping provider failed. `details.retryable` is `false` when the courier does not deliver to the city" }
         '503': { description: "`UNAVAILABLE`: no shipping provider is configured" }
   /api/v1/orders:
     get:
@@ -3181,7 +3182,7 @@ paths:
         '401': { description: Unauthorized }
         '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: '`NOT_FOUND`, or `FEATURE_DISABLED` while the feature is off' }
-        '429': { description: '`TOO_MANY_STREAMS`: more than 5 streams of one account, or the server has no room for more' }
+        '429': { description: '`TOO_MANY_STREAMS`: more than 5 streams of one account or 25 of one address, or the server has no room for more' }
   /api/v1/orders/{orderId}/shipment:
     get:
       summary: Get shipment detail for order
@@ -6601,7 +6602,7 @@ paths:
       description: The order must be `PAID`, `SHIPPED` or `DELIVERED`, and may have one open return at a time.
       security: [{ bearerAuth: [] }]
       parameters:
-        - { name: orderId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: orderId, in: path, required: true, schema: { type: string }, description: The id or the number of the order }
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
@@ -6626,7 +6627,7 @@ paths:
                       status: { $ref: '#/components/schemas/ReturnStatus' }
                       reason: { type: string }
                       createdAt: { type: string, format: date-time }
-        '400': { description: Missing reason or invalid order id }
+        '400': { description: Missing or too long reason }
         '401': { description: Unauthorized }
         '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: Order not found }
@@ -6726,7 +6727,7 @@ paths:
                       id: { type: string, format: uuid }
                       subject: { type: string }
                       status: { $ref: '#/components/schemas/SupportTicketStatus' }
-        '400': { description: '`BAD_REQUEST`: missing subject or message, or invalid orderId; `VALIDATION_ERROR`: subject over 200 or message over 10,000 characters' }
+        '400': { description: '`BAD_REQUEST`: missing subject or message; `VALIDATION_ERROR`: subject over 200 or message over 10,000 characters' }
         '401': { description: Unauthorized }
         '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: 'Order not found, or not an order of the caller' }
@@ -6806,7 +6807,7 @@ paths:
         '401': { description: Unauthorized }
         '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: '`NOT_FOUND`, or `FEATURE_DISABLED` while the feature is off' }
-        '429': { description: '`TOO_MANY_STREAMS`: more than 5 streams of one account, or the server has no room for more' }
+        '429': { description: '`TOO_MANY_STREAMS`: more than 5 streams of one account or 25 of one address, or the server has no room for more' }
   /api/v1/support/tickets/{ticketId}/read:
     post:
       summary: Mark the messages of staff as read
@@ -7311,7 +7312,7 @@ paths:
         '401': { description: Unauthorized }
         '403': { $ref: '#/components/responses/TenantForbidden' }
         '404': { description: '`NOT_FOUND`, or `FEATURE_DISABLED` while the feature is off' }
-        '429': { description: '`TOO_MANY_STREAMS`: more than 5 streams of one account, or the server has no room for more' }
+        '429': { description: '`TOO_MANY_STREAMS`: more than 5 streams of one account or 25 of one address, or the server has no room for more' }
   /api/v1/admin/support/tickets/{ticketId}/read:
     post:
       x-permission: support:write
@@ -8448,7 +8449,7 @@ components:
       properties:
         subject: { type: string, minLength: 1 }
         message: { type: string, minLength: 1 }
-        orderId: { type: string, format: uuid }
+        orderId: { type: string, description: The id or the number of an own order }
     SupportTicket:
       type: object
       required: [id, subject, status, priority, createdAt, updatedAt, lastMessageAt, unreadCount]
@@ -8694,7 +8695,7 @@ components:
           enum: [PENDING_PAYMENT, PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY, DELIVERED, CANCELLED, EXPIRED]
           description: EXPIRED is a system-only terminal status (payment deadline passed); an EXPIRED order with paymentStatus PAID received a late payment that needs a manual refund.
         paymentStatus: { type: string, description: "Status of the order's captured payment, else of its latest one; empty string when no payment row exists" }
-        paymentReversed: { type: boolean, description: 'The provider took the payment back: do not send anything and do not pay the customer. The order can only be cancelled. The answer always has this field.' }
+        paymentReversed: { type: boolean, description: 'The provider took the payment back: do not pay the customer. A `PAID` or `PACKED` order can only be cancelled; one that was sent stays as it is. `true` until the payment is marked as refunded. The answer always has this field.' }
         currency: { type: string }
         total: { type: integer }
         subtotal: { type: integer }

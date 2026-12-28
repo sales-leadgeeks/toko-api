@@ -138,7 +138,7 @@ func inFlight(limit, perAddress int, upload, own func(*http.Request) bool) middl
 				}
 			}()
 			leave := func() {}
-			if perAddress > 0 && !transfer && !own(r) && !isStream(r) {
+			if perAddress > 0 && !transfer && !own(r) && !takesNoTurn(r) {
 				var ok bool
 				if leave, ok = lines.take(r.Context(), from); !ok {
 					tooManyAtOnce(w, "too many requests at once, please try again later")
