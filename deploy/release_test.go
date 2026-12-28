@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -187,6 +188,43 @@ func TestReleaseAfterAnInterruptedOne(t *testing.T) {
 		code, out := h.release()
 		require.Equal(t, behaviour == works, code == 0, out)
 		require.Equal(t, want, h.running())
+	}
+}
+
+// The host lost its power while programs were moved that nobody has seen working. The next
+// release is broken, too: the one that worked must still be there.
+func TestABrokenReleaseAfterAnInterruptedOne(t *testing.T) {
+	for _, moved := range [][]string{{"api"}, {"api", "worker", "migrate"}} {
+		h := withV1(t)
+		h.upload("v2", works)
+		// The first command after the moves fails, so the script ends there.
+		h.write("systemctl.off", h.read("systemctl"))
+		h.write("systemctl", "#!/bin/sh\nkill -9 $PPID\n")
+		require.NoError(t, os.Chmod(filepath.Join(h.dir, "systemctl"), 0o755))
+		code, out := h.release()
+		require.NotZero(t, code, out)
+		require.Equal(t, "v2 v2 v2", h.installed(""))
+		for _, name := range []string{"api", "worker", "migrate"} {
+			if !slices.Contains(moved, name) {
+				h.write("bin/"+name, h.read("bin/"+name+".prev"))
+			}
+		}
+		h.write("systemctl", h.read("systemctl.off"))
+
+		h.upload("v3", apiNotReady)
+		code, out = h.release()
+		require.Equal(t, 1, code, out)
+		require.Equal(t, "v1 v1", h.running())
+		require.Equal(t, "v1 v1 v1", h.installed(""))
+		require.Equal(t, "v1 v1 v1", h.installed(".prev"))
+
+		h.upload("v4", works)
+		code, out = h.release()
+		require.Zero(t, code, out)
+		h.upload("v5", works)
+		code, out = h.release()
+		require.Zero(t, code, out)
+		require.Equal(t, "v4 v4 v4", h.installed(".prev"), "as usual again")
 	}
 }
 

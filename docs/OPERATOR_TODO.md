@@ -463,7 +463,7 @@ The entries follow in the order of their numbers. Remove an entry when it is don
      switched off by the API's `X-Accel-Buffering` header.
   2. Set the variables and run `sudo systemctl restart toko-api`.
   3. Every open page uses one connection. The API allows a quarter of `HTTP_MAX_INFLIGHT`
-     (400) per process, so 100 streams, and 5 per account. The storefront falls back when
+     (400) per process, so 100 streams, 5 per account and 25 per address (an office, or a mobile network). The storefront falls back when
      there is no room.
 - **Verify:** `curl -N -H "Authorization: Bearer <token>" https://<api-host>/api/v1/orders/<id>/events`
   for an order that is under way prints `event: order.snapshot` at once and a comment every 20 seconds. In Prometheus,

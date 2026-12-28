@@ -109,7 +109,8 @@ Processing rules:
   told about an invoice they no longer need.
 
 **`order.canceled` emitters.** Payloads carry `orderId`, `tenantId`, `status`, plus `userId` and
-`email` when the order has a customer. Events are emitted only after the change commits.
+`email` when the order has a customer. There is no `email` when a customer who never confirmed the
+address cancelled the order. Events are emitted only after the change commits.
 
 | Emitter | `status` | Extra keys |
 |---------|----------|------------|

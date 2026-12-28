@@ -79,14 +79,28 @@ func (h Handler) Reached(r *http.Request, key string) (until time.Time, reached 
 
 // Count counts one event against key and tells whether it is within the limit.
 func (h Handler) Count(r *http.Request, key string) bool {
-	allowed, _, _, err := h.Limiter.Allow(r.Context(), key, h.Config.Window, h.Config.Max)
-	if err != nil {
-		if h.OnError != nil {
-			h.OnError(err)
-		}
-		return true
+	return h.Try(nil, r, key) == nil
+}
+
+// Try counts one event against key. Above the limit it returns the 429 for a handler that
+// answers later, and sets its headers on w unless that is nil.
+func (h Handler) Try(w http.ResponseWriter, r *http.Request, key string) error {
+	allowed, _, resetAt, err := h.Limiter.Allow(r.Context(), key, h.Config.Window, h.Config.Max)
+	if err != nil && h.OnError != nil {
+		h.OnError(err)
 	}
-	return allowed
+	if err != nil || allowed {
+		return nil
+	}
+	retryAfter := max(int(time.Until(resetAt).Seconds()), 0)
+	if w != nil {
+		headers := w.Header()
+		headers.Set("Retry-After", strconv.Itoa(retryAfter))
+		headers.Set("X-RateLimit-Limit", strconv.Itoa(max(h.Config.Max, 0)))
+		headers.Set("X-RateLimit-Remaining", "0")
+		headers.Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+	}
+	return &common.AppError{Code: "RATE_LIMIT_EXCEEDED", Message: "too many requests, please try again later", HTTPStatus: http.StatusTooManyRequests, Details: map[string]any{"retryAfter": retryAfter}}
 }
 
 // EmailKey names an email address in a key without showing it.

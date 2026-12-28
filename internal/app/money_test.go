@@ -172,6 +172,12 @@ func TestRefundedOrderIsNotPacked(t *testing.T) {
 
 	// The provider takes the money back: nothing is left to send it for.
 	c.call(request{op: "POST /api/v1/webhooks/payment/{provider}", path: []string{"midtrans"}, want: 204, body: c.midtransCallback(kept, "chargeback")})
+	send := cancel
+	send.body = obj{"status": "SHIPPED"}
+	require.Equal(t, "PAYMENT_REVERSED", c.call(send).str("error.code"))
+	seen := c.call(request{op: "GET /api/v1/admin/orders", as: c.owner, want: 200})
+	require.Equal(t, []any{kept, true, order, false}, []any{seen.at("data.0.id"), seen.at("data.0.paymentReversed"), seen.at("data.1.id"), seen.at("data.1.paymentReversed")})
+	require.Equal(t, true, c.call(request{op: "GET /api/v1/admin/orders/{id}", path: []string{kept}, as: c.owner, want: 200}).at("data.paymentReversed"))
 	cancel.want = 204
 	c.call(cancel)
 	require.Equal(t, 50, c.stock(item.variant))
@@ -424,6 +430,7 @@ func TestEndlessStock(t *testing.T) {
 	save.body = obj{"variants": list{obj{"id": item.variant, "stock": 8991234567890}}}
 	require.Contains(t, c.call(save).str("error.message"), "8991234567890 is too large")
 	c.call(request{op: "POST /api/v1/admin/products/bulk/stock", as: c.owner, want: 422, body: obj{"items": list{obj{"variantId": item.variant, "delta": 1_000_000_000}}}})
+	require.Contains(t, c.call(request{op: "POST /api/v1/admin/products/bulk/stock", as: c.owner, want: 400, body: obj{"items": list{obj{"variantId": item.variant, "stock": 8991234567890}}}}).str("error.message"), "8991234567890 is too large")
 	stock.want, stock.body = 200, obj{"delta": 2_000_000_000}
 	require.EqualValues(t, 1_000_000_000, c.call(stock).at("data.stock"))
 }

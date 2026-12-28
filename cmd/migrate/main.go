@@ -14,9 +14,11 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -51,6 +53,14 @@ func run(args []string) error {
 		return errors.New("DATABASE_URL is required")
 	}
 
+	if command == "version" {
+		return printVersion(databaseURL)
+	}
+	release, err := alone(databaseURL)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if command == "up" {
 		return up(databaseURL)
 	}
@@ -66,8 +76,6 @@ func run(args []string) error {
 			return fmt.Errorf("down: %w", err)
 		}
 		return reportVersion(migrator, "rolled back one migration")
-	case "version":
-		return reportVersion(migrator, "current schema")
 	case "force":
 		if len(args) < 2 {
 			return errors.New("force requires a version argument")
@@ -82,6 +90,74 @@ func run(args []string) error {
 		return reportVersion(migrator, "forced schema")
 	default:
 		return fmt.Errorf("unknown command %q (want up, down, version or force)", command)
+	}
+}
+
+// connect opens the database without golang-migrate, which waits for its lock right away.
+func connect(databaseURL string) (*sql.DB, error) {
+	address, err := url.Parse(databaseURL)
+	if err != nil {
+		return nil, errors.New("DATABASE_URL is not a URL") // the error would show the password
+	}
+	return sql.Open("postgres", migrate.FilterCustomQuery(address).String())
+}
+
+// printVersion only reads, so it can run during a migration. A statement that waits for the
+// lock of golang-migrate would end an index that is being built: CREATE INDEX CONCURRENTLY
+// waits for every older statement, which is a deadlock.
+func printVersion(databaseURL string) error {
+	db, err := connect(databaseURL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	var version int64
+	var dirty, known bool
+	if err := db.QueryRow(`SELECT to_regclass('schema_migrations') IS NOT NULL`).Scan(&known); err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	err = sql.ErrNoRows
+	if known {
+		err = db.QueryRow(`SELECT version, dirty FROM schema_migrations`).Scan(&version, &dirty)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		err = migrate.ErrNilVersion
+	}
+	return describe(uint(max(version, 0)), dirty, err, "current schema")
+}
+
+// aloneKey is the advisory lock of a running migrate command.
+const aloneKey = 7_005_646
+
+var (
+	alonePause = 2 * time.Second
+	aloneWait  = 30 * time.Minute
+)
+
+// alone waits until no other migrate command runs on the database. It asks again and again,
+// because a waiting statement would be in the way of the other one, as in printVersion.
+func alone(databaseURL string) (release func(), err error) {
+	db, err := connect(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1) // the lock belongs to the connection
+	db.SetMaxIdleConns(1)
+	for waited := time.Duration(0); ; waited += alonePause {
+		var mine bool
+		if err := db.QueryRow(`SELECT pg_try_advisory_lock($1)`, aloneKey).Scan(&mine); err != nil {
+			return nil, errors.Join(fmt.Errorf("connect: %w", err), db.Close())
+		}
+		if mine {
+			return func() { _ = db.Close() }, nil
+		}
+		if waited >= aloneWait {
+			return nil, errors.Join(errors.New("another migrate command is still running"), db.Close())
+		}
+		if waited == 0 {
+			fmt.Println("another migrate command is running; waiting for it")
+		}
+		time.Sleep(alonePause)
 	}
 }
 
@@ -126,7 +202,7 @@ func up(databaseURL string) error {
 			return errors.Join(err, forceErr)
 		}
 		if attempts[version]++; attempts[version] == upAttempts {
-			return fmt.Errorf("migration %d did not get its tables in %d attempts, and nothing of it is applied; run it again at a quiet time: %w", version, upAttempts, err)
+			return fmt.Errorf("migration %d did not get its tables in %d attempts; it can run again, best at a quiet time: %w", version, upAttempts, err)
 		}
 		fmt.Printf("migration %d waited too long for a table; trying again in %s\n", version, upPause)
 		time.Sleep(upPause)
@@ -209,6 +285,10 @@ func schemaIsNewer(migrator *migrate.Migrate) (bool, error) {
 
 func reportVersion(migrator *migrate.Migrate, label string) error {
 	version, dirty, err := migrator.Version()
+	return describe(version, dirty, err, label)
+}
+
+func describe(version uint, dirty bool, err error, label string) error {
 	if errors.Is(err, migrate.ErrNilVersion) {
 		fmt.Printf("%s: no migrations applied yet\n", label)
 		return nil

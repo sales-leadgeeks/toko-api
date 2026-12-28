@@ -62,10 +62,10 @@ func askCourier(each, guests ratelimit.Handler) middleware {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := shipping.WithAsker(r.Context(), func() error {
 				from := customerOrAddress(r)
-				if each.Count(r, "courier:"+from) && (strings.HasPrefix(from, "user:") || guests.Count(r, "courier-guests")) {
-					return nil
+				if err := each.Try(w, r, "courier:"+from); err != nil || strings.HasPrefix(from, "user:") {
+					return err
 				}
-				return common.NewAppError("RATE_LIMIT_EXCEEDED", "too many shipping quotes, please try again later", http.StatusTooManyRequests, nil)
+				return guests.Try(w, r, "courier-guests")
 			})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

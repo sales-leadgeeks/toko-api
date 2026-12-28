@@ -2,6 +2,7 @@ package reservation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -10,11 +11,16 @@ import (
 	"github.com/noah-isme/backend-toko/internal/common"
 )
 
-// NotRefunded returns an error when everything the customer paid for an order was
-// returned. Such an order must not be packed; cancelling it returns its stock.
-func NotRefunded(ctx context.Context, q interface {
+// PaymentQueries tell what became of the money of an order.
+type PaymentQueries interface {
 	IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (bool, error)
-}, orderID pgtype.UUID) error {
+	ListReversedOrders(ctx context.Context, ids []pgtype.UUID) ([]pgtype.UUID, error)
+}
+
+// Paid returns an error when the store has nothing of what the customer paid for an order:
+// it was returned, or the provider took it back. Such an order must not be packed or sent;
+// cancelling it returns its stock.
+func Paid(ctx context.Context, q PaymentQueries, orderID pgtype.UUID) error {
 	refunded, err := q.IsOrderRefunded(ctx, orderID)
 	if err != nil {
 		return fmt.Errorf("look for a refund: %w", err)
@@ -22,5 +28,18 @@ func NotRefunded(ctx context.Context, q interface {
 	if refunded {
 		return common.NewAppError("ORDER_REFUNDED", "this order was refunded in full; cancel it to return its stock. If the customer paid twice, the second payment is in the list of refunds", http.StatusConflict, nil)
 	}
+	reversed, err := q.ListReversedOrders(ctx, []pgtype.UUID{orderID})
+	if err != nil {
+		return fmt.Errorf("look for a reversed payment: %w", err)
+	}
+	if len(reversed) > 0 {
+		return common.NewAppError("PAYMENT_REVERSED", "the payment provider took the payment of this order back; do not send it, cancel the order", http.StatusConflict, nil)
+	}
 	return nil
+}
+
+// MoneyIsGone tells whether err is the refusal of Paid.
+func MoneyIsGone(err error) bool {
+	var app *common.AppError
+	return errors.As(err, &app) && (app.Code == "ORDER_REFUNDED" || app.Code == "PAYMENT_REVERSED")
 }

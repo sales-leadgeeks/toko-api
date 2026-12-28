@@ -30,7 +30,7 @@ number and links to the storefront.
 
 | Mail | Sent | Can the customer switch it off? |
 |---|---|---|
-| Order created, paid, cancelled; payment failed, expired | once per event | no, it is part of the sale |
+| Order created, paid, cancelled; payment failed, expired | once per event; not to a customer who cancelled the order without ever confirming the address | no, it is part of the sale |
 | Return requested, approved, rejected, received, cancelled, refunded | once per event | no, it is part of the sale |
 | Shipped, out for delivery, delivered | once per event | yes: `orderUpdates` of `PUT /users/me/privacy` |
 | Back in stock, price drop | once per subscription | yes: the alert, or `types.stock_updates` of the push preferences |

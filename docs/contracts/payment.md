@@ -20,7 +20,7 @@ Authorization: Bearer <token>
 ```
 
 - `orderId` is required and must be a valid order belonging to the authenticated user.
-- `channel` is optional and is passed to the configured payment provider.
+- `channel` is optional and is passed to the configured payment provider. More than 100 characters are `400 VALIDATION_ERROR`.
 - The header [`Idempotency-Key`](README.md#idempotency-key) is optional.
 
 **Response:** `200 OK`

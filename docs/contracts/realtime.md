@@ -27,7 +27,7 @@ header, so read the stream with `fetch`.
 | 401 | `UNAUTHORIZED` | no valid access token |
 | 404 | `NOT_FOUND` | unknown, or somebody else's |
 | 404 | `FEATURE_DISABLED` | the feature is off: use the normal endpoints |
-| 429 | `TOO_MANY_STREAMS` | more than 5 streams of one account, or no room on the server. Use the normal endpoints and try again after `Retry-After` |
+| 429 | `TOO_MANY_STREAMS` | more than 5 streams of one account or 25 of one address, or no room on the server. Use the normal endpoints and try again after `Retry-After` |
 
 ## Order status
 

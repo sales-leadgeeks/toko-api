@@ -271,9 +271,13 @@ payment is still in progress and offer a refresh.
 - Cancelling an unpaid order now also ends its open payment: its status is `EXPIRED` (it stayed
   `PENDING`), and `failed` in the order of the customer (`pending` before).
 
-**UI:** before cancelling a paid order, warn that the customer must be refunded
-by hand, unless the provider took the payment back (`reversed` in the refund list, WEB-48), and link to
-the refund list afterwards. Validate the voucher form with
+- `GET /admin/orders` and `GET /admin/orders/{id}` have `paymentReversed`: `true` when the provider took
+  the payment back. Such an order cannot be packed or shipped any more (`409 PAYMENT_REVERSED` from
+  `PATCH /admin/orders/{id}/status` and `POST /admin/orders/{id}/shipment`), only cancelled.
+
+**UI:** show `paymentReversed` as a warning in the list and on the order: nothing may be sent, and nobody
+pays the customer. Before cancelling a paid order, warn that the customer must be refunded by hand, unless
+`paymentReversed` is `true`, and link to the refund list (WEB-48) afterwards. Validate the voucher form with
 the same limits.
 
 ### WEB-06 Shipping weight
@@ -995,7 +999,7 @@ minutes at most. `status` is in capitals here, and `paymentStatus` is `null` bef
 first payment. Details: [realtime.md](contracts/realtime.md).
 
 Errors: `401`, `404 NOT_FOUND`, `404 FEATURE_DISABLED`, `429 TOO_MANY_STREAMS`
-(more than 5 per customer).
+(more than 5 per customer, or 25 from one address).
 
 **UI:** use it on the order detail, tracking and payment pages. Reconnect after
 `retry` milliseconds with a fresh token, unless the last status was final. On any error fall back to today's
@@ -1399,7 +1403,8 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
   `STORE_SIGNUP_ENABLED=true`. It takes a name of at most 100 characters and answers `409
   LIMIT_REACHED` for an account that owns ten stores.
 - `POST /carts/{id}/quote/shipping`, `POST /checkout/draft` and `POST /checkout` together answer
-  `429` after 30 requests of one customer in a minute, and an upload
+  `429` after 30 requests of one customer in a minute, or after 60 different parcels or cities in an hour,
+  which the courier service has to answer; `details.retryAfter` has the seconds. An upload answers
   `429` while eight others from the same address are under way. Answers of more than 256 KB count, too.
 - The messages of a support ticket are its last 200, or fewer when they are very long. The reason and
   the notes of a return have at most 2000 characters each.

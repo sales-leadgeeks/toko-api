@@ -17,18 +17,16 @@ WHERE id = sqlc.arg(id)
       )
 RETURNING id;
 
--- name: HasReversedPayment :one
--- The provider took back the payment of the goods after it was captured
--- (ListReversedPayments). A second payment for the same order does not count.
-SELECT EXISTS (
-  SELECT 1 FROM payments p
-  JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'
-  JOIN payment_events back ON back.payment_id = p.id AND back.status = 'FAILED' AND back.created_at > paid.created_at
-  WHERE p.order_id = $1 AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
-    AND NOT EXISTS (SELECT 1 FROM payment_events known WHERE known.payment_id = p.id AND known.status = 'PAID'
-                    AND known.payload->>'transaction_id' <> back.payload->>'transaction_id')
-    AND NOT EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = p.id AND e.payload->>'event' = 'webhook.duplicate_capture')
-)::boolean AS reversed;
+-- name: ListReversedOrders :many
+-- Those of ids for which the provider took back the payment of the goods after it was
+-- captured (ListReversedPayments). A second payment for the same order does not count.
+SELECT DISTINCT p.order_id FROM payments p
+JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'
+JOIN payment_events back ON back.payment_id = p.id AND back.status = 'FAILED' AND back.created_at > paid.created_at
+WHERE p.order_id = ANY(sqlc.arg(ids)::uuid[]) AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+  AND NOT EXISTS (SELECT 1 FROM payment_events known WHERE known.payment_id = p.id AND known.status = 'PAID'
+                  AND known.payload->>'transaction_id' <> back.payload->>'transaction_id')
+  AND NOT EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = p.id AND e.payload->>'event' = 'webhook.duplicate_capture');
 
 -- name: PaymentOrigin :one
 -- by_staff: staff confirmed it. is_second: the order was paid by another payment.

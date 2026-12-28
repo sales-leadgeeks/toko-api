@@ -67,7 +67,7 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 | Q1 | Performance evidence | done | `docs/ops/QUERY_TUNING.md`, `perf/seed_large.sql`, `perf/k6/store_mix.js`, `perf/k6/mixed_checkout.js`; migrations 96-99; WEB-27 |
 | Q2 | Test coverage targets | done | Statements covered by the tests of all packages: checkout 86 %, payment 85 %, order 86 %, voucher 84 %, refunds and returns (`internal/platform`) 87 %, auth 82 %. `TestDatabaseFaults` fails every query of every route once; what it found is fixed: a change happens completely or not at all, and domain events are stored in the transaction of their change. |
 | Q3 | Wiring in `internal/app`, dead code, docs | done | `cmd/api/main.go` only starts and stops the server; `internal/app` puts the services, limits and routes together and has the tests of the whole API. Unused packages, queries, settings and three dependencies are gone. Every document was compared with the code |
-| Q4 | Two clean audits in a row | doing | Rounds 1 to 7 (security, money, tenancy, contract, performance, documentation) are worked in; two clean rounds are still to come; migrations 100-105; WEB-48, WEB-49; `internal/app/abuse_test.go`, `internal/app/money_test.go`, `internal/app/malformed_test.go` |
+| Q4 | Two clean audits in a row | doing | Rounds 1 to 8 (security, money, tenancy, contract, performance, documentation) are worked in; two clean rounds are still to come; migrations 100-105; WEB-48, WEB-49; `internal/app/abuse_test.go`, `internal/app/money_test.go`, `internal/app/malformed_test.go` |
 
 ## Decision log
 
@@ -220,6 +220,12 @@ code is finished. See OP-01 in [OPERATOR_TODO.md](OPERATOR_TODO.md).
 - 2026-12-27: Requests that are expensive have limits of their own: 100 lines in a cart, 20 orders of a
   customer in a day, five data exports in an hour and one at a time. One account could otherwise keep all
   database connections busy.
+- 2026-12-28: Of one address, eight requests run at once and the others wait (`HTTP_MAX_PER_ADDRESS`). A limit
+  per minute does not help when the whole minute is sent at the same moment. Refusing instead of waiting
+  would break pages that load many things at once.
+- 2026-12-28: An order whose payment the provider took back cannot be packed or shipped. Until then only a
+  notification said so, which staff without the permission for refunds do not get. A payment that comes
+  back after a dispute needs a new order, which is rare before the parcel is sent.
 - 2026-12-27: Points taken for a refund that failed later are not given back by themselves. It needs a
   gateway that gives an accepted refund up and a return that is then closed without one.
 - 2026-12-27: A product form with a new price for the product and for one variant, and the old price

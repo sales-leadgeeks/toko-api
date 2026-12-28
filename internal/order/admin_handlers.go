@@ -29,8 +29,7 @@ import (
 type AdminOrderStore interface {
 	AdminGetOrderStatus(ctx context.Context, arg dbgen.AdminGetOrderStatusParams) (dbgen.OrderStatus, error)
 	AdminUpdateOrderStatusIfAllowed(ctx context.Context, arg dbgen.AdminUpdateOrderStatusIfAllowedParams) (pgtype.UUID, error)
-	IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (bool, error)
-	HasReversedPayment(ctx context.Context, orderID pgtype.UUID) (bool, error)
+	reservation.PaymentQueries
 }
 
 // AdminHandler provides administrative order management endpoints.
@@ -106,14 +105,14 @@ func (h *AdminHandler) changeStatus(ctx context.Context, tenantID, orderID pgtyp
 		return common.NewAppError("INVALID_STATE", "cannot transition to equal or previous state", http.StatusConflict, nil)
 	}
 	if target == dbgen.OrderStatusPACKED || target == dbgen.OrderStatusSHIPPED {
-		if err := reservation.NotRefunded(ctx, h.Q, orderID); err != nil {
+		if err := reservation.Paid(ctx, h.Q, orderID); err != nil {
 			return err
 		}
 	}
 	if target == dbgen.OrderStatusCANCELLED && current == dbgen.OrderStatusPACKED {
-		if gone, err := moneyIsGone(ctx, h.Q, orderID); err != nil {
+		if err := reservation.Paid(ctx, h.Q, orderID); err != nil && !reservation.MoneyIsGone(err) {
 			return err
-		} else if !gone {
+		} else if err == nil {
 			return common.NewAppError("INVALID_STATE", "a packed order can be cancelled only after its payment was refunded in full or taken back", http.StatusConflict, nil)
 		}
 	}
@@ -152,25 +151,6 @@ func cancelError(err error) error {
 		return fmt.Errorf("cancel order: %w", err)
 	}
 	return nil
-}
-
-// moneyIsGone reports that there is nothing left to send a packed order for.
-func moneyIsGone(ctx context.Context, q interface {
-	IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (bool, error)
-	HasReversedPayment(ctx context.Context, orderID pgtype.UUID) (bool, error)
-}, orderID pgtype.UUID) (bool, error) {
-	refunded, err := q.IsOrderRefunded(ctx, orderID)
-	if err != nil {
-		return false, fmt.Errorf("look for a refund: %w", err)
-	}
-	if refunded {
-		return true, nil
-	}
-	reversed, err := q.HasReversedPayment(ctx, orderID)
-	if err != nil {
-		return false, fmt.Errorf("look for a reversed payment: %w", err)
-	}
-	return reversed, nil
 }
 
 // cancelPending cancels a PENDING_PAYMENT order of tenantID and releases what
@@ -264,9 +244,9 @@ func (h *AdminHandler) cancelPaid(ctx context.Context, tenantID, orderID pgtype.
 			}
 		}
 		if ord.Status == dbgen.OrderStatusPACKED { // it may have been packed only now
-			if gone, err := moneyIsGone(ctx, qtx, orderID); err != nil {
+			if err := reservation.Paid(ctx, qtx, orderID); err != nil && !reservation.MoneyIsGone(err) {
 				return err
-			} else if !gone {
+			} else if err == nil {
 				return errOrderStatusChanged
 			}
 		}

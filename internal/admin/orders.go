@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/noah-isme/backend-toko/internal/common"
@@ -36,18 +38,20 @@ type orderSummaryDTO struct {
 	CustomerEmail *string `json:"customerEmail,omitempty"`
 	Status        string  `json:"status"`
 	PaymentStatus string  `json:"paymentStatus"`
-	Currency      string  `json:"currency"`
-	Total         int64   `json:"total"`
-	Subtotal      int64   `json:"subtotal"`
-	Discount      int64   `json:"discount"`
-	Tax           int64   `json:"tax"`
-	Shipping      int64   `json:"shipping"`
-	VoucherCode   *string `json:"voucherCode,omitempty"`
-	ItemsCount    int32   `json:"itemsCount"`
-	Courier       *string `json:"courier,omitempty"`
-	Tracking      *string `json:"trackingNumber,omitempty"`
-	CreatedAt     string  `json:"createdAt"`
-	UpdatedAt     string  `json:"updatedAt"`
+	// PaymentReversed: the provider took the payment back, so nothing may be sent.
+	PaymentReversed bool    `json:"paymentReversed"`
+	Currency        string  `json:"currency"`
+	Total           int64   `json:"total"`
+	Subtotal        int64   `json:"subtotal"`
+	Discount        int64   `json:"discount"`
+	Tax             int64   `json:"tax"`
+	Shipping        int64   `json:"shipping"`
+	VoucherCode     *string `json:"voucherCode,omitempty"`
+	ItemsCount      int32   `json:"itemsCount"`
+	Courier         *string `json:"courier,omitempty"`
+	Tracking        *string `json:"trackingNumber,omitempty"`
+	CreatedAt       string  `json:"createdAt"`
+	UpdatedAt       string  `json:"updatedAt"`
 }
 
 type orderItemDTO struct {
@@ -119,28 +123,38 @@ func (h *OrdersHandler) ListOrders(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "list orders")
 		return
 	}
+	ids := make([]pgtype.UUID, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	reversed, err := h.Q.ListReversedOrders(ctx, ids)
+	if err != nil {
+		common.WriteError(w, r, err, "look for payments that were taken back")
+		return
+	}
 	items := make([]orderSummaryDTO, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, orderSummaryDTO{
-			ID:            uuidString(row.ID),
-			OrderNumber:   nullableString(row.OrderNumber),
-			UserID:        nullableUUID(row.UserID),
-			CustomerName:  nullableString(row.CustomerName),
-			CustomerEmail: nullableString(row.CustomerEmail),
-			Status:        string(row.Status),
-			PaymentStatus: row.PaymentStatus,
-			Currency:      row.Currency,
-			Total:         row.PricingTotal,
-			Subtotal:      row.PricingSubtotal,
-			Discount:      row.PricingDiscount,
-			Tax:           row.PricingTax,
-			Shipping:      row.PricingShipping,
-			VoucherCode:   nullableString(row.AppliedVoucherCode),
-			ItemsCount:    row.ItemsCount,
-			Courier:       nullableString(row.Courier),
-			Tracking:      nullableString(row.TrackingNumber),
-			CreatedAt:     timestamp(row.CreatedAt).UTC().Format(timeLayout),
-			UpdatedAt:     timestamp(row.UpdatedAt).UTC().Format(timeLayout),
+			ID:              uuidString(row.ID),
+			OrderNumber:     nullableString(row.OrderNumber),
+			UserID:          nullableUUID(row.UserID),
+			CustomerName:    nullableString(row.CustomerName),
+			CustomerEmail:   nullableString(row.CustomerEmail),
+			Status:          string(row.Status),
+			PaymentStatus:   row.PaymentStatus,
+			PaymentReversed: slices.Contains(reversed, row.ID),
+			Currency:        row.Currency,
+			Total:           row.PricingTotal,
+			Subtotal:        row.PricingSubtotal,
+			Discount:        row.PricingDiscount,
+			Tax:             row.PricingTax,
+			Shipping:        row.PricingShipping,
+			VoucherCode:     nullableString(row.AppliedVoucherCode),
+			ItemsCount:      row.ItemsCount,
+			Courier:         nullableString(row.Courier),
+			Tracking:        nullableString(row.TrackingNumber),
+			CreatedAt:       timestamp(row.CreatedAt).UTC().Format(timeLayout),
+			UpdatedAt:       timestamp(row.UpdatedAt).UTC().Format(timeLayout),
 		})
 	}
 	writePaginated(w, items, page, limit, total)
@@ -172,27 +186,33 @@ func (h *OrdersHandler) GetOrder(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, r, err, "load order items")
 		return
 	}
+	reversed, err := h.Q.ListReversedOrders(ctx, []pgtype.UUID{id})
+	if err != nil {
+		common.WriteError(w, r, err, "look for a payment that was taken back")
+		return
+	}
 	detail := orderDetailDTO{
 		orderSummaryDTO: orderSummaryDTO{
-			ID:            uuidString(row.ID),
-			OrderNumber:   nullableString(row.OrderNumber),
-			UserID:        nullableUUID(row.UserID),
-			CustomerName:  nullableString(row.CustomerName),
-			CustomerEmail: nullableString(row.CustomerEmail),
-			Status:        string(row.Status),
-			PaymentStatus: row.PaymentStatus,
-			Currency:      row.Currency,
-			Total:         row.PricingTotal,
-			Subtotal:      row.PricingSubtotal,
-			Discount:      row.PricingDiscount,
-			Tax:           row.PricingTax,
-			Shipping:      row.PricingShipping,
-			VoucherCode:   nullableString(row.AppliedVoucherCode),
-			ItemsCount:    row.ItemsCount,
-			Courier:       nullableString(row.Courier),
-			Tracking:      nullableString(row.TrackingNumber),
-			CreatedAt:     timestamp(row.CreatedAt).UTC().Format(timeLayout),
-			UpdatedAt:     timestamp(row.UpdatedAt).UTC().Format(timeLayout),
+			ID:              uuidString(row.ID),
+			OrderNumber:     nullableString(row.OrderNumber),
+			UserID:          nullableUUID(row.UserID),
+			CustomerName:    nullableString(row.CustomerName),
+			CustomerEmail:   nullableString(row.CustomerEmail),
+			Status:          string(row.Status),
+			PaymentStatus:   row.PaymentStatus,
+			PaymentReversed: len(reversed) > 0,
+			Currency:        row.Currency,
+			Total:           row.PricingTotal,
+			Subtotal:        row.PricingSubtotal,
+			Discount:        row.PricingDiscount,
+			Tax:             row.PricingTax,
+			Shipping:        row.PricingShipping,
+			VoucherCode:     nullableString(row.AppliedVoucherCode),
+			ItemsCount:      row.ItemsCount,
+			Courier:         nullableString(row.Courier),
+			Tracking:        nullableString(row.TrackingNumber),
+			CreatedAt:       timestamp(row.CreatedAt).UTC().Format(timeLayout),
+			UpdatedAt:       timestamp(row.UpdatedAt).UTC().Format(timeLayout),
 		},
 		ShippingAddress: rawJSON(row.ShippingAddress),
 		ShippingOption:  rawJSON(row.ShippingOption),

@@ -186,7 +186,8 @@ main() {
     cmp -s "bin/$name.new" "bin/$name" || same=no
   done
   # bin/released is there once the programs in bin/ have worked. Without it an earlier run
-  # was interrupted, and the services may still run the release before.
+  # was interrupted, and the services may still run the release before. bin/activating is
+  # there while programs are moved that nobody has seen working: bin/*.prev are the good ones.
   local worked=no
   if [ "$same" = yes ] && [ -f bin/released ]; then
     worked=yes
@@ -199,19 +200,20 @@ main() {
 
   log "Activating the new release"
   for name in "${BINARIES[@]}"; do
-    if [ "$same" = no ] && [ -f "bin/$name" ]; then
+    if [ "$same" = no ] && [ -f "bin/$name" ] && [ ! -f bin/activating ]; then
       cp -p "bin/$name" "bin/$name.tmp"
       mv -f "bin/$name.tmp" "bin/$name.prev"
     fi
   done
+  touch bin/activating
   rm -f bin/released
   for name in "${BINARIES[@]}"; do
     mv -f "bin/$name.new" "bin/$name"
   done
 
   if restart_services && healthy; then
-    rm -f bin/*.failed
     touch bin/released
+    rm -f bin/*.failed bin/activating
     log "Released"
     return 0
   fi
@@ -220,11 +222,13 @@ main() {
   if [ "$worked" = yes ]; then
     # It worked before, so the cause is outside. The release before it would not help.
     touch bin/released
+    rm -f bin/activating
     log "It is the release that ran before. Act now: RUNBOOK, \"Release and rollback\""
     exit 2
   fi
   if roll_back; then
     touch bin/released
+    rm -f bin/activating
     log "The previous release runs again. Migrations stay applied; the previous release works with them."
     exit 1
   fi

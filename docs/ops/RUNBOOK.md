@@ -259,12 +259,15 @@ With `VOUCHER_RESERVE_AT_CHECKOUT=true` switch that off first, and go back only 
 
 The running release keeps serving. On the host:
 
-1. Read `/opt/toko-api/bin/migrate.log` and `./bin/migrate.new version`. The message
-   `Dirty database version N` names the file that failed. Every later `up` refuses to run until
-   this is resolved.
+1. Read `/opt/toko-api/bin/migrate.log` and `./bin/migrate.new version`. A file that failed is
+   `failed half way` there, and every later `up` says `Dirty database version N` until this is resolved.
+   While a migration runs, the file it works on is `failed half way`, too: wait until it has ended.
+   `migrate.new version` only reads. Do not use `bin/migrate version` of the running release meanwhile: an
+   older one waits for the migration, which can end an index that is being built.
 2. **`canceling statement due to lock timeout`:** another transaction held a table for more than
    5 seconds, six times in a row with pauses of 10 seconds. A deadlock (`deadlock detected`) is repeated in the same way.
-   The schema is not marked as dirty then: go on with step 6. A file with several
+   The schema is not marked as dirty then: go on with step 6. When the log says
+   `failed half way and is not repeated`, it is: go on with step 3. A file with several
    transactions (000077, 000095, 000101) may be applied in part; running it again is safe.
 3. **An index was being built** (`CREATE INDEX CONCURRENTLY`): an unfinished index may remain,
    and a second run would keep it. Find and drop it, then `./bin/migrate.new force <N-1>`:
@@ -420,11 +423,12 @@ is recorded at once; the worker job `refunds` asks the provider every hour (`JOB
   order waits up to 48 hours instead of expiring. Accept or deny the payment in the Midtrans dashboard; the next
   notification settles or ends the order.
 - **Taken back:** the log line `payment.reversed` means that a captured payment was cancelled or charged back at the provider.
-  Nothing changes by itself; staff get the notification `payment.reversed`. Do not ship the order before it is clear. If the
-  money is gone, cancel the order, also a packed one, with `PATCH /api/v1/admin/orders/{id}/status`. That puts the payment on the list of refunds;
+  Nothing changes by itself; staff get the notification `payment.reversed`, and the order cannot be
+  packed or shipped any more (`409 PAYMENT_REVERSED`). Cancel it, also a packed one, with `PATCH /api/v1/admin/orders/{id}/status`. That puts the payment on the list of refunds;
   close it there with `POST /api/v1/admin/payments/{id}/mark-refunded` and **do not** pay the customer: the provider did.
   An order that was shipped or delivered cannot be cancelled. The loss is then not recorded here, and the reports go on
-  counting the order as sold: keep it in your books. When "pembayaran kedua" was taken back, the order is still paid.
+  counting the order as sold: keep it in your books. If the provider pays after all, for example after a dispute, the
+  customer orders again and staff confirm the payment of the new order. When "pembayaran kedua" was taken back, the order is still paid.
 
 ## Payment amount mismatch
 Alert `PaymentAmountMismatch` (`toko_payment_amount_mismatch_total{provider}`): a `PAID` callback with a valid signature was refused with `400 AMOUNT_MISMATCH`, because its amount is missing or is not the amount the payment was created with. Nothing was changed: the order is still unpaid here and expires as usual. The counter increases on every delivery, and providers retry a refused callback, so one payment can count several times.

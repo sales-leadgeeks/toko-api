@@ -366,7 +366,7 @@ func TestQuotesTheCourierHasToAnswerAreLimited(t *testing.T) {
 	c.call(draft) // from the cache
 	c.exec(`UPDATE product_variants SET weight_gram = 7777 WHERE id = $1`, item.variant)
 	draft.want = 429
-	c.call(draft)
+	require.NotNil(t, c.call(draft).at("error.details.retryAfter"))
 }
 
 func TestDataExportsAreLimited(t *testing.T) {

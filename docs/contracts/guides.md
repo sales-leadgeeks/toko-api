@@ -28,7 +28,7 @@ fallback.
 
 ```typescript
 const code = error.response?.data?.error?.code;
-if (error.response?.status === 401) {
+if (code === 'UNAUTHORIZED') { // not every 401: a wrong password is one, too
   await refreshToken(); // then send the request again, once
 } else if (code === 'CSRF_FAILED') {
   await fetchCsrfCookie(); // GET /categories, then send the request again

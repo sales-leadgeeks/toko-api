@@ -44,7 +44,8 @@ After an unsubscribe the link is worthless.
 `{PUBLIC_BASE_URL}/newsletter/unsubscribe?token=...` answers
 `{"data": {"status": "UNSUBSCRIBED"}}`, as often as it is called.
 
-Every newsletter mail has this link. Its token never expires and names the store
+With `NEWSLETTER_DOUBLE_OPT_IN` on, every newsletter mail has this link; before, only the button of the mail program
+(below) offers the way out. The token never expires and names the store
 itself, so `X-Tenant-ID` does not matter here.
 
 Mail programs show an unsubscribe button of their own when the mail has the headers

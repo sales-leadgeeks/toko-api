@@ -105,6 +105,7 @@ var bestEffort = []struct{ query, on, why string }{
 	{"AdminGetOrderStatus", "/orders/bulk/", "the answer lists the order as failed"},
 	{"AdminUpdateOrderStatusIfAllowed", "/orders/bulk/", "the answer lists the order as failed"},
 	{"IsOrderRefunded", "/orders/bulk/", "the answer lists the order as failed"},
+	{"ListReversedOrders", "/orders/bulk/", "the answer lists the order as failed"},
 	{"GetUserByEmail", "/auth/register", "the confirmation mail; the customer can ask for another"},
 	{"CreateEmailVerification", "/auth/register", "as above"},
 	{"GetStoreForMail", "/auth/register", "the mail is signed with a general name"},

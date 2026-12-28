@@ -22,27 +22,6 @@ func (q *Queries) GetOrderStatus(ctx context.Context, id pgtype.UUID) (OrderStat
 	return status, err
 }
 
-const hasReversedPayment = `-- name: HasReversedPayment :one
-SELECT EXISTS (
-  SELECT 1 FROM payments p
-  JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'
-  JOIN payment_events back ON back.payment_id = p.id AND back.status = 'FAILED' AND back.created_at > paid.created_at
-  WHERE p.order_id = $1 AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
-    AND NOT EXISTS (SELECT 1 FROM payment_events known WHERE known.payment_id = p.id AND known.status = 'PAID'
-                    AND known.payload->>'transaction_id' <> back.payload->>'transaction_id')
-    AND NOT EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = p.id AND e.payload->>'event' = 'webhook.duplicate_capture')
-)::boolean AS reversed
-`
-
-// The provider took back the payment of the goods after it was captured
-// (ListReversedPayments). A second payment for the same order does not count.
-func (q *Queries) HasReversedPayment(ctx context.Context, orderID pgtype.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, hasReversedPayment, orderID)
-	var reversed bool
-	err := row.Scan(&reversed)
-	return reversed, err
-}
-
 const isOrderRefunded = `-- name: IsOrderRefunded :one
 SELECT (EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status = 'REFUNDED')
     AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = $1 AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
@@ -56,6 +35,38 @@ func (q *Queries) IsOrderRefunded(ctx context.Context, orderID pgtype.UUID) (boo
 	var refunded bool
 	err := row.Scan(&refunded)
 	return refunded, err
+}
+
+const listReversedOrders = `-- name: ListReversedOrders :many
+SELECT DISTINCT p.order_id FROM payments p
+JOIN payment_events paid ON paid.payment_id = p.id AND paid.status = 'PAID'
+JOIN payment_events back ON back.payment_id = p.id AND back.status = 'FAILED' AND back.created_at > paid.created_at
+WHERE p.order_id = ANY($1::uuid[]) AND p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+  AND NOT EXISTS (SELECT 1 FROM payment_events known WHERE known.payment_id = p.id AND known.status = 'PAID'
+                  AND known.payload->>'transaction_id' <> back.payload->>'transaction_id')
+  AND NOT EXISTS (SELECT 1 FROM payment_events e WHERE e.payment_id = p.id AND e.payload->>'event' = 'webhook.duplicate_capture')
+`
+
+// Those of ids for which the provider took back the payment of the goods after it was
+// captured (ListReversedPayments). A second payment for the same order does not count.
+func (q *Queries) ListReversedOrders(ctx context.Context, ids []pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listReversedOrders, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var order_id pgtype.UUID
+		if err := rows.Scan(&order_id); err != nil {
+			return nil, err
+		}
+		items = append(items, order_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listReversedPayments = `-- name: ListReversedPayments :many

@@ -121,6 +121,7 @@ Returns a single flash sale campaign with all its items.
     "name": "Summer Flash Sale",
     "slug": "summer-flash-sale",
     "status": "ACTIVE",
+    "phase": "live",
     "startsAt": "2025-12-01T00:00:00Z",
     "endsAt": "2025-12-05T23:59:59Z",
     "createdAt": "2025-12-01T00:00:00Z",
@@ -254,6 +255,7 @@ Rules:
     "name": "Updated Summer Sale",
     "slug": "updated-summer-sale",
     "status": "ACTIVE",
+    "phase": "upcoming",
     "startsAt": "2025-12-01T00:00:00Z",
     "endsAt": "2025-12-10T16:59:59Z",
     "createdAt": "2025-11-01T08:00:00Z",
@@ -501,7 +503,7 @@ whose `paymentStatus` is `PAID` received a late payment and needs a manual refun
 
 **Response:** `204 No Content`
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `MISSING_TENANT`, `NOT_FOUND` (unknown order or another tenant's order), `INVALID_STATE` (transition not allowed), `ORDER_STATUS_CHANGED` (409, the order's status changed during cancellation; reload and retry), `ORDER_REFUNDED` (409, an order that was refunded in full cannot be packed or shipped; cancel it. `PACKED` can become `CANCELLED` only then, or when the provider took the payment back), `INTERNAL`.
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `MISSING_TENANT`, `NOT_FOUND` (unknown order or another tenant's order), `INVALID_STATE` (transition not allowed), `ORDER_STATUS_CHANGED` (409, the order's status changed during cancellation; reload and retry), `ORDER_REFUNDED` and `PAYMENT_REVERSED` (409, an order that was refunded in full, or whose payment the provider took back, cannot be packed or shipped; cancel it. `PACKED` can become `CANCELLED` only then), `INTERNAL`.
 
 ---
 
@@ -604,17 +606,17 @@ Both fields are optional.
   "data": {
     "id": "shipment-uuid",
     "orderId": "order-uuid",
-    "status": "pending",
+    "status": "PENDING",
     "courier": "jne",
     "trackingNumber": "JP1234567890",
-    "lastStatus": null,
-    "lastEventAt": null,
+    "lastStatus": "PENDING",
+    "lastEventAt": "2026-03-01T03:00:00Z",
     "events": []
   }
 }
 ```
 
-Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_FOUND`, `INVALID_STATE` (order not eligible), `ALREADY_EXISTS`, `ORDER_REFUNDED` (refunded in full, cancel it instead), `INTERNAL`.
+Common error codes: `UNAUTHORIZED`, `FORBIDDEN`, `BAD_REQUEST`, `NOT_FOUND`, `INVALID_STATE` (order not eligible), `ALREADY_EXISTS`, `ORDER_REFUNDED` and `PAYMENT_REVERSED` (refunded in full, or the provider took the payment back: cancel it instead), `INTERNAL`.
 
 ---
 
@@ -718,7 +720,10 @@ Returns the request tenant's webhook endpoints (never another tenant's).
       "topics": ["order.paid"],
       "created_at": "2025-12-01T00:00:00Z",
       "updated_at": "2025-12-01T00:00:00Z",
-      "tenant_id": "tenant-uuid"
+      "tenant_id": "tenant-uuid",
+      "endpoint_name": "ERP",
+      "endpoint_url": "https://erp.example.com/hooks",
+      "endpoint_active": true
     }
   ]
 }

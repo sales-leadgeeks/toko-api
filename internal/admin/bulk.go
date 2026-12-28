@@ -118,6 +118,8 @@ func jsonProblem(err error) string {
 	switch {
 	case errors.As(err, &syntax):
 		return fmt.Sprintf("malformed JSON at byte %d", syntax.Offset)
+	case errors.As(err, &typed) && strings.HasPrefix(typed.Value, "number "):
+		return typed.Field + ": " + common.BodyError(err, "").Message
 	case errors.As(err, &typed) && typed.Field != "":
 		return fmt.Sprintf("%s must not be a %s", typed.Field, typed.Value)
 	}

@@ -25,8 +25,8 @@ type fakeAdminOrderStore struct {
 	updates  int
 }
 
-func (*fakeAdminOrderStore) HasReversedPayment(context.Context, pgtype.UUID) (bool, error) {
-	return false, nil
+func (*fakeAdminOrderStore) ListReversedOrders(context.Context, []pgtype.UUID) ([]pgtype.UUID, error) {
+	return nil, nil
 }
 
 func (*fakeAdminOrderStore) IsOrderRefunded(context.Context, pgtype.UUID) (bool, error) {
