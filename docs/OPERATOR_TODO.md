@@ -66,7 +66,7 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 - **Before:** OP-30, OP-16 (at least one backup), OP-15, OP-10, OP-03 and OP-12. On the host,
   `cd /opt/toko-api && ./bin/migrate version` prints `current schema: version 70`. With a lower number
   read [Migrations 000040-000070](ops/RUNBOOK.md#migrations-000040-000070-older-databases) first; the
-  release applies 000071 to 000110. Do not release during the nightly backup: `pg_dump` holds locks
+  release applies 000071 to 000114. Do not release during the nightly backup: `pg_dump` holds locks
   that make a migration give up.
   1. Build one index before, while the shop is open. Without it the order list of the running
      release holds tables for seconds and can stop the migrations:
@@ -384,7 +384,7 @@ The entries follow in the order of their numbers. Remove an entry when it is don
 - **Why:** a nightly backup can lose a day of orders; this cuts it to about five minutes.
 - **How:** [WAL archiving](ops/DISASTER_RECOVERY.md#wal-archiving). `archive_mode` needs a restart of PostgreSQL, so
   the shop is away for some seconds: choose a quiet time. A failing archive fills the disk; set up the alerts named there first.
-- **Verify:** `last_archived_time` in `pg_stat_archiver` is younger than 15 minutes, and
+- **Verify:** `last_archived_time` in `pg_stat_archiver` is younger than 15 minutes after an order or another change, and
   a test recovery works.
 - **Roll back:** `archive_mode = off` and a restart of Postgres.
 

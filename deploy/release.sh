@@ -101,7 +101,8 @@ redis_away() {
   if command -v curl >/dev/null 2>&1; then
     body=$(curl -s --max-time 5 "$URL" 2>/dev/null) || true
   else
-    body=$(wget -q -O - -T 5 -t 1 "$URL" 2>/dev/null) || true
+    # The release before this one answers 503 while Redis is away.
+    body=$(wget -q --content-on-error -O - -T 5 -t 1 "$URL" 2>/dev/null) || true
   fi
   [[ $body == *'"redis":"'* && $body != *'"redis":"ok"'* ]]
 }

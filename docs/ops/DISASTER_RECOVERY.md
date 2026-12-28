@@ -32,8 +32,9 @@ The times are targets. Replace them with measured ones after each restore drill.
 
 Secrets that cannot be recreated without consequences:
 
-- `JWT_SECRET`: a new value signs everybody out, and unsubscribe links in newsletter mail that was
-  already sent stop working.
+- `JWT_SECRET`: with a new value everybody's next request is refused once and signed in again by the refresh cookie, and
+  unsubscribe links in newsletter mail that was already sent stop working. To sign everybody out, for example after a
+  break-in, also run `DELETE FROM sessions;`.
 - `PUSH_VAPID_PUBLIC_KEY` and `PUSH_VAPID_PRIVATE_KEY`: a new pair makes every browser
   subscription useless; customers have to subscribe again.
 - `SHIPPING_WEBHOOK_SECRET` and `XENDIT_CALLBACK_TOKEN`: change them here and at the
@@ -118,8 +119,8 @@ on. The settings that matter:
 - `archive_mode = on`, `archive_command` of the tool, `archive_timeout = 300`: at most
   five minutes are lost.
 - A full base backup every week and an incremental one every day.
-- An alert when `pg_stat_archiver.last_archived_time` is older than 15 minutes or
-  `failed_count` grows, and one on the free disk space: while the archive command fails, PostgreSQL keeps
+- An alert when `last_failed_time` in `pg_stat_archiver` is newer than `last_archived_time` (without orders nothing is
+  archived, so the age alone says little), and one on the free disk space: while the archive command fails, PostgreSQL keeps
   every log file, until the disk is full and the shop stops.
 
 Keep the nightly dump too. It is independent of the server's version and files,
@@ -179,17 +180,28 @@ Do these in order. Steps 4 and 5 are about money. First, when the restored datab
    INSERT INTO order_number_counters (day, last_value)
    SELECT day::date, 50000 FROM generate_series('2026-12-27'::date, (now() AT TIME ZONE 'UTC')::date, interval '1 day') AS day
    ON CONFLICT (day) DO UPDATE SET last_value = order_number_counters.last_value + 50000;
-   UPDATE invoice_counters SET last_number = last_number + 1000;
+   INSERT INTO invoice_counters (tenant_id, last_number) SELECT id, 1000 FROM tenants
+   ON CONFLICT (tenant_id) DO UPDATE SET last_number = invoice_counters.last_number + 1000;
    ```
 3. Tell staff that nobody packs, sends, cancels or refunds anything until step 5 is done: orders look as they did at
    the time of the backup, and customers would get parcels and money twice. Then set `WORKER_JOBS_ENABLED=false` and
    start the API only. With the jobs on, orders whose payment is missing in the restored data would be expired and
    their stock sold again.
-   - **Before the start,** take back what the restore undid: staff rights that were withdrawn since the backup, then prices,
-     vouchers and sales. The replaced database lists the changes, if it can still be read:
-     `SELECT created_at, actor_user_id, method, path FROM audit_logs WHERE path LIKE '/api/v1/admin/%' AND method <> 'GET' AND status < 300 AND created_at > '<time of the backup>' ORDER BY 1;`
-     Without it ask the staff. Withdraw a right before anybody can sign in:
-     `UPDATE tenant_memberships SET role = 'CUSTOMER', updated_at = now() WHERE user_id = '<id>' AND tenant_id = '<store>';`
+   - **Before the start** take back, with `psql`, what the restore undid for people. The replaced database has the
+     changes, if it can still be read:
+     - Staff rights that were withdrawn: `SELECT created_at, actor_user_id, method, path FROM audit_logs WHERE path LIKE '/api/v1/admin/%' AND method <> 'GET' AND status < 300 AND created_at > '<time of the backup>' ORDER BY 1;`
+       lists everything staff changed; without it ask them. For each in the restored database
+       `UPDATE tenant_memberships SET role = 'CUSTOMER', updated_at = now() WHERE user_id = '<id>' AND tenant_id = '<store>';`
+       and for a platform administrator `UPDATE users SET roles = array_remove(roles, 'admin') WHERE id = '<id>';`
+     - Sessions that were ended: `DELETE FROM sessions;` in the restored database. Everybody signs in again. A password that
+       was changed since is the old one: whoever cannot sign in uses "forgot password".
+     - Mail that was refused: `SELECT tenant_id, email FROM newsletter_subscribers WHERE unsubscribed_at > '<time of the backup>';`
+       and `SELECT DISTINCT ON (user_id) user_id, preferences FROM privacy_preference_changes WHERE changed_at > '<time of the backup>' ORDER BY user_id, changed_at DESC;`
+       Repeat both in the restored database, in `newsletter_subscribers` (`status = 'UNSUBSCRIBED'`) and
+       `user_privacy_preferences`.
+   - **Start it closed:** let only your own address through the proxy. Correct prices, vouchers and sales in the admin area,
+     which are those of the backup, then open the proxy. Do not set prices with SQL: the price of a product is also on
+     its variants.
 4. Bring in the payments made after the time of the backup, all of them before step 8:
    - **At the provider** (Midtrans: Transactions, Xendit: Invoices): send the notification again from the dashboard, or
      confirm the order with `POST /api/v1/admin/orders/{id}/confirm-payment` and `{"method": "gateway"}`. Send the
@@ -217,7 +229,6 @@ Do these in order. Steps 4 and 5 are about money. First, when the restored datab
 7. Empty the caches: `redis-cli --scan --pattern 'cache:*' | xargs -r redis-cli del`.
    Leave the queue; tasks of events that no longer exist are dropped with a log line.
 8. Switch the jobs and the worker on again.
-9. Refresh tokens issued after the backup are unknown: those customers sign in again.
 
 ## Redis
 

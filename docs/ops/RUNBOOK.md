@@ -628,7 +628,7 @@ similar titles 100 to 120 ms; both grow with the number of products.
 
 ## Migrations
 
-### Migrations 000071-000110 (vouchers to alerts)
+### Migrations 000071-000114 (vouchers to foreign keys)
 
 All of them only add to the schema and are compatible with the previous binaries.
 
@@ -658,6 +658,7 @@ All of them only add to the schema and are compatible with the previous binaries
 | 000108 | index on the browsers of push subscriptions, built concurrently | none that a request waits for |
 | 000109 | index on products by the time they became visible, built concurrently | none that a request waits for |
 | 000110 | trigger on `products`, when one is published | SHARE ROW EXCLUSIVE on `products`, milliseconds |
+| 000111-000114 | indexes on foreign keys of `webhook_dlq`, `orders`, `inventory_reservations` and `cart_items`, built concurrently | none that a request waits for |
 | 000072, 000074, 000076, 000079, 000080, 000084, 000093, 000096-000099, 000102 | indexes on `voucher_usages`, `orders`, `loyalty_transactions`, `payments`, `refunds`, `domain_events`, `carts`, `shipments`, `payment_events` and `reviews` | built `CONCURRENTLY`; writes continue |
 
 Renaming a category or brand writes the search text of its products at once, and checkouts of these products wait (3.5 s for
