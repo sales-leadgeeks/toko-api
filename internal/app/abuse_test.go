@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/alerts"
 	"github.com/noah-isme/backend-toko/internal/auth"
 	"github.com/noah-isme/backend-toko/internal/common"
+	"github.com/noah-isme/backend-toko/internal/redisclient"
 )
 
 // from sends a JSON request from a network address, without checking the document.
@@ -353,6 +355,38 @@ func TestOrdersOfOneDayAreLimited(t *testing.T) {
 	cart := c.call(request{op: "POST /api/v1/carts/merge", as: c.customer, want: 200, body: obj{"cartId": c.cart(item)}}).str("data.cartId")
 	refused := c.call(request{op: "POST /api/v1/checkout", as: c.customer, want: 409, body: obj{"cartId": cart, "shippingAddressId": address, "shippingService": "jne-REG", "paymentMethod": "bank_transfer"}})
 	require.Equal(t, "TOO_MANY_ORDERS", refused.str("error.code"))
+}
+
+func TestProductAlertsAreLimited(t *testing.T) {
+	c := newContract(t)
+	c.exec(`WITH p AS (INSERT INTO products(tenant_id, title, slug, price, status, in_stock) SELECT $1, 'P', 'p' || gen_random_uuid(), 1000, 'published', false FROM generate_series(1, 199) RETURNING id)
+		INSERT INTO product_alert_subscriptions(tenant_id, user_id, product_id, alert_type) SELECT $1, $2, id, 'BACK_IN_STOCK' FROM p`, c.tenant, c.customer.id)
+	alert := request{op: "POST /api/v1/alerts", as: c.customer, want: 201}
+	for _, slug := range []string{"aa", "ab"} {
+		alert.body = obj{"productId": c.seedCatalog(slug).id, "type": "PRICE_DROP"}
+		c.call(alert)
+		alert.want = 409
+	}
+}
+
+// Many accounts with addresses of strangers must not use up the mail account of the shop.
+func TestMailToUnconfirmedAddressesIsLimited(t *testing.T) {
+	t.Setenv("RATE_LIMIT_UNCONFIRMED_MAIL_MAX", "2")
+	c := newContract(t)
+	t.Setenv("RATE_LIMIT_REDIS_PREFIX", "mail-"+c.run+":")
+	client, err := redisclient.New(os.Getenv("REDIS_URL"), redisclient.NewBreaker())
+	require.NoError(t, err)
+	defer func() { _ = client.Close() }()
+	may := mayMail(c.db.Q, client)
+	for i, want := range []bool{true, true, false} {
+		ok, err := may(t.Context(), fmt.Sprintf("stranger%d-%s@example.com", i, c.run))
+		require.NoError(t, err)
+		require.Equal(t, want, ok, i)
+	}
+	c.exec(`UPDATE users SET email_verified_at = now() WHERE id = $1`, c.customer.id)
+	ok, err := may(t.Context(), strings.ToUpper(c.customer.email))
+	require.NoError(t, err)
+	require.True(t, ok, "a confirmed address")
 }
 
 func TestReviewsAreLimited(t *testing.T) {

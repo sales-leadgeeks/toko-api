@@ -86,7 +86,7 @@ func TestNothingDisturbsAnIndexBeingBuilt(t *testing.T) {
 	require.NoError(t, run([]string{"version"}), "of an empty database")
 	require.NoError(t, run([]string{"up"}))
 	ctx := context.Background()
-	for version := 105; version >= 74; { // 000074 builds an index on orders
+	for version := 106; version >= 74; { // 000074 builds an index on orders
 		require.NoError(t, run([]string{"down"}))
 		require.NoError(t, conn.QueryRow(ctx, "SELECT version FROM schema_migrations").Scan(&version))
 	}

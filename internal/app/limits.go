@@ -143,7 +143,7 @@ func newLimits(client *redis.Client, caller auth.Middleware, exempt []netip.Pref
 		productView: limit("RATE_LIMIT_PRODUCT_VIEW", 60, 60, func(r *http.Request) string { return "product-view:" + customerOrAddress(r) }).Middleware,
 		quote: chain(
 			limit("RATE_LIMIT_SHIPPING_QUOTE", 30, 60, func(r *http.Request) string { return "shipping-quote:" + customerOrAddress(r) }).Middleware,
-			askCourier(limit("RATE_LIMIT_COURIER", 60, 3600, nil), limit("RATE_LIMIT_COURIER_GUESTS", 600, 3600, nil)),
+			askCourier(limit("RATE_LIMIT_COURIER", 200, 86400, nil), limit("RATE_LIMIT_COURIER_GUESTS", 600, 3600, nil)),
 		),
 		export:   limit("RATE_LIMIT_DATA_EXPORT", 5, 3600, func(r *http.Request) string { return "data-export:" + customerOrAddress(r) }).Middleware,
 		writing:  limit("RATE_LIMIT_WRITING", 60, 3600, func(r *http.Request) string { return "writing:" + customerOrAddress(r) }).Middleware,

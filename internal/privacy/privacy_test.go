@@ -196,6 +196,7 @@ func TestExportOfVeryMuchIsCut(t *testing.T) {
 	res := e.do(user, http.MethodGet, "/export", "")
 	require.Equal(t, []any{"supportTickets", "searchHistory"}, res.Get(t, "data", "incomplete"))
 	require.Less(t, len(res.Raw), maxExportSize)
+	require.Greater(t, len(res.Raw), 3_000_000, "as much as fits is there")
 	require.Len(t, res.Get(t, "data", "searchHistory"), maxExportRows)
 	require.NotEmpty(t, res.Get(t, "data", "reviews"))
 

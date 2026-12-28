@@ -45,7 +45,10 @@ type EmailWorker struct {
 	TopicToggles map[string]bool
 	// RelayHost names the SMTP relay in redacted errors (SMTP_HOST).
 	RelayHost string
-	Logger    *zerolog.Logger
+	// MayMail, when set, is asked before a mail is sent. It limits the mail to addresses that
+	// nobody has confirmed, which can belong to strangers.
+	MayMail func(ctx context.Context, to string) (bool, error)
+	Logger  *zerolog.Logger
 }
 
 // Handle processes one email-delivery task payload.
@@ -88,6 +91,14 @@ func (w *EmailWorker) Handle(ctx context.Context, payload []byte) error {
 	if !ok {
 		logger.Debug().Msg("email task skipped: the customer is gone or does not want it")
 		return nil
+	}
+	if w.MayMail != nil {
+		if ok, err := w.MayMail(ctx, to); err != nil {
+			return fmt.Errorf("email worker: %w", err)
+		} else if !ok {
+			logger.Warn().Msg("email dropped: too many mails to unconfirmed addresses in this hour (RATE_LIMIT_UNCONFIRMED_MAIL)")
+			return nil
+		}
 	}
 	msg, err := mail.Render(event.Topic, content.Locale, content.Data)
 	if err != nil {

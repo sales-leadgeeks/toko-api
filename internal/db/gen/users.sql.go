@@ -191,6 +191,17 @@ func (q *Queries) GetUserVerifiedBy(ctx context.Context, arg GetUserVerifiedByPa
 	return i, err
 }
 
+const isAddressConfirmed = `-- name: IsAddressConfirmed :one
+SELECT EXISTS (SELECT 1 FROM users WHERE email = $1::text::citext AND email_verified_at IS NOT NULL)
+`
+
+func (q *Queries) IsAddressConfirmed(ctx context.Context, email string) (bool, error) {
+	row := q.db.QueryRow(ctx, isAddressConfirmed, email)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const requireNewPassword = `-- name: RequireNewPassword :execrows
 WITH ended AS (
   UPDATE users u SET password_hash = '!', updated_at = now(), tokens_valid_from = date_trunc('second', $1::timestamptz) + interval '1 second'

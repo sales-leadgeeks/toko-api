@@ -155,13 +155,14 @@ their consent.
 | `RATE_LIMIT_REGISTER` | 60 in 300 s | address |
 | `RATE_LIMIT_ACCOUNT_MAIL` | 5 in 3600 s | mail address, each for password reset and confirmation mail |
 | `RATE_LIMIT_STRANGER_MAIL` | 500 in 3600 s | installation, over the mail for registrations and newsletter subscriptions |
+| `RATE_LIMIT_UNCONFIRMED_MAIL` | 1000 in 3600 s | installation, in the worker: mail about orders and alerts to addresses that nobody has confirmed. More are dropped with a warning |
 | `RATE_LIMIT_WRITING` | 60 in 3600 s | user, over support tickets, their messages, product questions and reviews |
 | `RATE_LIMIT_NEWSLETTER` | 30 in 300 s | address |
 | `RATE_LIMIT_NEWSLETTER_ADDRESS` | 5 in 3600 s | mail address |
 | `RATE_LIMIT_PUSH_TEST` | 5 in 60 s | user |
 | `RATE_LIMIT_VOTE` | 30 in 60 s | user |
 | `RATE_LIMIT_SHIPPING_QUOTE` | 30 in 60 s | user, or address of a guest, over quotes, drafts and checkouts |
-| `RATE_LIMIT_COURIER`, `RATE_LIMIT_COURIER_GUESTS` | 60 and 600 in 3600 s | user or address of a guest, and all guests together; only quotes that are not cached |
+| `RATE_LIMIT_COURIER`, `RATE_LIMIT_COURIER_GUESTS` | 200 in 86400 s, and 600 in 3600 s | user or address of a guest, and all guests together; only quotes that are not cached |
 | `RATE_LIMIT_DATA_EXPORT` | 5 in 3600 s | user |
 | `RATE_LIMIT_SEARCH_EVENT` | 200 in 86400 s | user, or address of a guest; more searches are not remembered, without an error |
 | `RATE_LIMIT_PRODUCT_VIEW`, `RATE_LIMIT_EXPOSURE` | 60 in 60 s | user, or address of a guest |

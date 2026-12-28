@@ -295,7 +295,7 @@ Content-Type: application/json
 ```
 
 **Errors:** `400 BAD_REQUEST` (missing destination, empty or unsupported courier, invalid cart id), `401 UNAUTHORIZED` and `404 NOT_FOUND` (cart, see above), `429 RATE_LIMIT_EXCEEDED` (more than 30 in a minute, together
-with checkout drafts and checkouts, or 60 in an hour that the courier service had to answer), `502 SHIPPING_ERROR` (provider failure; with `details.retryable: false` the courier does not deliver to the city, and the message says so), `503 UNAVAILABLE` (no shipping provider configured).
+with checkout drafts and checkouts, or 200 in a day that the courier service had to answer), `502 SHIPPING_ERROR` (provider failure; with `details.retryable: false` the courier does not deliver to the city, and the message says so), `503 UNAVAILABLE` (no shipping provider configured).
 
 ---
 

@@ -1,6 +1,9 @@
 package app
 
 import (
+	"context"
+	"time"
+
 	"github.com/jackc/pgx/v5/pgtype"
 	redis "github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog"
@@ -13,6 +16,7 @@ import (
 	"github.com/noah-isme/backend-toko/internal/notify"
 	"github.com/noah-isme/backend-toko/internal/push"
 	"github.com/noah-isme/backend-toko/internal/queue"
+	"github.com/noah-isme/backend-toko/internal/ratelimit"
 	"github.com/noah-isme/backend-toko/internal/resilience"
 )
 
@@ -113,6 +117,23 @@ func (d *Delivery) EmailWorker(cfg *config.Config, queries *dbgen.Queries, home 
 		Enabled:      cfg.NotifyEmailEnabled,
 		TopicToggles: d.Email.TopicToggles,
 		RelayHost:    cfg.SMTPHost,
+		MayMail:      mayMail(queries, d.Tasks.R),
 		Logger:       &logger,
+	}
+}
+
+// mayMail limits the mail about orders and alerts to addresses that nobody has confirmed, all
+// together: with many accounts somebody could have it sent to strangers, and the mail
+// provider would block the shop.
+func mayMail(queries *dbgen.Queries, client *redis.Client) func(context.Context, string) (bool, error) {
+	limiter := ratelimit.Limiter{Client: client, Prefix: env("RATE_LIMIT_REDIS_PREFIX", "rl:")}
+	window, most := time.Duration(envInt("RATE_LIMIT_UNCONFIRMED_MAIL_WINDOW_SEC", 3600))*time.Second, envInt("RATE_LIMIT_UNCONFIRMED_MAIL_MAX", 1000)
+	return func(ctx context.Context, to string) (bool, error) {
+		confirmed, err := queries.IsAddressConfirmed(ctx, to)
+		if err != nil || confirmed {
+			return confirmed, err
+		}
+		allowed, _, _, err := limiter.Allow(ctx, "unconfirmed-mail", window, most)
+		return allowed || err != nil, nil // without Redis nothing is limited
 	}
 }

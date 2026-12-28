@@ -102,3 +102,6 @@ WHERE v.token IN (sqlc.arg(token_hash)::text, sqlc.arg(raw_token)::text)
   AND v.expires_at > sqlc.arg(now)
   AND u.email_verified_at IS NOT NULL;
 
+
+-- name: IsAddressConfirmed :one
+SELECT EXISTS (SELECT 1 FROM users WHERE email = sqlc.arg(email)::text::citext AND email_verified_at IS NOT NULL);

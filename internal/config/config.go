@@ -1050,11 +1050,15 @@ func restoreEnv(values map[string]string) error {
 	return nil
 }
 
+// alertMailsPerWeek is how many alert mails a customer gets in seven days without cart
+// reminders. A customer can make goods come back by cancelling an order.
+const alertMailsPerWeek = 10
+
 // MarketingPerWeek is how many cart reminders and alert mails a customer gets in
-// seven days. The limit came with cart reminders: without them it is 0, no limit.
+// seven days.
 func (c *Config) MarketingPerWeek() int {
 	if !c.Features.CartReminders {
-		return 0
+		return max(c.MarketingMaxPerWeek, alertMailsPerWeek)
 	}
 	return c.MarketingMaxPerWeek
 }

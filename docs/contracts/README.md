@@ -205,7 +205,7 @@ the last 1000. With one of them they use a default of 50, a maximum of 200, and 
 | Test push, per user | 5 in 60 s | `RATE_LIMIT_PUSH_TEST` |
 | Helpful votes, per user | 30 in 60 s | `RATE_LIMIT_VOTE` |
 | Shipping quotes, checkout drafts and checkouts together, per user or address | 30 in 60 s | `RATE_LIMIT_SHIPPING_QUOTE` |
-| Those of them that the courier service has to answer, per user or address | 60 in 3600 s | `RATE_LIMIT_COURIER` |
+| Those of them that the courier service has to answer, per user or address | 200 in 86400 s | `RATE_LIMIT_COURIER` |
 | The same for all guests together | 600 in 3600 s | `RATE_LIMIT_COURIER_GUESTS` |
 | Data export, per user | 5 in 3600 s | `RATE_LIMIT_DATA_EXPORT` |
 | Product views, per user or address | 60 in 60 s | `RATE_LIMIT_PRODUCT_VIEW` |

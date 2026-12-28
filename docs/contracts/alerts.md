@@ -166,9 +166,9 @@ Errors: `400 BAD_REQUEST` (invalid id), `404 NOT_FOUND` (no such subscription fo
    `previousPrice` (the subscribed price) is present only for `price_drop`. Use
    `slug` to link to the product page.
 
-   While cart reminders are switched on (`CART_REMINDERS_ENABLED`), alert mail and
-   reminders share a limit of `MARKETING_MAX_PER_WEEK` (3) per customer and store. Above
-   it an alert is only shown in the app.
+   A customer gets at most ten alert mails of a store in seven days. While cart reminders are
+   switched on (`CART_REMINDERS_ENABLED`), alert mail and reminders share a limit of
+   `MARKETING_MAX_PER_WEEK` (3) instead. Above it an alert is only shown in the app.
 
 2. **Email** goes through the existing email notifier on domain topics
    `alert.back_in_stock` and `alert.price_drop`, in the language of the customer. It names

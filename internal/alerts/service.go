@@ -28,7 +28,11 @@ var (
 	ErrVariantMismatch = errors.New("alerts: variant does not belong to product")
 	ErrAlreadyInStock  = errors.New("alerts: product is already in stock")
 	ErrInvalidType     = errors.New("alerts: invalid alert type")
+	ErrTooMany         = errors.New("alerts: too many subscriptions")
 )
+
+// maxSubscriptions is the most alerts one customer can have in a store.
+const maxSubscriptions = 200
 
 // Store is the persistence surface the subscription API needs. It is
 // satisfied by *dbgen.Queries and kept narrow so tests can stub it.
@@ -137,6 +141,13 @@ func (s *Service) Subscribe(ctx context.Context, userID, tenantID pgtype.UUID, i
 		}
 	}
 
+	n, err := s.Q.CountAlertSubscriptionsForUser(ctx, dbgen.CountAlertSubscriptionsForUserParams{TenantID: tenantID, UserID: userID})
+	if err != nil {
+		return Subscription{}, false, fmt.Errorf("count alert subscriptions: %w", err)
+	}
+	if n >= maxSubscriptions {
+		return Subscription{}, false, ErrTooMany
+	}
 	row, err := s.Q.UpsertAlertSubscription(ctx, dbgen.UpsertAlertSubscriptionParams{
 		TenantID:         tenantID,
 		UserID:           userID,

@@ -7,6 +7,7 @@ var exportSections = []struct {
 	key    string
 	single bool // one object instead of a list
 	sql    string
+	cut    string // tells whether sql leaves something out
 }{
 	{key: "profile", single: true, sql: `
 		SELECT id, name, email::text, phone, locale, created_at AS "createdAt", email_verified_at AS "emailVerifiedAt",
@@ -64,16 +65,17 @@ var exportSections = []struct {
 		UNION ALL
 		SELECT 'question', question_id, created_at FROM question_votes WHERE user_id = $1`},
 	{key: "supportTickets", sql: `
-		WITH sized AS ( -- the sizes alone, up to maxExportSize
+		WITH sized AS ( -- the sizes alone: with their JSON the messages stay below maxExportSize
 		  SELECT m.id, sum(octet_length(m.body)) OVER (ORDER BY m.created_at, m.id) - octet_length(m.body) AS before
 		  FROM support_messages m JOIN support_tickets s ON s.id = m.ticket_id WHERE s.user_id = $1
 		), kept AS (
 		  SELECT m.ticket_id, jsonb_agg(jsonb_build_object('from', CASE WHEN m.author_id = $1 THEN 'customer' ELSE 'agent' END,
 		         'message', m.body, 'createdAt', m.created_at) ORDER BY m.created_at, m.id) AS messages
-		  FROM sized JOIN support_messages m ON m.id = sized.id WHERE sized.before <= 5000000 GROUP BY m.ticket_id
+		  FROM sized JOIN support_messages m ON m.id = sized.id WHERE sized.before <= 3000000 GROUP BY m.ticket_id
 		)
 		SELECT s.subject, s.status, s.created_at AS "createdAt", COALESCE(kept.messages, '[]') AS messages
-		FROM support_tickets s LEFT JOIN kept ON kept.ticket_id = s.id WHERE s.user_id = $1 ORDER BY s.created_at`},
+		FROM support_tickets s LEFT JOIN kept ON kept.ticket_id = s.id WHERE s.user_id = $1 ORDER BY s.created_at`,
+		cut: `SELECT COALESCE(sum(octet_length(m.body)), 0) > 3000000 FROM support_messages m JOIN support_tickets s ON s.id = m.ticket_id WHERE s.user_id = $1`},
 	{key: "supportAnswers", sql: `
 		SELECT m.body AS message, m.created_at AS "createdAt" FROM support_messages m JOIN support_tickets s ON s.id = m.ticket_id
 		WHERE m.author_id = $1 AND s.user_id <> $1 ORDER BY m.created_at`},

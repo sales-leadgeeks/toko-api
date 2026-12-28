@@ -14,7 +14,8 @@ func TestFirstWords(t *testing.T) {
 		"sepatu lari merah biru": "sepatu lari merah",
 		`"di""ke""ya""no"`:       `"di""ke""ya""`,
 		"t-shirt anak-anak":      "t-shirt anak-",
-		"कुर्ता साड़ी":           "कुर्ता साड़ी",
+		"a\u302eb\u302ec\u302ed": "a\u302eb\u302ec\u302e", // Postgres ends a word at these
+		"cafe\u0301 kopi":        "cafe\u0301 kopi",
 	} {
 		require.Equal(t, want, firstWords(q, 3), q)
 	}

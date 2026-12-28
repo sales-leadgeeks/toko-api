@@ -1414,7 +1414,7 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
   `STORE_SIGNUP_ENABLED=true`. It takes a name of at most 100 characters and answers `409
   LIMIT_REACHED` for an account that owns ten stores.
 - `POST /carts/{id}/quote/shipping`, `POST /checkout/draft` and `POST /checkout` together answer
-  `429` after 30 requests of one customer in a minute, or after 60 different parcels or cities in an hour,
+  `429` after 30 requests of one customer in a minute, or after 200 different parcels or cities in a day,
   which the courier service has to answer; `details.retryAfter` has the seconds. An upload answers
   `429` while eight others from the same address are under way. Answers of more than 256 KB count, too.
 - The messages of a support ticket are its last 200, or fewer when they are very long. The reason and
@@ -1427,6 +1427,8 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
 - A voucher code can be typed in small letters.
 - An order has `payment.expiryAt`. The countdown on the page `order/confirmation` reads `payment.paymentExpiry`,
   which no answer has, so it never shows.
+- A customer can have 200 product alerts in a store (`409 LIMIT_REACHED` from `POST /alerts`), and gets at most ten
+  alert mails in a week; the app shows all of them.
 - A cart has at most 100 lines: `409 CART_FULL` from `POST /carts/{id}/items` and `/bundles`, and from the
   checkout for an older cart. `POST /checkout` answers `409 TOO_MANY_ORDERS` after 20 orders in 24 hours.
   **UI:** show both messages.

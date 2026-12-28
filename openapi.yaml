@@ -2365,7 +2365,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '409':
-          description: BACK_IN_STOCK requested while the target is sellable (ALREADY_IN_STOCK)
+          description: '`ALREADY_IN_STOCK`: BACK_IN_STOCK requested while the target is sellable; `LIMIT_REACHED`: the customer has 200 alerts in this store'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }

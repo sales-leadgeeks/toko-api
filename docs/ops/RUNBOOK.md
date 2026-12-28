@@ -614,7 +614,7 @@ similar titles 100 to 120 ms; both grow with the number of products.
 
 ## Migrations
 
-### Migrations 000071-000105 (vouchers to order indexes)
+### Migrations 000071-000106 (vouchers to carts)
 
 All of them only add to the schema and are compatible with the previous binaries.
 
@@ -639,6 +639,7 @@ All of them only add to the schema and are compatible with the previous binaries
 | 000103 | index on `domain_events` for the events that hold a customer's mail address | built `CONCURRENTLY`; writes continue |
 | 000104 | nullable `payments.provider_reference` | ACCESS EXCLUSIVE on `payments`, milliseconds |
 | 000105 | nullable `users.tokens_valid_from` | ACCESS EXCLUSIVE on `users`, milliseconds |
+| 000106 | index on the open carts of a customer, built concurrently | none that a request waits for |
 | 000072, 000074, 000076, 000079, 000080, 000084, 000093, 000096-000099, 000102 | indexes on `voucher_usages`, `orders`, `loyalty_transactions`, `payments`, `refunds`, `domain_events`, `carts`, `shipments`, `payment_events` and `reviews` | built `CONCURRENTLY`; writes continue |
 
 Renaming a category or brand writes the search text of its products at once, and checkouts of these products wait (3.5 s for

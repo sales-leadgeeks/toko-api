@@ -570,6 +570,7 @@ type Querier interface {
 	InsertShipmentEvent(ctx context.Context, arg InsertShipmentEventParams) (ShipmentEvent, error)
 	InsertVoucherUsage(ctx context.Context, arg InsertVoucherUsageParams) error
 	InsertWebhookDlq(ctx context.Context, arg InsertWebhookDlqParams) (WebhookDlq, error)
+	IsAddressConfirmed(ctx context.Context, email string) (bool, error)
 	IsDefaultStore(ctx context.Context, tenantID pgtype.UUID) (bool, error)
 	// Whether this token confirmed an address that is still subscribed.
 	IsNewsletterConfirmed(ctx context.Context, arg IsNewsletterConfirmedParams) (bool, error)

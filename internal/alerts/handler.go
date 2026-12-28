@@ -146,6 +146,9 @@ func (h *Handler) Subscribe(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrAlreadyInStock):
 		common.JSONError(w, http.StatusConflict, "ALREADY_IN_STOCK", "product is already in stock", nil)
 		return
+	case errors.Is(err, ErrTooMany):
+		common.JSONError(w, http.StatusConflict, "LIMIT_REACHED", "too many alerts; delete some first", map[string]any{"limit": maxSubscriptions})
+		return
 	case errors.Is(err, ErrInvalidType):
 		common.JSONError(w, http.StatusBadRequest, "BAD_REQUEST", "type must be BACK_IN_STOCK or PRICE_DROP", nil)
 		return

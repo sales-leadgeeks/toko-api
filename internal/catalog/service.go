@@ -307,7 +307,7 @@ func firstWords(q string, most int) string {
 	words, inside := 0, false
 	for i, r := range q {
 		was := inside
-		if inside = unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r); inside && !was {
+		if inside = unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.Is(unicode.Mn, r); inside && !was {
 			if words++; words > most {
 				return strings.TrimSpace(q[:i])
 			}

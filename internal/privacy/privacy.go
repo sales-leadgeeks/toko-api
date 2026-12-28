@@ -207,6 +207,11 @@ func (s *Service) Export(ctx context.Context, user pgtype.UUID) (map[string]any,
 			if err != nil {
 				return errors.Join(errors.New("export "+section.key), err)
 			}
+			if section.cut != "" && full {
+				if err := tx.QueryRow(ctx, `SELECT NOT (`+section.cut+`)`, user).Scan(&full); err != nil {
+					return errors.Join(errors.New("export "+section.key), err)
+				}
+			}
 			data[section.key] = value
 			size += len(value)
 			if !full {
