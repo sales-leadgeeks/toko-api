@@ -897,7 +897,7 @@ func (s *Service) draftPrices(ctx context.Context, tenantID, city string, in Inp
 		}
 		items = priced.Items
 	}
-	return rate, changes, priced, common.NewAppError("CONFLICT", "the cart changed meanwhile, please try again", http.StatusConflict, nil)
+	return rate, changes, priced, &common.AppError{HTTPStatus: http.StatusConflict, Code: "CONFLICT", Message: "the cart changed meanwhile, please try again", Details: map[string]any{"retryable": true}}
 }
 
 func voucherInputFor(tenantID, userID pgtype.UUID, code pgtype.Text, priced cart.Priced) voucher.EvaluateInput {

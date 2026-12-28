@@ -153,6 +153,7 @@ func inFlight(limit, perAddress int, busy prometheus.Gauge, upload, own func(*ht
 					return
 				}
 				defer func() { leave() }()
+				r = r.WithContext(common.WithTurn(r.Context(), leave))
 			}
 			select {
 			case slots <- struct{}{}:

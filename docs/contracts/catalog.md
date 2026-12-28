@@ -142,7 +142,7 @@ GET /api/v1/products?q=&category=&brand=&minRating=&onSale=&minPrice=&maxPrice=&
 
 **Errors:** `400 BAD_REQUEST` for a `q` longer than 200 characters, more than 20 categories or brands, or an invalid `page`, `limit`, `minPrice`, `maxPrice`, `inStock`, `minRating`, `onSale` or `include`; `error.details.field` names the parameter (`price` when `minPrice` is above `maxPrice`). A `limit` above 100 counts as 100.
 
-**Caching:** the first page without any filter is kept for 120 seconds (`REDIS_CACHE_TTL_CATALOG_SEC`), and so is a product detail. A change by staff clears both, but after a checkout the stock shown can be that old.
+**Caching:** the first page without any filter is kept for 120 seconds (`CATALOG_CACHE_TTL_SEC`), and so is a product detail. A change by staff clears both, but after a checkout the stock shown can be that old.
 
 ---
 

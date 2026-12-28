@@ -110,7 +110,7 @@ has the reason `NOT_FOUND`.
 {
   "error": {
     "code": "VOUCHER_NOT_APPLICABLE",
-    "message": "voucher cannot be applied to this order",
+    "message": "belum memenuhi minimum belanja voucher; tambah barang atau hapus kode voucher",
     "details": { "voucherCode": "HEMAT10", "reason": "MIN_SPEND", "minSpend": 200000 }
   }
 }
@@ -277,7 +277,7 @@ payment is still in progress and offer a refresh.
 
 **UI:** show `paymentReversed` as a warning in the list and on the order: nobody pays the customer. While the
 order is `PAID` or `PACKED`, nothing may be sent, so offer to cancel it. One that was sent cannot be cancelled;
-there it is only a hint for the books. It stays `true` until the payment is marked as refunded. Before cancelling a paid order, warn that the customer must be refunded by hand, unless
+there it is only a hint for the books and stays `true`, so offer no button. Before cancelling a paid order, warn that the customer must be refunded by hand, unless
 `paymentReversed` is `true`, and link to the refund list (WEB-48) afterwards. Validate the voucher form with
 the same limits.
 
@@ -477,9 +477,13 @@ the client; the others are here so that the mocks can follow.
 
 - **`GET /carts`:** see below.
 - **`GET /recommendations/personalized`:** `src/lib/api/services/catalog.ts` sends it without the
-  token, so the shopper is never known. Use `requiresAuth: true` when signed in.
-- **`GET /favorites`:** the page `favorites` calls `useFavoritesQuery(userId)` and so shows only what the
-  browser remembers. Pass whether the customer is signed in as the second argument.
+  token, so the shopper is never known. Use `requiresAuth: true` when signed in, and put the id of the user
+  into the query key (`src/entities/catalog/hooks.ts`): the next account in the same tab would see the list otherwise.
+- **`GET /favorites`:** the page `favorites` and the hearts (`src/entities/favorites/ui/FavToggle.tsx`) use
+  `getGuestId()` as the user, also for a signed-in customer, and so show only what the browser remembers. Use
+  `useFavoritesQuery(user?.id, isAuthenticated)` as `components/user-home.tsx` does, and the same id in
+  `FavToggle`. Passing `isAuthenticated` alone is not enough: the key stays that of the guest, so nothing is
+  asked again after the sign-in, and the next customer sees the favorites of the one before.
 
 The answers:
 
@@ -687,7 +691,7 @@ again, show the old and new prices, and let the shopper confirm.
 the `X-Request-Id` header of every response, which scripts of the storefront may read.
 Every refusal is JSON now, also `403 CSRF_FAILED` (its text still contains "csrf").
 
-**UI:** show a general translated message for `5xx` with the request id in small
+**UI:** except for `502 SHIPPING_ERROR` and `502 SHIPPING_UNAVAILABLE` with `retryable: false` (WEB-25), show a general translated message for `5xx` with the request id in small
 print, so that support can look it up.
 
 ---
@@ -789,8 +793,9 @@ brands, price buckets and stock. New:
 - `minRating` (1 to 5) and `onSale=true` filter the list and the facets.
 - The search also finds products by the names of their brand and category.
 
-**UI:** replace the two taxonomy calls in `searchApi.getFacets` with
-`include=facets`, show the counts, allow several categories and brands, and show
+**UI:** `/products` asks for `include=facets` already. Allow several categories and brands
+(`src/entities/search/lib/apiParams.ts` sends only one), drop `searchApi.getFacets`, the fallback of
+`AdvancedFilterSidebar.tsx`, and show
 "Showing results for ..." when `correctedQuery` is present. `GET /search` and
 `GET /search/facets` are not planned; use `GET /products`.
 
@@ -1376,7 +1381,8 @@ refunded in full or the provider took its payment back.
 
 Two more notifications for staff with `refunds:write`: `payment.proof_uploaded` (`data:
 {"adminOrderId", "orderNumber"}`), the first transfer proof of an order, and `payment.reversed`
-(`data: {"adminOrderId", "orderNumber", "paymentId"}`), a captured payment the provider took back.
+(`data: {"adminOrderId", "orderNumber", "paymentId"}`), a captured payment the provider took back, or a part of it. Show the text of the notification: it says what
+to do. Only `paymentReversed` of the order tells whether it is blocked.
 Link both to the order in the admin area (`/admin/orders`). The key is not `orderId`, because
 `src/entities/notifications/href.ts` turns that into the customer's order page, which staff cannot
 open; until it knows the new key it opens the list.
@@ -1425,6 +1431,8 @@ After `REFUND_UNSUPPORTED` offer `manual`. Tell them before a `manual` refund th
 - The return form and the form for a support ticket can send the number of the order (`ORD-...`), which is what
   they ask for, as well as its id. An unknown one is `404` (was `400`).
 - A voucher code can be typed in small letters.
+- `GET /payments/{orderId}/status` answers `REFUNDED` also for a cancelled order whose payment the provider took
+  back: the customer has the money already.
 - An order has `payment.expiryAt`. The countdown on the page `order/confirmation` reads `payment.paymentExpiry`,
   which no answer has, so it never shows.
 - A customer can have 200 product alerts in a store (`409 LIMIT_REACHED` from `POST /alerts`), and gets at most ten

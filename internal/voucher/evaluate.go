@@ -67,16 +67,37 @@ func (r *Rejection) Code() string {
 	}
 }
 
+// Message tells the shopper why the voucher gives nothing.
+func (r *Rejection) Message() string {
+	switch r.Reason {
+	case ReasonNotFound:
+		return "voucher tidak ditemukan"
+	case ReasonNotStarted:
+		return "voucher belum berlaku"
+	case ReasonExpired:
+		return "voucher sudah berakhir"
+	case ReasonUsageLimit:
+		return "kuota voucher sudah habis"
+	case ReasonNoEligibleItems:
+		return "voucher tidak berlaku untuk produk di keranjang"
+	case ReasonMinSpend:
+		return "belum memenuhi minimum belanja voucher"
+	case ReasonPerUserLimit:
+		return "voucher sudah pernah digunakan"
+	}
+	return "voucher tidak valid"
+}
+
 // AppError is the checkout answer for the rejection: 400 for an unknown code,
 // 409 for a voucher that does not fit this order.
 func (r *Rejection) AppError() *common.AppError {
-	status, message := http.StatusConflict, "voucher cannot be applied to this order"
+	status, advice := http.StatusConflict, "; hapus kode voucher untuk melanjutkan"
 	details := map[string]any{"voucherCode": r.VoucherCode}
-	switch r.Code() {
-	case CodeInvalid:
-		status, message = http.StatusBadRequest, "voucher does not exist"
-	case CodeUsageExceeded:
-		message = "voucher usage limit has been reached"
+	switch r.Reason {
+	case ReasonNotFound:
+		status = http.StatusBadRequest
+	case ReasonMinSpend, ReasonNoEligibleItems:
+		advice = "; tambah barang atau hapus kode voucher"
 	}
 	if r.Reason != ReasonNotFound {
 		details["reason"] = string(r.Reason)
@@ -84,7 +105,7 @@ func (r *Rejection) AppError() *common.AppError {
 	if r.Reason == ReasonMinSpend {
 		details["minSpend"] = r.MinSpend
 	}
-	return &common.AppError{HTTPStatus: status, Code: r.Code(), Message: message, Details: details}
+	return &common.AppError{HTTPStatus: status, Code: r.Code(), Message: r.Message() + advice, Details: details}
 }
 
 // Line is one priced cart line.

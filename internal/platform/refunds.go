@@ -498,6 +498,7 @@ func reservedRefunds(ctx context.Context, tx pgx.Tx, att refundAttempt) (int64, 
 func (h *Handler) callRefundGateway(r *http.Request, att refundAttempt) (payment.RefundResult, error) {
 	ctx, cancel := detachedContext(r, refundGatewayTimeout)
 	defer cancel()
+	common.LeaveTurn(ctx)
 	req := att.request()
 	if att.mode != refundModeRetrySameKey {
 		return att.gateway.Refund(ctx, req)

@@ -343,13 +343,16 @@ func TestStoreMailCarriesNoAdvertisement(t *testing.T) {
 func TestWithoutLinks(t *testing.T) {
 	for text, want := range map[string]string{
 		"Jl. Merdeka 1, Blok A.2":           "Jl. Merdeka 1, Blok A.2",
+		"Jl.Merdeka No.10 RT.03/RW.05":      "Jl. Merdeka No.10 RT.03/RW.05",
+		"Kel.Lebakgede, Kec.Coblong":        "Kel. Lebakgede, Kec. Coblong",
+		"Budi S.Kom":                        "Budi S. Kom",
 		"harga 1.500.000 kurang 2.5 kg":     "harga 1.500.000 kurang 2.5 kg",
 		"klik https://evil.example/a ya":    "klik ya",
-		"klik evil.com/x ya":                "klik ya",
-		"klik тест.com/abc ya":              "klik ya",
-		"klik tokoку.com ya":                "klik ya",
-		"klik www.例え.jp/a ya":               "klik ya",
-		"klik hadiah。com ya":                "klik ya",
+		"klik evil.com/x ya":                "klik evil. com/x ya",
+		"klik www.evil.co.id ya":            "klik www. evil. co. id ya",
+		"klik тест.com/abc ya":              "klik тест. com/abc ya",
+		"klik www.例え.jp/a ya":               "klik www. 例え. jp/a ya",
+		"klik hadiah。com ya":                "klik hadiah。 com ya",
 		"tulis ke penipu@evil.example saja": "tulis ke saja",
 	} {
 		require.Equal(t, want, WithoutLinks(text), text)

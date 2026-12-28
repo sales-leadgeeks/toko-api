@@ -665,29 +665,19 @@ func (s *Service) mergeLine(ctx context.Context, cartID pgtype.UUID, item dbgen.
 // the codes docs/contracts/cart.md lists. Unknown codes and codes owned by
 // another tenant are indistinguishable.
 func voucherError(rejection *voucher.Rejection) error {
-	code, message := "VOUCHER_INVALID", "voucher tidak valid"
+	code := "VOUCHER_INVALID"
 	switch rejection.Reason {
-	case voucher.ReasonNotFound:
-		message = "voucher tidak ditemukan"
-	case voucher.ReasonNotStarted:
-		message = "voucher belum berlaku"
-	case voucher.ReasonExpired:
-		message = "voucher sudah berakhir"
-	case voucher.ReasonUsageLimit:
-		message = "kuota voucher sudah habis"
-	case voucher.ReasonNoEligibleItems:
-		message = "voucher tidak berlaku untuk produk di keranjang"
 	case voucher.ReasonMinSpend:
-		code, message = "VOUCHER_MIN_SPEND", "belum memenuhi minimum belanja voucher"
+		code = "VOUCHER_MIN_SPEND"
 	case voucher.ReasonPerUserLimit:
-		code, message = "VOUCHER_ALREADY_USED", "voucher sudah pernah digunakan"
+		code = "VOUCHER_ALREADY_USED"
 	}
 	details := map[string]any{"reason": string(rejection.Reason)}
 	if rejection.Reason == voucher.ReasonMinSpend {
 		details["minSpend"] = rejection.MinSpend
 	}
 	return &common.AppError{
-		Code: code, Message: message, HTTPStatus: http.StatusBadRequest,
+		Code: code, Message: rejection.Message(), HTTPStatus: http.StatusBadRequest,
 		Err: fmt.Errorf("%w: %w", ErrInvalidInput, rejection), Details: details,
 	}
 }

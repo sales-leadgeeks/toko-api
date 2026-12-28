@@ -13,6 +13,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/noah-isme/backend-toko/internal/common"
 )
 
 func from(address, path string) *http.Request {
@@ -60,6 +62,27 @@ func TestOneAddressTakesTurns(t *testing.T) {
 	}
 	require.EqualValues(t, most, highest.Load())
 	require.Zero(t, testutil.ToFloat64(served))
+}
+
+// A courier service that does not answer must not keep the others of the address waiting.
+func TestWaitingForAnotherServiceTakesNoTurn(t *testing.T) {
+	release := make(chan struct{})
+	var waiting atomic.Int32
+	shop := inFlight(400, 1, nil, never, isOwn)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/quote" {
+			common.LeaveTurn(r.Context())
+			waiting.Add(1)
+			<-release
+		}
+	}))
+	var all sync.WaitGroup
+	for range 3 {
+		all.Go(func() { shop.ServeHTTP(httptest.NewRecorder(), from("198.51.100.1", "/quote")) })
+	}
+	require.Eventually(t, func() bool { return waiting.Load() == 3 }, 5*time.Second, time.Millisecond)
+	shop.ServeHTTP(httptest.NewRecorder(), from("198.51.100.1", "/products"))
+	close(release)
+	all.Wait()
 }
 
 func TestTheLineOfAnAddress(t *testing.T) {

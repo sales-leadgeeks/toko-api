@@ -244,11 +244,17 @@ func plainName(name string) string {
 	return name
 }
 
-var link = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://\S*|\S*@\S*|(?:[\p{L}\p{M}\p{N}-]+[.。．｡])+\p{L}[\p{L}\p{M}-]+\S*`)
+var (
+	link = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://\S*|\S*@\S*`)
+	// linkDot is the dot of evil.example, and that of Jl.Merdeka, which must stay readable.
+	linkDot = regexp.MustCompile(`([.。．｡])(\p{L})`)
+)
 
-// WithoutLinks takes out of a text what mail programs would turn into a link. It is for
-// texts that anybody can have sent to somebody else, such as an address of a delivery.
-func WithoutLinks(s string) string { return oneLine(link.ReplaceAllString(s, " ")) }
+// WithoutLinks changes a text so that mail programs find no link in it. It is for texts
+// that anybody can have sent to somebody else, such as an address of a delivery.
+func WithoutLinks(s string) string {
+	return oneLine(linkDot.ReplaceAllString(link.ReplaceAllString(s, " "), "$1 $2"))
+}
 
 func execute(t *texttemplate.Template, name string, data any) (string, error) {
 	var out strings.Builder

@@ -63,7 +63,7 @@ Daily sales for `[from, to)`, one row per tenant-local day that has orders (days
 - `all_orders`: every order created that day
 - `revenue`: net revenue (IDR) of the revenue orders
 
-The answers of 9.1 to 9.3 are kept for 120 seconds (`REDIS_CACHE_TTL_ANALYTICS_SEC`). Payment callbacks and changes of vouchers clear them.
+The answers of 9.1 to 9.3 are kept for 120 seconds (`ANALYTICS_CACHE_TTL_SEC`). Payment callbacks and changes of vouchers clear them.
 
 ---
 

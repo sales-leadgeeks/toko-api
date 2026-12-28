@@ -8695,7 +8695,7 @@ components:
           enum: [PENDING_PAYMENT, PAID, PACKED, SHIPPED, OUT_FOR_DELIVERY, DELIVERED, CANCELLED, EXPIRED]
           description: EXPIRED is a system-only terminal status (payment deadline passed); an EXPIRED order with paymentStatus PAID received a late payment that needs a manual refund.
         paymentStatus: { type: string, description: "Status of the order's captured payment, else of its latest one; empty string when no payment row exists" }
-        paymentReversed: { type: boolean, description: 'The provider took the payment back: do not pay the customer. A `PAID` or `PACKED` order can only be cancelled; one that was sent stays as it is. `true` until the payment is marked as refunded. The answer always has this field.' }
+        paymentReversed: { type: boolean, description: 'The provider took the payment back: do not pay the customer. A `PAID` or `PACKED` order can only be cancelled; one that was sent stays as it is. For a cancelled order it is `true` until the payment is marked as refunded. The answer always has this field.' }
         currency: { type: string }
         total: { type: integer }
         subtotal: { type: integer }
@@ -9159,8 +9159,8 @@ components:
             - REFUND_PENDING
           description: >
             Consolidated payment status (uppercase). `PARTIALLY_REFUNDED`: part of the paid amount
-            was refunded; `REFUNDED`: all of it. Only the admin refund flows set these; refund
-            webhooks are recorded as payment events and do not change the status.
+            was refunded; `REFUNDED`: all of it, or the provider took the payment of a cancelled or expired order
+            back. The admin refund flows set these; refund webhooks are recorded as payment events.
             `REFUND_PENDING`: the payment is paid but the order is expired or cancelled (a late
             payment, or a paid order that was cancelled); the payment must be refunded
             (see `GET /api/v1/admin/payments/refund-needed`). An order with several payments is

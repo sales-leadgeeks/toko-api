@@ -244,6 +244,8 @@ func TestEmailWorkerRetriesContentAndSendsOnce(t *testing.T) {
 // Anybody can open a store. Its texts reach people through this server's mail address.
 func TestMailOfOtherStoresHasNoLinksOfTheirOwn(t *testing.T) {
 	s := newMailShop(t)
+	// "evil. example" is no link.
+	const linkToEvil = `https?://\S*evil|evil\.\S`
 	const lure = "Akun Anda diblokir, buka https://evil.example/login atau evil.example"
 	s.exec(`UPDATE tenant_settings SET value = to_jsonb($2::text) WHERE tenant_id = $1`, s.store, lure)
 	s.exec(`UPDATE order_items SET title = $2 WHERE order_id = $1`, s.order.ID, lure)
@@ -253,14 +255,24 @@ func TestMailOfOtherStoresHasNoLinksOfTheirOwn(t *testing.T) {
 	s.worker.Content = notify.EmailContent{Q: s.d.Q, BaseURL: "https://shop.example", Home: s.d.Tenant()}
 	for _, topic := range []string{events.TopicOrderPaid, events.TopicCartReminder, events.TopicAlertPriceDrop} {
 		sent := s.one(topic)
-		require.NotContains(t, sent.Subject+sent.Text+sent.HTML, "evil", topic)
+		require.NotRegexp(t, linkToEvil, sent.Subject+sent.Text+sent.HTML, topic)
 	}
-	require.Contains(t, s.one(events.TopicOrderPaid).Text, "Akun Anda diblokir, buka atau", "the rest of a title stays")
+	require.Contains(t, s.one(events.TopicOrderPaid).Text, "Akun Anda diblokir, buka atau evil. example", "the rest of a title stays")
 	s.exec(`UPDATE shipments SET courier = $2, tracking_number = $2 WHERE order_id = $1`, s.order.ID, lure+strings.Repeat(" x", 200))
 	s.exec(`UPDATE returns SET reason = $2 WHERE order_id = $1`, s.order.ID, lure+strings.Repeat(" x", 300))
 	for _, topic := range []string{events.TopicShipmentShipped, events.TopicReturnRequested} {
 		sent := s.one(topic)
-		require.NotContains(t, sent.Text+sent.HTML, "evil", topic)
+		require.NotRegexp(t, linkToEvil, sent.Text+sent.HTML, topic)
 		require.Contains(t, sent.Text, "…", topic)
+	}
+}
+
+// Addresses are often written without a space after the dot.
+func TestTheAddressInAMailIsWhole(t *testing.T) {
+	s := newMailShop(t)
+	s.exec(`UPDATE orders SET shipping_address = '{"receiverName":"Budi S.Kom","addressLine1":"Jl.Merdeka No.10 RT.03/RW.05","addressLine2":"Kel.Lebakgede, Kec.Coblong","city":"Kab.Bandung"}' WHERE id = $1`, s.order.ID)
+	text := s.one(events.TopicOrderCreated).Text
+	for _, want := range []string{"Budi S. Kom", "Jl. Merdeka No.10 RT.03/RW.05", "Kel. Lebakgede, Kec. Coblong", "Kab. Bandung"} {
+		require.Contains(t, text, want)
 	}
 }

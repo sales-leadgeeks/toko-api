@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/noah-isme/backend-toko/internal/common"
 )
 
 // DefaultQuoteWeightGram is used for goods without a weight when
@@ -53,7 +55,7 @@ func (e *RefusedError) Error() string { return "courier service: " + e.Reason }
 func ShopperMessage(err error) (message string, retryable bool) {
 	var refused *RefusedError
 	if errors.As(err, &refused) {
-		return "kurir ini tidak melayani kota tujuan; periksa kota pada alamat pengiriman, atau pilih kurir lain", false
+		return "kurir ini tidak melayani kota tujuan; periksa kota pada alamat pengiriman, atau hubungi toko", false
 	}
 	return "shipping rates are unavailable, please retry", true
 }
@@ -165,6 +167,7 @@ func (q *Quoter) Rates(ctx context.Context, tenantID, destination, courier strin
 		}
 		return rates, nil
 	}
+	common.LeaveTurn(ctx)
 	if may, ok := ctx.Value(askerKey{}).(func() error); ok {
 		if err := may(); err != nil {
 			return nil, err

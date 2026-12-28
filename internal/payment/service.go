@@ -294,6 +294,7 @@ func (s *Service) createIntentLocked(ctx context.Context, tenantUUID, orderUUID 
 		ExpiresAtSec:    int(ttl.Seconds()),
 		CallbackBaseURL: cbBase,
 	}
+	common.LeaveTurn(ctx)
 	resp, err := s.Provider.CreateIntent(ctx, req)
 	if errors.Is(err, errReferenceTaken) {
 		req.Reference = nextReference(req.OrderID, time.Now())
