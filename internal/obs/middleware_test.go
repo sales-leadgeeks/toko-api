@@ -43,11 +43,6 @@ func TestHTTPMetricsLabels(t *testing.T) {
 		t.Fatalf("expected histogram sample")
 	}
 
-	if metrics.InFlight != nil {
-		if val := testutil.ToFloat64(metrics.InFlight); val != 0 {
-			t.Fatalf("expected no in-flight requests, got %v", val)
-		}
-	}
 }
 
 func TestRequestLoggerAttachesContextLogger(t *testing.T) {

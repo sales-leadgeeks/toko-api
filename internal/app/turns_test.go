@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -24,7 +26,8 @@ func TestOneAddressTakesTurns(t *testing.T) {
 	const most = 4
 	release := make(chan struct{})
 	var running, highest atomic.Int32
-	shop := inFlight(400, most, nil, never, isOwn)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	served := prometheus.NewGauge(prometheus.GaugeOpts{Name: "served"})
+	shop := inFlight(400, most, served, never, isOwn)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/slow" {
 			if now := running.Add(1); now > highest.Load() {
 				highest.Store(now)
@@ -45,6 +48,7 @@ func TestOneAddressTakesTurns(t *testing.T) {
 		all.Go(func() { codes <- send(from("198.51.100.1", "/slow")) })
 	}
 	require.Eventually(t, func() bool { return running.Load() == most }, 5*time.Second, time.Millisecond)
+	require.EqualValues(t, most, testutil.ToFloat64(served), "those that wait do not count")
 	require.Equal(t, http.StatusNoContent, send(from("198.51.100.2", "/products")), "somebody else")
 	require.Equal(t, http.StatusNoContent, send(from("198.51.100.1", "/orders/1/events")), "a stream")
 	require.Equal(t, http.StatusNoContent, send(from("198.51.100.1", "/api/v1/webhooks/payment/midtrans")), "a callback")
@@ -55,6 +59,7 @@ func TestOneAddressTakesTurns(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, code, "the others wait")
 	}
 	require.EqualValues(t, most, highest.Load())
+	require.Zero(t, testutil.ToFloat64(served))
 }
 
 func TestTheLineOfAnAddress(t *testing.T) {

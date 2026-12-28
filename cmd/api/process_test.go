@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -68,9 +67,18 @@ func TestAPIProcessShutsDownInOrder(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 	body := `{"order_id":"none"}`
-	_, err = io.WriteString(conn, "POST /api/v1/webhooks/payment/midtrans HTTP/1.1\r\nHost: api\r\nContent-Type: application/json\r\nContent-Length: 19\r\n\r\n"+body[:5])
+	_, err = io.WriteString(conn, "POST /api/v1/webhooks/payment/midtrans HTTP/1.1\r\nHost: api\r\nContent-Type: application/json\r\nContent-Length: 19\r\nExpect: 100-continue\r\n\r\n")
 	require.NoError(t, err)
-	require.Eventually(t, func() bool { return p.inFlight() == 2 }, 5*time.Second, 20*time.Millisecond, "the other one is the metrics request")
+	// The server says so once it reads the body.
+	answers := bufio.NewReader(conn)
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(20*time.Second)))
+	for _, want := range []string{"HTTP/1.1 100 Continue\r\n", "\r\n"} {
+		line, err := answers.ReadString('\n')
+		require.NoError(t, err)
+		require.Equal(t, want, line)
+	}
+	_, err = io.WriteString(conn, body[:5])
+	require.NoError(t, err)
 
 	p.Terminate()
 	require.Eventually(t, func() bool { return p.status("/health/ready") == http.StatusServiceUnavailable }, 900*time.Millisecond, 10*time.Millisecond)
@@ -80,7 +88,7 @@ func TestAPIProcessShutsDownInOrder(t *testing.T) {
 
 	_, err = io.WriteString(conn, body[5:])
 	require.NoError(t, err)
-	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	resp, err := http.ReadResponse(answers, nil)
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
 	answer, err := io.ReadAll(resp.Body)
@@ -89,21 +97,6 @@ func TestAPIProcessShutsDownInOrder(t *testing.T) {
 	require.Contains(t, string(answer), "INVALID_SIGNATURE")
 	require.Zero(t, p.Wait(10*time.Second))
 	require.Contains(t, p.Output(), `"message":"server stopped"`)
-}
-
-func (p *apiProcess) inFlight() int {
-	resp, err := http.Get("http://" + p.addr + "/metrics")
-	if err != nil {
-		return 0
-	}
-	defer func() { _ = resp.Body.Close() }()
-	lines := bufio.NewScanner(resp.Body)
-	for lines.Scan() {
-		if v, ok := strings.CutPrefix(lines.Text(), "toko_http_in_flight_requests "); ok {
-			return int(v[0] - '0')
-		}
-	}
-	return 0
 }
 
 // The API does not start without Redis: a deploy with a wrong REDIS_URL fails
